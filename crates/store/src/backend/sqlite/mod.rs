@@ -9,6 +9,7 @@ use crate::backend::worker::BlockingPermits;
 use r2d2::Pool;
 use std::{fmt::Display, sync::Arc};
 
+pub mod backup;
 pub mod blob;
 pub mod lookup;
 pub mod main;
@@ -22,6 +23,7 @@ pub struct SqliteStore {
     pub(crate) worker_pool: rayon::ThreadPool,
     pub(crate) blocking: BlockingPermits,
     pub(crate) sql: Arc<SqlStatements>,
+    pub(crate) backup_lock: crate::backup::BackupLock,
 }
 
 #[inline(always)]

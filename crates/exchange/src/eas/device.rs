@@ -167,7 +167,7 @@ impl EasDeviceAccess for Server {
                 Ok(DeviceGate::Allow)
             }
             Some(key) => {
-                let stored = stored_eas_device(self, ctx.account_id, ctx.device.slot)
+                let stored = stored_eas_device(self, ctx.device_account, ctx.device.slot)
                     .await?
                     .map(|device| device.policy_key);
                 if stored == Some(key) && PERMANENT_KEYS.contains(&key) {

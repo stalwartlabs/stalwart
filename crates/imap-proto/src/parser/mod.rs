@@ -7,6 +7,7 @@
 pub mod acl;
 pub mod append;
 pub mod authenticate;
+pub mod compress;
 pub mod copy_move;
 pub mod create;
 pub mod delete;
@@ -61,6 +62,7 @@ impl CommandParser for Command {
             "STATUS" => Some(Command::Status),
             "APPEND" => Some(Command::Append),
             "IDLE" => Some(Command::Idle),
+            "COMPRESS" => Some(Command::Compress),
             "CLOSE" => Some(Command::Close),
             "UNSELECT" => Some(Command::Unselect),
             "EXPUNGE" => Some(Command::Expunge(uid)),
@@ -151,6 +153,13 @@ impl Flag {
             }
         } else {
             Err(Cow::from("Null flags are not allowed."))
+        }
+    }
+
+    pub fn parse_storable(value: ArgumentBytes) -> Result<Self> {
+        match Self::parse_imap(value)? {
+            Flag::Recent => Err(Cow::from("The \\Recent flag cannot be set by clients.")),
+            flag => Ok(flag),
         }
     }
 

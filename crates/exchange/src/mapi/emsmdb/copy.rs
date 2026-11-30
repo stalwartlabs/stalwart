@@ -225,7 +225,13 @@ impl RopContext<'_, '_> {
                         &mut items,
                     );
                 }
+                let copies_recipients = items
+                    .iter()
+                    .any(|item| matches!(item, CopyItem::Recipient(_)));
                 self.copy_items(&dest_message, None, items)?;
+                if copies_recipients {
+                    self.announce_recipient_columns(dest_handle);
+                }
             }
             (Endpoint::Attachment(source, number), Endpoint::Attachment(_, dest_number)) => {
                 let root = self.message_root(&source).await?;

@@ -11,7 +11,7 @@ use s3::{
     Bucket, BucketConfig, Credentials, DeleteBatch, Endpoint, RetryPolicy, UrlStyle,
     delete::MAX_DELETE_KEYS,
 };
-use std::{ops::Range, sync::Arc};
+use std::{future::Future, ops::Range, sync::Arc};
 use trc::StoreEvent;
 use utils::http::http1_client_builder;
 
@@ -23,6 +23,12 @@ pub struct S3Store {
 
 impl S3Store {
     pub async fn open(config: structs::S3Store) -> Result<BlobStore, String> {
+        S3Store::connect(config)
+            .await
+            .map(|store| BlobStore::S3(Arc::new(store)))
+    }
+
+    pub(crate) async fn connect(config: structs::S3Store) -> Result<S3Store, String> {
         let (region, endpoint) = region_endpoint(&config.region);
         let endpoint = Endpoint::parse(endpoint).map_err(|err| err.to_string())?;
         let credentials = Credentials::resolve(
@@ -49,11 +55,11 @@ impl S3Store {
         )
         .map_err(|err| format!("Failed to create bucket: {err}"))?;
 
-        Ok(BlobStore::S3(Arc::new(S3Store {
+        Ok(S3Store {
             bucket,
             prefix: config.key_prefix.map(String::into_boxed_str),
             verify_after_write: config.verify_after_write,
-        })))
+        })
     }
 
     pub async fn get_blob(&self, key: &[u8], range: Range<usize>) -> trc::Result<Option<Vec<u8>>> {
@@ -66,8 +72,31 @@ impl S3Store {
             .map_err(into_error)
     }
 
-    pub async fn put_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
-        let path = self.build_key(key);
+    pub fn put_blob<'x>(
+        &'x self,
+        key: &[u8],
+        data: Vec<u8>,
+    ) -> impl Future<Output = trc::Result<()>> + use<'x> {
+        self.put_path(self.build_key(key), data)
+    }
+
+    #[cfg(any(feature = "rocks", feature = "sqlite"))]
+    pub(crate) fn put_named<'x>(
+        &'x self,
+        name: &str,
+        data: Vec<u8>,
+    ) -> impl Future<Output = trc::Result<()>> + use<'x> {
+        let mut path = String::with_capacity(
+            self.prefix.as_ref().map_or(0, |prefix| prefix.len()) + name.len(),
+        );
+        if let Some(prefix) = &self.prefix {
+            path.push_str(prefix);
+        }
+        path.push_str(name);
+        self.put_path(path, data)
+    }
+
+    async fn put_path(&self, path: String, data: Vec<u8>) -> trc::Result<()> {
         let data = bytes::Bytes::from(data);
         let sent_checksum = self.bucket.sends_checksum();
         let result = if self.verify_after_write {

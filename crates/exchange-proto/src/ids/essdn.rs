@@ -51,6 +51,7 @@ const TAIL_MAX: usize = 47;
 const RDN_MAX: usize = 64;
 const X500_RDN_TOTAL_MAX: usize = 256;
 const X500_CONTAINER_RDN_MAX: usize = 13;
+const SERVER_MAILBOX_ID_MAX: usize = 320;
 const CONTAINER_GUID_HEX_LEN: usize = 32;
 const DN_CAPACITY: usize =
     ORG_PREFIX.len() + RDN_MAX + ADMIN_GROUP.len() + SERVERS.len() + OBJECT_PREFIX.len() + RDN_MAX;
@@ -140,6 +141,19 @@ pub fn parse_dn(dn: &[u8]) -> Option<ParsedDn<'_>> {
     })
 }
 
+pub fn server_mailbox_id(dn: &str) -> Option<&str> {
+    let (head, object) = dn.rsplit_once('/')?;
+    strip_suffix_ci(head, SERVERS)?;
+    let id = strip_prefix_ci(object, OBJECT_RDN)?;
+    let (local, domain) = id.split_once('@')?;
+    (id.len() <= SERVER_MAILBOX_ID_MAX
+        && !local.is_empty()
+        && !domain.is_empty()
+        && local.bytes().all(is_mailbox_local)
+        && domain.bytes().all(is_mailbox_domain))
+    .then_some(id)
+}
+
 pub fn validate_dn_grammar(dn: &[u8]) -> bool {
     if dn == GAL_DN.as_bytes() {
         return true;
@@ -192,6 +206,14 @@ fn is_rdn(rdn: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+const fn is_mailbox_local(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')
+}
+
+const fn is_mailbox_domain(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')
 }
 
 const fn is_teletex(b: u8) -> bool {

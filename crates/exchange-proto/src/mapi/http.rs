@@ -212,7 +212,12 @@ pub fn validate_headers<'a>(
             .next()
             .unwrap_or_default()
             .trim_ascii();
-        if request_type != RequestType::Ping && !media.eq_ignore_ascii_case(CONTENT_TYPE.as_bytes())
+        if request_type != RequestType::Ping
+            && !hashify::set_ignore_case!(
+                media,
+                "application/mapi-http",
+                "application/octet-stream"
+            )
         {
             return Err(HeaderError::Invalid(HeaderKind::ContentType));
         }

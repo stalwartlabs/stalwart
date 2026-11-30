@@ -20,7 +20,8 @@ use super::{
     text::decode_text,
 };
 use crate::{
-    autodiscover::Endpoints,
+    access::restrict_data_types,
+    autodiscover::{Endpoints, MailboxAddress, resolve_mailbox},
     identity::{deployment_guid, directory_ref_from_dn},
 };
 use book::{AbEntry, Book, BookError, ResourceDetail};
@@ -29,7 +30,7 @@ use exchange_proto::{
     common::Guid,
     ids::{
         entryid::{AddressBookEntryId, EntryId},
-        essdn::GAL_DN,
+        essdn::{GAL_DN, server_mailbox_id},
     },
     mapi::{
         RequestType, ResponseCode, StatusCode,
@@ -47,8 +48,8 @@ use exchange_proto::{
                 GetProps, GetSpecialTable, GetTemplateInfo, ModLinkAtt, ModProps,
                 QUERY_COLUMNS_UNICODE, QueryRows, ResolveNames, ResortRestriction, SKIP_OBJECTS,
                 SPECIAL_ADDRESS_CREATION_TEMPLATES, SPECIAL_UNICODE_STRINGS, SeekEntries,
-                UpdateStat, parse_nspi, write_has, write_mids, write_nspi_success, write_prop_tags,
-                write_server_guid, write_state, write_u32_opt, write_url,
+                UpdateStat, UrlRequest, parse_nspi, write_has, write_mids, write_nspi_success,
+                write_prop_tags, write_server_guid, write_state, write_u32_opt, write_url,
             },
         },
         prop::{CodePage, PropTag, PropType, PropValue, tags, value::CountWidth},
@@ -181,10 +182,10 @@ impl NspiRequestHandler<'_> {
                 }
                 let mut body = Vec::with_capacity(512);
                 let result = match request {
-                    NspiRequest::GetMailboxUrl(_) => self.endpoint_url(Endpoint::Emsmdb, &mut body),
-                    NspiRequest::GetAddressBookUrl(_) => {
-                        self.endpoint_url(Endpoint::Nspi, &mut body)
+                    NspiRequest::GetMailboxUrl(request) => {
+                        self.mailbox_url(&request, &mut body).await
                     }
+                    NspiRequest::GetAddressBookUrl(_) => self.address_book_url(&mut body).await,
                     request => self.dispatch(request, &mut body).await,
                 };
                 match result {
@@ -233,7 +234,7 @@ impl NspiRequestHandler<'_> {
             self.end_session(previous).await?;
         }
         let mut types = Bitmap::<DataType>::all();
-        self.access_token.restrict_data_types(&mut types);
+        restrict_data_types(self.access_token, &mut types);
         if !types.contains(DataType::Principal) {
             self.error_body(&mut body, NspiStatus::LOGON_FAILED);
             return Ok(self.reply(body, None, false));
@@ -270,11 +271,45 @@ impl NspiRequestHandler<'_> {
         Ok(self.reply(body, key, true))
     }
 
-    fn endpoint_url(&self, endpoint: Endpoint, out: &mut Vec<u8>) -> NspiResult {
-        let mut url = Endpoints::new(self.server).url(endpoint_path(endpoint));
-        url.push('/');
+    fn endpoint_url(
+        &self,
+        endpoint: Endpoint,
+        mailbox_id: Option<&str>,
+        out: &mut Vec<u8>,
+    ) -> NspiResult {
+        let endpoints = Endpoints::new(self.server);
+        let url = match mailbox_id {
+            Some(mailbox_id) => endpoints.mapi_url(endpoint, mailbox_id),
+            None => {
+                let mut url = endpoints.url(endpoint_path(endpoint));
+                url.push('/');
+                url
+            }
+        };
         write_nspi_success(out, NspiStatus::SUCCESS, |out| write_url(out, &url));
         Ok(())
+    }
+
+    async fn own_mailbox_id(&self) -> trc::Result<Option<String>> {
+        match resolve_mailbox(self.server, self.access_token, MailboxAddress::Own).await? {
+            Some(mailbox) => mailbox.mapi_id(self.server).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn mailbox_url(&self, request: &UrlRequest<'_>, out: &mut Vec<u8>) -> NspiResult {
+        let mut dn = String::with_capacity(request.dn.len_units());
+        request.dn.to_string_lossy(&mut dn);
+        if let Some(mailbox_id) = server_mailbox_id(&dn) {
+            return self.endpoint_url(Endpoint::Emsmdb, Some(mailbox_id), out);
+        }
+        let mailbox_id = self.own_mailbox_id().await?;
+        self.endpoint_url(Endpoint::Emsmdb, mailbox_id.as_deref(), out)
+    }
+
+    async fn address_book_url(&self, out: &mut Vec<u8>) -> NspiResult {
+        let mailbox_id = self.own_mailbox_id().await?;
+        self.endpoint_url(Endpoint::Nspi, mailbox_id.as_deref(), out)
     }
 
     async fn end_session(&self, key: SessionKey) -> trc::Result<()> {

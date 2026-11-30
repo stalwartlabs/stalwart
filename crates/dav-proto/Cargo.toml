@@ -1,11 +1,12 @@
 [package]
 name = "dav-proto"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 
 [dependencies]
 trc = { path = "../trc" }
 types = { path = "../types" }
+http_proto = { path = "../http-proto" }
 hashify = "0.3"
 quick-xml = "0.42"
 calcard = { path = "../calcard", features = ["rkyv"] }
@@ -21,7 +22,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [features]
-enterprise = ["trc/enterprise"]
+enterprise = ["trc/enterprise", "http_proto/enterprise"]
 
 [lints]
 workspace = true

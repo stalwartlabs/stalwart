@@ -152,6 +152,58 @@ impl<'a> RuleActions<'a> {
             })
         })
     }
+
+    pub fn clear_recipient_reserved(&self, limits: &MapiLimits) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.blocks.len().saturating_add(2));
+        out.extend_from_slice(&self.count.to_le_bytes());
+        out.extend_from_slice(self.blocks);
+        let mut r = LeReader::new(self.blocks);
+        for _ in 0..self.count {
+            let Ok(len) = r.u16() else {
+                break;
+            };
+            let data_offset = r.offset().saturating_add(2 + BLOCK_HEADER);
+            let Ok(block) = r.bytes(usize::from(len)) else {
+                break;
+            };
+            let (Some(&kind), Some(data)) = (block.first(), block.get(BLOCK_HEADER..)) else {
+                continue;
+            };
+            if !matches!(
+                ActionType::from_wire(kind),
+                Some(ActionType::Forward | ActionType::Delegate)
+            ) {
+                continue;
+            }
+            let mut recipients = LeReader::new(data);
+            let Ok(count) = recipients.u16() else {
+                continue;
+            };
+            for _ in 0..count {
+                let offset = data_offset.saturating_add(recipients.offset());
+                if recipients.u8().is_err() {
+                    break;
+                }
+                let Ok(properties) = recipients.u16() else {
+                    break;
+                };
+                if TaggedValues::decode(
+                    &mut recipients,
+                    u32::from(properties),
+                    CountWidth::Rop,
+                    limits,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                if let Some(reserved) = out.get_mut(offset) {
+                    *reserved = RECIPIENT_RESERVED;
+                }
+            }
+        }
+        out
+    }
 }
 
 impl<'a> ActionBlock<'a> {

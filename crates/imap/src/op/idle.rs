@@ -95,9 +95,24 @@ impl<T: SessionStream> Session<T> {
         self.write_bytes(b"+ Idling, send 'DONE' to stop.\r\n".to_vec())
             .await?;
         if let Some(mailbox) = &mailbox {
-            data.flush_view(mailbox, use_vanished)
-                .await
-                .imap_ctx(&request.tag, trc::location!())?;
+            let unconfirmed = mailbox.take_unconfirmed_exists();
+            data.write_changes(
+                Some(mailbox),
+                false,
+                view_sync,
+                use_vanished,
+                is_condstore,
+                is_uidonly,
+                is_rev2,
+                is_utf8,
+                is_objectid,
+            )
+            .await
+            .imap_ctx(&request.tag, trc::location!())?;
+            if !mailbox.take_unconfirmed_exists() && unconfirmed {
+                data.write_bytes(mailbox.current_exists().into_bytes())
+                    .await?;
+            }
         }
 
         trc::event!(
@@ -113,6 +128,7 @@ impl<T: SessionStream> Session<T> {
         let mut notifications = Vec::new();
         let mut shared_notifications = Vec::new();
         let mut schedule = PassSchedule::Paced(op_start);
+        let mut idle_token = None;
         loop {
             let wait = schedule.wait(timeout_idle);
             let wake = tokio::select! {
@@ -129,6 +145,9 @@ impl<T: SessionStream> Session<T> {
                                     && let Err(err) = data.write_changes(mailbox.as_ref(), true, ViewSync::Skip, use_vanished, is_condstore, is_uidonly, is_rev2, is_utf8, is_objectid).await
                                 {
                                     trc::error!(err.span_id(self.session_id));
+                                }
+                                if let Some(mailbox) = &mailbox {
+                                    mailbox.take_unconfirmed_exists();
                                 }
                                 trc::event!(Imap(trc::ImapEvent::IdleStop), SpanId = self.session_id, Elapsed = op_start.elapsed());
                                 return self.write_bytes(StatusResponse::completed(Command::Idle)
@@ -156,9 +175,13 @@ impl<T: SessionStream> Session<T> {
                 Wake::Due => true,
                 Wake::Closed => return Err(self.idle_closed(request.tag).await),
             };
-            data.assert_session_access()
+            if let Some(renewed) = data
+                .assert_session_access(idle_token.as_ref().unwrap_or(&data.access_token))
                 .await
-                .map_err(|err| err.id(request.tag.clone()))?;
+                .map_err(|err| err.id(request.tag.clone()))?
+            {
+                idle_token = Some(renewed);
+            }
             let mut changes = IdleChanges::default();
             for notification in notifications.drain(..) {
                 changes.add(&notification);

@@ -78,6 +78,8 @@ pub const OBJECT_TYPE: PropId = PropId(0x0FFE);
 pub const ENTRY_ID: PropId = PropId(0x0FFF);
 pub const RTF_COMPRESSED: PropId = PropId(0x1009);
 pub const HTML: PropId = PropId(0x1013);
+pub const BODY_CONTENT_LOCATION: PropId = PropId(0x1014);
+pub const BODY_CONTENT_ID: PropId = PropId(0x1015);
 pub const NATIVE_BODY: PropId = PropId(0x1016);
 pub const INTERNET_MESSAGE_ID: PropId = PropId(0x1035);
 pub const INTERNET_REFERENCES: PropId = PropId(0x1039);
@@ -121,6 +123,7 @@ pub mod attach_flags {
 }
 
 pub mod native_body {
+    pub const UNDEFINED: i32 = 0;
     pub const PLAIN: i32 = 1;
     pub const RTF: i32 = 2;
     pub const HTML: i32 = 3;

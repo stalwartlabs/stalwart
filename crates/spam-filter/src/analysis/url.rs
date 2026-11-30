@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ElementLocation, is_trusted_domain, is_url_redirector};
+use super::{ElementLocation, is_trusted_domain, is_url_redirector, qr::SpamFilterAnalyzeQr};
 use crate::modules::dnsbl::check_dnsbl;
 use crate::modules::expression::StringResolver;
 use crate::modules::html::SRC;
@@ -67,6 +67,9 @@ impl SpamFilterAnalyzeUrl for Server {
     async fn spam_filter_analyze_url(&self, ctx: &mut SpamFilterContext<'_>) {
         // Extract URLs
         let mut urls = collect_urls(ctx);
+        if self.core.spam.qr_code.is_some() {
+            Box::pin(self.collect_qr_urls(ctx, &mut urls)).await;
+        }
 
         if !ctx.input.is_train {
             let mut redirected_urls = AHashSet::new();

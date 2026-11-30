@@ -15,7 +15,7 @@ use crate::message::{
     },
 };
 use common::config::mailstore::email::ExtractLimits;
-use mail_parser::{HeaderForm, HeaderValue, html_to_text};
+use mail_parser::{HeaderForm, HeaderName, HeaderValue, html_to_text};
 use nlp::{
     language::{
         Language,
@@ -27,7 +27,7 @@ use std::{borrow::Cow, str::from_utf8};
 use store::{
     ahash::AHashSet,
     backend::MAX_TOKEN_LENGTH,
-    search::{EmailSearchField, IndexDocument, SearchField},
+    search::{EmailSearchField, IndexDocument, KeyValueMatch, SearchField},
     write::SearchIndex,
 };
 
@@ -304,6 +304,38 @@ impl HeaderId {
     }
 }
 
+pub fn header_value_match(header: &HeaderName<'_>, value: String) -> KeyValueMatch {
+    if matches!(
+        header,
+        HeaderName::MessageId
+            | HeaderName::InReplyTo
+            | HeaderName::References
+            | HeaderName::ResentMessageId
+    ) {
+        KeyValueMatch::Equals(message_ids_query(value))
+    } else {
+        KeyValueMatch::Contains(value)
+    }
+}
+
+fn message_ids_query(value: String) -> String {
+    if !value.contains(['<', '>']) {
+        return value;
+    }
+    let mut query = String::with_capacity(value.len());
+    for id in value.split_ascii_whitespace() {
+        let id = id.strip_prefix('<').unwrap_or(id);
+        let id = id.strip_suffix('>').unwrap_or(id);
+        if !id.is_empty() {
+            if !query.is_empty() {
+                query.push(' ');
+            }
+            query.push_str(id);
+        }
+    }
+    if query.is_empty() { value } else { query }
+}
+
 impl<'a> PartView<'a> {
     pub fn plain_text<'x>(&self, source: &PartSource<'x>) -> Option<Cow<'x, str>> {
         let text = self.text(source)?.text;
@@ -320,25 +352,61 @@ impl<'a> Addresses<'a> {
         for item in self.iter() {
             match item {
                 AddressItem::Mailbox(mailbox) => {
-                    mailbox
-                        .name
-                        .into_iter()
-                        .chain(mailbox.address)
-                        .for_each(&mut visitor);
+                    mailbox.name.into_iter().for_each(&mut visitor);
+                    if let Some(address) = mailbox.address {
+                        visit_address_parts(address, &mut visitor);
+                    }
                 }
                 AddressItem::Group(group) => {
                     group.name.into_iter().for_each(&mut visitor);
                     for mailbox in group.members.mailboxes() {
-                        mailbox
-                            .name
-                            .into_iter()
-                            .chain(mailbox.address)
-                            .for_each(&mut visitor);
+                        mailbox.name.into_iter().for_each(&mut visitor);
+                        if let Some(address) = mailbox.address {
+                            visit_address_parts(address, &mut visitor);
+                        }
                     }
                 }
             }
         }
     }
+}
+
+const MAX_PARENT_LABELS: usize = 4;
+const MAX_DOMAIN_LEN: usize = 253;
+
+fn visit_address_parts<'a>(address: &'a str, visitor: &mut impl FnMut(&'a str)) {
+    visitor(address);
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return;
+    };
+    if !local.is_empty() {
+        visitor(local);
+        if local.contains('.') {
+            local
+                .split('.')
+                .filter(|label| !label.is_empty())
+                .for_each(&mut *visitor);
+        }
+    }
+    let domain = domain.trim_end_matches('.');
+    if domain.is_empty() || domain.starts_with('[') {
+        return;
+    }
+    visitor(domain);
+    let Some((labels, _)) = domain.rsplit_once('.') else {
+        return;
+    };
+    labels
+        .split('.')
+        .filter(|label| !label.is_empty())
+        .for_each(&mut *visitor);
+    domain
+        .rmatch_indices('.')
+        .skip(1)
+        .take(MAX_PARENT_LABELS - 1)
+        .filter_map(|(dot, _)| domain.get(dot + 1..))
+        .take_while(|parent| parent.len() <= MAX_DOMAIN_LEN)
+        .for_each(visitor);
 }
 
 impl<'a> EnvelopeView<'a> {

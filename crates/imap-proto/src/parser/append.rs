@@ -98,7 +98,7 @@ impl Request<Command> {
                                     }
                                 }
                                 State::Flags => {
-                                    let flag = Flag::parse_imap(value)
+                                    let flag = Flag::parse_storable(value)
                                         .map_err(|v| bad(self.tag.clone(), v))?;
                                     if !message.flags.contains(&flag) {
                                         if message.flags.len() == MAX_FLAGS {

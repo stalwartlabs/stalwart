@@ -786,6 +786,11 @@ impl EnumImpl for Property {
             b"autoAddInvitations" => Property::AutoAddInvitations,
             b"autoUpdateInterval" => Property::AutoUpdateInterval,
             b"availabilityRateLimit" => Property::AvailabilityRateLimit,
+            b"backupCompression" => Property::BackupCompression,
+            b"backupEncryptionKey" => Property::BackupEncryptionKey,
+            b"backupSchedule" => Property::BackupSchedule,
+            b"backupTarget" => Property::BackupTarget,
+            b"backupVerify" => Property::BackupVerify,
             b"baseDn" => Property::BaseDn,
             b"bearerToken" => Property::BearerToken,
             b"beta" => Property::Beta,
@@ -811,6 +816,7 @@ impl EnumImpl for Property {
             b"bufferSize" => Property::BufferSize,
             b"buffered" => Property::Buffered,
             b"caCertificate" => Property::CaCertificate,
+            b"caCertificates" => Property::CaCertificates,
             b"caPath" => Property::CaPath,
             b"caaIdentities" => Property::CaaIdentities,
             b"cacheSize" => Property::CacheSize,
@@ -854,6 +860,7 @@ impl EnumImpl for Property {
             b"compartmentOcid" => Property::CompartmentOcid,
             b"compression" => Property::Compression,
             b"compressionAlgorithm" => Property::CompressionAlgorithm,
+            b"compressionLevel" => Property::CompressionLevel,
             b"condition" => Property::Condition,
             b"conditions" => Property::Conditions,
             b"config" => Property::Config,
@@ -975,6 +982,7 @@ impl EnumImpl for Property {
             b"domainNames" => Property::DomainNames,
             b"domainNamesNegative" => Property::DomainNamesNegative,
             b"domains" => Property::Domains,
+            b"downDuration" => Property::DownDuration,
             b"dsn" => Property::Dsn,
             b"due" => Property::Due,
             b"duration" => Property::Duration,
@@ -996,6 +1004,7 @@ impl EnumImpl for Property {
             b"emailTemplate" => Property::EmailTemplate,
             b"enable" => Property::Enable,
             b"enableAssistedDiscovery" => Property::EnableAssistedDiscovery,
+            b"enableCompression" => Property::EnableCompression,
             b"enableEdns" => Property::EnableEdns,
             b"enableHsts" => Property::EnableHsts,
             b"enableLogExporter" => Property::EnableLogExporter,
@@ -1065,6 +1074,7 @@ impl EnumImpl for Property {
             b"failureReasonCode" => Property::FailureReasonCode,
             b"failureSendFrequency" => Property::FailureSendFrequency,
             b"failureSubject" => Property::FailureSubject,
+            b"failureThreshold" => Property::FailureThreshold,
             b"featureL2Normalize" => Property::FeatureL2Normalize,
             b"featureLogScale" => Property::FeatureLogScale,
             b"feedbackType" => Property::FeedbackType,
@@ -1227,6 +1237,7 @@ impl EnumImpl for Property {
             b"level" => Property::Level,
             b"licenseKey" => Property::LicenseKey,
             b"line" => Property::Line,
+            b"listMailingLists" => Property::ListMailingLists,
             b"listenerIds" => Property::ListenerIds,
             b"listeners" => Property::Listeners,
             b"localIp" => Property::LocalIp,
@@ -1367,6 +1378,7 @@ impl EnumImpl for Property {
             b"maxScripts" => Property::MaxScripts,
             b"maxSetObjects" => Property::MaxSetObjects,
             b"maxShares" => Property::MaxShares,
+            b"maxSignatureSize" => Property::MaxSignatureSize,
             b"maxSize" => Property::MaxSize,
             b"maxSnippetResults" => Property::MaxSnippetResults,
             b"maxStringLength" => Property::MaxStringLength,
@@ -1507,6 +1519,7 @@ impl EnumImpl for Property {
             b"preferredChain" => Property::PreferredChain,
             b"prefix" => Property::Prefix,
             b"preserveIntermediates" => Property::PreserveIntermediates,
+            b"primary" => Property::Primary,
             b"priority" => Property::Priority,
             b"privateKey" => Property::PrivateKey,
             b"privateKeyPassword" => Property::PrivateKeyPassword,
@@ -1532,6 +1545,10 @@ impl EnumImpl for Property {
             b"pushShardsTotal" => Property::PushShardsTotal,
             b"pushThrottle" => Property::PushThrottle,
             b"pushVerifyTimeout" => Property::PushVerifyTimeout,
+            b"qrCodeFetchRemote" => Property::QrCodeFetchRemote,
+            b"qrCodeMaxImageSize" => Property::QrCodeMaxImageSize,
+            b"qrCodeMaxImages" => Property::QrCodeMaxImages,
+            b"qrCodeScan" => Property::QrCodeScan,
             b"queryEmailAliases" => Property::QueryEmailAliases,
             b"queryLogin" => Property::QueryLogin,
             b"queryMemberOf" => Property::QueryMemberOf,
@@ -1552,6 +1569,7 @@ impl EnumImpl for Property {
             b"readBufferCapacity" => Property::ReadBufferCapacity,
             b"readFromReplicas" => Property::ReadFromReplicas,
             b"readReplicas" => Property::ReadReplicas,
+            b"readTimeout" => Property::ReadTimeout,
             b"reason" => Property::Reason,
             b"reasoning" => Property::Reasoning,
             b"receivedAt" => Property::ReceivedAt,
@@ -1569,6 +1587,7 @@ impl EnumImpl for Property {
             b"redirectTimeout" => Property::RedirectTimeout,
             b"redirectUris" => Property::RedirectUris,
             b"refreshInterval" => Property::RefreshInterval,
+            b"refreshToken" => Property::RefreshToken,
             b"refreshTokenExpiry" => Property::RefreshTokenExpiry,
             b"region" => Property::Region,
             b"registration" => Property::Registration,
@@ -1577,6 +1596,7 @@ impl EnumImpl for Property {
             b"remoteIp" => Property::RemoteIp,
             b"removeKeywords" => Property::RemoveKeywords,
             b"renewBefore" => Property::RenewBefore,
+            b"repairInterval" => Property::RepairInterval,
             b"reply" => Property::Reply,
             b"report" => Property::Report,
             b"reportAddressUri" => Property::ReportAddressUri,
@@ -1608,6 +1628,7 @@ impl EnumImpl for Property {
             b"returnPath" => Property::ReturnPath,
             b"reuseKey" => Property::ReuseKey,
             b"reverseIpVerify" => Property::ReverseIpVerify,
+            b"revocationLists" => Property::RevocationLists,
             b"rewrite" => Property::Rewrite,
             b"roleIds" => Property::RoleIds,
             b"roles" => Property::Roles,
@@ -1633,6 +1654,7 @@ impl EnumImpl for Property {
             b"scoreSpam" => Property::ScoreSpam,
             b"script" => Property::Script,
             b"searchStore" => Property::SearchStore,
+            b"secondary" => Property::Secondary,
             b"secret" => Property::Secret,
             b"secretKey" => Property::SecretKey,
             b"selector" => Property::Selector,
@@ -1742,13 +1764,16 @@ impl EnumImpl for Property {
             b"timestamp" => Property::Timestamp,
             b"title" => Property::Title,
             b"tls" => Property::Tls,
+            b"tlsClientAuth" => Property::TlsClientAuth,
             b"tlsDisableCipherSuites" => Property::TlsDisableCipherSuites,
             b"tlsDisableProtocols" => Property::TlsDisableProtocols,
             b"tlsIgnoreClientOrder" => Property::TlsIgnoreClientOrder,
+            b"tlsSettings" => Property::TlsSettings,
             b"tlsTimeout" => Property::TlsTimeout,
             b"to" => Property::To,
             b"token" => Property::Token,
             b"tokenFile" => Property::TokenFile,
+            b"tokenUrl" => Property::TokenUrl,
             b"totalFailedSessions" => Property::TotalFailedSessions,
             b"totalSuccessfulSessions" => Property::TotalSuccessfulSessions,
             b"tracer" => Property::Tracer,
@@ -1794,6 +1819,7 @@ impl EnumImpl for Property {
             b"verbalLow" => Property::VerbalLow,
             b"verbalMedium" => Property::VerbalMedium,
             b"verifyAfterWrite" => Property::VerifyAfterWrite,
+            b"verifyHostname" => Property::VerifyHostname,
             b"verifyPeers" => Property::VerifyPeers,
             b"version" => Property::Version,
             b"viewName" => Property::ViewName,
@@ -1809,6 +1835,7 @@ impl EnumImpl for Property {
             b"websocketTimeout" => Property::WebsocketTimeout,
             b"windowEnd" => Property::WindowEnd,
             b"workingHours" => Property::WorkingHours,
+            b"writeTimeout" => Property::WriteTimeout,
             b"zone" => Property::Zone,
             b"zoneIpV4" => Property::ZoneIpV4,
             b"zoneIpV6" => Property::ZoneIpV6,
@@ -1919,6 +1946,11 @@ impl EnumImpl for Property {
             b"autoAddInvitations" => Property::AutoAddInvitations,
             b"autoUpdateInterval" => Property::AutoUpdateInterval,
             b"availabilityRateLimit" => Property::AvailabilityRateLimit,
+            b"backupCompression" => Property::BackupCompression,
+            b"backupEncryptionKey" => Property::BackupEncryptionKey,
+            b"backupSchedule" => Property::BackupSchedule,
+            b"backupTarget" => Property::BackupTarget,
+            b"backupVerify" => Property::BackupVerify,
             b"baseDn" => Property::BaseDn,
             b"bearerToken" => Property::BearerToken,
             b"beta" => Property::Beta,
@@ -1939,6 +1971,7 @@ impl EnumImpl for Property {
             b"bufferSize" => Property::BufferSize,
             b"buffered" => Property::Buffered,
             b"caCertificate" => Property::CaCertificate,
+            b"caCertificates" => Property::CaCertificates,
             b"caPath" => Property::CaPath,
             b"caaIdentities" => Property::CaaIdentities,
             b"cacheSize" => Property::CacheSize,
@@ -1981,6 +2014,7 @@ impl EnumImpl for Property {
             b"compartmentOcid" => Property::CompartmentOcid,
             b"compression" => Property::Compression,
             b"compressionAlgorithm" => Property::CompressionAlgorithm,
+            b"compressionLevel" => Property::CompressionLevel,
             b"condition" => Property::Condition,
             b"conditions" => Property::Conditions,
             b"config" => Property::Config,
@@ -2120,6 +2154,7 @@ impl EnumImpl for Property {
             b"emailPrefix" => Property::EmailPrefix,
             b"enable" => Property::Enable,
             b"enableAssistedDiscovery" => Property::EnableAssistedDiscovery,
+            b"enableCompression" => Property::EnableCompression,
             b"enableEdns" => Property::EnableEdns,
             b"enableHsts" => Property::EnableHsts,
             b"enableLogExporter" => Property::EnableLogExporter,
@@ -2331,6 +2366,7 @@ impl EnumImpl for Property {
             b"lenientIssuerMatch" => Property::LenientIssuerMatch,
             b"level" => Property::Level,
             b"line" => Property::Line,
+            b"listMailingLists" => Property::ListMailingLists,
             b"listenerIds" => Property::ListenerIds,
             b"listeners" => Property::Listeners,
             b"localIp" => Property::LocalIp,
@@ -2466,6 +2502,7 @@ impl EnumImpl for Property {
             b"maxScripts" => Property::MaxScripts,
             b"maxSetObjects" => Property::MaxSetObjects,
             b"maxShares" => Property::MaxShares,
+            b"maxSignatureSize" => Property::MaxSignatureSize,
             b"maxSize" => Property::MaxSize,
             b"maxSnippetResults" => Property::MaxSnippetResults,
             b"maxStringLength" => Property::MaxStringLength,
@@ -2626,6 +2663,10 @@ impl EnumImpl for Property {
             b"pushShardsTotal" => Property::PushShardsTotal,
             b"pushThrottle" => Property::PushThrottle,
             b"pushVerifyTimeout" => Property::PushVerifyTimeout,
+            b"qrCodeFetchRemote" => Property::QrCodeFetchRemote,
+            b"qrCodeMaxImageSize" => Property::QrCodeMaxImageSize,
+            b"qrCodeMaxImages" => Property::QrCodeMaxImages,
+            b"qrCodeScan" => Property::QrCodeScan,
             b"queryEmailAliases" => Property::QueryEmailAliases,
             b"queryLogin" => Property::QueryLogin,
             b"queryMemberOf" => Property::QueryMemberOf,
@@ -2660,6 +2701,7 @@ impl EnumImpl for Property {
             b"redirectTimeout" => Property::RedirectTimeout,
             b"redirectUris" => Property::RedirectUris,
             b"refreshInterval" => Property::RefreshInterval,
+            b"refreshToken" => Property::RefreshToken,
             b"refreshTokenExpiry" => Property::RefreshTokenExpiry,
             b"region" => Property::Region,
             b"registration" => Property::Registration,
@@ -2699,6 +2741,7 @@ impl EnumImpl for Property {
             b"returnPath" => Property::ReturnPath,
             b"reuseKey" => Property::ReuseKey,
             b"reverseIpVerify" => Property::ReverseIpVerify,
+            b"revocationLists" => Property::RevocationLists,
             b"rewrite" => Property::Rewrite,
             b"roleIds" => Property::RoleIds,
             b"roles" => Property::Roles,
@@ -2823,13 +2866,16 @@ impl EnumImpl for Property {
             b"timeout" => Property::Timeout,
             b"timestamp" => Property::Timestamp,
             b"tls" => Property::Tls,
+            b"tlsClientAuth" => Property::TlsClientAuth,
             b"tlsDisableCipherSuites" => Property::TlsDisableCipherSuites,
             b"tlsDisableProtocols" => Property::TlsDisableProtocols,
             b"tlsIgnoreClientOrder" => Property::TlsIgnoreClientOrder,
+            b"tlsSettings" => Property::TlsSettings,
             b"tlsTimeout" => Property::TlsTimeout,
             b"to" => Property::To,
             b"token" => Property::Token,
             b"tokenFile" => Property::TokenFile,
+            b"tokenUrl" => Property::TokenUrl,
             b"totalFailedSessions" => Property::TotalFailedSessions,
             b"totalSuccessfulSessions" => Property::TotalSuccessfulSessions,
             b"tracer" => Property::Tracer,
@@ -2868,6 +2914,7 @@ impl EnumImpl for Property {
             b"variableName" => Property::VariableName,
             b"vendorNamespaces" => Property::VendorNamespaces,
             b"verifyAfterWrite" => Property::VerifyAfterWrite,
+            b"verifyHostname" => Property::VerifyHostname,
             b"verifyPeers" => Property::VerifyPeers,
             b"version" => Property::Version,
             b"viewName" => Property::ViewName,
@@ -3024,6 +3071,11 @@ impl EnumImpl for Property {
             Property::AutoAddInvitations => "autoAddInvitations",
             Property::AutoUpdateInterval => "autoUpdateInterval",
             Property::AvailabilityRateLimit => "availabilityRateLimit",
+            Property::BackupCompression => "backupCompression",
+            Property::BackupEncryptionKey => "backupEncryptionKey",
+            Property::BackupSchedule => "backupSchedule",
+            Property::BackupTarget => "backupTarget",
+            Property::BackupVerify => "backupVerify",
             Property::BaseDn => "baseDn",
             Property::BearerToken => "bearerToken",
             Property::Beta => "beta",
@@ -3066,6 +3118,7 @@ impl EnumImpl for Property {
             Property::BufferSize => "bufferSize",
             Property::Buffered => "buffered",
             Property::CaCertificate => "caCertificate",
+            Property::CaCertificates => "caCertificates",
             Property::CaPath => "caPath",
             Property::CaaIdentities => "caaIdentities",
             Property::CacheSize => "cacheSize",
@@ -3114,6 +3167,7 @@ impl EnumImpl for Property {
             Property::CompartmentOcid => "compartmentOcid",
             Property::Compression => "compression",
             Property::CompressionAlgorithm => "compressionAlgorithm",
+            Property::CompressionLevel => "compressionLevel",
             Property::Condition => "condition",
             Property::Conditions => "conditions",
             Property::Config => "config",
@@ -3240,6 +3294,12 @@ impl EnumImpl for Property {
             Property::DomainNames => "domainNames",
             Property::DomainNamesNegative => "domainNamesNegative",
             Property::Domains => "domains",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::DownDuration => "downDuration",
+            // SPDX-SnippetEnd
             Property::Dsn => "dsn",
             Property::Due => "due",
             Property::Duration => "duration",
@@ -3271,6 +3331,7 @@ impl EnumImpl for Property {
             // SPDX-SnippetEnd
             Property::Enable => "enable",
             Property::EnableAssistedDiscovery => "enableAssistedDiscovery",
+            Property::EnableCompression => "enableCompression",
             Property::EnableEdns => "enableEdns",
             Property::EnableHsts => "enableHsts",
             Property::EnableLogExporter => "enableLogExporter",
@@ -3371,6 +3432,12 @@ impl EnumImpl for Property {
             Property::FailureReasonCode => "failureReasonCode",
             Property::FailureSendFrequency => "failureSendFrequency",
             Property::FailureSubject => "failureSubject",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::FailureThreshold => "failureThreshold",
+            // SPDX-SnippetEnd
             Property::FeatureL2Normalize => "featureL2Normalize",
             Property::FeatureLogScale => "featureLogScale",
             Property::FeedbackType => "feedbackType",
@@ -3590,6 +3657,7 @@ impl EnumImpl for Property {
             Property::LicenseKey => "licenseKey",
             // SPDX-SnippetEnd
             Property::Line => "line",
+            Property::ListMailingLists => "listMailingLists",
             Property::ListenerIds => "listenerIds",
             Property::Listeners => "listeners",
             Property::LocalIp => "localIp",
@@ -3755,6 +3823,7 @@ impl EnumImpl for Property {
             Property::MaxScripts => "maxScripts",
             Property::MaxSetObjects => "maxSetObjects",
             Property::MaxShares => "maxShares",
+            Property::MaxSignatureSize => "maxSignatureSize",
             Property::MaxSize => "maxSize",
             Property::MaxSnippetResults => "maxSnippetResults",
             Property::MaxStringLength => "maxStringLength",
@@ -3920,6 +3989,12 @@ impl EnumImpl for Property {
             Property::PreferredChain => "preferredChain",
             Property::Prefix => "prefix",
             Property::PreserveIntermediates => "preserveIntermediates",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Primary => "primary",
+            // SPDX-SnippetEnd
             Property::Priority => "priority",
             Property::PrivateKey => "privateKey",
             Property::PrivateKeyPassword => "privateKeyPassword",
@@ -3945,6 +4020,10 @@ impl EnumImpl for Property {
             Property::PushShardsTotal => "pushShardsTotal",
             Property::PushThrottle => "pushThrottle",
             Property::PushVerifyTimeout => "pushVerifyTimeout",
+            Property::QrCodeFetchRemote => "qrCodeFetchRemote",
+            Property::QrCodeMaxImageSize => "qrCodeMaxImageSize",
+            Property::QrCodeMaxImages => "qrCodeMaxImages",
+            Property::QrCodeScan => "qrCodeScan",
             Property::QueryEmailAliases => "queryEmailAliases",
             Property::QueryLogin => "queryLogin",
             Property::QueryMemberOf => "queryMemberOf",
@@ -3974,6 +4053,8 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Property::ReadReplicas => "readReplicas",
+            #[cfg(feature = "enterprise")]
+            Property::ReadTimeout => "readTimeout",
             // SPDX-SnippetEnd
             Property::Reason => "reason",
             // SPDX-SnippetBegin
@@ -3997,6 +4078,7 @@ impl EnumImpl for Property {
             Property::RedirectTimeout => "redirectTimeout",
             Property::RedirectUris => "redirectUris",
             Property::RefreshInterval => "refreshInterval",
+            Property::RefreshToken => "refreshToken",
             Property::RefreshTokenExpiry => "refreshTokenExpiry",
             Property::Region => "region",
             Property::Registration => "registration",
@@ -4005,6 +4087,12 @@ impl EnumImpl for Property {
             Property::RemoteIp => "remoteIp",
             Property::RemoveKeywords => "removeKeywords",
             Property::RenewBefore => "renewBefore",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::RepairInterval => "repairInterval",
+            // SPDX-SnippetEnd
             Property::Reply => "reply",
             Property::Report => "report",
             Property::ReportAddressUri => "reportAddressUri",
@@ -4036,6 +4124,7 @@ impl EnumImpl for Property {
             Property::ReturnPath => "returnPath",
             Property::ReuseKey => "reuseKey",
             Property::ReverseIpVerify => "reverseIpVerify",
+            Property::RevocationLists => "revocationLists",
             Property::Rewrite => "rewrite",
             Property::RoleIds => "roleIds",
             Property::Roles => "roles",
@@ -4066,6 +4155,12 @@ impl EnumImpl for Property {
             Property::ScoreSpam => "scoreSpam",
             Property::Script => "script",
             Property::SearchStore => "searchStore",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Secondary => "secondary",
+            // SPDX-SnippetEnd
             Property::Secret => "secret",
             Property::SecretKey => "secretKey",
             Property::Selector => "selector",
@@ -4216,13 +4311,16 @@ impl EnumImpl for Property {
             Property::Title => "title",
             // SPDX-SnippetEnd
             Property::Tls => "tls",
+            Property::TlsClientAuth => "tlsClientAuth",
             Property::TlsDisableCipherSuites => "tlsDisableCipherSuites",
             Property::TlsDisableProtocols => "tlsDisableProtocols",
             Property::TlsIgnoreClientOrder => "tlsIgnoreClientOrder",
+            Property::TlsSettings => "tlsSettings",
             Property::TlsTimeout => "tlsTimeout",
             Property::To => "to",
             Property::Token => "token",
             Property::TokenFile => "tokenFile",
+            Property::TokenUrl => "tokenUrl",
             Property::TotalFailedSessions => "totalFailedSessions",
             Property::TotalSuccessfulSessions => "totalSuccessfulSessions",
             Property::Tracer => "tracer",
@@ -4295,6 +4393,7 @@ impl EnumImpl for Property {
             Property::VerbalMedium => "verbalMedium",
             // SPDX-SnippetEnd
             Property::VerifyAfterWrite => "verifyAfterWrite",
+            Property::VerifyHostname => "verifyHostname",
             Property::VerifyPeers => "verifyPeers",
             Property::Version => "version",
             Property::ViewName => "viewName",
@@ -4315,6 +4414,12 @@ impl EnumImpl for Property {
             Property::WebsocketTimeout => "websocketTimeout",
             Property::WindowEnd => "windowEnd",
             Property::WorkingHours => "workingHours",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::WriteTimeout => "writeTimeout",
+            // SPDX-SnippetEnd
             Property::Zone => "zone",
             Property::ZoneIpV4 => "zoneIpV4",
             Property::ZoneIpV6 => "zoneIpV6",
@@ -4460,6 +4565,11 @@ impl EnumImpl for Property {
             209 => Some(Property::AutoAddInvitations),
             66 => Some(Property::AutoUpdateInterval),
             201 => Some(Property::AvailabilityRateLimit),
+            1135 => Some(Property::BackupCompression),
+            1136 => Some(Property::BackupEncryptionKey),
+            1137 => Some(Property::BackupSchedule),
+            1134 => Some(Property::BackupTarget),
+            1138 => Some(Property::BackupVerify),
             552 => Some(Property::BaseDn),
             482 => Some(Property::BearerToken),
             465 => Some(Property::Beta),
@@ -4502,6 +4612,7 @@ impl EnumImpl for Property {
             764 => Some(Property::BufferSize),
             1004 => Some(Property::Buffered),
             1092 => Some(Property::CaCertificate),
+            1141 => Some(Property::CaCertificates),
             1073 => Some(Property::CaPath),
             19 => Some(Property::CaaIdentities),
             766 => Some(Property::CacheSize),
@@ -4550,6 +4661,7 @@ impl EnumImpl for Property {
             398 => Some(Property::CompartmentOcid),
             1059 => Some(Property::Compression),
             431 => Some(Property::CompressionAlgorithm),
+            1159 => Some(Property::CompressionLevel),
             48 => Some(Property::Condition),
             1097 => Some(Property::Conditions),
             1011 => Some(Property::Config),
@@ -4676,6 +4788,12 @@ impl EnumImpl for Property {
             178 => Some(Property::DomainNames),
             179 => Some(Property::DomainNamesNegative),
             177 => Some(Property::Domains),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1155 => Some(Property::DownDuration),
+            // SPDX-SnippetEnd
             616 => Some(Property::Dsn),
             937 => Some(Property::Due),
             612 => Some(Property::Duration),
@@ -4707,6 +4825,7 @@ impl EnumImpl for Property {
             // SPDX-SnippetEnd
             51 => Some(Property::Enable),
             1005 => Some(Property::EnableAssistedDiscovery),
+            1158 => Some(Property::EnableCompression),
             349 => Some(Property::EnableEdns),
             476 => Some(Property::EnableHsts),
             1001 => Some(Property::EnableLogExporter),
@@ -4807,6 +4926,12 @@ impl EnumImpl for Property {
             981 => Some(Property::FailureReasonCode),
             320 => Some(Property::FailureSendFrequency),
             322 => Some(Property::FailureSubject),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1154 => Some(Property::FailureThreshold),
+            // SPDX-SnippetEnd
             880 => Some(Property::FeatureL2Normalize),
             881 => Some(Property::FeatureLogScale),
             81 => Some(Property::FeedbackType),
@@ -5026,6 +5151,7 @@ impl EnumImpl for Property {
             447 => Some(Property::LicenseKey),
             // SPDX-SnippetEnd
             358 => Some(Property::Line),
+            1157 => Some(Property::ListMailingLists),
             221 => Some(Property::ListenerIds),
             226 => Some(Property::Listeners),
             600 => Some(Property::LocalIp),
@@ -5191,6 +5317,7 @@ impl EnumImpl for Property {
             837 => Some(Property::MaxScripts),
             525 => Some(Property::MaxSetObjects),
             810 => Some(Property::MaxShares),
+            1133 => Some(Property::MaxSignatureSize),
             115 => Some(Property::MaxSize),
             526 => Some(Property::MaxSnippetResults),
             835 => Some(Property::MaxStringLength),
@@ -5356,6 +5483,12 @@ impl EnumImpl for Property {
             22 => Some(Property::PreferredChain),
             997 => Some(Property::Prefix),
             350 => Some(Property::PreserveIntermediates),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1150 => Some(Property::Primary),
+            // SPDX-SnippetEnd
             572 => Some(Property::Priority),
             215 => Some(Property::PrivateKey),
             397 => Some(Property::PrivateKeyPassword),
@@ -5381,6 +5514,10 @@ impl EnumImpl for Property {
             539 => Some(Property::PushShardsTotal),
             536 => Some(Property::PushThrottle),
             538 => Some(Property::PushVerifyTimeout),
+            1147 => Some(Property::QrCodeFetchRemote),
+            1146 => Some(Property::QrCodeMaxImageSize),
+            1145 => Some(Property::QrCodeMaxImages),
+            1144 => Some(Property::QrCodeScan),
             926 => Some(Property::QueryEmailAliases),
             923 => Some(Property::QueryLogin),
             925 => Some(Property::QueryMemberOf),
@@ -5410,6 +5547,8 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             673 => Some(Property::ReadReplicas),
+            #[cfg(feature = "enterprise")]
+            1152 => Some(Property::ReadTimeout),
             // SPDX-SnippetEnd
             59 => Some(Property::Reason),
             // SPDX-SnippetBegin
@@ -5433,6 +5572,7 @@ impl EnumImpl for Property {
             915 => Some(Property::RedirectTimeout),
             695 => Some(Property::RedirectUris),
             114 => Some(Property::RefreshInterval),
+            1149 => Some(Property::RefreshToken),
             720 => Some(Property::RefreshTokenExpiry),
             356 => Some(Property::Region),
             1063 => Some(Property::Registration),
@@ -5441,6 +5581,12 @@ impl EnumImpl for Property {
             324 => Some(Property::RemoteIp),
             1100 => Some(Property::RemoveKeywords),
             20 => Some(Property::RenewBefore),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1156 => Some(Property::RepairInterval),
+            // SPDX-SnippetEnd
             1104 => Some(Property::Reply),
             80 => Some(Property::Report),
             420 => Some(Property::ReportAddressUri),
@@ -5472,6 +5618,7 @@ impl EnumImpl for Property {
             737 => Some(Property::ReturnPath),
             23 => Some(Property::ReuseKey),
             806 => Some(Property::ReverseIpVerify),
+            1142 => Some(Property::RevocationLists),
             660 => Some(Property::Rewrite),
             231 => Some(Property::RoleIds),
             183 => Some(Property::Roles),
@@ -5502,6 +5649,12 @@ impl EnumImpl for Property {
             908 => Some(Property::ScoreSpam),
             648 => Some(Property::Script),
             154 => Some(Property::SearchStore),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1151 => Some(Property::Secondary),
+            // SPDX-SnippetEnd
             3 => Some(Property::Secret),
             355 => Some(Property::SecretKey),
             260 => Some(Property::Selector),
@@ -5652,13 +5805,16 @@ impl EnumImpl for Property {
             69 => Some(Property::Title),
             // SPDX-SnippetEnd
             637 => Some(Property::Tls),
+            1140 => Some(Property::TlsClientAuth),
             691 => Some(Property::TlsDisableCipherSuites),
             692 => Some(Property::TlsDisableProtocols),
             693 => Some(Property::TlsIgnoreClientOrder),
+            1139 => Some(Property::TlsSettings),
             668 => Some(Property::TlsTimeout),
             56 => Some(Property::To),
             373 => Some(Property::Token),
             135 => Some(Property::TokenFile),
+            1148 => Some(Property::TokenUrl),
             991 => Some(Property::TotalFailedSessions),
             990 => Some(Property::TotalSuccessfulSessions),
             156 => Some(Property::Tracer),
@@ -5731,6 +5887,7 @@ impl EnumImpl for Property {
             849 => Some(Property::VerbalMedium),
             // SPDX-SnippetEnd
             768 => Some(Property::VerifyAfterWrite),
+            1143 => Some(Property::VerifyHostname),
             1093 => Some(Property::VerifyPeers),
             94 => Some(Property::Version),
             368 => Some(Property::ViewName),
@@ -5751,6 +5908,12 @@ impl EnumImpl for Property {
             542 => Some(Property::WebsocketTimeout),
             960 => Some(Property::WindowEnd),
             1084 => Some(Property::WorkingHours),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1153 => Some(Property::WriteTimeout),
+            // SPDX-SnippetEnd
             501 => Some(Property::Zone),
             112 => Some(Property::ZoneIpV4),
             113 => Some(Property::ZoneIpV6),
@@ -5758,7 +5921,7 @@ impl EnumImpl for Property {
         }
     }
 
-    const COUNT: usize = 1133;
+    const COUNT: usize = 1160;
 }
 
 impl serde::Serialize for Property {
@@ -6325,11 +6488,18 @@ impl ObjectType {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            ObjectType::Tenant => vec![IndexSchema::new(
-                Property::Text,
-                IndexSchemaType::Search,
-                IndexSchemaValueType::Text,
-            )],
+            ObjectType::Tenant => vec![
+                IndexSchema::new(
+                    Property::Text,
+                    IndexSchemaType::Search,
+                    IndexSchemaValueType::Text,
+                ),
+                IndexSchema::new(
+                    Property::Name,
+                    IndexSchemaType::Unique,
+                    IndexSchemaValueType::Keyword,
+                ),
+            ],
             // SPDX-SnippetEnd
             _ => vec![],
         }
@@ -9045,6 +9215,7 @@ impl Object {
             ObjectInner::Cache(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Certificate(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Coordinator(obj) => obj.validate_inline_secrets(errors),
+            ObjectInner::DataRetention(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::DataStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Directory(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::DkimSignature(obj) => obj.validate_inline_secrets(errors),
@@ -9057,6 +9228,7 @@ impl Object {
             ObjectInner::MetricsStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::MtaHook(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::MtaRoute(obj) => obj.validate_inline_secrets(errors),
+            ObjectInner::NetworkListener(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::OidcProvider(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::SearchStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::StoreLookup(obj) => obj.validate_inline_secrets(errors),

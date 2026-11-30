@@ -25,7 +25,7 @@ use jmap_proto::{
 };
 use jmap_tools::{Key, Map, Property, Value};
 use rand::distr::Alphanumeric;
-use registry::schema::enums::StorageQuota;
+use registry::schema::enums::{Permission, StorageQuota};
 use std::future::Future;
 use std::str::FromStr;
 use store::{
@@ -431,6 +431,10 @@ fn parse_email_push(
     configs: &Map<'_, PushSubscriptionProperty, PushSubscriptionValue>,
     access_token: &AccessToken,
 ) -> Result<Vec<EmailPush>, SetError<PushSubscriptionProperty>> {
+    if !configs.is_empty() && !access_token.has_permission(Permission::JmapEmailGet) {
+        return Err(SetError::forbidden()
+            .with_description("Email push requires permission to read emails."));
+    }
     let mut result = Vec::with_capacity(configs.as_vec().len());
     for (account_key, config) in configs.iter() {
         let account_id = Id::from_str(account_key.to_string().as_ref())

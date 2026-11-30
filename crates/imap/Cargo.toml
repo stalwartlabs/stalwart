@@ -1,9 +1,10 @@
 [package]
 name = "imap"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 
 [dependencies]
+flate2 = "1.1"
 imap_proto = { path = "../imap-proto" }
 types = { path = "../types" }
 directory = { path = "../directory" }

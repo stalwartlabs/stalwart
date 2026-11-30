@@ -14,6 +14,7 @@ use nlp::tokenizers::types::TokenType;
 use smtp_proto::{MAIL_BODY_8BITMIME, MAIL_BODY_BINARYMIME, MAIL_SMTPUTF8};
 use std::future::Future;
 
+const MAX_SUBJECT_ADDRESS_CHECKS: usize = 16;
 const CLASS_OTHER: u8 = 0;
 const CLASS_SPACE: u8 = 1;
 const CLASS_UPPER: u8 = 2;
@@ -149,54 +150,62 @@ impl SpamFilterAnalyzeSubject for Server {
             ctx.result.add_tag("SUBJ_ALL_CAPS");
         }
 
+        let mut rcpt_in_subject = false;
+        let mut rcpt_domain_in_subject = false;
+        let mut address_checks = 0;
         for token in &ctx.output.subject_tokens {
-            match token {
+            let host = match token {
                 TokenType::Url(url) => {
                     // Subject contains URL
                     ctx.result.add_tag("URL_IN_SUBJECT");
-
-                    if let Some(url_parsed) = &url.url_parsed {
-                        let host = url_parsed.host.sld_or_default();
-                        for rcpt in ctx.output.all_recipients() {
-                            if rcpt.email.domain_part.sld_or_default() == host {
-                                ctx.result.add_tag("RCPT_DOMAIN_IN_SUBJECT");
-                                break;
-                            }
-                        }
-                    }
+                    url.url_parsed.as_ref().map(|url| url.host.sld_or_default())
                 }
                 TokenType::UrlNoScheme(url) => {
-                    if let Some(url_parsed) = &url.url_parsed {
-                        let host = url_parsed.host.sld_or_default();
-                        for rcpt in ctx.output.all_recipients() {
-                            if rcpt.email.domain_part.sld_or_default() == host {
-                                ctx.result.add_tag("RCPT_DOMAIN_IN_SUBJECT");
-                                break;
-                            }
-                        }
-                    }
+                    url.url_parsed.as_ref().map(|url| url.host.sld_or_default())
                 }
                 TokenType::Email(email) => {
+                    if address_checks == MAX_SUBJECT_ADDRESS_CHECKS
+                        || (rcpt_in_subject && rcpt_domain_in_subject)
+                    {
+                        continue;
+                    }
+                    address_checks += 1;
+
                     // Subject contains recipient
                     if ctx.output.env_to_orig_addr.contains(email.as_ref())
                         || ctx.output.all_recipients().any(|r| r.email == **email)
                     {
-                        ctx.result.add_tag("RCPT_IN_SUBJECT");
-                    } else {
-                        let host = email.domain_part.sld_or_default();
-                        for rcpt in ctx.output.all_recipients() {
-                            if rcpt.email == **email {
-                                ctx.result.add_tag("RCPT_IN_SUBJECT");
-                                break;
-                            } else if rcpt.email.domain_part.sld_or_default() == host {
-                                ctx.result.add_tag("RCPT_DOMAIN_IN_SUBJECT");
-                                break;
-                            }
-                        }
+                        rcpt_in_subject = true;
+                        continue;
                     }
+                    if !rcpt_domain_in_subject {
+                        let host = email.domain_part.sld_or_default();
+                        rcpt_domain_in_subject = ctx
+                            .output
+                            .all_recipients()
+                            .any(|rcpt| rcpt.email.domain_part.sld_or_default() == host);
+                    }
+                    continue;
                 }
-                _ => {}
+                _ => continue,
+            };
+
+            if let Some(host) = host
+                && !rcpt_domain_in_subject
+                && address_checks < MAX_SUBJECT_ADDRESS_CHECKS
+            {
+                address_checks += 1;
+                rcpt_domain_in_subject = ctx
+                    .output
+                    .all_recipients()
+                    .any(|rcpt| rcpt.email.domain_part.sld_or_default() == host);
             }
+        }
+        if rcpt_in_subject {
+            ctx.result.add_tag("RCPT_IN_SUBJECT");
+        }
+        if rcpt_domain_in_subject {
+            ctx.result.add_tag("RCPT_DOMAIN_IN_SUBJECT");
         }
 
         // Validate encoding

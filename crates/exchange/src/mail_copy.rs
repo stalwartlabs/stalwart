@@ -22,8 +22,9 @@ use common::{
 use email::{
     cache::email::MessageCacheAccess,
     mailbox::{JUNK_ID, TRASH_ID},
-    message::ingest::{
-        EmailIngest, IngestEmail, IngestSource, PendingIngest, recheck::ThreadRecheck,
+    message::{
+        copy::{CopyMessageError, CopySources, EmailCopy},
+        ingest::{EmailIngest, IngestEmail, IngestSource, PendingIngest, recheck::ThreadRecheck},
     },
 };
 use mail_parser::MessageParser;
@@ -53,6 +54,20 @@ pub enum Copied {
     Rejected(trc::Error),
     CommitFailed,
     Failed(trc::Error),
+}
+
+pub struct AcrossCopy {
+    pub document_id: u32,
+    pub to: u32,
+    pub keywords: Vec<Keyword>,
+    pub received_at: u64,
+}
+
+pub enum AcrossCopied {
+    Created(u32),
+    Existing(u32),
+    OverQuota,
+    NotFound,
 }
 
 pub struct MailCopier<'x> {
@@ -507,6 +522,60 @@ impl Failure {
             _ => Failure::Fatal,
         }
     }
+}
+
+pub async fn copy_across(
+    server: &Server,
+    from_account: u32,
+    to_account: u32,
+    items: Vec<AcrossCopy>,
+    session_id: u64,
+) -> trc::Result<Vec<AcrossCopied>> {
+    let destination = server.account(to_account).await?;
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    let mut tenant_budget = server.tenant_quota_budget(&destination).await?;
+    // SPDX-SnippetEnd
+    let mut sources = CopySources::new(
+        from_account,
+        items.iter().map(|item| item.document_id).collect(),
+    );
+    let mut copied = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(source) = sources.take(server, item.document_id).await? else {
+            copied.push(AcrossCopied::NotFound);
+            continue;
+        };
+        copied.push(
+            match server
+                .copy_message(
+                    source,
+                    &destination,
+                    // SPDX-SnippetBegin
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-License-Identifier: LicenseRef-SEL
+                    #[cfg(feature = "enterprise")]
+                    &mut tenant_budget,
+                    // SPDX-SnippetEnd
+                    vec![item.to],
+                    item.keywords,
+                    item.received_at,
+                    None,
+                    session_id,
+                )
+                .await?
+            {
+                Ok(email) => AcrossCopied::Created(email.document_id),
+                Err(CopyMessageError::AlreadyExists(document_id)) => {
+                    AcrossCopied::Existing(document_id)
+                }
+                Err(CopyMessageError::OverQuota) => AcrossCopied::OverQuota,
+            },
+        );
+    }
+    Ok(copied)
 }
 
 pub async fn stored_email_object(

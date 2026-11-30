@@ -7,7 +7,8 @@
 use crate::calendar::filter::FilterTimeRanges;
 use calcard::{common::timezone::Tz, vcard::VCardVersion};
 use common::{
-    GroupwareResourceMetadata, GroupwareResourceRef, storage::dav::FILE_DEFAULT_MEDIA_TYPE,
+    GroupwareResourceMetadata, GroupwareResourceRef, auth::AccessToken,
+    storage::dav::FILE_DEFAULT_MEDIA_TYPE,
 };
 use dav_proto::{
     Depth, RequestHeaders, Return,
@@ -36,6 +37,7 @@ use groupware::{
 };
 use hyper::StatusCode;
 use propfind::PropFindItem;
+use registry::schema::enums::Permission;
 use rkyv::vec::ArchivedVec;
 use std::fmt::Write;
 use store::write::{Archive, ArchiveBytes, AssignedIds, BatchBuilder};
@@ -87,6 +89,22 @@ pub(crate) fn assert_parent_limit(
     } else {
         Err(crate::DavError::Code(StatusCode::FORBIDDEN))
     }
+}
+
+pub(crate) fn assert_propfind_permission(
+    access_token: &AccessToken,
+    collection: Collection,
+) -> crate::Result<()> {
+    let permission = match collection {
+        Collection::FileNode => Permission::DavFilePropFind,
+        Collection::Calendar
+        | Collection::CalendarEvent
+        | Collection::CalendarEventNotification => Permission::DavCalPropFind,
+        Collection::AddressBook | Collection::ContactCard => Permission::DavCardPropFind,
+        _ => return Err(crate::DavError::Code(StatusCode::FORBIDDEN)),
+    };
+    access_token.enforce_permission(permission)?;
+    Ok(())
 }
 
 #[derive(Debug)]

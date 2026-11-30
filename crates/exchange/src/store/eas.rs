@@ -9,7 +9,7 @@ use super::{
     account::{EasDevice, ExchangeAccount, ExchangeAccountStore},
     account_key, key_tail,
 };
-use crate::{cache::ExchangeCacheFetch, eas::device::WipeState};
+use crate::{cache::ExchangeCacheFetch, eas::device::WipeState, folders::shared::FolderOwner};
 use common::Server;
 use smallvec::SmallVec;
 use store::{
@@ -91,6 +91,47 @@ pub struct EasClientId {
     pub server_id: u32,
 }
 
+#[derive(
+    rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Default, Clone, PartialEq, Eq,
+)]
+pub struct EasSharedState {
+    pub nonce: u32,
+    pub generation: u32,
+    pub root: u8,
+    pub root_name: String,
+    pub accounts: Vec<EasSharedAccount>,
+    pub ping: Vec<SharedFolder>,
+    pub sync: Vec<SharedFolder>,
+}
+
+#[derive(
+    rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Default, Clone, PartialEq, Eq,
+)]
+pub struct EasSharedAccount {
+    pub account_id: u32,
+    pub name: String,
+    pub folders: Vec<StoredFolder>,
+    pub bases: [EasGenerationBase; 2],
+}
+
+#[derive(
+    rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Default, Clone, Copy, PartialEq, Eq,
+)]
+pub struct EasGenerationBase {
+    pub generation: u32,
+    pub groups: [u64; 4],
+}
+
+#[derive(
+    rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Default, Clone, Copy, PartialEq, Eq,
+)]
+pub struct SharedFolder {
+    pub account_id: u32,
+    pub folder: StoredFolder,
+}
+
+impl ArchiveCompression for EasSharedState {}
+
 pub const EAS_DEVICE_SEEN_INTERVAL: u64 = 24 * 60 * 60;
 pub const EAS_DEVICE_EVICTION_IDLE: u64 = 7 * EAS_DEVICE_SEEN_INTERVAL;
 
@@ -131,6 +172,7 @@ impl EasDeviceWrite<'_> {
 pub struct EasFolderWrite<'x> {
     pub account_id: u32,
     pub slot: u16,
+    pub owner: FolderOwner,
     pub folder: FolderRef,
     pub previous: Option<&'x Archive<ArchiveBytes>>,
     pub next: Option<EasFolderState>,
@@ -138,10 +180,7 @@ pub struct EasFolderWrite<'x> {
 
 impl EasFolderWrite<'_> {
     pub fn build(self, batch: &mut BatchBuilder) -> trc::Result<()> {
-        let class = ExchangeClass::DeviceFolder {
-            slot: self.slot,
-            folder: self.folder.stored(),
-        };
+        let class = device_folder_class(self.slot, self.owner, self.folder);
         batch
             .with_account_id(self.account_id)
             .with_collection(Collection::Principal)
@@ -159,6 +198,34 @@ impl EasFolderWrite<'_> {
             ),
             None => batch.clear(class),
         };
+        Ok(())
+    }
+}
+
+pub struct EasSharedWrite<'x> {
+    pub account_id: u32,
+    pub slot: u16,
+    pub previous: Option<&'x Archive<ArchiveBytes>>,
+    pub next: EasSharedState,
+}
+
+impl EasSharedWrite<'_> {
+    pub fn build(self, batch: &mut BatchBuilder) -> trc::Result<()> {
+        let class = ExchangeClass::DeviceShared { slot: self.slot };
+        batch
+            .with_account_id(self.account_id)
+            .with_collection(Collection::Principal)
+            .with_document(0);
+        match self.previous {
+            Some(previous) => batch.assert_value(class, previous),
+            None => batch.assert_value(class, AssertValue::None),
+        };
+        batch.set(
+            class,
+            Archiver::new(self.next)
+                .serialize()
+                .caused_by(trc::location!())?,
+        );
         Ok(())
     }
 }
@@ -197,8 +264,15 @@ pub trait EasStore: Sync + Send {
         &self,
         account_id: u32,
         slot: u16,
+        owner: FolderOwner,
         folder: FolderRef,
     ) -> impl Future<Output = trc::Result<Option<Archive<ArchiveBytes>>>> + Send;
+
+    fn eas_shared_state(
+        &self,
+        account_id: u32,
+        slot: u16,
+    ) -> impl Future<Output = trc::Result<(Option<Archive<ArchiveBytes>>, EasSharedState)>> + Send;
 
     fn eas_folder_states<CB>(
         &self,
@@ -344,18 +418,38 @@ impl EasStore for Server {
         &self,
         account_id: u32,
         slot: u16,
+        owner: FolderOwner,
         folder: FolderRef,
     ) -> trc::Result<Option<Archive<ArchiveBytes>>> {
         self.store()
             .get_value::<Archive<ArchiveBytes>>(account_key(
                 account_id,
-                ExchangeClass::DeviceFolder {
-                    slot,
-                    folder: folder.stored(),
-                },
+                device_folder_class(slot, owner, folder),
             ))
             .await
             .caused_by(trc::location!())
+    }
+
+    async fn eas_shared_state(
+        &self,
+        account_id: u32,
+        slot: u16,
+    ) -> trc::Result<(Option<Archive<ArchiveBytes>>, EasSharedState)> {
+        let archive = self
+            .store()
+            .get_value::<Archive<ArchiveBytes>>(account_key(
+                account_id,
+                ExchangeClass::DeviceShared { slot },
+            ))
+            .await
+            .caused_by(trc::location!())?;
+        let state = match &archive {
+            Some(archive) => archive
+                .deserialize::<EasSharedState>()
+                .caused_by(trc::location!())?,
+            None => EasSharedState::default(),
+        };
+        Ok((archive, state))
     }
 
     async fn eas_folder_states<CB>(&self, account_id: u32, slot: u16, mut cb: CB) -> trc::Result<()>
@@ -408,12 +502,24 @@ async fn delete_device_state(server: &Server, account_id: u32, slot: u16) -> trc
         )
         .await
         .caused_by(trc::location!())?;
+    server
+        .store()
+        .delete_range(
+            account_key(account_id, device_shared_folder(slot, 0, 0, 0)),
+            account_key(
+                account_id,
+                device_shared_folder(slot, u32::MAX, u8::MAX, u32::MAX),
+            ),
+        )
+        .await
+        .caused_by(trc::location!())?;
     let mut batch = BatchBuilder::new();
     batch
         .with_account_id(account_id)
         .with_collection(Collection::Principal)
         .with_document(0)
-        .clear(ExchangeClass::Device { slot });
+        .clear(ExchangeClass::Device { slot })
+        .clear(ExchangeClass::DeviceShared { slot });
     server
         .store()
         .write_batch(&mut batch)
@@ -488,6 +594,33 @@ fn idle_device(devices: &[EasDevice], seen: &DevicesSeen, now: u64) -> Option<us
         .filter(|(_, last_seen)| now.saturating_sub(*last_seen) >= EAS_DEVICE_EVICTION_IDLE)
         .min_by_key(|(_, last_seen)| *last_seen)
         .map(|(index, _)| index)
+}
+
+const fn device_folder_class(slot: u16, owner: FolderOwner, folder: FolderRef) -> ExchangeClass {
+    match owner {
+        FolderOwner::Own => ExchangeClass::DeviceFolder {
+            slot,
+            folder: folder.stored(),
+        },
+        FolderOwner::Shared(account) => ExchangeClass::DeviceSharedFolder {
+            slot,
+            account,
+            folder: folder.stored(),
+        },
+    }
+}
+
+pub(crate) const fn device_shared_folder(
+    slot: u16,
+    account: u32,
+    kind: u8,
+    id: u32,
+) -> ExchangeClass {
+    ExchangeClass::DeviceSharedFolder {
+        slot,
+        account,
+        folder: ExchangeFolder { kind, id },
+    }
 }
 
 const fn device_folder(slot: u16, kind: u8, id: u32) -> ExchangeClass {

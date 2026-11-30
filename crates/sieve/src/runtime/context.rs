@@ -111,6 +111,7 @@ impl<'x> Context<'x> {
             oom: Cell::new(false),
             dynamic_regexes: RefCell::new(AHashMap::new()),
             user_address: "".into(),
+            reply_address: "".into(),
             user_full_name: "".into(),
             current_time: super::platform::unix_time(),
             num_redirects: 0,
@@ -1086,6 +1087,10 @@ impl<'x> Context<'x> {
 
     pub fn set_user_address(&mut self, from: impl Into<Cow<'x, str>>) {
         self.user_address = from.into();
+    }
+
+    pub fn set_reply_address(&mut self, address: impl Into<Cow<'x, str>>) {
+        self.reply_address = address.into();
     }
 
     pub fn with_user_address(mut self, from: impl Into<Cow<'x, str>>) -> Self {

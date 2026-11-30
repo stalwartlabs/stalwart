@@ -52,6 +52,25 @@ main() {
         *)       err "❌ Install failed: Unsupported OS: $_uname" ;;
     esac
 
+    if [ "$_os" = "linux" ]; then
+        if ! id -u "$_account" > /dev/null 2>&1; then
+            need_cmd useradd
+        fi
+        if ! check_cmd systemctl; then
+            local _dep
+            for _dep in start-stop-daemon update-rc.d service; do
+                if ! check_cmd "$_dep"; then
+                    err "❌ Install failed: systemd not found and '$_dep' is missing (Debian: install 'init-system-helpers' and 'sysvinit-utils'). Use a Debian-style init.d system or the Docker image."
+                fi
+            done
+            for _dep in /etc/init.d /lib/lsb/init-functions /lib/init/vars.sh; do
+                if [ ! -e "$_dep" ]; then
+                    err "❌ Install failed: systemd not found and '$_dep' is missing (Debian: install 'initscripts' and 'sysvinit-utils'). Use a Debian-style init.d system or the Docker image."
+                fi
+            done
+        fi
+    fi
+
     # Parse arguments
     local _prefix=""
     while [ $# -gt 0 ]; do
@@ -107,19 +126,26 @@ main() {
     local _arch="$RETVAL"
     assert_nz "$_arch" "arch"
 
-    # Create service account
-    create_account "$_os" "$_account"
-
-    # Create directories
-    ensure mkdir -p "$_bin_dir" "$_conf_dir" "$_log_dir" "$_data_dir"
-
     # Download and install the binary
     say "⏳ Downloading stalwart for ${_arch}..."
     local _tmp _tar
     _tmp="$(mktemp -d)"
     _tar="${_tmp}/stalwart.tar.gz"
     ensure downloader "${BASE_URL}/stalwart-${_arch}.tar.gz" "$_tar" "$_arch"
+    ensure downloader "${BASE_URL}/stalwart-${_arch}.tar.gz.sha256" "${_tar}.sha256" "$_arch" \
+        "❌ Install failed: checksum file for stalwart-${_arch}.tar.gz is missing from the release."
+    if ! verify_sha256 "$_tar" "${_tar}.sha256" "stalwart-${_arch}.tar.gz"; then
+        ignore rm -rf "$_tmp"
+        exit 1
+    fi
     ensure tar zxf "$_tar" -C "$_tmp"
+
+    # Create service account
+    create_account "$_os" "$_account"
+
+    # Create directories
+    ensure mkdir -p "$_bin_dir" "$_conf_dir" "$_log_dir" "$_data_dir"
+
     ensure cp "${_tmp}/stalwart" "${_bin_file}.new"
     ensure chmod 0755 "${_bin_file}.new"
     ensure mv -f "${_bin_file}.new" "$_bin_file"
@@ -144,7 +170,7 @@ main() {
     case "$_os" in
         linux)
             if check_cmd systemctl; then
-                create_service_linux_systemd "$_bin_file" "$_config_file" "$_env_file" "$_account"
+                create_service_linux_systemd "$_bin_file" "$_config_file" "$_env_file" "$_account" "$_conf_dir" "$_data_dir" "$_log_dir"
                 _service_type="systemd"
             else
                 create_service_linux_initd "$_bin_file" "$_config_file" "$_env_file" "$_account" "$_log_dir"
@@ -301,7 +327,13 @@ create_account() {
 }
 
 create_service_linux_systemd() {
-    local _bin="$1" _config="$2" _env="$3" _user="$4"
+    local _bin="$1" _config="$2" _env="$3" _user="$4" _conf_dir="$5" _data_dir="$6" _log_dir="$7"
+    local _protect_home="true" _path
+    for _path in "$_bin" "$_conf_dir" "$_data_dir" "$_log_dir"; do
+        case "$_path" in
+            /home/*|/root/*|/run/user/*) _protect_home="false" ;;
+        esac
+    done
     cat > /etc/systemd/system/stalwart.service <<EOF
 [Unit]
 Description=Stalwart
@@ -317,10 +349,36 @@ Restart=on-failure
 RestartSec=5
 EnvironmentFile=-${_env}
 ExecStart=${_bin} --config=${_config}
+ExecReload=/bin/kill -HUP \$MAINPID
 SyslogIdentifier=stalwart
 User=${_user}
 Group=${_user}
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+UMask=0077
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectHome=${_protect_home}
+ProtectSystem=strict
+ReadWritePaths="${_conf_dir}" "${_data_dir}" "${_log_dir}"
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
@@ -440,15 +498,20 @@ case "\$1" in
         ;;
     esac
     ;;
+  reload|force-reload)
+    log_daemon_msg "Reloading Stalwart Server" "stalwart"
+    start-stop-daemon --stop --signal HUP --quiet --pidfile \$PIDFILE --name stalwart
+    log_end_msg \$?
+    ;;
   *)
-    echo "Usage: /etc/init.d/stalwart {start|stop|status|restart}" >&2
+    echo "Usage: /etc/init.d/stalwart {start|stop|status|restart|reload|force-reload}" >&2
     exit 3
     ;;
 esac
 
 exit 0
 EOF
-    chmod +x /etc/init.d/stalwart
+    ensure chmod +x /etc/init.d/stalwart
     if [ -d /etc/logrotate.d ]; then
         cat > /etc/logrotate.d/stalwart <<EOF
 ${_log_dir}/stalwart.log {
@@ -463,7 +526,7 @@ ${_log_dir}/stalwart.log {
 }
 EOF
     fi
-    update-rc.d stalwart defaults
+    ensure update-rc.d stalwart defaults
     service stalwart restart
 }
 
@@ -543,6 +606,8 @@ procname="${_bin}"
 command="/usr/sbin/daemon"
 command_args="-f -H -o \${stalwart_logfile} -p \${pidfile} -P \${supervisor_pidfile} ${_bin} --config=\${stalwart_config}"
 sig_stop="INT"
+extra_commands="reload"
+sig_reload="HUP"
 start_precmd="stalwart_precmd"
 
 stalwart_precmd()
@@ -599,8 +664,6 @@ get_architecture() {
     if [ "$_ostype" = Darwin ] && [ "$_cputype" = x86_64 ]; then
         if sysctl hw.optional.arm64 2>/dev/null | grep -q ': 1'; then
             _cputype=aarch64
-        else
-            err "❌ Install failed: Intel Macs are not supported, only Apple silicon. Build Stalwart from source instead: https://stalw.art/docs/development/compile"
         fi
     fi
 
@@ -877,6 +940,40 @@ assert_nz() {
     if [ -z "$1" ]; then err "assert_nz $2"; fi
 }
 
+verify_sha256() {
+    local _expected _actual=""
+    _expected="$(head -n 1 "$2")"
+    _expected="${_expected%% *}"
+    case "$_expected" in
+        *[!0-9a-f]*) _expected="" ;;
+    esac
+    if [ "${#_expected}" -ne 64 ]; then
+        say "❌ Install failed: malformed checksum file for $3." >&2
+        return 1
+    fi
+    if check_cmd sha256sum; then
+        _actual="$(sha256sum "$1")" || _actual=""
+    elif check_cmd shasum; then
+        _actual="$(shasum -a 256 "$1")" || _actual=""
+    elif check_cmd sha256; then
+        _actual="$(sha256 -q "$1")" || _actual=""
+    elif check_cmd openssl; then
+        _actual="$(openssl dgst -sha256 -r "$1")" || _actual=""
+    else
+        say "❌ Install failed: need 'sha256sum', 'shasum', 'sha256' or 'openssl' to verify the download." >&2
+        return 1
+    fi
+    _actual="${_actual%% *}"
+    if [ -z "$_actual" ]; then
+        say "❌ Install failed: could not compute the SHA-256 checksum of $3." >&2
+        return 1
+    fi
+    if [ "$_actual" != "$_expected" ]; then
+        say "❌ Install failed: checksum mismatch for $3, the download is corrupted or was tampered with." >&2
+        return 1
+    fi
+}
+
 # Run a command that should never fail. If the command fails execution
 # will immediately terminate with an error showing the failing
 # command.
@@ -888,6 +985,10 @@ ensure() {
 # use wget instead.
 downloader() {
     local _dld
+    local _not_found="${4-}"
+    if [ -z "$_not_found" ]; then
+        _not_found="❌  Binary for platform '${3-}' not found, this platform may be unsupported."
+    fi
     local _ciphersuites
     local _err
     local _status
@@ -923,7 +1024,7 @@ downloader() {
         fi
         if [ -n "$_err" ]; then
             if echo "$_err" | grep -q 404; then
-                err "❌  Binary for platform '$3' not found, this platform may be unsupported."
+                err "$_not_found"
             else
                 echo "$_err" >&2
             fi
@@ -954,7 +1055,7 @@ downloader() {
         fi
         if [ -n "$_err" ]; then
             if echo "$_err" | grep -q ' 404 Not Found'; then
-                err "❌  Binary for platform '$3' not found, this platform may be unsupported."
+                err "$_not_found"
             else
                 echo "$_err" >&2
             fi
@@ -987,7 +1088,7 @@ check_help_for() {
     shift
 
     local _category
-    if "$_cmd" --help | grep -q 'For all options use the manual or "--help all".'; then
+    if "$_cmd" --help | grep -q '"--help all"'; then
       _category="all"
     else
       _category=""

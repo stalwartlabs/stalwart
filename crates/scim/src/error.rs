@@ -187,6 +187,9 @@ impl IntoScimError for &trc::Error {
             trc::EventType::Auth(
                 trc::AuthEvent::Failed | trc::AuthEvent::Error | trc::AuthEvent::TokenExpired,
             ) => ScimError::unauthorized(),
+            trc::EventType::Auth(trc::AuthEvent::Unavailable) => ScimError::new(503).with_detail(
+                "The authentication service is temporarily unavailable, retry the request later.",
+            ),
             trc::EventType::Security(_) | trc::EventType::Jmap(trc::JmapEvent::Forbidden) => {
                 ScimError::forbidden(detail().unwrap_or_else(|| {
                     "The authenticated principal is not authorized to perform this operation."

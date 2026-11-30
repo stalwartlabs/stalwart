@@ -12,6 +12,7 @@ pub(super) mod groupware_write;
 pub mod meetings;
 mod note_write;
 pub mod state;
+pub mod watch;
 
 use self::{
     changes::{ChangeScope, ServerItem, Watermark},
@@ -19,17 +20,20 @@ use self::{
         ItemReply, LoadedMail, MailCommands, MailTarget, apply_mail_commands, load_mail,
         mail_class, mail_flags,
     },
-    estimate::{MailProbes, Prepared, mail_folder, prepare_probe},
+    estimate::{Prepared, mail_folder, prepare_probe},
     groupware::{
-        GroupwareItem, GroupwareKind, GroupwareProbe, GroupwareProbes, GroupwareTarget, Hierarchy,
-        RenderContext, sync_groupware, sync_virtual_list,
+        GroupwareItem, GroupwareKind, GroupwareProbe, GroupwareTarget, Hierarchy, RenderContext,
+        sync_groupware, sync_virtual_list,
     },
     meetings::resolve_meetings,
     state::{ClientView, CollectionOptions},
+    watch::{Probe, WatchProbes},
 };
 use super::{
     context::{EasContext, EasDataKind},
+    folder_sync::write_state,
     response::{EasResponse, MAX_RESPONSE_BYTES},
+    shared_hierarchy::{StickyFolders, has_shared},
     wait::{ChangeWait, WaitOutcome},
 };
 use crate::{
@@ -38,10 +42,7 @@ use crate::{
     folders::{ExchangeFolders, FolderNode, FolderTree, SpecialFolder},
     store::{
         FolderKind, FolderRef,
-        eas::{
-            EasDeviceState, EasDeviceWrite, EasFolderState, EasFolderWrite, EasStore,
-            EasSyncRequest,
-        },
+        eas::{EasFolderState, EasFolderWrite, EasStore, EasSyncRequest},
     },
 };
 use ::email::cache::email::MessageCacheAccess;
@@ -66,9 +67,10 @@ use exchange_proto::{
         types::Class,
         wbxml::{Decoder, Encoder},
     },
-    ids::eas::{EasServerId, EasSyncKey},
+    ids::eas::EasSyncKey,
 };
 use futures::{StreamExt, TryStreamExt, stream};
+use smallvec::SmallVec;
 use std::{borrow::Cow, sync::Arc};
 use store::{
     rand::{self, RngExt},
@@ -112,6 +114,12 @@ struct Job<'x> {
     request: Option<&'x SyncCollection<'x>>,
 }
 
+enum JobFolder {
+    Node(FolderNode),
+    Empty,
+    Unknown,
+}
+
 enum KeyState {
     Initial,
     Current,
@@ -119,6 +127,7 @@ enum KeyState {
 }
 
 struct JobResult {
+    account_id: u32,
     collection_id: String,
     sync_key: TokenBuf,
     status: SyncStatus,
@@ -181,7 +190,7 @@ impl EasSync for Server {
         };
 
         let (device_archive, device_state) = self
-            .eas_device_state_seen(ctx.account_id, ctx.device.slot)
+            .eas_device_state_seen(ctx.device_account, ctx.device.slot)
             .await?;
 
         let empty_body;
@@ -250,12 +259,24 @@ impl EasSync for Server {
             });
         }
         let replay_cached = matches!(request, SyncRequest::Empty) || body.partial;
+        let needs_shared = has_shared(
+            ctx,
+            cached.map_or(&[][..], |cached| cached.folders.as_slice()),
+            jobs.iter().map(|job| job.collection_id.as_ref()),
+        );
+        let (shared_archive, shared_state) = if needs_shared {
+            let (archive, state) = self
+                .eas_shared_state(ctx.device_account, ctx.device.slot)
+                .await?;
+            (archive, Some(state))
+        } else {
+            (None, None)
+        };
         if replay_cached && let Some(cached) = cached {
-            for folder in &cached.folders {
-                let Some(node) = FolderNode::from_eas_stored(*folder) else {
-                    continue;
-                };
-                let collection_id = node.eas_collection_id();
+            let shared = shared_state
+                .as_ref()
+                .map_or(&[][..], |state| state.sync.as_slice());
+            for collection_id in StickyFolders::collection_ids(&cached.folders, shared) {
                 if !requested.contains(collection_id.as_str()) {
                     jobs.push(Job {
                         collection_id: Cow::Owned(collection_id.as_str().to_string()),
@@ -280,15 +301,16 @@ impl EasSync for Server {
         }
 
         if !matches!(request, SyncRequest::Empty) {
-            let next = EasSyncRequest {
-                folders: jobs
-                    .iter()
+            let sticky = StickyFolders::collect(
+                ctx,
+                jobs.iter()
                     .filter(
                         |job| !matches!(job.key, KeyInput::Sent(key) if key == SyncKeyStr::INITIAL),
                     )
-                    .filter_map(|job| FolderNode::from_eas_collection_id(&job.collection_id))
-                    .map(|node| node.to_stored())
-                    .collect(),
+                    .map(|job| job.collection_id.as_ref()),
+            );
+            let next = EasSyncRequest {
+                folders: sticky.own,
                 window_size: body.window_size.unwrap_or_default(),
                 heartbeat,
             };
@@ -296,81 +318,60 @@ impl EasSync for Server {
                 Some(cached) => *cached != next,
                 None => !next.folders.is_empty(),
             };
-            if changed {
+            let shared_next = shared_state
+                .filter(|state| state.sync != sticky.shared)
+                .map(|mut state| {
+                    state.sync = sticky.shared;
+                    state
+                });
+            if changed || shared_next.is_some() {
                 let mut state = device_state;
                 state.sync = Some(next);
-                write_device(self, ctx, device_archive.as_ref(), state).await?;
+                write_state(
+                    self,
+                    ctx,
+                    device_archive.as_ref(),
+                    state,
+                    shared_archive.as_ref(),
+                    shared_next,
+                )
+                .await?;
             }
         }
 
         let mut wait = (heartbeat != 0).then(|| ChangeWait::new(self, ctx, heartbeat));
-        let mut seen = match wait {
-            Some(_) => {
-                self.get_cached_messages(ctx.account_id)
-                    .await?
-                    .last_change_id
-            }
-            None => 0,
-        };
-        let mut probes = MailProbes::default();
-        let mut groupware = GroupwareProbes::default();
+        let mut probes = WatchProbes::default();
         loop {
             match run_jobs(self, ctx, &jobs, body.window_size).await? {
                 JobsOutcome::Global(status_code) => return Ok(status(status_code)),
                 JobsOutcome::Collections(mut results) if !results.is_empty() => {
-                    if results.iter().all(|result| result.cache.is_none()) {
-                        return build_response(ctx, &results, None, &StoredFlags::default(), &[]);
+                    let mut accounts: SmallVec<[u32; 4]> = SmallVec::new();
+                    for result in results.iter().filter(|result| result.cache.is_some()) {
+                        if !accounts.contains(&result.account_id) {
+                            accounts.push(result.account_id);
+                        }
                     }
-                    let exchange = self.get_cached_exchange(ctx.account_id).await?;
-                    let mut documents = RoaringBitmap::new();
-                    for result in &results {
-                        result.flag_documents(&mut documents);
+                    let mut renders = Vec::with_capacity(accounts.len());
+                    for account_id in accounts {
+                        renders
+                            .push(AccountRender::load(self, ctx, account_id, &mut results).await?);
                     }
-                    let stored =
-                        StoredFlags::load(self, &exchange, ctx.account_id, &documents).await?;
-                    let owner = resolve_meetings(
-                        self,
-                        &ctx.access_token,
-                        ctx.account_id,
-                        ctx.version,
-                        &exchange,
-                        &stored,
-                        results
-                            .iter_mut()
-                            .filter(|result| result.class != Class::Notes)
-                            .flat_map(JobResult::mails_mut),
-                    )
-                    .await?;
-                    return build_response(ctx, &results, Some(&exchange), &stored, &owner);
+                    return build_response(ctx, &results, &renders);
                 }
                 JobsOutcome::Collections(_) => {}
             }
             let Some(wait) = &mut wait else {
                 return Ok(EasResponse::Empty);
             };
-            probe_jobs(self, ctx, &jobs, &mut probes, &mut groupware).await?;
+            probe_jobs(self, ctx, &jobs, &mut probes).await?;
+            wait.watch(probes.account_ids());
             loop {
                 let WaitOutcome::Changed(woken) = wait.next().await else {
                     return Ok(EasResponse::Empty);
                 };
                 let mut pending = false;
-                if !groupware.is_empty()
-                    && groupware
-                        .scan(self, ctx.account_id, woken, |_, count| pending |= count > 0)
-                        .await?
-                        == Hierarchy::Changed
-                {
+                if probes.scan(self, woken, |_| pending = true).await? == Hierarchy::Changed {
                     pending = true;
-                }
-                if !pending {
-                    let cache = self.get_cached_messages(ctx.account_id).await?;
-                    if cache.last_change_id != seen {
-                        seen = cache.last_change_id;
-                        pending = probes.has_missing_mailbox(&cache);
-                        if !pending {
-                            probes.scan(&cache, |_| pending = true);
-                        }
-                    }
                 }
                 if pending {
                     break;
@@ -391,12 +392,9 @@ async fn run_jobs(
         bytes: MAX_RESPONSE_BYTES,
     };
     let mut results = Vec::with_capacity(jobs.len());
-    let mut exchange = None;
-    let mut tree = None;
+    let mut caches: SmallVec<[AccountCaches; 2]> = SmallVec::new();
     for job in jobs {
-        if let Some(result) =
-            sync_job(server, ctx, job, &mut budget, &mut exchange, &mut tree).await?
-        {
+        if let Some(result) = sync_job(server, ctx, job, &mut budget, &mut caches).await? {
             if matches!(
                 result.status,
                 SyncStatus::FOLDER_HIERARCHY_CHANGED
@@ -415,44 +413,56 @@ async fn probe_jobs(
     server: &Server,
     ctx: &EasContext<'_>,
     jobs: &[Job<'_>],
-    probes: &mut MailProbes,
-    groupware: &mut GroupwareProbes,
+    probes: &mut WatchProbes,
 ) -> trc::Result<()> {
     probes.clear();
-    groupware.clear();
-    let mut tree = None;
-    for job in jobs {
-        let Some(node) = FolderNode::from_eas_collection_id(&job.collection_id) else {
+    let mut trees: SmallVec<[(u32, FolderTree); 2]> = SmallVec::new();
+    for (slot, job) in jobs.iter().enumerate() {
+        let Some((ctx, node)) = ctx
+            .resolve_collection(&job.collection_id)
+            .and_then(|scoped| Some((ctx.scoped(scoped.owner)?, scoped.node)))
+        else {
             continue;
         };
         let options = job
             .request
             .map(|request| request.options.as_slice())
             .unwrap_or_default();
-        if let Some(folder) = mail_folder(ctx, node) {
+        if let Some(folder) = mail_folder(&ctx, node) {
             if let Prepared::Ready(probe) =
-                prepare_probe(server, ctx, folder, &job.key, options, Class::Email).await?
+                prepare_probe(server, &ctx, folder, &job.key, options, Class::Email).await?
             {
-                probes.push(probe);
+                probes.push(ctx.account_id, slot, Probe::Mail(probe));
             }
             continue;
         }
         let FolderNode::Stored(folder) = node else {
             continue;
         };
-        let tree = match &tree {
-            Some(tree) => tree,
-            None => tree.insert(
-                server
-                    .exchange_folder_tree(ctx.account_id, ctx.data_types)
-                    .await?,
-            ),
-        };
-        if let Some(target) = GroupwareTarget::resolve(ctx, tree, node)
-            && let Prepared::Ready(probe) =
-                prepare_probe(server, ctx, folder, &job.key, options, target.kind.class()).await?
+        if !trees
+            .iter()
+            .any(|(account_id, _)| *account_id == ctx.account_id)
         {
-            groupware.push(GroupwareProbe::new(target, probe));
+            let tree = server
+                .exchange_folder_tree(ctx.account_id, ctx.data_types)
+                .await?;
+            trees.push((ctx.account_id, tree));
+        }
+        let Some((_, tree)) = trees
+            .iter()
+            .find(|(account_id, _)| *account_id == ctx.account_id)
+        else {
+            continue;
+        };
+        if let Some(target) = GroupwareTarget::resolve(&ctx, tree, node)
+            && let Prepared::Ready(probe) =
+                prepare_probe(server, &ctx, folder, &job.key, options, target.kind.class()).await?
+        {
+            probes.push(
+                ctx.account_id,
+                slot,
+                Probe::Groupware(GroupwareProbe::new(target, probe)),
+            );
         }
     }
     Ok(())
@@ -464,15 +474,63 @@ pub fn max_heartbeat(server: &Server) -> u32 {
         .clamp(MIN_HEARTBEAT, MAX_HEARTBEAT)
 }
 
+struct AccountCaches {
+    account_id: u32,
+    exchange: Option<Arc<ExchangeAccountCache>>,
+    tree: Option<FolderTree>,
+}
+
+impl AccountCaches {
+    fn of(caches: &mut SmallVec<[AccountCaches; 2]>, account_id: u32) -> &mut AccountCaches {
+        let index = match caches
+            .iter()
+            .position(|cached| cached.account_id == account_id)
+        {
+            Some(index) => index,
+            None => {
+                caches.push(AccountCaches {
+                    account_id,
+                    exchange: None,
+                    tree: None,
+                });
+                caches.len() - 1
+            }
+        };
+        &mut caches[index]
+    }
+}
+
 async fn sync_job(
     server: &Server,
     ctx: &EasContext<'_>,
     job: &Job<'_>,
     budget: &mut ResponseBudget,
+    caches: &mut SmallVec<[AccountCaches; 2]>,
+) -> trc::Result<Option<JobResult>> {
+    let scoped = ctx
+        .resolve_collection(&job.collection_id)
+        .and_then(|scoped| Some((ctx.scoped(scoped.owner)?, scoped.node)));
+    let (ctx, folder) = match &scoped {
+        Some((scoped, node @ FolderNode::Stored(_))) => (scoped.as_ref(), JobFolder::Node(*node)),
+        Some((Cow::Borrowed(_), node)) => (ctx, JobFolder::Node(*node)),
+        Some((Cow::Owned(_), FolderNode::Special(_))) => (ctx, JobFolder::Empty),
+        None => (ctx, JobFolder::Unknown),
+    };
+    let AccountCaches { exchange, tree, .. } = AccountCaches::of(caches, ctx.account_id);
+    sync_node(server, ctx, job, folder, budget, exchange, tree).await
+}
+
+async fn sync_node(
+    server: &Server,
+    ctx: &EasContext<'_>,
+    job: &Job<'_>,
+    node: JobFolder,
+    budget: &mut ResponseBudget,
     exchange: &mut Option<Arc<ExchangeAccountCache>>,
     tree: &mut Option<FolderTree>,
 ) -> trc::Result<Option<JobResult>> {
     let mut result = JobResult {
+        account_id: ctx.account_id,
         collection_id: job.collection_id.to_string(),
         sync_key: match job.key {
             KeyInput::Sent(key) => sent_key(key),
@@ -487,7 +545,12 @@ async fn sync_job(
         render: None,
         class: Class::Email,
     };
-    let folder = match FolderNode::from_eas_collection_id(&job.collection_id) {
+    let node = match node {
+        JobFolder::Node(node) => Some(node),
+        JobFolder::Unknown => None,
+        JobFolder::Empty => return Ok(empty_collection(job, result)),
+    };
+    let folder = match node {
         Some(FolderNode::Stored(
             folder @ FolderRef {
                 kind: FolderKind::Mailbox,
@@ -547,7 +610,7 @@ async fn sync_job(
     }
 
     let archive = server
-        .eas_folder_state(ctx.account_id, ctx.device.slot, folder)
+        .eas_folder_state(ctx.device_account, ctx.device.slot, ctx.owner(), folder)
         .await?;
     let mut state = match &archive {
         Some(archive) => Some(
@@ -648,6 +711,7 @@ async fn sync_job(
     let previous_change_id = watermark.change_id;
 
     let target = MailTarget {
+        owner: ctx.owner(),
         mailbox_id: folder.id,
         trash_id,
         deletes_as_moves: options.deletes_as_moves.unwrap_or(true),
@@ -715,7 +779,7 @@ async fn sync_job(
             .map(|(index, document_id)| {
                 let cache = &cache;
                 async move {
-                    load_mail(server, ctx.account_id, cache, document_id, mail_options)
+                    load_mail(server, ctx, cache, document_id, mail_options)
                         .await
                         .map(|mail| (index, mail))
                 }
@@ -760,12 +824,12 @@ async fn sync_job(
         _ => ServerItem::added,
     };
     let mut loaded = stream::iter(items.iter().filter_map(loads))
-        .map(|document_id| load_mail(server, ctx.account_id, &cache, document_id, mail_options))
+        .map(|document_id| load_mail(server, ctx, &cache, document_id, mail_options))
         .buffered(LOAD_CONCURRENCY);
     for item in &items {
         result.commands.push(match *item {
             ServerItem::Add(document_id) => match loaded.try_next().await?.flatten() {
-                Some(mail) => OutItem::Add(server_id(folder.id, document_id), mail),
+                Some(mail) => OutItem::Add(ctx.server_id(folder.id, document_id), mail),
                 None => {
                     view.held.remove(document_id);
                     view.added.remove(document_id);
@@ -774,16 +838,18 @@ async fn sync_job(
             },
             ServerItem::Change(document_id) if class == Class::Notes => {
                 match loaded.try_next().await?.flatten() {
-                    Some(mail) => OutItem::Replace(server_id(folder.id, document_id), mail),
+                    Some(mail) => OutItem::Replace(ctx.server_id(folder.id, document_id), mail),
                     None => continue,
                 }
             }
             ServerItem::Change(document_id) => {
-                OutItem::Change(server_id(folder.id, document_id), document_id)
+                OutItem::Change(ctx.server_id(folder.id, document_id), document_id)
             }
-            ServerItem::Delete(document_id) => OutItem::Delete(server_id(folder.id, document_id)),
+            ServerItem::Delete(document_id) => {
+                OutItem::Delete(ctx.server_id(folder.id, document_id))
+            }
             ServerItem::SoftDelete(document_id) => {
-                OutItem::SoftDelete(server_id(folder.id, document_id))
+                OutItem::SoftDelete(ctx.server_id(folder.id, document_id))
             }
         });
     }
@@ -992,14 +1058,6 @@ fn filter_cutoff(options: Option<&SyncOptions>) -> Option<u64> {
     Some(now().saturating_sub(days * SECONDS_PER_DAY))
 }
 
-fn server_id(mailbox_id: u32, document_id: u32) -> TokenBuf {
-    EasServerId {
-        container: mailbox_id,
-        id: document_id,
-    }
-    .encode()
-}
-
 fn initial_key() -> TokenBuf {
     let mut key = TokenBuf::new();
     key.try_push_ascii(INITIAL_KEY.as_bytes());
@@ -1062,15 +1120,69 @@ impl JobResult {
     }
 }
 
+struct AccountRender {
+    account_id: u32,
+    exchange: Arc<ExchangeAccountCache>,
+    stored: StoredFlags,
+    owner: Vec<String>,
+}
+
+impl AccountRender {
+    async fn load(
+        server: &Server,
+        ctx: &EasContext<'_>,
+        account_id: u32,
+        results: &mut [JobResult],
+    ) -> trc::Result<Self> {
+        let exchange = server.get_cached_exchange(account_id).await?;
+        let mut documents = RoaringBitmap::new();
+        for result in results
+            .iter()
+            .filter(|result| result.account_id == account_id)
+        {
+            result.flag_documents(&mut documents);
+        }
+        let stored = StoredFlags::load(server, &exchange, account_id, &documents).await?;
+        let owner = resolve_meetings(
+            server,
+            &ctx.access_token,
+            account_id,
+            ctx.version,
+            &exchange,
+            &stored,
+            results
+                .iter_mut()
+                .filter(|result| result.account_id == account_id && result.class != Class::Notes)
+                .flat_map(JobResult::mails_mut),
+        )
+        .await?;
+        Ok(AccountRender {
+            account_id,
+            exchange,
+            stored,
+            owner,
+        })
+    }
+}
+
 fn build_response(
     ctx: &EasContext<'_>,
     results: &[JobResult],
-    exchange: Option<&ExchangeAccountCache>,
-    stored: &StoredFlags,
-    owner: &[String],
+    renders: &[AccountRender],
 ) -> trc::Result<EasResponse> {
+    let no_flags = StoredFlags::default();
     let mut collections = Vec::with_capacity(results.len());
     for result in results {
+        let (exchange, stored, owner) = renders
+            .iter()
+            .find(|render| render.account_id == result.account_id)
+            .map_or((None, &no_flags, &[][..]), |render| {
+                (
+                    Some(&*render.exchange),
+                    &render.stored,
+                    render.owner.as_slice(),
+                )
+            });
         let mut commands = Vec::with_capacity(result.commands.len());
         for command in &result.commands {
             commands.push(match command {
@@ -1226,23 +1338,6 @@ fn build_response(
     }))
 }
 
-pub async fn write_device(
-    server: &Server,
-    ctx: &EasContext<'_>,
-    previous: Option<&Archive<ArchiveBytes>>,
-    next: EasDeviceState,
-) -> trc::Result<bool> {
-    let mut batch = BatchBuilder::new();
-    EasDeviceWrite {
-        account_id: ctx.account_id,
-        slot: ctx.device.slot,
-        previous,
-        next,
-    }
-    .build(&mut batch)?;
-    commit_state(server, batch).await
-}
-
 async fn write_folder(
     server: &Server,
     ctx: &EasContext<'_>,
@@ -1252,8 +1347,9 @@ async fn write_folder(
 ) -> trc::Result<bool> {
     let mut batch = BatchBuilder::new();
     EasFolderWrite {
-        account_id: ctx.account_id,
+        account_id: ctx.device_account,
         slot: ctx.device.slot,
+        owner: ctx.owner(),
         folder,
         previous,
         next: Some(next),

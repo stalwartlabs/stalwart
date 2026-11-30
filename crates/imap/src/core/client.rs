@@ -231,6 +231,12 @@ impl<T: SessionStream> Session<T> {
                     .handle_enable(request)
                     .await
                     .map(|_| SessionResult::Continue),
+                Command::Compress => {
+                    let is_last_request = requests.peek().is_none();
+                    self.handle_compress(request, is_last_request)
+                        .await
+                        .map(|_| SessionResult::Continue)
+                }
                 Command::StartTls => self
                     .write_bytes(
                         StatusResponse::ok("Begin TLS negotiation now")
@@ -279,10 +285,15 @@ impl<T: SessionStream> Session<T> {
                     .handle_get_quota_root(request, self.acquire_read_permit().await)
                     .await
                     .map(|_| SessionResult::Continue),
-                Command::Unauthenticate => self
-                    .handle_unauthenticate(request, self.acquire_write_permit().await)
+                Command::Unauthenticate => {
+                    let is_last_request = requests.peek().is_none();
+                    self.handle_unauthenticate(
+                        request,
+                        is_last_request,
+                        self.acquire_write_permit().await,
+                    )
                     .await
-                    .map(|_| SessionResult::Continue),
+                }
                 Command::Id => self
                     .handle_id(request)
                     .await
@@ -358,11 +369,16 @@ pub fn group_requests(
 }
 
 impl<T: SessionStream> Session<T> {
-    async fn is_allowed(&self, request: Request<Command>) -> trc::Result<Request<Command>> {
-        let state = &self.state;
-        if let State::Authenticated { data } | State::Selected { data, .. } = state {
-            if let Err(err) = data.assert_session_access().await {
-                return Err(err.id(request.tag));
+    async fn is_allowed(&mut self, request: Request<Command>) -> trc::Result<Request<Command>> {
+        if let State::Authenticated { data } | State::Selected { data, .. } = &mut self.state {
+            match data.assert_session_access(&data.access_token).await {
+                Ok(Some(renewed)) => {
+                    if let Some(data) = Arc::get_mut(data) {
+                        data.access_token = renewed;
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => return Err(err.id(request.tag)),
             }
             if let Err(err) = self
                 .server
@@ -373,10 +389,23 @@ impl<T: SessionStream> Session<T> {
             }
         }
 
+        let state = &self.state;
         match &request.command {
             Command::Capability | Command::Noop | Command::Logout | Command::Id => Ok(request),
             Command::StartTls => {
-                if !self.is_tls {
+                if self.stream_rx.is_active() {
+                    Err(trc::ImapEvent::Error
+                        .into_err()
+                        .details("STARTTLS is not allowed after COMPRESS.")
+                        .ctx(trc::Key::Type, ResponseType::Bad)
+                        .id(request.tag))
+                } else if !matches!(state, State::NotAuthenticated { .. }) {
+                    Err(trc::ImapEvent::Error
+                        .into_err()
+                        .details("STARTTLS is only valid in the Not Authenticated state.")
+                        .ctx(trc::Key::Type, ResponseType::Bad)
+                        .id(request.tag))
+                } else if !self.is_tls {
                     if self.instance.acceptor.is_tls() {
                         Ok(request)
                     } else {
@@ -441,6 +470,7 @@ impl<T: SessionStream> Session<T> {
             | Command::Status
             | Command::Append
             | Command::Idle
+            | Command::Compress
             | Command::SetAcl
             | Command::DeleteAcl
             | Command::GetAcl

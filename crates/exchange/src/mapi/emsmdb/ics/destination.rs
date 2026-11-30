@@ -213,7 +213,10 @@ impl RopContext<'_, '_> {
                         CopyRoot::AttachmentContent,
                         UploadTarget::Attachment(AttachmentObject { message, number }),
                     ),
-                    None => (CopyRoot::MessageContent, UploadTarget::Message(message)),
+                    None => {
+                        self.announce_recipient_columns(parent);
+                        (CopyRoot::MessageContent, UploadTarget::Message(message))
+                    }
                 };
                 (root, folder, target)
             }

@@ -8,7 +8,7 @@ use super::propfind::PrincipalPropFind;
 use crate::{
     DavError,
     common::{
-        DavQuery, DavQueryResource,
+        DavQuery, DavQueryResource, assert_propfind_permission,
         propfind::PropFindRequestHandler,
         uri::{DavUriResource, UriResource},
     },
@@ -53,6 +53,7 @@ impl PrincipalMatching for Server {
                         .push(DavProperty::WebDav(WebDavProperty::Owner));
                 }
                 if let Some(account_id) = resource.account_id {
+                    assert_propfind_permission(access_token, resource.collection)?;
                     return self
                         .handle_dav_query(
                             access_token,

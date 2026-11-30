@@ -47,14 +47,14 @@ use exchange::{
 use groupware::DavResourceName;
 use http_proto::{
     DownloadResponse, HttpContext, HttpRequest, HttpResponse, HttpResponseBody, HttpSessionData,
-    JsonProblemResponse, ToHttpResponse, form_urlencoded, request::fetch_body,
+    JsonProblemResponse, ToHttpResponse, form_urlencoded, range::ByteRange, request::fetch_body,
 };
 use hyper::{
     Method, StatusCode,
     body::{self, Body},
     header::{
         self, CONNECTION, CONTENT_ENCODING, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST,
-        HeaderValue, X_FRAME_OPTIONS,
+        HeaderValue, IF_RANGE, RANGE, X_FRAME_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -68,7 +68,10 @@ use jmap::{
         request::RequestHandler,
         session::{SessionHandler, allowed_capabilities},
     },
-    blob::{download::BlobDownload, upload::BlobUpload},
+    blob::{
+        download::{BlobDownload, RangedContents},
+        upload::BlobUpload,
+    },
     websocket::upgrade::WebSocketUpgrade,
 };
 use jmap_proto::request::{Request, capability::Session};
@@ -216,27 +219,66 @@ impl ParseHttp for Server {
                             path.next().and_then(BlobId::from_base32),
                             path.next(),
                         ) {
-                            return match self.blob_contents(&blob_id, &access_token).await? {
-                                Some(contents) => {
-                                    let (prefix, blob) = contents.into_http_parts()?;
-                                    Ok(DownloadResponse {
-                                        filename: name.to_string(),
-                                        content_type: req
-                                            .uri()
-                                            .query()
-                                            .and_then(|q| {
-                                                form_urlencoded::parse(q.as_bytes())
-                                                    .find(|(k, _)| k == "accept")
-                                                    .map(|(_, v)| v.into_owned())
-                                            })
-                                            .unwrap_or("application/octet-stream".to_string()),
-                                        prefix,
-                                        blob,
+                            let etag = format!("\"{blob_id}\"");
+                            let headers = req.headers();
+                            let range = headers
+                                .get(RANGE)
+                                .filter(|_| {
+                                    headers.get(IF_RANGE).is_none_or(|if_range| {
+                                        if_range.as_bytes() == etag.as_bytes()
+                                    })
+                                })
+                                .and_then(|value| value.to_str().ok())
+                                .and_then(ByteRange::parse);
+
+                            let (prefix, blob, range) = match range {
+                                None => match self.blob_contents(&blob_id, &access_token).await? {
+                                    Some(contents) => {
+                                        let (prefix, blob) = contents.into_http_parts()?;
+                                        (prefix, blob, None)
                                     }
-                                    .into_http_response())
-                                }
-                                None => Err(trc::ResourceEvent::NotFound.into_err()),
+                                    None => return Err(trc::ResourceEvent::NotFound.into_err()),
+                                },
+                                Some(range) => match self
+                                    .blob_contents_range(&blob_id, &access_token, range)
+                                    .await?
+                                {
+                                    Some(RangedContents::Partial {
+                                        prefix,
+                                        body,
+                                        range,
+                                    }) => (prefix, body, Some(range)),
+                                    Some(RangedContents::Unsatisfiable { total }) => {
+                                        return Ok(HttpResponse::new(
+                                            StatusCode::RANGE_NOT_SATISFIABLE,
+                                        )
+                                        .with_accept_ranges()
+                                        .with_etag(etag)
+                                        .with_content_range(format!("bytes */{total}")));
+                                    }
+                                    None => return Err(trc::ResourceEvent::NotFound.into_err()),
+                                },
                             };
+
+                            let content_type = req
+                                .uri()
+                                .query()
+                                .and_then(|q| {
+                                    form_urlencoded::parse(q.as_bytes())
+                                        .find(|(k, _)| k == "accept")
+                                        .map(|(_, v)| v.into_owned())
+                                })
+                                .unwrap_or("application/octet-stream".to_string());
+
+                            return Ok(DownloadResponse {
+                                filename: name.to_string(),
+                                content_type,
+                                etag,
+                                prefix,
+                                blob,
+                                range,
+                            }
+                            .into_http_response());
                         }
                     }
                     ("upload", &Method::POST) => {
@@ -900,9 +942,13 @@ impl ParseHttp for Server {
                             return Ok(response);
                         }
                     };
-                    return self
-                        .handle_exchange_request(req, endpoint, access_token, &session)
-                        .await;
+                    return Box::pin(self.handle_exchange_request(
+                        req,
+                        endpoint,
+                        access_token,
+                        &session,
+                    ))
+                    .await;
                 }
                 if path.next().is_none() {
                     if let Some((content_type, body)) = external

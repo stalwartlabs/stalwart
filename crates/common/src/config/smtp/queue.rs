@@ -6,14 +6,14 @@
 
 use super::*;
 use crate::{
-    config::server::ServerProtocol,
+    TlsConnectors,
+    config::{server::ServerProtocol, smtp::oauth::RelayAuth},
     expr::{
         if_block::{BootstrapExprExt, IfBlock},
         *,
     },
 };
 use ahash::AHashMap;
-use directory::Credentials;
 use mail_auth::IpLookupStrategy;
 use registry::schema::{
     enums::{self, ExpressionVariable, MtaRequiredOrOptional},
@@ -22,12 +22,14 @@ use registry::schema::{
         DsnReportSettings, MtaConnectionStrategy, MtaDeliveryExpiration, MtaDeliverySchedule,
         MtaDeliveryScheduleIntervalsOrDefault, MtaInboundThrottle, MtaOutboundStrategy,
         MtaOutboundThrottle, MtaQueueQuota, MtaRoute, MtaTlsStrategy, MtaVirtualQueue,
+        TlsClientSettings,
     },
 };
 use std::{
     fmt::Display,
     hash::{Hash, Hasher},
     net::IpAddr,
+    sync::Arc,
     time::Duration,
 };
 
@@ -182,9 +184,41 @@ pub struct RelayConfig {
     pub address: HostOrIp<Box<str>, IpStr>,
     pub port: u16,
     pub protocol: ServerProtocol,
-    pub auth: Option<Credentials>,
+    pub auth: Option<RelayAuth>,
     pub tls_implicit: bool,
     pub tls_allow_invalid_certs: bool,
+    pub tls_connectors: RelayTlsConnectors,
+}
+
+#[derive(Clone)]
+pub enum RelayTlsConnectors {
+    Default,
+    Custom(Arc<TlsConnectors>),
+    Invalid(Arc<str>),
+}
+
+impl PartialEq for RelayTlsConnectors {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (RelayTlsConnectors::Default, RelayTlsConnectors::Default) => true,
+            (RelayTlsConnectors::Custom(a), RelayTlsConnectors::Custom(b)) => Arc::ptr_eq(a, b),
+            (RelayTlsConnectors::Invalid(a), RelayTlsConnectors::Invalid(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RelayTlsConnectors {}
+
+impl Hash for RelayTlsConnectors {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            RelayTlsConnectors::Default => {}
+            RelayTlsConnectors::Custom(connectors) => Arc::as_ptr(connectors).hash(state),
+            RelayTlsConnectors::Invalid(reason) => reason.hash(state),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -369,14 +403,28 @@ impl QueueConfig {
                     );
                 }
                 MtaRoute::Relay(route) => {
-                    let secret = route
-                        .auth_secret
-                        .secret()
-                        .await
-                        .map_err(|err| {
-                            bp.build_error(obj.id, err);
-                        })
-                        .unwrap_or_default();
+                    let auth = match Box::pin(RelayAuth::parse(route.auth)).await {
+                        Ok(auth) => auth,
+                        Err(err) => {
+                            bp.build_error(obj.id, err.as_str());
+                            Some(RelayAuth::invalid(err))
+                        }
+                    };
+                    let tls_connectors = match &route.tls_settings {
+                        TlsClientSettings::Default => RelayTlsConnectors::Default,
+                        settings => match settings
+                            .material()
+                            .await
+                            .and_then(|material| TlsConnectors::from_material(&material))
+                        {
+                            Ok(connectors) => RelayTlsConnectors::Custom(Arc::new(connectors)),
+                            Err(err) => {
+                                let reason = format!("Invalid TLS settings: {err}");
+                                bp.build_error(obj.id, reason.as_str());
+                                RelayTlsConnectors::Invalid(reason.into())
+                            }
+                        },
+                    };
                     queue.routing_strategy.insert(
                         route.name,
                         RoutingStrategy::Relay(RelayConfig {
@@ -393,15 +441,10 @@ impl QueueConfig {
                                 enums::MtaProtocol::Smtp => ServerProtocol::Smtp,
                                 enums::MtaProtocol::Lmtp => ServerProtocol::Lmtp,
                             },
-                            auth: route.auth_username.zip(secret).map(|(user, secret)| {
-                                Credentials::Basic {
-                                    username: user,
-                                    secret: secret.into_owned(),
-                                    mfa_token: None,
-                                }
-                            }),
+                            auth,
                             tls_implicit: route.implicit_tls,
                             tls_allow_invalid_certs: route.allow_invalid_certs,
+                            tls_connectors,
                         }),
                     );
                 }
@@ -631,6 +674,14 @@ impl std::fmt::Debug for RelayConfig {
             .field("protocol", &self.protocol)
             .field("tls_implicit", &self.tls_implicit)
             .field("tls_allow_invalid_certs", &self.tls_allow_invalid_certs)
+            .field(
+                "tls_connectors",
+                &match &self.tls_connectors {
+                    RelayTlsConnectors::Default => "default",
+                    RelayTlsConnectors::Custom(_) => "custom",
+                    RelayTlsConnectors::Invalid(_) => "invalid",
+                },
+            )
             .finish()
     }
 }

@@ -5,8 +5,13 @@
  */
 
 use super::{
-    FolderCounts, FolderEntryIds, FolderFieldSet, FolderRenderer, FolderSelector,
-    props::FolderProp, removed_folder_status, resolve_folder,
+    FolderFieldSet, FolderSelector,
+    props::FolderProp,
+    removed_folder_status,
+    shared::{
+        Listed, ListingRenderers, SharedListing, names_other_account, names_shared_root,
+        reaches_shared, resolve_listed,
+    },
 };
 use crate::{
     ews::{
@@ -34,41 +39,54 @@ pub(crate) async fn get_folder(
     request: &GetFolder<'_>,
 ) -> trc::Result<HttpResponse> {
     let tree = ctx.folder_tree(server).await?;
+    let listing = if request.folder_ids.iter().any(|id| {
+        let selector = FolderSelector::from(id);
+        names_shared_root(ctx, selector) || names_other_account(ctx, selector)
+    }) {
+        SharedListing::load(server, ctx).await?
+    } else {
+        None
+    };
     let mut resolved = Vec::with_capacity(request.folder_ids.len());
     for id in &request.folder_ids {
+        let selector = FolderSelector::from(id);
+        if let Some(found) = listing
+            .as_ref()
+            .and_then(|listing| listing.group_folder(selector))
+        {
+            resolved.push(found);
+            continue;
+        }
         resolved.push(
-            match resolve_folder(server, ctx, &tree, FolderSelector::from(id)).await? {
+            match resolve_listed(server, ctx, &tree, listing.as_ref(), selector).await? {
                 Err(status) => Err(removed_folder_status(ctx, &tree, id).unwrap_or(status)),
                 found => found,
             },
         );
     }
     let fields = FolderFieldSet::from_shape(&request.shape);
-    let renderer = FolderRenderer {
-        tree: &tree,
-        access: &ctx.access,
-        account_id: ctx.account.account_id,
-        fields,
-        counts: FolderCounts::load(
+    let mut renderers = ListingRenderers::new(server, ctx, &tree, listing.as_ref(), fields).await?;
+    renderers
+        .load_counts(
             server,
             ctx,
+            listing.as_ref(),
             fields,
-            resolved
+            &resolved
                 .iter()
-                .filter_map(|entry| entry.as_ref().ok().copied()),
+                .filter_map(|listed| listed.as_ref().ok().copied())
+                .collect::<Vec<_>>(),
         )
-        .await?,
-        entry_ids: FolderEntryIds::load(server, ctx, fields).await?,
-    };
+        .await?;
 
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::GetFolder);
-    for entry in resolved {
-        messages.message(&match entry {
-            Ok(entry) => MessageResult {
+    for listed in resolved {
+        messages.message(&match listed {
+            Ok(listed) => MessageResult {
                 status: Status::SUCCESS,
                 body: Some(FolderInfoMessage {
-                    folders: vec![renderer.render(entry)],
+                    folders: vec![renderers.of(listed.slot).render(listed.entry)],
                 }),
             },
             Err(status) => MessageResult { status, body: None },
@@ -84,9 +102,19 @@ pub(crate) async fn find_folder(
     request: &FindFolder<'_>,
 ) -> trc::Result<HttpResponse> {
     let tree = ctx.folder_tree(server).await?;
+    let listing = if request
+        .parent_folder_ids
+        .iter()
+        .any(|id| reaches_shared(ctx, FolderSelector::from(id)))
+    {
+        SharedListing::load(server, ctx).await?
+    } else {
+        None
+    };
+    let listing = listing.as_ref();
     let mut parents = Vec::with_capacity(request.parent_folder_ids.len());
     for id in &request.parent_folder_ids {
-        parents.push(resolve_folder(server, ctx, &tree, FolderSelector::from(id)).await?);
+        parents.push(resolve_listed(server, ctx, &tree, listing, FolderSelector::from(id)).await?);
     }
     let filter = request
         .restriction
@@ -110,40 +138,38 @@ pub(crate) async fn find_folder(
     let filter_counts = filter
         .as_ref()
         .is_some_and(|filter| filter.props().any(FolderProp::needs_counts));
-    let mut renderer = FolderRenderer {
-        tree: &tree,
-        access: &ctx.access,
-        account_id: ctx.account.account_id,
-        fields,
-        counts: if filter_counts {
-            FolderCounts::load(
-                server,
-                ctx,
-                fields.with_counts(),
-                parents
-                    .iter()
-                    .filter_map(|parent| parent.as_ref().ok().copied())
-                    .flat_map(|parent| scope(&tree, parent, traversal)),
-            )
-            .await?
-        } else {
-            FolderCounts::default()
-        },
-        entry_ids: FolderEntryIds::load(server, ctx, fields).await?,
-    };
-    let matches = parents
+    let scoped = parents
         .iter()
         .map(|parent| match parent {
-            Ok(parent) => scope(&tree, parent, traversal)
-                .filter(|entry| {
-                    filter
-                        .as_ref()
-                        .is_none_or(|filter| filter.matches(&|prop| renderer.value(entry, prop)))
-                })
-                .collect::<Vec<_>>(),
+            Ok(parent) => listed_scope(&tree, listing, *parent, traversal).collect::<Vec<_>>(),
             Err(_) => Vec::new(),
         })
         .collect::<Vec<_>>();
+    let mut renderers = ListingRenderers::new(server, ctx, &tree, listing, fields).await?;
+    if filter_counts {
+        renderers
+            .load_counts(
+                server,
+                ctx,
+                listing,
+                fields.with_counts(),
+                &scoped.iter().flatten().copied().collect::<Vec<_>>(),
+            )
+            .await?;
+    }
+    let matches = match &filter {
+        Some(filter) => scoped
+            .into_iter()
+            .map(|mut scoped| {
+                scoped.retain(|listed| {
+                    let renderer = renderers.of(listed.slot);
+                    filter.matches(&|prop| renderer.value(listed.entry, prop))
+                });
+                scoped
+            })
+            .collect::<Vec<_>>(),
+        None => scoped,
+    };
     let windows = parents
         .iter()
         .zip(&matches)
@@ -153,11 +179,19 @@ pub(crate) async fn find_folder(
         })
         .collect::<Vec<_>>();
     if !filter_counts {
-        let mut visible = Vec::with_capacity(windows.iter().map(|window| window.count).sum());
-        for (matches, window) in matches.iter().zip(&windows) {
-            visible.extend_from_slice(window.slice(matches));
-        }
-        renderer.counts = FolderCounts::load(server, ctx, fields, visible.iter().copied()).await?;
+        renderers
+            .load_counts(
+                server,
+                ctx,
+                listing,
+                fields,
+                &matches
+                    .iter()
+                    .zip(&windows)
+                    .flat_map(|(matches, window)| window.slice(matches).iter().copied())
+                    .collect::<Vec<_>>(),
+            )
+            .await?;
     }
 
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
@@ -171,7 +205,7 @@ pub(crate) async fn find_folder(
                         folders: window
                             .slice(matches)
                             .iter()
-                            .map(|entry| renderer.render(entry))
+                            .map(|listed| renderers.of(listed.slot).render(listed.entry))
                             .collect(),
                         paging: window.paging,
                     }),
@@ -183,6 +217,19 @@ pub(crate) async fn find_folder(
     }
     messages.finish();
     Ok(ews_response(out))
+}
+
+fn listed_scope<'t>(
+    tree: &'t FolderTree,
+    listing: Option<&'t SharedListing>,
+    parent: Listed<'t>,
+    traversal: FolderQueryTraversal,
+) -> impl Iterator<Item = Listed<'t>> + Clone + 't {
+    scope(tree, parent.entry, traversal).map(Listed::own).chain(
+        listing
+            .into_iter()
+            .flat_map(move |listing| listing.below(parent.entry, traversal)),
+    )
 }
 
 fn scope<'t>(

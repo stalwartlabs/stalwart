@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     cache::ExchangeCacheFetch,
-    folders::FolderNode,
+    folders::{FolderNode, access::LogonAccess, shared::FolderOwner},
     mail::{CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
     store::{FolderKind, FolderRef, account::ExchangeAccountStore, object::OwnerStamp},
     submit::{
@@ -46,11 +46,11 @@ use exchange_proto::{
         types::EasDateTime,
         wbxml::Decoder,
     },
-    ids::eas::EasServerId,
 };
 use groupware::cache::GroupwareCache;
 use jiff::Timestamp;
-use std::fmt::Debug;
+use mail_parser::MessageParser;
+use std::{borrow::Cow, fmt::Debug};
 use store::{ValueKey, blake3, rand, write::now};
 use trc::{AddContext, EventType, LimitEvent};
 use types::{
@@ -58,6 +58,7 @@ use types::{
     field::EmailField,
     special_use::SpecialUse,
 };
+use utils::sanitize_email;
 
 const MERGE_MEMORY_FACTOR: usize = 4;
 const TRANSIENT_REPLY: char = '4';
@@ -125,16 +126,11 @@ impl EasCompose for Server {
         if !ctx.allows(EasDataKind::Mail) {
             return failed(CommonStatus::ACCESS_DENIED.into(), &Refusal::MailNotAllowed);
         }
-        if let Some(account_id) = request.account_id.as_deref()
-            && !self
-                .account_info(ctx.account_id)
-                .await?
-                .addresses()
-                .iter()
-                .any(|address| address.eq_ignore_ascii_case(account_id))
-        {
+        let Some(sender) =
+            sender_owner(self, ctx, request.account_id.as_deref(), &request.mime).await?
+        else {
             return failed(CommonStatus::INVALID_ACCOUNT_ID.into(), &Refusal::AccountId);
-        }
+        };
         if request.template_id.is_some() {
             return failed(CommonStatus::IRM_FEATURE_DISABLED.into(), &Refusal::Irm);
         }
@@ -145,12 +141,29 @@ impl EasCompose for Server {
             ComposeCommand::SmartReply => Some(SmartMode::Reply),
             ComposeCommand::SmartForward => Some(SmartMode::Forward),
         };
-        let source = mode
-            .zip(request.source.as_ref())
-            .map(|(mode, source)| (mode, SourceItem::resolve(&cache, source)));
+        let requested = mode.zip(request.source.as_ref());
+        let source_ctx = requested
+            .and_then(|(_, source)| source_owner(ctx, source))
+            .and_then(|owner| ctx.scoped(owner));
+        let source_cache = match source_ctx.as_deref() {
+            Some(scoped) if scoped.account_id != ctx.account_id => {
+                Some(self.get_cached_messages(scoped.account_id).await?)
+            }
+            _ => None,
+        };
+        let source = requested.map(|(mode, source)| {
+            let item = match source_ctx.as_deref() {
+                Some(scoped) => {
+                    SourceItem::resolve(scoped, source_cache.as_ref().unwrap_or(&cache), source)
+                }
+                None => SourceItem::Missing,
+            };
+            (mode, item)
+        });
+        let source_ctx = source_ctx.as_deref().unwrap_or(ctx);
         let source_row = match source {
             Some((_, SourceItem::Mail { document_id, .. })) => {
-                source_metadata(self, ctx.account_id, document_id).await?
+                source_metadata(self, source_ctx.account_id, document_id).await?
             }
             _ => None,
         };
@@ -182,7 +195,7 @@ impl EasCompose for Server {
                     .and_then(|source| source.instance_id);
                 Box::pin(merge_event(
                     self,
-                    ctx,
+                    source_ctx,
                     &request.mime,
                     instance,
                     container_id,
@@ -219,6 +232,7 @@ impl EasCompose for Server {
             cache
                 .mailbox_by_role(&SpecialUse::Sent)
                 .map(|mailbox| SaveCopy {
+                    account_id: ctx.account_id,
                     mailbox_id: mailbox.document_id,
                     carried: None,
                 })
@@ -229,7 +243,7 @@ impl EasCompose for Server {
         match self
             .submit(Submission {
                 access_token: &ctx.access_token,
-                account_id: ctx.account_id,
+                account_id: sender.account_id(ctx.account_id),
                 instance: &ctx.session.instance,
                 session_id: ctx.session.session_id,
                 message: Outgoing::Composed { raw, save_copy },
@@ -244,7 +258,7 @@ impl EasCompose for Server {
         {
             Ok(_) => {
                 if let Some((mode, SourceItem::Mail { document_id, .. })) = source {
-                    mark_source(self, ctx, document_id, mode).await;
+                    mark_source(self, source_ctx, document_id, mode).await;
                 }
                 Ok(EasResponse::Empty)
             }
@@ -362,17 +376,74 @@ enum SourceItem {
     Missing,
 }
 
+fn source_owner(ctx: &EasContext<'_>, source: &Source<'_>) -> Option<FolderOwner> {
+    source
+        .item_id
+        .as_deref()
+        .or(source.long_id.as_deref())
+        .and_then(|id| ctx.resolve_item(id))
+}
+
+async fn sender_owner(
+    server: &Server,
+    ctx: &EasContext<'_>,
+    account_id: Option<&str>,
+    mime: &[u8],
+) -> trc::Result<Option<FolderOwner>> {
+    let token = &ctx.access_token;
+    let in_groups = token.member_ids().any(|id| !token.is_account_id(id));
+    let address = match account_id {
+        Some(account_id) => Some(Cow::Borrowed(account_id)),
+        None if in_groups => from_address(mime).map(Cow::Owned),
+        None => None,
+    };
+    let Some(address) = address else {
+        return Ok(Some(FolderOwner::Own));
+    };
+    if server
+        .account_info(ctx.account_id)
+        .await?
+        .addresses()
+        .iter()
+        .any(|own| own.eq_ignore_ascii_case(&address))
+    {
+        return Ok(Some(FolderOwner::Own));
+    }
+    let group = if in_groups {
+        server
+            .account_id_from_email(&address, false)
+            .await?
+            .filter(|&group| LogonAccess::of(token, group) == Some(LogonAccess::Member))
+    } else {
+        None
+    };
+    Ok(match (group, account_id) {
+        (Some(group), _) => Some(FolderOwner::Shared(group)),
+        (None, Some(_)) => None,
+        (None, None) => Some(FolderOwner::Own),
+    })
+}
+
+fn from_address(mime: &[u8]) -> Option<String> {
+    MessageParser::new()
+        .parse_headers(mime)?
+        .from()?
+        .first()?
+        .address()
+        .and_then(sanitize_email)
+}
+
 impl SourceItem {
-    fn resolve(cache: &MessageStoreCache, source: &Source<'_>) -> Self {
+    fn resolve(ctx: &EasContext<'_>, cache: &MessageStoreCache, source: &Source<'_>) -> Self {
         let (id, folder_id) = match (source.item_id.as_deref(), source.long_id.as_deref()) {
-            (Some(item_id), _) => (EasServerId::decode(item_id), source.folder_id.as_deref()),
-            (None, Some(long_id)) => (EasServerId::decode(long_id), None),
+            (Some(item_id), _) => (ctx.decode_server_id(item_id), source.folder_id.as_deref()),
+            (None, Some(long_id)) => (ctx.decode_server_id(long_id), None),
             (None, None) => (None, None),
         };
         let Some(id) = id else {
             return SourceItem::Missing;
         };
-        match folder_id.map(FolderNode::from_eas_collection_id) {
+        match folder_id.map(|folder_id| ctx.collection_node(folder_id)) {
             Some(Some(FolderNode::Stored(FolderRef {
                 kind: FolderKind::Mailbox,
                 id: folder,

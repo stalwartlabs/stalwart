@@ -55,6 +55,7 @@ impl MailboxGet for Server {
                 MailboxProperty::TotalThreads,
                 MailboxProperty::UnreadThreads,
                 MailboxProperty::MyRights,
+                MailboxProperty::ShareWith,
             ],
             using,
         )?;

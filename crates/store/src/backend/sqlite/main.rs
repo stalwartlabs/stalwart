@@ -22,7 +22,7 @@ const BUSY_TIMEOUT_MS: u32 = 30000;
 const STATEMENT_CACHE_CAPACITY: usize = 256;
 const MIN_POOL_CONNECTIONS: u32 = 4;
 const MAX_POOL_CONNECTIONS: u32 = 16;
-const DEFAULT_DATABASE_FILE: &str = "stalwart.db";
+pub(crate) const DEFAULT_DATABASE_FILE: &str = "stalwart.db";
 
 impl SqliteStore {
     pub fn open(config: structs::SqliteStore) -> Result<Store, String> {
@@ -56,6 +56,7 @@ impl SqliteStore {
                 .map_err(|err| format!("Failed to build worker pool: {err}"))?,
             blocking: BlockingPermits::new(pool_workers),
             sql: Arc::new(SqlStatements::new()),
+            backup_lock: Default::default(),
         })))
     }
 

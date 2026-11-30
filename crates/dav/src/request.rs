@@ -23,6 +23,7 @@ use crate::{
     common::{
         DavQuery,
         acl::DavAclHandler,
+        assert_propfind_permission,
         lock::{LockRequest, LockRequestHandler},
         propfind::PropFindRequestHandler,
         uri::{DavUriResource, UriResource, canonical_dav_uri},
@@ -178,6 +179,8 @@ impl DavRequestDispatcher for Server {
                         | DavResourceName::Cal
                         | DavResourceName::File
                         | DavResourceName::Scheduling => {
+                            assert_propfind_permission(&access_token, uri.collection)?;
+
                             self.handle_dav_query(
                                 &access_token,
                                 DavQuery::changes(uri, sync_collection, headers),
@@ -313,6 +316,7 @@ impl DavRequestDispatcher for Server {
 
                     match resource {
                         DavResourceName::Card | DavResourceName::Cal | DavResourceName::File => {
+                            assert_propfind_permission(&access_token, uri.collection)?;
                             self.handle_dav_query(
                                 &access_token,
                                 DavQuery::expand(uri, report, headers),

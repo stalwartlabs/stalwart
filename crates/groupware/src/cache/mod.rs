@@ -28,6 +28,7 @@ use common::{
             writer::{SwapChanges, SwapTarget},
         },
     },
+    config::groupware::DISPLAY_NAME_ACCOUNT,
     storage::{
         batch::MAX_BATCH_DOCUMENTS,
         dav::{ResourceChunkBuilder, hierarchy::PathUpdate},
@@ -348,15 +349,13 @@ impl GroupwareCache for Server {
                 name: name.clone(),
                 preferences: vec![AddressBookPreferences {
                     account_id,
-                    name: format!(
-                        "{} ({})",
-                        self.core
-                            .groupware
-                            .default_addressbook_display_name
-                            .as_ref()
-                            .unwrap_or(name),
-                        account_name
-                    ),
+                    name: self
+                        .core
+                        .groupware
+                        .default_addressbook_display_name
+                        .as_ref()
+                        .unwrap_or(name)
+                        .replace(DISPLAY_NAME_ACCOUNT, account_name),
                     ..Default::default()
                 }],
                 subscribers: vec![account_id],
@@ -399,15 +398,13 @@ impl GroupwareCache for Server {
                 name: name.clone(),
                 preferences: vec![CalendarPreferences {
                     account_id,
-                    name: format!(
-                        "{} ({})",
-                        self.core
-                            .groupware
-                            .default_calendar_display_name
-                            .as_ref()
-                            .unwrap_or(name),
-                        account_name
-                    ),
+                    name: self
+                        .core
+                        .groupware
+                        .default_calendar_display_name
+                        .as_ref()
+                        .unwrap_or(name)
+                        .replace(DISPLAY_NAME_ACCOUNT, account_name),
                     flags: CALENDAR_SUBSCRIBED,
                     ..Default::default()
                 }],

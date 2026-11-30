@@ -6,7 +6,7 @@
 
 use super::{
     Parsed,
-    associated::{AssociatedId, open_associated, raw_properties, record_of},
+    associated::{AssociatedId, open_associated, record_of},
 };
 use crate::{
     ews::{
@@ -23,6 +23,7 @@ use crate::{
         task::Tasks,
     },
     mail::fetch_raw_message,
+    mapi::emsmdb::message::recipient_order::is_recipient_order_entry,
     store::{
         folder::FaiMessage,
         object::{ExchangeObject, ExchangeObjectStore},
@@ -35,8 +36,12 @@ use email::{
     message::messagedata::{KEYWORD_BITS, SERVER_SET_KEYWORDS},
 };
 use exchange_proto::ews::{
-    MessageResult, Operation, Status, bulk::BulkRecord, envelope::MessagesWriter,
-    requests::bulk::ExportItems, responses::item::ExportItemsMessage, schema::ResponseCode,
+    MessageResult, Operation, Status,
+    bulk::{BulkRecord, RawProperty},
+    envelope::MessagesWriter,
+    requests::bulk::ExportItems,
+    responses::item::ExportItemsMessage,
+    schema::ResponseCode,
     types::ids::ItemId,
 };
 use groupware::{calendar::CalendarEventContent, contact::ContactCardContent};
@@ -178,7 +183,15 @@ async fn export_mail(
             received_at: i64::try_from(data.received_at).ok(),
             keywords,
             properties: object.map_or_else(Vec::new, |object| {
-                raw_properties(object.properties.as_slice())
+                object
+                    .properties
+                    .iter()
+                    .filter(|property| !is_recipient_order_entry(&property.key))
+                    .map(|property| RawProperty {
+                        key: property.key.as_slice(),
+                        value: property.value.as_slice(),
+                    })
+                    .collect()
             }),
         },
     );

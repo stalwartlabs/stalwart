@@ -7,3 +7,56 @@
 pub mod availability;
 pub mod get;
 pub mod query;
+
+use common::auth::AccessToken;
+use registry::schema::prelude::ObjectType;
+use store::registry::RegistryQuery;
+use types::id::Id;
+
+const ACCOUNT_PREFIX: u32 = 0;
+const MAILING_LIST_PREFIX: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalRef {
+    Account(u32),
+    MailingList(u32),
+}
+
+impl PrincipalRef {
+    pub fn parse(id: Id) -> Option<Self> {
+        match id.prefix_id() {
+            ACCOUNT_PREFIX => Some(PrincipalRef::Account(id.document_id())),
+            MAILING_LIST_PREFIX => Some(PrincipalRef::MailingList(id.document_id())),
+            _ => None,
+        }
+    }
+
+    pub fn account_id(id: Id) -> Option<u32> {
+        match Self::parse(id)? {
+            PrincipalRef::Account(account_id) => Some(account_id),
+            PrincipalRef::MailingList(_) => None,
+        }
+    }
+
+    pub fn id(self) -> Id {
+        match self {
+            PrincipalRef::Account(account_id) => Id::from(account_id),
+            PrincipalRef::MailingList(list_id) => Id::from_parts(MAILING_LIST_PREFIX, list_id),
+        }
+    }
+}
+
+#[cfg_attr(
+    not(feature = "enterprise"),
+    allow(unused_variables, clippy::let_and_return)
+)]
+fn directory_query(object_type: ObjectType, access_token: &AccessToken) -> RegistryQuery {
+    let query = RegistryQuery::new(object_type);
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    let query = query.with_tenant(access_token.tenant_id());
+    // SPDX-SnippetEnd
+    query
+}

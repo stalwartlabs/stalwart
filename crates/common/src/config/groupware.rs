@@ -17,6 +17,8 @@ use std::str::FromStr;
 use store::registry::bootstrap::Bootstrap;
 use utils::template::Template;
 
+pub const DISPLAY_NAME_ACCOUNT: &str = "{account}";
+
 #[derive(Debug, Clone, Default)]
 pub struct GroupwareConfig {
     // DAV settings
@@ -68,6 +70,7 @@ pub struct GroupwareConfig {
     // Sharing settings
     pub max_shares_per_item: usize,
     pub allow_directory_query: bool,
+    pub list_mailing_lists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
@@ -180,6 +183,7 @@ impl GroupwareConfig {
             },
             max_shares_per_item: share.max_shares as usize,
             allow_directory_query: share.allow_directory_queries,
+            list_mailing_lists: share.allow_directory_queries && share.list_mailing_lists,
             itip_http_rsvp_expiration: sched.http_rsvp_link_expiry.into_inner().as_secs(),
             itip_template: Template::parse(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

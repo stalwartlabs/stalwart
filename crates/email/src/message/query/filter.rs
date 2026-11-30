@@ -8,7 +8,10 @@ use super::{
     MailCondition, MailFilter, MailTextField, ThreadKeywordMatch,
     text::{push_text, strip_subject_prefix},
 };
-use crate::cache::email::{MessageAccess, MessageCacheAccess, SearchOperator, thread_keywords};
+use crate::{
+    cache::email::{MessageAccess, MessageCacheAccess, SearchOperator, thread_keywords},
+    message::index::search::header_value_match,
+};
 use common::{MessageStoreCache, cache::email::MessageRef};
 use mail_parser::HeaderName;
 use nlp::language::Language;
@@ -507,18 +510,7 @@ pub fn push_condition(
                 )),
                 (Some(header_name), value) => {
                     let op = match value {
-                        Some(value)
-                            if matches!(
-                                header_name,
-                                HeaderName::MessageId
-                                    | HeaderName::InReplyTo
-                                    | HeaderName::References
-                                    | HeaderName::ResentMessageId
-                            ) =>
-                        {
-                            KeyValueMatch::Equals(value)
-                        }
-                        Some(value) => KeyValueMatch::Contains(value),
+                        Some(value) => header_value_match(&header_name, value),
                         None => KeyValueMatch::Exists,
                     };
                     filters.push(SearchFilter::KeyValue {

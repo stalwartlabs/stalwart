@@ -99,7 +99,7 @@ impl RequestHandler for Server {
     ) -> Response<'x> {
         let using = request.using;
         let mut response = Response::new(
-            access_token.state(),
+            access_token.session_state(),
             request.created_ids,
             request.method_calls.len(),
         );

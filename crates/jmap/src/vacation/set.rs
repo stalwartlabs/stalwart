@@ -12,7 +12,7 @@ use jmap_proto::{
     method::set::{SetRequest, SetResponse},
     object::vacation_response::{self, VacationResponseProperty, VacationResponseValue},
     references::resolve::ResolveCreatedReference,
-    request::IntoValid,
+    request::MaybeInvalid,
     types::state::State,
 };
 use jmap_tools::{Key, Value};
@@ -44,8 +44,12 @@ impl VacationResponseSet for Server {
                 .await?,
             );
 
-        for id in request.unwrap_destroy().into_valid() {
-            response.not_destroyed.append(id, SetError::singleton());
+        for id in request.unwrap_destroy() {
+            let error = match id {
+                MaybeInvalid::Value(_) => SetError::singleton(),
+                MaybeInvalid::Invalid(_) => SetError::not_found(),
+            };
+            response.not_destroyed.append(id, error);
         }
 
         // Process set or update requests
@@ -63,8 +67,8 @@ impl VacationResponseSet for Server {
                 }
             }
             (_, Some(update)) if !update.is_empty() => {
-                for (id, obj) in update.into_valid() {
-                    if id.is_singleton() {
+                for (id, obj) in update {
+                    if matches!(&id, MaybeInvalid::Value(id) if id.is_singleton()) {
                         changes = Some(obj);
                     } else {
                         response.not_updated.append(

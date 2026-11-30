@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+pub(crate) mod access;
 pub mod autodiscover;
 pub mod cache;
 pub mod contact_group;

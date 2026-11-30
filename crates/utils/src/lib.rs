@@ -19,6 +19,7 @@ pub mod map;
 pub mod memory;
 pub mod outbound;
 pub mod runtime;
+pub mod signal;
 pub mod snowflake;
 pub mod template;
 pub mod text;
@@ -149,38 +150,6 @@ pub fn exit_failed() -> ! {
     runtime::exit(1)
 }
 
-pub async fn wait_for_shutdown() {
-    #[cfg(not(target_env = "msvc"))]
-    let signal = {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let mut h_term = signal(SignalKind::terminate()).failed("start signal handler");
-        let mut h_int = signal(SignalKind::interrupt()).failed("start signal handler");
-
-        tokio::select! {
-            _ = h_term.recv() => "SIGTERM",
-            _ = h_int.recv() => "SIGINT",
-        }
-    };
-
-    #[cfg(target_env = "msvc")]
-    let signal = {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => "SIGINT",
-            Err(err) => {
-                trc::event!(
-                    Server(trc::ServerEvent::ThreadError),
-                    Details = "Unable to listen for shutdown signal",
-                    Reason = err.to_compact_string(),
-                );
-                "Error"
-            }
-        }
-    };
-
-    trc::event!(Server(trc::ServerEvent::Shutdown), CausedBy = signal);
-}
-
 pub trait DomainPart {
     fn to_lowercase_address(&self, lower_local: bool) -> String;
     fn to_canonical_address(&self) -> Cow<'_, str>;
@@ -281,6 +250,20 @@ impl<T: AsRef<[u8]>> HexEncode for T {
 }
 
 static NIL_CHAR: char = char::from_u32(0).unwrap();
+
+pub fn is_same_organizational_domain(a: &str, b: &str) -> bool {
+    let a = ascii_lowercase(a);
+    let b = ascii_lowercase(b);
+    psl::domain_str(&a).unwrap_or(&a) == psl::domain_str(&b).unwrap_or(&b)
+}
+
+fn ascii_lowercase(value: &str) -> Cow<'_, str> {
+    if value.bytes().any(|ch| ch.is_ascii_uppercase()) {
+        Cow::Owned(value.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(value)
+    }
+}
 
 const MAX_ADDRESS_LEN: usize = 256;
 const MAX_DOMAIN_LEN: usize = 255;
@@ -486,10 +469,15 @@ pub fn sanitize_domain(domain: &str) -> Option<String> {
 }
 
 pub fn is_valid_domain(domain: &str) -> bool {
-    const RESERVED_TLDS: &[&str] = &[
+    let tld = domain.rsplit_once('.').map_or(domain, |(_, tld)| tld);
+    hashify::set!(
+        tld.as_bytes(),
         "test",
+        "example",
+        "invalid",
         "localhost",
         "local",
+        "alt",
         "internal",
         "lan",
         "home",
@@ -497,12 +485,8 @@ pub fn is_valid_domain(domain: &str) -> bool {
         "intranet",
         "private",
         "localdomain",
-    ];
-    (domain.contains('.') && psl::suffix(domain.as_bytes()).is_some_and(|s| s.typ().is_some()))
-        || RESERVED_TLDS.contains(&domain)
-        || domain
-            .rsplit_once('.')
-            .is_some_and(|(_, tld)| RESERVED_TLDS.contains(&tld))
+        "dn42",
+    ) || (domain.contains('.') && psl::suffix(domain.as_bytes()).is_some_and(|s| s.typ().is_some()))
 }
 
 pub fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {

@@ -278,7 +278,6 @@ pub(super) fn known_namespace(raw: &str) -> Option<&'static (Namespace, &'static
 
 pub(super) fn extension_namespace(raw: &str) -> Option<&'static str> {
     hashify::map!(raw.as_bytes(), &'static str,
-        "http://apple.com/ns/ical/" => "http://apple.com/ns/ical/",
         "http://me.com/_namespace/" => "http://me.com/_namespace/",
         "urn:mobileme:davservices" => "urn:mobileme:davservices",
         "http://owncloud.org/ns" => "http://owncloud.org/ns",

@@ -18,6 +18,7 @@ use common::{
             GrantType,
             client::{ResolveContext, ResolveMode, ResolvedClient},
             grant::{GrantDeletion, GrantRotation, NewOAuthGrant, RECOVERY_ADMIN_GRANT_ID},
+            is_issued_code,
             oidc::StandardClaims,
             registration::GRANT_TYPE_DEVICE_CODE,
             scope::OAuthScopes,
@@ -26,6 +27,7 @@ use common::{
     },
     cache::invalidate::CacheInvalidationBuilder,
 };
+use directory::core::secret::secret_eq;
 use encodify::base64::{STANDARD, URL_SAFE_NO_PAD};
 use http_proto::*;
 use hyper::{StatusCode, header::WWW_AUTHENTICATE};
@@ -283,6 +285,9 @@ impl TokenHandler for Server {
         ) else {
             return Ok(TokenResponse::error(ErrorType::InvalidRequest));
         };
+        if !is_issued_code(code) {
+            return Ok(TokenResponse::error(ErrorType::InvalidGrant));
+        }
 
         let Some(auth_code_) = self
             .in_memory_store()
@@ -348,6 +353,9 @@ impl TokenHandler for Server {
         else {
             return Ok(TokenResponse::error(ErrorType::InvalidRequest));
         };
+        if !is_issued_code(device_code) {
+            return Ok(TokenResponse::error(ErrorType::InvalidGrant));
+        }
 
         let Some(auth_code_) = self
             .in_memory_store()
@@ -738,17 +746,6 @@ fn verify_pkce(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
     };
-    let constant_time_eq = |a: &[u8], b: &[u8]| {
-        if a.len() != b.len() {
-            return false;
-        }
-        let mut diff: u8 = 0;
-        for (x, y) in a.iter().zip(b.iter()) {
-            diff |= x ^ y;
-        }
-        diff == 0
-    };
-
     match (stored, verifier) {
         (ArchivedPkceCodeChallenge::None, None) => is_confidential,
         (ArchivedPkceCodeChallenge::S256(expected), Some(verifier))
@@ -758,7 +755,7 @@ fn verify_pkce(
             let mut computed = [0u8; PKCE_S256_LEN];
             URL_SAFE_NO_PAD
                 .encode_str(digest, &mut computed)
-                .is_ok_and(|computed| constant_time_eq(expected.as_bytes(), computed.as_bytes()))
+                .is_ok_and(|computed| secret_eq(expected.as_bytes(), computed.as_bytes()))
         }
         _ => false,
     }

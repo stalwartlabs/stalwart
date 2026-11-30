@@ -7,7 +7,9 @@
 pub mod access;
 mod build;
 pub(crate) mod copy;
+mod group_cache;
 pub mod rights;
+pub mod shared;
 pub(crate) mod tree;
 mod write;
 
@@ -99,6 +101,7 @@ special_folders! {
     Shortcuts = 22, "Shortcuts", None;
     DeferredAction = 23, "Deferred Action", None;
     SpoolerQueue = 24, "Spooler Queue", None;
+    SharedFolders = 25, "Shared Folders", Note;
 }
 
 pub(crate) const SYNC_ISSUES_FOLDERS: [SpecialFolder; 3] = [

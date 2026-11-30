@@ -151,6 +151,7 @@ impl ExchangeCacheFetch for Server {
             verification: Verification::capture(&self.inner.cache.revalidate, &*update_lock),
             update_lock,
             containers: Default::default(),
+            folder_tree: Default::default(),
             size: 0,
         };
         cache.size = weight(&cache);
@@ -480,6 +481,11 @@ fn weight(cache: &ExchangeAccountCache) -> u64 {
             .load()
             .as_ref()
             .map_or(0, |meta| meta.size())
+        + cache
+            .folder_tree
+            .load()
+            .as_ref()
+            .map_or(0, |cached| cached.size)
 }
 
 #[cfg(all(test, stalwart_tests))]

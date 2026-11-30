@@ -6,6 +6,7 @@
 
 use super::{
     ContainerClass, FolderNode, SYNC_ISSUES_FOLDERS, SpecialFolder, WritableFolder,
+    group_cache::GroupTree,
     tree::{FolderTree, HierarchyVersion, PendingFolder, TreeBuilder},
 };
 use crate::{
@@ -18,7 +19,11 @@ use crate::{
 };
 use common::{
     GroupwareResources, MessageStoreCache, Server,
-    cache::exchange::{ContainerEntry, ContainerMeta, ExchangeAccountCache, FolderKey},
+    cache::exchange::{
+        CachedFolderTree, ContainerEntry, ContainerMeta, ExchangeAccountCache, FolderKey,
+        FolderTreeKey,
+    },
+    config::groupware::DISPLAY_NAME_ACCOUNT,
 };
 use email::cache::{MessageCacheFetch, mailbox::MailboxCacheAccess};
 use groupware::{
@@ -102,6 +107,22 @@ impl FolderSources {
         })
     }
 
+    async fn load(
+        server: &Server,
+        account_id: u32,
+        data_types: Bitmap<DataType>,
+    ) -> trc::Result<(Arc<ExchangeAccountCache>, Self)> {
+        let exchange = server.get_cached_exchange(account_id).await?;
+        let sources = FolderSources::fetch(server, account_id, data_types).await?;
+        if !sources.leads(&exchange) {
+            return Ok((exchange, sources));
+        }
+        server.mark_exchange_stale(account_id);
+        let exchange = server.get_cached_exchange(account_id).await?;
+        let sources = FolderSources::fetch(server, account_id, data_types).await?;
+        Ok((exchange, sources))
+    }
+
     fn leads(&self, exchange: &ExchangeAccountCache) -> bool {
         let [mail_seen, calendar_seen, address_book_seen, _] = exchange.change_ids;
         self.mail
@@ -116,6 +137,27 @@ impl FolderSources {
                 .as_ref()
                 .is_some_and(|address_books| address_books.container_change_id > address_book_seen)
     }
+
+    fn tree_key(
+        &self,
+        exchange: &ExchangeAccountCache,
+        data_types: Bitmap<DataType>,
+    ) -> FolderTreeKey {
+        FolderTreeKey {
+            data_types,
+            store_instance: exchange.store_instance,
+            calendar: self
+                .calendars
+                .as_ref()
+                .map_or(0, |calendars| calendars.container_change_id),
+            address_book: self
+                .address_books
+                .as_ref()
+                .map_or(0, |address_books| address_books.container_change_id),
+            exchange_change: exchange.exchange_change,
+            folder_base: exchange.folder_base,
+        }
+    }
 }
 
 pub trait ExchangeFolders: Sync + Send {
@@ -124,135 +166,202 @@ pub trait ExchangeFolders: Sync + Send {
         account_id: u32,
         data_types: Bitmap<DataType>,
     ) -> impl Future<Output = trc::Result<FolderTree>> + Send;
+
+    fn shared_folder_tree(
+        &self,
+        account_id: u32,
+        data_types: Bitmap<DataType>,
+    ) -> impl Future<Output = trc::Result<Arc<FolderTree>>> + Send;
 }
 
 impl ExchangeFolders for Server {
+    async fn shared_folder_tree(
+        &self,
+        account_id: u32,
+        data_types: Bitmap<DataType>,
+    ) -> trc::Result<Arc<FolderTree>> {
+        let mut tree_types = Bitmap::new()
+            .with_item(DataType::Email)
+            .with_item(DataType::CalendarEvent)
+            .with_item(DataType::ContactCard);
+        tree_types.intersection(&data_types);
+        let data_types = tree_types;
+        let (exchange, sources) = FolderSources::load(self, account_id, data_types).await?;
+        let key = sources.tree_key(&exchange, data_types);
+        let mail = sources.mail.clone();
+        let (mail_version, mailboxes) = mail.as_deref().map_or((0, &[][..]), |mail| {
+            (mail.mailboxes.change_id, &*mail.mailboxes.items)
+        });
+        let group = match exchange
+            .folder_tree(&key)
+            .and_then(|cached| cached.downcast::<GroupTree>().ok())
+        {
+            Some(cached) if cached.tree.version().mail == mail_version => {
+                return Ok(cached.tree.clone());
+            }
+            Some(cached) if cached.same_mailboxes(mailboxes) => {
+                cached.with_mail_version(mail_version)
+            }
+            _ => GroupTree::new(
+                Arc::new(
+                    build_folder_tree(self, account_id, data_types, &exchange, sources).await?,
+                ),
+                mailboxes,
+            ),
+        };
+        let tree = group.tree.clone();
+        exchange.publish_folder_tree(Arc::new(CachedFolderTree {
+            key,
+            size: group.size(),
+            tree: Arc::new(group),
+        }));
+        Ok(tree)
+    }
+
     async fn exchange_folder_tree(
         &self,
         account_id: u32,
         data_types: Bitmap<DataType>,
     ) -> trc::Result<FolderTree> {
-        let mut exchange = self.get_cached_exchange(account_id).await?;
-        let mut sources = FolderSources::fetch(self, account_id, data_types).await?;
-        if sources.leads(&exchange) {
-            self.mark_exchange_stale(account_id);
-            exchange = self.get_cached_exchange(account_id).await?;
-            sources = FolderSources::fetch(self, account_id, data_types).await?;
-        }
-        let FolderSources {
-            mail,
-            calendars,
-            address_books,
-        } = sources;
-        let base = exchange.folder_base.first().copied().unwrap_or_default();
-        let want_calendars = data_types.contains(DataType::CalendarEvent);
-        let want_address_books = data_types.contains(DataType::ContactCard);
-        let calendars = calendars.as_ref();
-        let address_books = address_books.as_ref();
+        let (exchange, sources) = FolderSources::load(self, account_id, data_types).await?;
+        build_folder_tree(self, account_id, data_types, &exchange, sources).await
+    }
+}
 
-        let mut version = HierarchyVersion {
-            mail: mail.as_ref().map_or(0, |mail| mail.mailboxes.change_id),
-            calendar: calendars.map_or(0, |calendars| calendars.container_change_id),
-            address_book: address_books
-                .map_or(0, |address_books| address_books.container_change_id),
-            ..Default::default()
-        };
-        let mut builder = TreeBuilder::with_capacity(
-            32 + mail.as_ref().map_or(0, |mail| mail.mailboxes.items.len()),
+async fn build_folder_tree(
+    server: &Server,
+    account_id: u32,
+    data_types: Bitmap<DataType>,
+    exchange: &ExchangeAccountCache,
+    sources: FolderSources,
+) -> trc::Result<FolderTree> {
+    let FolderSources {
+        mail,
+        calendars,
+        address_books,
+    } = sources;
+    let base = exchange.folder_base.first().copied().unwrap_or_default();
+    let want_calendars = data_types.contains(DataType::CalendarEvent);
+    let want_address_books = data_types.contains(DataType::ContactCard);
+    let calendars = calendars.as_ref();
+    let address_books = address_books.as_ref();
+
+    let mut version = HierarchyVersion {
+        mail: mail.as_ref().map_or(0, |mail| mail.mailboxes.change_id),
+        calendar: calendars.map_or(0, |calendars| calendars.container_change_id),
+        address_book: address_books.map_or(0, |address_books| address_books.container_change_id),
+        ..Default::default()
+    };
+    let mut builder =
+        TreeBuilder::with_capacity(32 + mail.as_ref().map_or(0, |mail| mail.mailboxes.items.len()));
+    builder.push(PendingFolder {
+        node: FolderNode::Special(SpecialFolder::Root),
+        parent: None,
+        name: super::special_name(SpecialFolder::Root),
+        class: SpecialFolder::Root.class(),
+        special: Some(SpecialFolder::Root),
+        change_id: base,
+        search: false,
+    });
+    builder.push_special(SpecialFolder::IpmSubtree, SpecialFolder::Root, base);
+    for folder in ROOT_FOLDERS {
+        builder.push_special(folder, SpecialFolder::Root, base);
+    }
+
+    if let Some(mail) = &mail {
+        let classes = mailbox_classes(server, account_id, exchange).await?;
+        push_mailboxes(&mut builder, exchange, mail, &classes);
+        builder.push_special(SpecialFolder::Outbox, SpecialFolder::IpmSubtree, base);
+        let sync_issues = builder.adopt_or_push_special(
+            SpecialFolder::SyncIssues,
+            FolderNode::Special(SpecialFolder::IpmSubtree),
+            base,
         );
-        builder.push(PendingFolder {
-            node: FolderNode::Special(SpecialFolder::Root),
-            parent: None,
-            name: super::special_name(SpecialFolder::Root),
-            class: SpecialFolder::Root.class(),
-            special: Some(SpecialFolder::Root),
-            change_id: base,
-            search: false,
-        });
-        builder.push_special(SpecialFolder::IpmSubtree, SpecialFolder::Root, base);
-        for folder in ROOT_FOLDERS {
-            builder.push_special(folder, SpecialFolder::Root, base);
+        for folder in SYNC_ISSUES_FOLDERS {
+            builder.adopt_or_push_special(folder, sync_issues, base);
         }
-
-        if let Some(mail) = &mail {
-            let classes = mailbox_classes(self, account_id, &exchange).await?;
-            push_mailboxes(&mut builder, &exchange, mail, &classes);
-            builder.push_special(SpecialFolder::Outbox, SpecialFolder::IpmSubtree, base);
-            let sync_issues = builder.adopt_or_push_special(
-                SpecialFolder::SyncIssues,
-                FolderNode::Special(SpecialFolder::IpmSubtree),
-                base,
-            );
-            for folder in SYNC_ISSUES_FOLDERS {
-                builder.adopt_or_push_special(folder, sync_issues, base);
-            }
-            if !builder.has_special(SpecialFolder::Notes) {
-                builder.push_special(SpecialFolder::Notes, SpecialFolder::IpmSubtree, base);
-            }
+        if !builder.has_special(SpecialFolder::Notes) {
+            builder.push_special(SpecialFolder::Notes, SpecialFolder::IpmSubtree, base);
         }
-        let meta = if want_calendars || want_address_books {
-            let resident = |wanted: Option<&Arc<GroupwareResources>>, collection| {
-                wanted
-                    .cloned()
-                    .or_else(|| self.cached_groupware_resources(account_id, collection))
-            };
-            let memo_calendars = resident(calendars, SyncCollection::Calendar);
-            let memo_address_books = resident(address_books, SyncCollection::AddressBook);
-            Some(
-                container_meta(
-                    self,
-                    account_id,
-                    &exchange,
-                    memo_calendars.as_deref(),
-                    memo_address_books.as_deref(),
-                )
-                .await?,
-            )
-        } else {
-            None
+    }
+    let meta = if want_calendars || want_address_books {
+        let resident = |wanted: Option<&Arc<GroupwareResources>>, collection| {
+            wanted
+                .cloned()
+                .or_else(|| server.cached_groupware_resources(account_id, collection))
         };
-        let parents = meta.as_deref().map(ContainerParents::new);
-        let links = ContainerLinks {
-            parents: parents.as_ref(),
-            mail: mail.as_deref(),
-        };
-        if let (Some(calendars), Some(meta)) = (calendars, &meta) {
-            let default_id = default_container(
-                self,
+        let memo_calendars = resident(calendars, SyncCollection::Calendar);
+        let memo_address_books = resident(address_books, SyncCollection::AddressBook);
+        Some(
+            container_meta(
+                server,
                 account_id,
-                PrincipalField::DefaultCalendarId,
-                calendars,
+                exchange,
+                memo_calendars.as_deref(),
+                memo_address_books.as_deref(),
             )
-            .await?;
-            version.default_calendar = default_id;
-            push_calendars(&mut builder, &exchange, meta, &links, default_id);
-            let base = exchange.folder_base.get(1).copied().unwrap_or(base);
-            for folder in [
-                SpecialFolder::Calendar,
-                SpecialFolder::Tasks,
-                SpecialFolder::Journal,
-            ] {
-                if !builder.has_special(folder) {
-                    builder.push_special(folder, SpecialFolder::IpmSubtree, base);
-                }
+            .await?,
+        )
+    } else {
+        None
+    };
+    let parents = meta.as_deref().map(ContainerParents::new);
+    let links = ContainerLinks {
+        parents: parents.as_ref(),
+        mail: mail.as_deref(),
+    };
+    if let (Some(calendars), Some(meta)) = (calendars, &meta) {
+        let default_id = default_container(
+            server,
+            account_id,
+            PrincipalField::DefaultCalendarId,
+            calendars,
+        )
+        .await?;
+        version.default_calendar = default_id;
+        let groupware = &server.core.groupware;
+        let generated = GeneratedName(
+            groupware
+                .default_calendar_display_name
+                .as_deref()
+                .or(groupware.default_calendar_name.as_deref()),
+        );
+        push_calendars(&mut builder, exchange, meta, &links, default_id, generated);
+        let base = exchange.folder_base.get(1).copied().unwrap_or(base);
+        for folder in [
+            SpecialFolder::Calendar,
+            SpecialFolder::Tasks,
+            SpecialFolder::Journal,
+        ] {
+            if !builder.has_special(folder) {
+                builder.push_special(folder, SpecialFolder::IpmSubtree, base);
             }
         }
-        if let (Some(address_books), Some(meta)) = (address_books, &meta) {
-            let default_id = default_container(
-                self,
-                account_id,
-                PrincipalField::DefaultAddressBookId,
-                address_books,
-            )
-            .await?;
-            version.default_address_book = default_id;
-            push_address_books(&mut builder, &exchange, meta, &links, default_id);
-        }
+    }
+    if let (Some(address_books), Some(meta)) = (address_books, &meta) {
+        let default_id = default_container(
+            server,
+            account_id,
+            PrincipalField::DefaultAddressBookId,
+            address_books,
+        )
+        .await?;
+        version.default_address_book = default_id;
+        let groupware = &server.core.groupware;
+        let generated = GeneratedName(
+            groupware
+                .default_addressbook_display_name
+                .as_deref()
+                .or(groupware.default_addressbook_name.as_deref()),
+        );
+        push_address_books(&mut builder, exchange, meta, &links, default_id, generated);
+    }
 
-        if mail.is_none() {
-            return Ok(builder.build(version));
-        }
-        self.virtual_folder_rows(account_id, |id, row| {
+    if mail.is_none() {
+        return Ok(builder.build(version));
+    }
+    server
+        .virtual_folder_rows(account_id, |id, row| {
             let folder = match row {
                 VirtualFolderRow::Live(folder) => folder,
                 VirtualFolderRow::Deleted { change } => {
@@ -306,8 +415,7 @@ impl ExchangeFolders for Server {
         .await
         .caused_by(trc::location!())?;
 
-        Ok(builder.build(version))
-    }
+    Ok(builder.build(version))
 }
 
 fn push_mailboxes(
@@ -641,12 +749,37 @@ async fn read_archive(
         .caused_by(trc::location!())
 }
 
+#[derive(Clone, Copy)]
+struct GeneratedName<'x>(Option<&'x str>);
+
+impl GeneratedName<'_> {
+    fn matches(self, name: &str) -> bool {
+        let Some(base) = self.0 else {
+            return false;
+        };
+        match (
+            base.split_once(DISPLAY_NAME_ACCOUNT),
+            base.rsplit_once(DISPLAY_NAME_ACCOUNT),
+        ) {
+            (Some(("", _)), Some((_, ""))) => false,
+            (Some((prefix, _)), Some((_, suffix))) => name
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .is_some(),
+            _ => name.strip_prefix(base).is_some_and(|rest| {
+                rest.is_empty() || (rest.starts_with(" (") && rest.ends_with(')'))
+            }),
+        }
+    }
+}
+
 fn push_calendars(
     builder: &mut TreeBuilder,
     exchange: &ExchangeAccountCache,
     meta: &ContainerMeta,
     links: &ContainerLinks<'_>,
     default_id: Option<u32>,
+    generated: GeneratedName<'_>,
 ) {
     let calendars = meta
         .entries
@@ -698,11 +831,12 @@ fn push_calendars(
                 id: entry.id,
             }),
             parent: Some(links.parent(entry, special)),
-            name: Arc::from(
-                special
-                    .filter(|special| *special == SpecialFolder::Calendar)
-                    .map_or(&*entry.name, |special| special.display_name()),
-            ),
+            name: Arc::from(match special {
+                Some(SpecialFolder::Calendar) if generated.matches(&entry.name) => {
+                    SpecialFolder::Calendar.display_name()
+                }
+                _ => &*entry.name,
+            }),
             class,
             special,
             change_id: folder_change_id(exchange, FolderKind::Calendar, entry.id),
@@ -717,6 +851,7 @@ fn push_address_books(
     meta: &ContainerMeta,
     links: &ContainerLinks<'_>,
     default_id: Option<u32>,
+    generated: GeneratedName<'_>,
 ) {
     for entry in meta
         .entries
@@ -732,7 +867,10 @@ fn push_address_books(
                 id: entry.id,
             }),
             parent: Some(links.parent(entry, special)),
-            name: Arc::from(special.map_or(&*entry.name, |special| special.display_name())),
+            name: Arc::from(match special {
+                Some(special) if generated.matches(&entry.name) => special.display_name(),
+                _ => &*entry.name,
+            }),
             class: ContainerClass::Contact,
             special,
             change_id: folder_change_id(exchange, FolderKind::AddressBook, entry.id),
@@ -776,3 +914,8 @@ fn folder_change_id(exchange: &ExchangeAccountCache, kind: FolderKind, id: u32) 
         .or_else(|| exchange.folder_base.get(kind as usize).copied())
         .unwrap_or_default()
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/exchange/src/folders/build/tests.rs"]
+mod tests;

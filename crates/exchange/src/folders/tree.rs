@@ -11,6 +11,11 @@ use std::{collections::hash_map::Entry, sync::Arc};
 use store::xxhash_rust::xxh3::{xxh3_64, xxh3_64_with_seed};
 
 const STORED_SET_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+const TREE_WEIGHT: usize = size_of::<FolderTree>();
+const ENTRY_WEIGHT: usize = size_of::<FolderEntry>();
+const INDEX_SLOT_WEIGHT: usize = size_of::<(FolderNode, u32)>() + 1;
+const SPECIAL_WEIGHT: usize = size_of::<(SpecialFolder, u32)>();
+const VIRTUAL_WEIGHT: usize = size_of::<(u32, u64)>();
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScopeKinds(u8);
@@ -59,6 +64,28 @@ pub struct FolderEntry {
     subtree_end: u32,
 }
 
+impl FolderEntry {
+    pub fn detached(
+        special: SpecialFolder,
+        parent: FolderNode,
+        name: Arc<str>,
+        class: ContainerClass,
+    ) -> Self {
+        FolderEntry {
+            node: FolderNode::Special(special),
+            parent: Some(parent),
+            name,
+            class,
+            special: Some(special),
+            ipm: true,
+            search: false,
+            scope: ScopeKinds::default(),
+            change_id: 0,
+            subtree_end: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct HierarchyVersion {
     pub mail: u64,
@@ -82,6 +109,28 @@ pub struct FolderTree {
 }
 
 impl FolderTree {
+    pub fn size(&self) -> u64 {
+        let names = self
+            .entries
+            .iter()
+            .map(|entry| {
+                entry.name.len()
+                    + match &entry.class {
+                        ContainerClass::Other(class) => class.len(),
+                        _ => 0,
+                    }
+            })
+            .sum::<usize>();
+        let size = TREE_WEIGHT
+            + self.entries.capacity() * ENTRY_WEIGHT
+            + names
+            + self.index.capacity() * INDEX_SLOT_WEIGHT
+            + self.specials.capacity() * SPECIAL_WEIGHT
+            + (self.virtual_deletions.capacity() + self.virtual_modified.capacity())
+                * VIRTUAL_WEIGHT;
+        size as u64
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &FolderEntry> {
         self.entries.iter()
     }
@@ -170,6 +219,16 @@ impl FolderTree {
 
     pub fn version(&self) -> HierarchyVersion {
         self.version
+    }
+
+    pub(crate) fn with_mail_version(&self, mail: u64) -> FolderTree {
+        FolderTree {
+            version: HierarchyVersion {
+                mail,
+                ..self.version
+            },
+            ..self.clone()
+        }
     }
 
     pub fn virtual_deletions(&self) -> &[(u32, u64)] {

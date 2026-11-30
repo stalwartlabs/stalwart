@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use self::limiter::{ConcurrencyLimiter, InFlight};
+use self::{
+    limiter::{ConcurrencyLimiter, InFlight},
+    tls::PeerCertificate,
+};
 use crate::{Server, config::server::ServerProtocol};
 use compact_str::{CompactString, ToCompactString};
 use futures::FutureExt;
@@ -158,21 +161,24 @@ pub trait SessionManager: Sync + Send + 'static + Clone {
                                 session_id = session.session_id;
 
                                 // Send span
-                                Event::with_keys(
-                                    span_start,
-                                    vec![
-                                        (
-                                            Key::ListenerId,
-                                            CompactString::from(session.instance.id.as_str())
-                                                .into(),
-                                        ),
-                                        (Key::LocalPort, session.local_port.into()),
-                                        (Key::RemoteIp, session.remote_ip.into()),
-                                        (Key::RemotePort, session.remote_port.into()),
-                                        (Key::SpanId, session.session_id.into()),
-                                    ],
-                                )
-                                .send_with_metrics();
+                                let mut keys = Vec::with_capacity(7);
+                                keys.extend([
+                                    (
+                                        Key::ListenerId,
+                                        CompactString::from(session.instance.id.as_str()).into(),
+                                    ),
+                                    (Key::LocalPort, session.local_port.into()),
+                                    (Key::RemoteIp, session.remote_ip.into()),
+                                    (Key::RemotePort, session.remote_port.into()),
+                                    (Key::SpanId, session.session_id.into()),
+                                ]);
+                                if let Some(peer) =
+                                    PeerCertificate::from_connection(stream.get_ref().1)
+                                {
+                                    keys.push((Key::Subject, peer.subject.into()));
+                                    keys.push((Key::Fingerprint, peer.fingerprint.into()));
+                                }
+                                Event::with_keys(span_start, keys).send_with_metrics();
 
                                 manager
                                     .handle(SessionData {

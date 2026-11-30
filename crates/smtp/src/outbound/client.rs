@@ -666,13 +666,33 @@ fn encode_credentials(
             }
         }
 
+        (AUTH_XOAUTH2, Credentials::Bearer { .. }) if !challenge.is_empty() => "".into(),
+        (AUTH_OAUTHBEARER, Credentials::Bearer { .. }) if !challenge.is_empty() => "\x01".into(),
         (AUTH_XOAUTH2, Credentials::Bearer { token, username }) => format!(
             "user={}\x01auth=Bearer {}\x01\x01",
             username.as_deref().unwrap_or_default(),
             token
         )
         .into(),
-        (AUTH_OAUTHBEARER, Credentials::Bearer { token, .. }) => token.as_str().into(),
+        (AUTH_OAUTHBEARER, Credentials::Bearer { token, username }) => {
+            let mut response =
+                String::with_capacity(token.len() + username.as_ref().map_or(0, String::len) + 24);
+            response.push_str("n,");
+            if let Some(username) = username {
+                response.push_str("a=");
+                for ch in username.chars() {
+                    match ch {
+                        ',' => response.push_str("=2C"),
+                        '=' => response.push_str("=3D"),
+                        ch => response.push(ch),
+                    }
+                }
+            }
+            response.push_str(",\x01auth=Bearer ");
+            response.push_str(token);
+            response.push_str("\x01\x01");
+            response.into()
+        }
         _ => return Err(ClientError::UnsupportedAuthMechanism),
     };
     STANDARD.encode_append(response.as_bytes(), out);

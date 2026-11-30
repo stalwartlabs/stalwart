@@ -87,7 +87,6 @@ impl Authenticator for Server {
                     trc::AuthEvent::Error
                         .into_err()
                         .details("Failed to decode Basic auth request.")
-                        .id(CompactString::from(token))
                         .caused_by(trc::location!())
                 })?
             } else if mechanism.eq_ignore_ascii_case("bearer") {
@@ -107,7 +106,7 @@ impl Authenticator for Server {
                 return Err(trc::AuthEvent::Error
                     .into_err()
                     .reason("Unsupported authentication mechanism.")
-                    .details(CompactString::from(token))
+                    .details(CompactString::from(mechanism))
                     .caused_by(trc::location!()));
             };
 

@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::auth::DomainCache;
+use registry::schema::structs::MaskedEmail;
 use store::write::now;
-use utils::snowflake::SnowflakeIdGenerator;
+use utils::{DomainPart, snowflake::SnowflakeIdGenerator};
 
 pub struct MaskedAddress;
 
@@ -49,6 +51,25 @@ impl MaskedAddress {
         } else {
             None
         }
+    }
+
+    pub fn is_deliverable(entry: &MaskedEmail, local_part: &str, domain: &DomainCache) -> bool {
+        entry.enable
+            && entry
+                .email
+                .rsplit_once('@')
+                .is_some_and(|(entry_local, entry_domain)| {
+                    entry_local.eq_ignore_ascii_case(local_part)
+                        && entry_domain.to_ascii_domain().is_some_and(|entry_domain| {
+                            domain
+                                .names
+                                .iter()
+                                .any(|name| name.eq_ignore_ascii_case(&entry_domain))
+                        })
+                })
+            && entry
+                .expires_at
+                .is_none_or(|at| at.timestamp() > now() as i64)
     }
 }
 

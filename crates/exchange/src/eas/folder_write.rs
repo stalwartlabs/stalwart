@@ -17,6 +17,7 @@ use crate::{
     folders::{
         ContainerClass, ExchangeFolders, FolderContents, FolderCreate, FolderEntry, FolderNode,
         FolderTree, FolderUpdate, FolderWriteError, FolderWrites, SpecialFolder, WritableFolder,
+        shared::{FolderOwner, ScopedNode},
     },
     store::{
         FolderKind, FolderRef,
@@ -96,9 +97,20 @@ impl EasFolderWrite for Server {
         let Some((kind, data_kind, class)) = writable_kind(request.folder_type) else {
             return Ok(status(COMMAND, FolderStatus::MALFORMED_REQUEST));
         };
-        let Some(parent) = wire_parent(&request.parent_id) else {
+        let Some(parent) = wire_parent(ctx, &request.parent_id) else {
             return Ok(status(COMMAND, FolderStatus::PARENT_NOT_FOUND));
         };
+        if parent.is_shared_root() {
+            return Ok(status(
+                COMMAND,
+                create_status(FolderWriteError::InvalidParent),
+            ));
+        }
+        let Some(ctx) = ctx.scoped(parent.owner) else {
+            return Ok(status(COMMAND, FolderStatus::PARENT_NOT_FOUND));
+        };
+        let ctx = ctx.as_ref();
+        let parent = parent.node;
         let written = if ctx.allows(data_kind) {
             self.folder_create(
                 &ctx.access_token,
@@ -127,7 +139,7 @@ impl EasFolderWrite for Server {
         });
         Ok(match advance(self, ctx, sync_key, &edit).await? {
             Ok(key) => {
-                let server_id = node.eas_collection_id();
+                let server_id = ctx.collection_id(node);
                 EasResponse::encode(ctx.version, |encoder| {
                     FolderCreateResponse {
                         status: FolderStatus::SUCCESS,
@@ -155,15 +167,32 @@ impl EasFolderWrite for Server {
         if !key_matches(self, ctx, sync_key).await? {
             return Ok(status(COMMAND, FolderStatus::INVALID_SYNC_KEY));
         }
-        let Some(parent) = wire_parent(&request.parent_id) else {
+        let Some(target) = ctx.resolve_collection(&request.server_id) else {
+            return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
+        };
+        if target.is_synthetic() {
+            return Ok(status(COMMAND, update_status(FolderWriteError::Protected)));
+        }
+        let Some(parent) = wire_parent(ctx, &request.parent_id) else {
             return Ok(status(COMMAND, FolderStatus::PARENT_NOT_FOUND));
         };
+        if parent.owner != target.owner || parent.is_shared_root() {
+            return Ok(status(
+                COMMAND,
+                update_status(FolderWriteError::InvalidParent),
+            ));
+        }
+        let Some(ctx) = ctx.scoped(target.owner) else {
+            return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
+        };
+        let ctx = ctx.as_ref();
+        let parent = parent.node;
         let name = request.display_name.as_ref();
         let (node, update) = {
             let tree = self
                 .exchange_folder_tree(ctx.account_id, ctx.data_types)
                 .await?;
-            let Some(entry) = listed_entry(ctx, &tree, &request.server_id) else {
+            let Some(entry) = listed_entry(ctx, &tree, target.node) else {
                 return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
             };
             let update = FolderUpdate {
@@ -206,11 +235,21 @@ impl EasFolderWrite for Server {
         if !key_matches(self, ctx, sync_key).await? {
             return Ok(status(COMMAND, FolderStatus::INVALID_SYNC_KEY));
         }
+        let Some(target) = ctx.resolve_collection(&request.server_id) else {
+            return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
+        };
+        if target.is_synthetic() {
+            return Ok(status(COMMAND, delete_status(FolderWriteError::Protected)));
+        }
+        let Some(ctx) = ctx.scoped(target.owner) else {
+            return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
+        };
+        let ctx = ctx.as_ref();
         let (node, removed) = {
             let tree = self
                 .exchange_folder_tree(ctx.account_id, ctx.data_types)
                 .await?;
-            let Some(entry) = listed_entry(ctx, &tree, &request.server_id) else {
+            let Some(entry) = listed_entry(ctx, &tree, target.node) else {
                 return Ok(status(COMMAND, FolderStatus::NOT_FOUND));
             };
             let removed = stored_subtree(&tree, entry.node).collect::<SmallVec<[FolderRef; 4]>>();
@@ -265,14 +304,15 @@ pub(super) async fn forget_folder_states(
     let mut batch = BatchBuilder::new();
     for &folder in removed {
         let Some(previous) = server
-            .eas_folder_state(ctx.account_id, ctx.device.slot, folder)
+            .eas_folder_state(ctx.device_account, ctx.device.slot, ctx.owner(), folder)
             .await?
         else {
             continue;
         };
         FolderStateWrite {
-            account_id: ctx.account_id,
+            account_id: ctx.device_account,
             slot: ctx.device.slot,
+            owner: ctx.owner(),
             folder,
             previous: Some(&previous),
             next: None,
@@ -326,14 +366,22 @@ async fn advance(
     };
     for _ in 0..MAX_STATE_ATTEMPTS {
         let (archive, mut state) = read_state(server, ctx).await?;
+        let (shared_archive, mut shared) = server
+            .eas_shared_state(ctx.device_account, ctx.device.slot)
+            .await?;
         let hierarchy = &mut state.hierarchy;
+        shared.adopt(hierarchy);
         let KeyCheck::Valid { base, generation } = check_key(hierarchy, key) else {
             return Ok(Err(FolderStatus::INVALID_SYNC_KEY));
         };
-        settle(&mut hierarchy.folders, generation == hierarchy.generation);
+        let confirmed = generation == hierarchy.generation;
+        settle(&mut hierarchy.folders, confirmed);
+        shared.settle(confirmed);
         let mut groups = base;
-        match edit {
-            HierarchyEdit::Create(placement) => {
+        let owner = ctx.owner();
+        match (owner, edit) {
+            (FolderOwner::Shared(_), _) => {}
+            (FolderOwner::Own, HierarchyEdit::Create(placement)) => {
                 let stored = placement.node.to_stored();
                 if !hierarchy
                     .folders
@@ -349,12 +397,12 @@ async fn advance(
                     raise_watermark(tree, &mut groups, placement);
                 }
             }
-            HierarchyEdit::Update(placement) => {
+            (FolderOwner::Own, HierarchyEdit::Update(placement)) => {
                 if let Some(tree) = &tree {
                     raise_watermark(tree, &mut groups, placement);
                 }
             }
-            HierarchyEdit::Delete(node) => {
+            (FolderOwner::Own, HierarchyEdit::Delete(node)) => {
                 let stored = node.to_stored();
                 if let Some(held) = hierarchy
                     .folders
@@ -374,7 +422,36 @@ async fn advance(
             return Ok(Err(FolderStatus::SERVER_ERROR));
         };
         hierarchy.generation = next.generation;
-        if write_state(server, ctx, archive.as_ref(), state).await? {
+        shared.carry(generation, next.generation);
+        if let FolderOwner::Shared(account_id) = owner {
+            let placement = match edit {
+                HierarchyEdit::Create(placement) => {
+                    shared.hold(account_id, placement.node.to_stored());
+                    Some(placement)
+                }
+                HierarchyEdit::Update(placement) => Some(placement),
+                HierarchyEdit::Delete(node) => {
+                    shared.release(account_id, node.to_stored());
+                    None
+                }
+            };
+            if let Some(((placement, tree), groups)) = placement
+                .zip(tree.as_ref())
+                .zip(shared.next_groups_mut(account_id))
+            {
+                raise_watermark(tree, groups, placement);
+            }
+        }
+        if write_state(
+            server,
+            ctx,
+            archive.as_ref(),
+            state,
+            shared_archive.as_ref(),
+            Some(shared),
+        )
+        .await?
+        {
             return Ok(Ok(token));
         }
     }
@@ -384,9 +461,9 @@ async fn advance(
 fn listed_entry<'t>(
     ctx: &EasContext<'_>,
     tree: &'t FolderTree,
-    server_id: &str,
+    node: FolderNode,
 ) -> Option<&'t FolderEntry> {
-    let entry = tree.get(FolderNode::from_eas_collection_id(server_id)?)?;
+    let entry = tree.get(node)?;
     let data_kind = match entry.node {
         FolderNode::Stored(FolderRef { kind, .. }) => match kind {
             FolderKind::Mailbox => Some(EasDataKind::Mail),
@@ -440,11 +517,14 @@ fn writable_kind(
     }
 }
 
-fn wire_parent(parent_id: &str) -> Option<FolderNode> {
+fn wire_parent(ctx: &EasContext<'_>, parent_id: &str) -> Option<ScopedNode> {
     if parent_id == ROOT_PARENT_ID {
-        Some(FolderNode::Special(SpecialFolder::IpmSubtree))
+        Some(ScopedNode {
+            owner: FolderOwner::Own,
+            node: FolderNode::Special(SpecialFolder::IpmSubtree),
+        })
     } else {
-        FolderNode::from_eas_collection_id(parent_id)
+        ctx.resolve_collection(parent_id)
     }
 }
 
@@ -472,6 +552,7 @@ fn create_status(err: FolderWriteError) -> FolderStatus {
         | FolderWriteError::HasItems => FolderStatus::UNKNOWN_ERROR,
         FolderWriteError::EmptyName
         | FolderWriteError::NameTooLong
+        | FolderWriteError::InvalidName
         | FolderWriteError::Unsupported
         | FolderWriteError::InvalidSearch
         | FolderWriteError::Cycle
@@ -492,6 +573,7 @@ fn update_status(err: FolderWriteError) -> FolderStatus {
         | FolderWriteError::HasItems => FolderStatus::UNKNOWN_ERROR,
         FolderWriteError::EmptyName
         | FolderWriteError::NameTooLong
+        | FolderWriteError::InvalidName
         | FolderWriteError::Unsupported
         | FolderWriteError::InvalidSearch
         | FolderWriteError::InvalidParent

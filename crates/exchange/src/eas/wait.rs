@@ -5,13 +5,20 @@
  */
 
 use super::context::EasContext;
-use crate::push::{ExchangePush, ExchangeReceiver};
+use crate::{
+    push::{ExchangePush, ExchangeReceiver},
+    session::ExchangeSessionSlot,
+};
 use common::{
     Server,
     ipc::{PushNotification, ViewerStateChange},
 };
-use std::time::Duration;
-use tokio::time::{Instant, sleep_until};
+use smallvec::SmallVec;
+use std::{future::pending, sync::Arc, time::Duration};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, sleep_until},
+};
 use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
@@ -24,12 +31,19 @@ const WATCHED_TYPES: [DataType; 6] = [
     DataType::ContactCard,
 ];
 
+const PARKED_TTL_SLACK: Duration = Duration::from_secs(60);
+
 pub struct ChangeWait {
     receiver: ExchangeReceiver,
     notifications: Vec<PushNotification>,
-    account_id: u32,
+    accounts: SmallVec<[u32; 2]>,
     types: Bitmap<DataType>,
     deadline: Instant,
+    superseded: Option<oneshot::Receiver<()>>,
+}
+
+struct ParkedPing {
+    _release: oneshot::Sender<()>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,9 +59,34 @@ impl ChangeWait {
         ChangeWait {
             receiver: server.subscribe_exchange(&ctx.access_token, types),
             notifications: Vec::new(),
-            account_id: ctx.account_id,
+            accounts: SmallVec::from_elem(ctx.account_id, 1),
             types,
             deadline: Instant::now() + Duration::from_secs(u64::from(heartbeat)),
+            superseded: None,
+        }
+    }
+
+    pub fn supersede_parked(&mut self, server: &Server, ctx: &EasContext<'_>) {
+        let (release, superseded) = oneshot::channel();
+        let ttl = self.deadline.saturating_duration_since(Instant::now()) + PARKED_TTL_SLACK;
+        if server
+            .insert_exchange_session(
+                ctx.device_account,
+                u128::from(ctx.device.slot),
+                Arc::new(ParkedPing { _release: release }),
+                ttl,
+            )
+            .is_ok()
+        {
+            self.superseded = Some(superseded);
+        }
+    }
+
+    pub fn watch(&mut self, accounts: impl Iterator<Item = u32>) {
+        for account_id in accounts {
+            if !self.accounts.contains(&account_id) {
+                self.accounts.push(account_id);
+            }
         }
     }
 
@@ -65,6 +104,7 @@ impl ChangeWait {
                     }
                 }
                 _ = sleep_until(self.deadline) => return WaitOutcome::Expired,
+                _ = released(&mut self.superseded) => return WaitOutcome::Expired,
             }
         }
     }
@@ -75,11 +115,11 @@ impl ChangeWait {
             match notification {
                 PushNotification::StateChange(change)
                 | PushNotification::ViewerStateChange(ViewerStateChange { change, .. })
-                    if change.account_id == self.account_id =>
+                    if self.accounts.contains(&change.account_id) =>
                 {
                     changed.union(&change.types);
                 }
-                PushNotification::EmailPush(push) if push.account_id == self.account_id => {
+                PushNotification::EmailPush(push) if self.accounts.contains(&push.account_id) => {
                     changed.insert(DataType::Email);
                 }
                 _ => {}
@@ -87,5 +127,14 @@ impl ChangeWait {
         }
         changed.intersection(&self.types);
         changed
+    }
+}
+
+async fn released(superseded: &mut Option<oneshot::Receiver<()>>) {
+    match superseded {
+        Some(superseded) => {
+            let _ = superseded.await;
+        }
+        None => pending().await,
     }
 }

@@ -38,17 +38,44 @@ pub enum ExchangeClass {
     Alias,
     Account,
     NamedProperties,
-    Device { slot: u16 },
-    DeviceFolder { slot: u16, folder: ExchangeFolder },
-    Fai { folder: ExchangeFolder, id: u32 },
-    Folder { id: u32 },
-    FolderTombstone { id: u32 },
-    FaiTombstone { folder: ExchangeFolder, id: u32 },
+    Device {
+        slot: u16,
+    },
+    DeviceFolder {
+        slot: u16,
+        folder: ExchangeFolder,
+    },
+    Fai {
+        folder: ExchangeFolder,
+        id: u32,
+    },
+    Folder {
+        id: u32,
+    },
+    FolderTombstone {
+        id: u32,
+    },
+    FaiTombstone {
+        folder: ExchangeFolder,
+        id: u32,
+    },
     Categories,
     TaskList,
     Rules,
-    SpecialFolder { code: u8 },
-    OfflineAddressBook { tenant: u32 },
+    SpecialFolder {
+        code: u8,
+    },
+    OfflineAddressBook {
+        tenant: u32,
+    },
+    DeviceShared {
+        slot: u16,
+    },
+    DeviceSharedFolder {
+        slot: u16,
+        account: u32,
+        folder: ExchangeFolder,
+    },
 }
 
 #[cfg(feature = "exchange")]
@@ -106,6 +133,8 @@ impl ExchangeClass {
             ExchangeClass::Rules => 12,
             ExchangeClass::SpecialFolder { .. } => 13,
             ExchangeClass::OfflineAddressBook { .. } => 14,
+            ExchangeClass::DeviceShared { .. } => 15,
+            ExchangeClass::DeviceSharedFolder { .. } => 16,
         }
     }
 
@@ -117,8 +146,9 @@ impl ExchangeClass {
             | ExchangeClass::Categories
             | ExchangeClass::TaskList
             | ExchangeClass::Rules => 0,
-            ExchangeClass::Device { .. } => U16_LEN,
+            ExchangeClass::Device { .. } | ExchangeClass::DeviceShared { .. } => U16_LEN,
             ExchangeClass::DeviceFolder { .. } => U16_LEN + U32_LEN + 1,
+            ExchangeClass::DeviceSharedFolder { .. } => U16_LEN + (U32_LEN * 2) + 1,
             ExchangeClass::Fai { .. } | ExchangeClass::FaiTombstone { .. } => (U32_LEN * 2) + 1,
             ExchangeClass::Folder { .. }
             | ExchangeClass::FolderTombstone { .. }

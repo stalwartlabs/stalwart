@@ -143,9 +143,11 @@ impl CalendarMkColRequestHandler for Server {
                 .caused_by(trc::location!())?;
             if prop_stat.has_errors() {
                 prop_stat.fail_dependencies();
+                let namespaces = prop_stat.namespaces();
                 return Ok(HttpResponse::new(StatusCode::FORBIDDEN).with_xml_body(
                     MkColResponse::new(prop_stat.build())
                         .with_namespace(Namespace::CalDav)
+                        .with_namespaces(namespaces)
                         .with_mkcalendar(is_mkcalendar)
                         .to_string(),
                 ));
@@ -180,10 +182,12 @@ impl CalendarMkColRequestHandler for Server {
             .etag();
 
         if let Some(prop_stat) = return_prop_stat {
+            let namespaces = prop_stat.namespaces();
             Ok(HttpResponse::new(StatusCode::CREATED)
                 .with_xml_body(
                     MkColResponse::new(prop_stat.build())
                         .with_namespace(Namespace::CalDav)
+                        .with_namespaces(namespaces)
                         .with_mkcalendar(is_mkcalendar)
                         .to_string(),
                 )

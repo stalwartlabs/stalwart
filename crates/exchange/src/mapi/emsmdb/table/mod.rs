@@ -15,12 +15,19 @@ mod search;
 
 use super::{
     execute::{RopContext, RopError},
-    folder::{folder_bag, push_change_time, push_folder_state, stored_mailbox, subtree_change},
+    folder::{
+        ContentCounts, folder_bag, push_change_time, push_folder_state, stored_mailbox,
+        subtree_change,
+    },
     props::{PropBag, PropOut},
     state::{Handle, MAX_TABLE_STATE_BYTES, ServerObject, TableKind, TableObject},
     store::StoreGuids,
 };
-use crate::{folders::FolderEntry, mapi::ids::MapiId};
+use crate::{
+    folders::{FolderEntry, FolderNode},
+    mapi::ids::MapiId,
+    store::FolderKind,
+};
 use body::MAX_BODY_TERMS;
 use category::{LEAF_ROW, SortKeys};
 use contents::push_row_instance;
@@ -31,6 +38,7 @@ use exchange_proto::mapi::{
 };
 use filter::{RowFilter, SortKey};
 use std::cmp::Ordering;
+use types::type_state::DataType;
 
 const MAX_RESTRICTION_BYTES: usize = 16 * 1024;
 const COUNT_COLUMNS: [PropId; 2] = [tags::CONTENT_COUNT.id(), tags::CONTENT_UNREAD_COUNT.id()];
@@ -409,11 +417,58 @@ impl RopContext<'_, '_> {
         }
         let mailbox = self.mailbox(mailbox_id).await?;
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
+        let rights = self.view_rights(mailbox_id).await?;
         let counters = match content {
-            RowContent::Props { counters: true } => Some(self.folder_counters(mailbox_id).await?),
+            RowContent::Props { counters: true } => {
+                let (mut lists_calendars, mut lists_address_books) = (false, false);
+                for entry in tree.descendants(node) {
+                    let FolderNode::Stored(folder) = entry.node else {
+                        continue;
+                    };
+                    if selected.is_some_and(|selected| {
+                        selected
+                            .binary_search(&MapiId::from_node(entry.node).counter())
+                            .is_err()
+                    }) || !rights.of(entry.node).reads_items()
+                    {
+                        continue;
+                    }
+                    match folder.kind {
+                        FolderKind::Calendar => lists_calendars = true,
+                        FolderKind::AddressBook => lists_address_books = true,
+                        _ => {}
+                    }
+                    if lists_calendars && lists_address_books {
+                        break;
+                    }
+                }
+                let calendars = if lists_calendars {
+                    self.container_resources(mailbox_id, DataType::CalendarEvent)
+                        .await?
+                } else {
+                    None
+                };
+                let address_books = if lists_address_books {
+                    self.container_resources(mailbox_id, DataType::ContactCard)
+                        .await?
+                } else {
+                    None
+                };
+                Some((
+                    self.folder_counters(mailbox_id).await?,
+                    calendars,
+                    address_books,
+                ))
+            }
             _ => None,
         };
-        let rights = self.view_rights(mailbox_id).await?;
+        let counts = counters
+            .as_ref()
+            .map(|(mail, calendars, address_books)| ContentCounts {
+                mail,
+                calendars: calendars.as_deref(),
+                address_books: address_books.as_deref(),
+            });
         let activity = if content != RowContent::Keys
             && (table.wants(tags::LOCAL_COMMIT_TIME_MAX)
                 || table.wants(tags::LAST_MODIFICATION_TIME))
@@ -438,14 +493,7 @@ impl RopContext<'_, '_> {
                 });
                 return;
             }
-            let mut bag = folder_bag(
-                &tree,
-                entry,
-                &guids,
-                &mailbox.exchange,
-                counters.as_deref(),
-                &rights,
-            );
+            let mut bag = folder_bag(&tree, entry, &guids, &mailbox.exchange, counts, &rights);
             entry_rights.push_props(&mut bag);
             push_folder_state(&mut bag, &tree, entry);
             if let Some(activity) = &activity {

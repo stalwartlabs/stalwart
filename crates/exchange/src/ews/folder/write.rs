@@ -5,7 +5,7 @@
  */
 
 use super::{
-    FolderSelector, FolderVariant, cross_mailbox_status, crosses_mailbox, folder_id,
+    ACCESS_DENIED, FolderSelector, FolderVariant, cross_mailbox_status, crosses_mailbox, folder_id,
     folder_not_found, parent_folder_status, resolve_folder,
 };
 use crate::{
@@ -41,7 +41,6 @@ use exchange_proto::ews::{
 };
 use http_proto::HttpResponse;
 
-const ACCESS_DENIED: &str = "The access token does not grant access to this folder.";
 const PARENT_NOT_FOUND: &str = "The parent folder could not be found.";
 const PROTECTED_DELETE: &str = "Distinguished folders cannot be deleted.";
 const PROTECTED_MOVE: &str = "Distinguished folders cannot be moved or renamed.";
@@ -641,7 +640,9 @@ pub(crate) fn write_status(err: FolderWriteError, op: FolderOp) -> Status<'stati
         FolderWriteError::Unsupported => {
             Status::error(ResponseCode::ErrorInvalidOperation, UNSUPPORTED)
         }
-        FolderWriteError::EmptyName | FolderWriteError::NameTooLong => {
+        FolderWriteError::EmptyName
+        | FolderWriteError::NameTooLong
+        | FolderWriteError::InvalidName => {
             Status::error(ResponseCode::ErrorFolderSavePropertyError, NAME)
         }
         FolderWriteError::InvalidParent => {

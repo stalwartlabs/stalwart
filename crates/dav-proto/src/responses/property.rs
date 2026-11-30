@@ -211,6 +211,8 @@ impl DavProperty {
                 CalDavProperty::CalendarAvailability(AvailabilityNamespace::CalendarServer) => {
                     "C:calendar-availability"
                 }
+                CalDavProperty::CalendarColor => "E:calendar-color",
+                CalDavProperty::CalendarOrder => "E:calendar-order",
             },
             DavProperty::Principal(prop) => match prop {
                 PrincipalProperty::AlternateURISet => "D:alternate-URI-set",
@@ -235,6 +237,9 @@ impl DavProperty {
             | DavProperty::CalDav(CalDavProperty::CalendarAvailability(
                 AvailabilityNamespace::CalendarServer,
             )) => Namespace::CalendarServer,
+            DavProperty::CalDav(CalDavProperty::CalendarColor | CalDavProperty::CalendarOrder) => {
+                Namespace::AppleICal
+            }
             DavProperty::CardDav(_)
             | DavProperty::Principal(
                 PrincipalProperty::AddressbookHomeSet | PrincipalProperty::PrincipalAddress,

@@ -27,6 +27,7 @@ use common::{
         oauth::{
             DEVICE_CODE_LEN, USER_CODE_ALPHABET, USER_CODE_LEN,
             client::{RequestOrigin, ResolveContext, ResolveMode, ResolvedClient},
+            is_issued_code,
             scope::OAuthScopes,
             supported_scopes,
         },
@@ -280,7 +281,8 @@ impl OAuthApiHandler for Server {
         body: Vec<u8>,
     ) -> trc::Result<HttpResponse> {
         let request = serde_json::from_slice::<LoginRequest>(&body).map_err(|err| {
-            trc::EventType::Resource(trc::ResourceEvent::BadParameters).from_json_error(err)
+            trc::EventType::Resource(trc::ResourceEvent::BadParameters)
+                .from_json_error_redacted(err)
         })?;
 
         let response = match request {
@@ -1017,7 +1019,7 @@ impl ConsentHandler for Server {
         token: &str,
         query: &str,
     ) -> trc::Result<Option<(u32, u64)>> {
-        if token.len() != DEVICE_CODE_LEN || !token.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
+        if !is_issued_code(token) {
             return Ok(None);
         }
         let key = KeyValue::<()>::build_key(KV_OAUTH, token.as_bytes());

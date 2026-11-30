@@ -21,6 +21,7 @@ use crate::{
 use common::{
     MessageStoreCache, Server,
     auth::AccessToken,
+    config::mailstore::email::InvalidMailboxName,
     sharing::EffectiveAcl,
     storage::{create_lock::CreateLock, index::ObjectIndexBuilder},
 };
@@ -651,10 +652,12 @@ pub(super) fn mailbox_name<'x>(
     let name = name.trim();
     if name.is_empty() {
         Err(FolderWriteError::EmptyName)
-    } else if server.core.email.is_mailbox_name_too_long(name) {
-        Err(FolderWriteError::NameTooLong)
     } else {
-        Ok(name)
+        match server.core.email.validate_mailbox_name(name) {
+            Ok(()) => Ok(name),
+            Err(InvalidMailboxName::TooLong) => Err(FolderWriteError::NameTooLong),
+            Err(InvalidMailboxName::ControlCharacter) => Err(FolderWriteError::InvalidName),
+        }
     }
 }
 

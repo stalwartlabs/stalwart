@@ -1224,6 +1224,28 @@ impl QueuedMessage {
                     None
                 };
 
+                let credentials = match remote_host.relay_auth() {
+                    Some(auth) => match auth.credentials().await {
+                        Ok(credentials) => Some(credentials),
+                        Err(err) => {
+                            trc::event!(
+                                Delivery(DeliveryEvent::AuthFailed),
+                                SpanId = message.span_id,
+                                Hostname = CompactString::from(envelope.mx),
+                                Reason = CompactString::from(err.summary.as_ref()),
+                                Details = CompactString::from(err.details.as_ref()),
+                            );
+
+                            last_status = Status::TemporaryFailure(Box::new(ErrorDetails {
+                                entity: envelope.mx.into(),
+                                details: Error::ConnectionError(err.summary.clone()),
+                            }));
+                            continue 'next_host;
+                        }
+                    },
+                    None => None,
+                };
+
                 // Try each IP address
                 'next_ip: for remote_ip in remote_ips {
                     envelope.remote_ip = remote_ip;
@@ -1319,7 +1341,8 @@ impl QueuedMessage {
                     let mut params = SessionParams {
                         session_id: message.span_id,
                         server: &server,
-                        credentials: remote_host.credentials(),
+                        credentials: credentials.as_deref(),
+                        relay_auth: remote_host.relay_auth(),
                         is_smtp: remote_host.is_smtp(),
                         hostname: envelope.mx,
                         local_hostname,
@@ -1338,14 +1361,25 @@ impl QueuedMessage {
                         || is_mta_sts_enforced
                         || dane_policy.is_some()
                         || dane_requires_encryption;
+                    let tls_connectors = match remote_host.tls_connectors() {
+                        Ok(Some(connectors)) => connectors,
+                        Ok(None) => &server.inner.data.smtp_connectors,
+                        Err(reason) => {
+                            last_status = Status::TemporaryFailure(Box::new(ErrorDetails {
+                                entity: envelope.mx.into(),
+                                details: Error::TlsError(reason.into()),
+                            }));
+                            continue 'next_host;
+                        }
+                    };
                     let tls_connector = if dane_policy.is_some()
                         || dane_requires_encryption
                         || remote_host.allow_invalid_certs()
                         || (tls_strategy.allow_invalid_certs && !is_mta_sts_enforced)
                     {
-                        &server.inner.data.smtp_connectors.dummy_verify
+                        &tls_connectors.dummy_verify
                     } else {
-                        &server.inner.data.smtp_connectors.pki_verify
+                        &tls_connectors.pki_verify
                     };
 
                     if !remote_host.implicit_tls() {

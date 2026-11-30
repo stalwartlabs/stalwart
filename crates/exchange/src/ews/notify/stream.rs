@@ -5,7 +5,7 @@
  */
 
 use super::{
-    Found, Lookup, SECONDS_PER_MINUTE, Snapshot, busy, find, lookup,
+    Accounts, Found, Lookup, SECONDS_PER_MINUTE, Snapshots, accounts_of, busy, find, lookup,
     subscription::{Delivery, EwsSubscription, Next, ServerBusy},
 };
 use crate::{
@@ -59,6 +59,7 @@ struct EventStream {
     server: Server,
     ctx: EwsContext,
     watched: Vec<Watched>,
+    accounts: Accounts,
     receiver: ExchangeReceiver,
     notifications: Vec<PushNotification>,
     deadline: Instant,
@@ -139,14 +140,19 @@ pub(crate) async fn get_streaming_events(
     }
 
     let mut types = Bitmap::default();
-    for subscription in &subscriptions {
-        subscription.scope.add_wake_types(&mut types);
+    for watch in subscriptions
+        .iter()
+        .flat_map(|subscription| subscription.watches.iter())
+    {
+        watch.scope.add_wake_types(&mut types);
     }
     types.intersection(&ctx.account.data_types);
+    let accounts = accounts_of(&subscriptions);
     let timeout = Duration::from_secs(u64::from(request.connection_timeout) * SECONDS_PER_MINUTE)
         .min(server.core.exchange.max_heartbeat);
     let mut stream = EventStream {
-        receiver: server.subscribe_exchange_account(ctx.account.account_id, types),
+        receiver: server.subscribe_exchange_accounts(&accounts, types),
+        accounts,
         server: server.clone(),
         ctx: ctx.clone(),
         watched: subscriptions
@@ -211,11 +217,11 @@ impl EventStream {
                     if !open {
                         return Wake::End;
                     }
-                    let account_id = self.ctx.account.account_id;
+                    let accounts = &self.accounts;
                     if self.notifications.iter().any(|notification| match notification {
                         PushNotification::StateChange(change)
                         | PushNotification::ViewerStateChange(ViewerStateChange { change, .. }) => {
-                            change.account_id == account_id
+                            accounts.contains(&change.account_id)
                         }
                         PushNotification::CalendarAlert(_) | PushNotification::EmailPush(_) => false,
                     }) {
@@ -384,10 +390,8 @@ async fn scan_all(
     ctx: &EwsContext,
     subscriptions: &[Arc<EwsSubscription>],
 ) -> trc::Result<Scanned> {
-    let mut snapshot = Snapshot::load(server, ctx).await?;
-    snapshot
-        .load_logs(server, ctx.account.account_id, subscriptions)
-        .await?;
+    let mut snapshots = Snapshots::load(server, ctx, &accounts_of(subscriptions)).await?;
+    snapshots.load_logs(server, subscriptions).await?;
     let now = now();
     let mut scanned = Scanned {
         notifications: Vec::new(),
@@ -395,18 +399,18 @@ async fn scan_all(
         busy: Vec::new(),
     };
     for subscription in subscriptions {
-        match subscription.next_batch(&snapshot.input(subscription, now), Delivery::Stream) {
+        match subscription.next_batch(&snapshots.inputs(subscription, now), now, Delivery::Stream) {
             Ok(Next::Batch(batch) | Next::Replay(batch)) => {
                 scanned.more |= batch.more;
                 scanned
                     .notifications
-                    .push(snapshot.notification(subscription, &batch));
+                    .push(snapshots.notification(subscription, &batch));
             }
             Ok(Next::Empty | Next::InvalidWatermark | Next::Closed) => {}
             Err(ServerBusy) => scanned.busy.push(subscription.clone()),
         }
     }
-    scanned.more |= snapshot.is_behind();
+    scanned.more |= snapshots.is_behind();
     Ok(scanned)
 }
 

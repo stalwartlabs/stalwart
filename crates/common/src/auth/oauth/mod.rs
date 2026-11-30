@@ -45,6 +45,10 @@ const SUPPORTED_SCOPES: &[&str] = &[
     SCOPE_FILES,
 ];
 
+pub fn is_issued_code(code: &str) -> bool {
+    code.len() == DEVICE_CODE_LEN && code.bytes().all(|ch| ch.is_ascii_alphanumeric())
+}
+
 pub fn supported_scopes(serves_files: bool) -> &'static [&'static str] {
     match SUPPORTED_SCOPES.split_last() {
         Some((_, without_files)) if !serves_files => without_files,

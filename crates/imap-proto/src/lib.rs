@@ -41,6 +41,7 @@ pub enum Command {
     Status,
     Append,
     Idle,
+    Compress,
 
     // Client Commands - Selected State
     Close,
@@ -142,6 +143,7 @@ impl Command {
             Command::Status => "STATUS completed",
             Command::Append => "APPEND completed",
             Command::Idle => "IDLE completed",
+            Command::Compress => "COMPRESS completed",
             Command::Close => "CLOSE completed",
             Command::Unselect => "UNSELECT completed",
             Command::Expunge(false) => "EXPUNGE completed",

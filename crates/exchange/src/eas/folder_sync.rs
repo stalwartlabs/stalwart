@@ -8,15 +8,19 @@ use super::{
     context::{EasContext, EasDataKind},
     folder_id::{STORED_PENDING_ADD, STORED_PENDING_DELETE, SYNC_GROUPS, folder_type, is_listed},
     response::EasResponse,
+    shared_hierarchy::SharedDiff,
 };
 use crate::{
     folders::{
         ExchangeFolders, FolderEntry, FolderNode, FolderTree, FolderWriteError, FolderWrites,
-        SpecialFolder,
+        SpecialFolder, shared::shared_view,
     },
     store::{
         FolderRef,
-        eas::{EasDeviceState, EasDeviceWrite, EasHierarchyState, EasStore, StoredFolder},
+        eas::{
+            EasDeviceState, EasDeviceWrite, EasHierarchyState, EasSharedState, EasSharedWrite,
+            EasStore, StoredFolder,
+        },
     },
 };
 use ahash::AHashSet;
@@ -50,11 +54,11 @@ pub trait EasFolderSync: Sync + Send {
     ) -> impl Future<Output = trc::Result<EasResponse>> + Send;
 }
 
-struct WireEntry {
-    server_id: TokenBuf,
-    parent_id: TokenBuf,
-    name: std::sync::Arc<str>,
-    folder_type: exchange_proto::eas::types::FolderType,
+pub(super) struct WireEntry {
+    pub server_id: TokenBuf,
+    pub parent_id: TokenBuf,
+    pub name: std::sync::Arc<str>,
+    pub folder_type: exchange_proto::eas::types::FolderType,
 }
 
 pub(super) enum KeyCheck {
@@ -99,17 +103,28 @@ impl EasFolderSync for Server {
                 .special(SpecialFolder::Notes)
                 .is_some_and(|entry| entry.node == FolderNode::Special(SpecialFolder::Notes));
 
+        let view = shared_view(self, &ctx.access_token, ctx.data_types).await?;
+
         for _ in 0..MAX_STATE_ATTEMPTS {
             let (archive, mut state) = read_state(self, ctx).await?;
+            let (shared_archive, mut shared) = self
+                .eas_shared_state(ctx.device_account, ctx.device.slot)
+                .await?;
+            let shared_read = shared.clone();
             let initial = request.sync_key.is_initial();
             if initial {
                 state.sync = None;
+                shared.sync.clear();
             }
             let hierarchy = &mut state.hierarchy;
+            if !initial {
+                shared.adopt(hierarchy);
+            }
             let KeyCheck::Valid { base, generation } = (if initial {
                 hierarchy.nonce = rand::rng().random();
                 hierarchy.generation = 0;
                 hierarchy.folders.clear();
+                shared.reset(hierarchy.nonce);
                 KeyCheck::Valid {
                     base: [0; SYNC_GROUPS],
                     generation: 0,
@@ -134,17 +149,36 @@ impl EasFolderSync for Server {
                     .exchange_folder_tree(ctx.account_id, ctx.data_types)
                     .await?;
             }
-            let settled = settle(&mut hierarchy.folders, generation == hierarchy.generation);
+            let confirmed = generation == hierarchy.generation;
+            let settled = settle(&mut hierarchy.folders, confirmed) | shared.settle(confirmed);
 
             let diff = diff(&tree, &hierarchy.folders, &base);
-            if diff.is_empty() && !initial {
+            let shared_diff = shared.diff(&view, generation);
+            if diff.is_empty() && shared_diff.is_empty() && !initial {
                 if settled || hierarchy.generation != generation {
                     hierarchy.generation = generation;
-                    if !write_state(self, ctx, archive.as_ref(), state).await? {
+                    shared.generation = generation;
+                    let shared_write = (shared != shared_read).then_some(shared);
+                    if !write_state(
+                        self,
+                        ctx,
+                        archive.as_ref(),
+                        state,
+                        shared_archive.as_ref(),
+                        shared_write,
+                    )
+                    .await?
+                    {
                         continue;
                     }
                 }
-                return Ok(respond(ctx, request.sync_key.as_str(), diff, initial));
+                return Ok(respond(
+                    ctx,
+                    request.sync_key.as_str(),
+                    diff,
+                    shared_diff,
+                    initial,
+                ));
             }
 
             let next = EasHierarchyKey {
@@ -171,11 +205,23 @@ impl EasFolderSync for Server {
                     stored.kind |= STORED_PENDING_DELETE;
                 }
             }
+            shared.advance(&view, &shared_diff, generation, next.generation);
             hierarchy.generation = next.generation;
-            if !write_state(self, ctx, archive.as_ref(), state).await? {
+            shared.generation = next.generation;
+            let shared_write = (shared != shared_read).then_some(shared);
+            if !write_state(
+                self,
+                ctx,
+                archive.as_ref(),
+                state,
+                shared_archive.as_ref(),
+                shared_write,
+            )
+            .await?
+            {
                 continue;
             }
-            return Ok(respond(ctx, key.as_str(), diff, initial));
+            return Ok(respond(ctx, key.as_str(), diff, shared_diff, initial));
         }
 
         Ok(status(FolderStatus::SERVER_ERROR))
@@ -305,15 +351,19 @@ fn wire_entry(entry: &FolderEntry) -> WireEntry {
         server_id: entry.node.eas_collection_id(),
         parent_id: match entry.parent {
             Some(FolderNode::Special(SpecialFolder::IpmSubtree | SpecialFolder::Root)) | None => {
-                let mut root = TokenBuf::new();
-                root.try_push_ascii(ROOT_PARENT_ID.as_bytes());
-                root
+                root_parent()
             }
             Some(parent) => parent.eas_collection_id(),
         },
         name: entry.name.clone(),
         folder_type: folder_type(entry),
     }
+}
+
+pub(super) fn root_parent() -> TokenBuf {
+    let mut root = TokenBuf::new();
+    root.try_push_ascii(ROOT_PARENT_ID.as_bytes());
+    root
 }
 
 fn current_groups(tree: &FolderTree, base: &[u64; SYNC_GROUPS]) -> [u64; SYNC_GROUPS] {
@@ -331,7 +381,7 @@ pub(super) async fn read_state(
     ctx: &EasContext<'_>,
 ) -> trc::Result<(Option<Archive<ArchiveBytes>>, EasDeviceState)> {
     server
-        .eas_device_state_seen(ctx.account_id, ctx.device.slot)
+        .eas_device_state_seen(ctx.device_account, ctx.device.slot)
         .await
 }
 
@@ -340,15 +390,28 @@ pub(super) async fn write_state(
     ctx: &EasContext<'_>,
     previous: Option<&Archive<ArchiveBytes>>,
     next: EasDeviceState,
+    shared_previous: Option<&Archive<ArchiveBytes>>,
+    shared_next: Option<EasSharedState>,
 ) -> trc::Result<bool> {
     let mut batch = BatchBuilder::new();
     EasDeviceWrite {
-        account_id: ctx.account_id,
+        account_id: ctx.device_account,
         slot: ctx.device.slot,
         previous,
         next,
     }
     .build(&mut batch)?;
+    if let Some(next) =
+        shared_next.filter(|next| shared_previous.is_some() || !next.holds_nothing())
+    {
+        EasSharedWrite {
+            account_id: ctx.device_account,
+            slot: ctx.device.slot,
+            previous: shared_previous,
+            next,
+        }
+        .build(&mut batch)?;
+    }
     match server.store().write_batch(&mut batch).await {
         Ok(_) => Ok(true),
         Err(err) if err.is_assertion_failure() => Ok(false),
@@ -356,14 +419,35 @@ pub(super) async fn write_state(
     }
 }
 
-fn respond(ctx: &EasContext<'_>, key: &str, diff: Diff, initial: bool) -> EasResponse {
+fn respond(
+    ctx: &EasContext<'_>,
+    key: &str,
+    diff: Diff,
+    shared: SharedDiff,
+    initial: bool,
+) -> EasResponse {
     let response = FolderSyncResponse {
         status: FolderStatus::SUCCESS,
         sync_key: Some(key),
         changes: Some(FolderChanges {
-            updates: diff.updates.iter().map(WireEntry::as_wire).collect(),
-            deletes: diff.delete_ids.iter().map(TokenBuf::as_str).collect(),
-            adds: diff.adds.iter().map(WireEntry::as_wire).collect(),
+            updates: diff
+                .updates
+                .iter()
+                .chain(&shared.updates)
+                .map(WireEntry::as_wire)
+                .collect(),
+            deletes: diff
+                .delete_ids
+                .iter()
+                .chain(&shared.delete_ids)
+                .map(TokenBuf::as_str)
+                .collect(),
+            adds: diff
+                .adds
+                .iter()
+                .chain(&shared.adds)
+                .map(WireEntry::as_wire)
+                .collect(),
         }),
     };
     let mut encoder = Encoder::new(ctx.version);

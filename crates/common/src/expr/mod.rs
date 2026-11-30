@@ -131,6 +131,7 @@ pub enum BinaryOperator {
     Subtract,
     Multiply,
     Divide,
+    Modulo,
 
     And,
     Or,

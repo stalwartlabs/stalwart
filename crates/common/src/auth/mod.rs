@@ -88,6 +88,7 @@ pub const DOMAIN_FLAG_RELAY: u8 = 1;
 pub const DOMAIN_FLAG_SUB_ADDRESSING: u8 = 1 << 1;
 pub const DOMAIN_FLAG_DKIM2_STRICT: u8 = 1 << 3;
 pub const DOMAIN_FLAG_DNS_MANAGED: u8 = 1 << 4;
+pub const DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP: u8 = 1 << 5;
 
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>

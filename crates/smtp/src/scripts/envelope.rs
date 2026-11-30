@@ -9,6 +9,7 @@ use smtp_proto::{
     MAIL_BY_NOTIFY, MAIL_BY_RETURN, MAIL_BY_TRACE, MAIL_RET_FULL, MAIL_RET_HDRS, RCPT_NOTIFY_DELAY,
     RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS,
 };
+use std::mem;
 use utils::DomainPart;
 
 use crate::core::{SessionAddress, SessionData};
@@ -48,8 +49,11 @@ impl SessionData {
                     let domain = address_lcase.domain_part().into();
                     if let Some(rcpt_to) = self.rcpt_to.last_mut() {
                         rcpt_to.address = value;
-                        rcpt_to.address_lcase = address_lcase;
                         rcpt_to.domain = domain;
+                        let received = mem::replace(&mut rcpt_to.address_lcase, address_lcase);
+                        if received != rcpt_to.address_lcase {
+                            rcpt_to.mark_rewritten(received);
+                        }
                     } else {
                         self.rcpt_to.push(SessionAddress {
                             address: value,

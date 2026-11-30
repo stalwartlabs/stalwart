@@ -6,6 +6,7 @@
 
 use crate::message::{
     index::extractors::VisitText,
+    is_valid_date,
     metadata::{ArchivedMessageMetadata, HeaderId, HeaderList, MAX_VALUE_LEN, build::floor_str},
 };
 use mail_parser::{HeaderForm, HeaderName, HeaderValue, Message, thread_name};
@@ -53,7 +54,10 @@ impl<'m> ThreadFields<'m> {
                 }
                 HeaderName::Date if !date_seen => {
                     date_seen = true;
-                    fields.sent_at = value.as_datetime().map(|date| date.to_timestamp());
+                    fields.sent_at = value
+                        .as_datetime()
+                        .filter(is_valid_date)
+                        .map(|date| date.to_timestamp());
                 }
                 _ => (),
             }

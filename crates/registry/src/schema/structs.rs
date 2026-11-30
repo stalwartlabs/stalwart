@@ -704,6 +704,20 @@ pub struct AzureStore {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "@type")]
+pub enum BackupTarget {
+    Disabled,
+    FileSystem(BackupTargetFileSystem),
+    S3(S3Store),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupTargetFileSystem {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
 pub enum BlobStore {
     Default,
     // SPDX-SnippetBegin
@@ -718,6 +732,12 @@ pub enum BlobStore {
     FoundationDb(FoundationDbStore),
     PostgreSql(PostgreSqlStore),
     MySql(MySqlStore),
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    Mirrored(MirroredBlobStore),
+    // SPDX-SnippetEnd
 }
 
 // SPDX-SnippetBegin
@@ -1168,6 +1188,20 @@ pub struct DataRetention {
     #[cfg(feature = "enterprise")]
     #[serde(rename = "holdMetricsFor")]
     pub hold_metrics_for: Option<Duration>,
+    // SPDX-SnippetEnd
+    #[serde(rename = "backupTarget")]
+    pub backup_target: BackupTarget,
+    #[serde(rename = "backupCompression")]
+    pub backup_compression: CompressionAlgo,
+    #[serde(rename = "backupEncryptionKey")]
+    pub backup_encryption_key: Option<Id>,
+    #[serde(rename = "backupSchedule")]
+    pub backup_schedule: Cron,
+    #[serde(rename = "backupVerify")]
+    pub backup_verify: BackupVerifyMode,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     #[serde(rename = "metricsCollectionInterval")]
     pub metrics_collection_interval: Cron,
@@ -3567,6 +3601,10 @@ pub struct Imap {
     pub min_uid_batch_size: u64,
     #[serde(rename = "maxUidBatches")]
     pub max_uid_batches: u64,
+    #[serde(rename = "enableCompression")]
+    pub enable_compression: bool,
+    #[serde(rename = "compressionLevel")]
+    pub compression_level: u64,
     #[serde(rename = "maxMessagesPerSave")]
     pub max_messages_per_save: u64,
 }
@@ -3677,6 +3715,8 @@ pub struct Jmap {
     pub max_request_size: u64,
     #[serde(rename = "maxSetObjects")]
     pub max_set_objects: u64,
+    #[serde(rename = "maxSignatureSize")]
+    pub max_signature_size: u64,
     #[serde(rename = "maxSnippetResults")]
     pub max_snippet_results: u64,
     #[serde(rename = "maxConcurrentUploads")]
@@ -3841,6 +3881,8 @@ pub struct LdapDirectory {
     pub allow_invalid_certs: bool,
     #[serde(rename = "useTls")]
     pub use_tls: bool,
+    #[serde(rename = "tlsSettings")]
+    pub tls_settings: TlsClientSettings,
     #[serde(rename = "baseDn")]
     pub base_dn: String,
     #[serde(rename = "bindDn")]
@@ -4344,6 +4386,24 @@ pub enum MetricsStore {
     MySql(MySqlStore),
 }
 
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MirroredBlobStore {
+    pub primary: BlobStoreBase,
+    pub secondary: BlobStoreBase,
+    #[serde(rename = "readTimeout")]
+    pub read_timeout: Duration,
+    #[serde(rename = "writeTimeout")]
+    pub write_timeout: Duration,
+    #[serde(rename = "failureThreshold")]
+    pub failure_threshold: u64,
+    #[serde(rename = "downDuration")]
+    pub down_duration: Duration,
+    #[serde(rename = "repairInterval")]
+    pub repair_interval: Duration,
+}
+
 // SPDX-SnippetEnd
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -4552,6 +4612,44 @@ pub struct MtaQueueQuota {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "@type")]
+pub enum MtaRelayAuth {
+    None,
+    Basic(MtaRelayAuthBasic),
+    OAuthToken(MtaRelayAuthToken),
+    OAuthClient(MtaRelayAuthClient),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MtaRelayAuthBasic {
+    pub username: String,
+    pub secret: SecretKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MtaRelayAuthClient {
+    pub username: Option<String>,
+    #[serde(rename = "tokenUrl")]
+    pub token_url: String,
+    #[serde(rename = "clientId")]
+    pub client_id: String,
+    #[serde(rename = "clientSecret")]
+    pub client_secret: SecretKeyOptional,
+    #[serde(rename = "refreshToken")]
+    pub refresh_token: SecretKeyOptional,
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MtaRelayAuthToken {
+    pub username: Option<String>,
+    pub token: SecretKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
 pub enum MtaRoute {
     Mx(MtaRouteMx),
     Relay(MtaRouteRelay),
@@ -4582,16 +4680,15 @@ pub struct MtaRouteMx {
 #[serde(default)]
 pub struct MtaRouteRelay {
     pub host: String,
-    #[serde(rename = "authSecret")]
-    pub auth_secret: SecretKeyOptional,
-    #[serde(rename = "authUsername")]
-    pub auth_username: Option<String>,
+    pub auth: MtaRelayAuth,
     pub port: u64,
     pub protocol: MtaProtocol,
     #[serde(rename = "allowInvalidCerts")]
     pub allow_invalid_certs: bool,
     #[serde(rename = "implicitTls")]
     pub implicit_tls: bool,
+    #[serde(rename = "tlsSettings")]
+    pub tls_settings: TlsClientSettings,
     pub name: String,
     pub description: Option<String>,
 }
@@ -4745,6 +4842,8 @@ pub struct MySqlStore {
     pub use_tls: bool,
     #[serde(rename = "allowInvalidCerts")]
     pub allow_invalid_certs: bool,
+    #[serde(rename = "tlsSettings")]
+    pub tls_settings: TlsClientSettings,
     #[serde(rename = "maxAllowedPacket")]
     pub max_allowed_packet: Option<u64>,
     #[serde(rename = "poolMaxConnections")]
@@ -4834,6 +4933,8 @@ pub struct NetworkListener {
     pub implicit_tls: bool,
     #[serde(rename = "tlsTimeout")]
     pub tls_timeout: Option<Duration>,
+    #[serde(rename = "tlsClientAuth")]
+    pub tls_client_auth: TlsClientAuth,
     #[serde(rename = "maxConnections")]
     pub max_connections: Option<u64>,
 }
@@ -5066,6 +5167,8 @@ pub struct PostgreSqlStore {
     pub use_tls: bool,
     #[serde(rename = "allowInvalidCerts")]
     pub allow_invalid_certs: bool,
+    #[serde(rename = "tlsSettings")]
+    pub tls_settings: TlsClientSettings,
     #[serde(rename = "poolMaxConnections")]
     pub pool_max_connections: Option<u64>,
     #[serde(rename = "poolRecyclingMethod")]
@@ -5719,6 +5822,8 @@ pub struct Sharing {
     pub allow_directory_queries: bool,
     #[serde(rename = "maxShares")]
     pub max_shares: u64,
+    #[serde(rename = "listMailingLists")]
+    pub list_mailing_lists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6285,6 +6390,14 @@ pub struct SpamSettings {
     pub redirect_timeout: Duration,
     #[serde(rename = "redirectCacheTtl")]
     pub redirect_cache_ttl: Duration,
+    #[serde(rename = "qrCodeScan")]
+    pub qr_code_scan: bool,
+    #[serde(rename = "qrCodeMaxImages")]
+    pub qr_code_max_images: u64,
+    #[serde(rename = "qrCodeMaxImageSize")]
+    pub qr_code_max_image_size: u64,
+    #[serde(rename = "qrCodeFetchRemote")]
+    pub qr_code_fetch_remote: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6564,6 +6677,8 @@ pub struct TaskCalendarItipContents {
     pub to: Map<String>,
     #[serde(rename = "isFromOrganizer")]
     pub is_from_organizer: bool,
+    #[serde(rename = "fromName")]
+    pub from_name: Option<String>,
     #[serde(rename = "iCalendarData")]
     pub i_calendar_data: String,
     pub summary: String,
@@ -6817,6 +6932,43 @@ pub struct Tenant {
 }
 
 // SPDX-SnippetEnd
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
+pub enum TlsClientAuth {
+    Disabled,
+    Required(TlsClientAuthRequired),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TlsClientAuthRequired {
+    #[serde(rename = "caCertificates")]
+    pub ca_certificates: PublicText,
+    #[serde(rename = "revocationLists")]
+    pub revocation_lists: PublicTextOptional,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
+pub enum TlsClientSettings {
+    Default,
+    Custom(TlsClientSettingsCustom),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TlsClientSettingsCustom {
+    #[serde(rename = "caCertificates")]
+    pub ca_certificates: PublicTextOptional,
+    #[serde(rename = "revocationLists")]
+    pub revocation_lists: PublicTextOptional,
+    #[serde(rename = "verifyHostname")]
+    pub verify_hostname: bool,
+    pub certificate: PublicTextOptional,
+    #[serde(rename = "privateKey")]
+    pub private_key: SecretTextOptional,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TlsExternalReport {

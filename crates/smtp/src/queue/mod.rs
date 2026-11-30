@@ -11,7 +11,9 @@ use common::{
 };
 use email::message::delivery::ReturnPathStatus;
 use registry::schema::enums::ExpressionVariable;
-use smtp_proto::Response;
+use smtp_proto::{
+    RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Response,
+};
 use std::{
     fmt::Display,
     net::{IpAddr, Ipv4Addr},
@@ -216,6 +218,8 @@ pub const FROM_DKIM2_SIGNED: u64 = 1 << 38;
 pub const FROM_VERIFIED_RETURN_PATH: u64 = 1 << 39;
 
 pub const RCPT_DSN_SENT: u64 = 1 << 32;
+pub const RCPT_NOTIFY_MASK: u64 =
+    RCPT_NOTIFY_SUCCESS | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_DELAY | RCPT_NOTIFY_NEVER;
 pub const RCPT_REWRITTEN: u64 = 1 << 33;
 
 pub const RCPT_SPAM_SHIFT: u64 = 56;
@@ -594,6 +598,10 @@ impl Recipient {
         self.orcpt
             .as_deref()
             .filter(|_| self.flags & RCPT_REWRITTEN != 0)
+    }
+
+    pub fn dsn_address(&self) -> &str {
+        self.rcpt_to().unwrap_or(&self.address)
     }
 
     pub fn domain_part(&self) -> &str {

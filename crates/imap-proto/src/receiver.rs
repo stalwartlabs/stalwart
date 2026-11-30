@@ -166,6 +166,10 @@ impl<T: CommandParser> Receiver<T> {
         }
     }
 
+    pub fn has_pending_input(&self) -> bool {
+        self.state != self.start_state || !self.buf.is_empty()
+    }
+
     pub fn is_discarding(&self) -> bool {
         matches!(self.state, State::LiteralDiscard { .. })
     }

@@ -192,8 +192,10 @@ If you find Stalwart useful, there are two ways to help keep it free. If your or
 
 Contributions are welcome, with a few rules that keep the project maintainable:
 
-- Because of the high volume of low-quality, AI-generated submissions, only vouched contributors can open pull requests. To be added to the list, post at [support.stalw.art](https://support.stalw.art) describing the change you would like to submit, with a link to it.
-- For now, only bug fixes and translations are accepted. New features are not, unless they are just a few lines of code.
+- Small, self-contained fixes and contributions are accepted as pull requests.
+- New features are not accepted as pull requests. Submit them at [support.stalw.art](https://support.stalw.art) under the **Feature Ideas** category instead.
+- Contributors must sign the [Fiduciary Contributor License Agreement (FLA)](CONTRIBUTING.md#fiduciary-contributor-license-agreement).
+- LLM-generated code is not accepted. You must review and understand every line you submit.
 
 The full guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md). You can also help without writing code: report bugs, answer questions on the support portal, or tell others about Stalwart.
 

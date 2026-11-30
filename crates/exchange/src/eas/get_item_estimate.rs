@@ -13,9 +13,9 @@ use super::{
         groupware::{GroupwareProbe, GroupwareProbes, GroupwareTarget},
     },
 };
-use crate::folders::{ExchangeFolders, FolderNode};
+use crate::folders::{ExchangeFolders, FolderNode, FolderTree};
 use ::email::cache::MessageCacheFetch;
-use common::Server;
+use common::{MessageStoreCache, Server};
 use exchange_proto::eas::{
     commands::{
         SyncKeyStr,
@@ -29,7 +29,39 @@ use exchange_proto::eas::{
     types::Class,
     wbxml::Decoder,
 };
+use smallvec::SmallVec;
+use std::sync::Arc;
 use utils::map::bitmap::Bitmap;
+
+struct AccountScope {
+    account_id: u32,
+    cache: Option<Arc<MessageStoreCache>>,
+    tree: Option<FolderTree>,
+    groupware: GroupwareProbes,
+    slots: Vec<usize>,
+}
+
+impl AccountScope {
+    fn of(scopes: &mut SmallVec<[AccountScope; 2]>, account_id: u32) -> &mut Self {
+        let index = match scopes
+            .iter()
+            .position(|scope| scope.account_id == account_id)
+        {
+            Some(index) => index,
+            None => {
+                scopes.push(AccountScope {
+                    account_id,
+                    cache: None,
+                    tree: None,
+                    groupware: GroupwareProbes::default(),
+                    slots: Vec::new(),
+                });
+                scopes.len() - 1
+            }
+        };
+        &mut scopes[index]
+    }
+}
 
 pub trait EasGetItemEstimate: Sync + Send {
     fn eas_get_item_estimate(
@@ -72,20 +104,24 @@ impl EasGetItemEstimate for Server {
             ));
         }
 
-        let mut cache = None;
-        let mut tree = None;
         let mut responses = Vec::with_capacity(request.collections.len());
-        let mut groupware = GroupwareProbes::default();
-        let mut groupware_slots = Vec::new();
+        let mut scopes: SmallVec<[AccountScope; 2]> = SmallVec::new();
         for collection in &request.collections {
             let collection_id = collection.collection_id.as_ref();
-            let node = FolderNode::from_eas_collection_id(collection_id);
+            let resolved = ctx
+                .resolve_collection(collection_id)
+                .and_then(|scoped| Some((ctx.scoped(scoped.owner)?, scoped.node)));
+            let (ctx, node) = match &resolved {
+                Some((scoped, node)) => (scoped.as_ref(), Some(*node)),
+                None => (ctx, None),
+            };
+            let scope = AccountScope::of(&mut scopes, ctx.account_id);
             let mail = node.and_then(|node| mail_folder(ctx, node));
             let target = match (mail, node) {
                 (None, Some(node @ FolderNode::Stored(folder))) => {
-                    let tree = match &tree {
+                    let tree = match &scope.tree {
                         Some(tree) => tree,
-                        None => tree.insert(
+                        None => scope.tree.insert(
                             self.exchange_folder_tree(ctx.account_id, ctx.data_types)
                                 .await?,
                         ),
@@ -148,9 +184,11 @@ impl EasGetItemEstimate for Server {
             let pending = match (mail, target) {
                 (Some(_), _) | (None, Some(_)) if !primed => Pending::NotPrimed,
                 (Some(folder), _) => {
-                    let cache = match &cache {
+                    let cache = match &scope.cache {
                         Some(cache) => cache,
-                        None => cache.insert(self.get_cached_messages(ctx.account_id).await?),
+                        None => scope
+                            .cache
+                            .insert(self.get_cached_messages(ctx.account_id).await?),
                     };
                     pending_changes(
                         self,
@@ -173,8 +211,8 @@ impl EasGetItemEstimate for Server {
                 .await?
                 {
                     Prepared::Ready(probe) => {
-                        groupware.push(GroupwareProbe::new(target, probe));
-                        groupware_slots.push(responses.len());
+                        scope.groupware.push(GroupwareProbe::new(target, probe));
+                        scope.slots.push(responses.len());
                         Pending::InvalidCollection
                     }
                     Prepared::NotPrimed => Pending::NotPrimed,
@@ -198,12 +236,16 @@ impl EasGetItemEstimate for Server {
             });
         }
 
-        if !groupware.is_empty() {
-            groupware
-                .scan(self, ctx.account_id, Bitmap::new(), |index, count| {
-                    if let Some(response) = groupware_slots
-                        .get(index)
-                        .and_then(|slot| responses.get_mut(*slot))
+        for scope in scopes
+            .iter_mut()
+            .filter(|scope| !scope.groupware.is_empty())
+        {
+            let slots = &scope.slots;
+            scope
+                .groupware
+                .scan(self, scope.account_id, Bitmap::new(), |index, count| {
+                    if let Some(response) =
+                        slots.get(index).and_then(|slot| responses.get_mut(*slot))
                     {
                         response.status = GetItemEstimateStatus::SUCCESS;
                         response.estimate = Some(u32::try_from(count).unwrap_or(u32::MAX));

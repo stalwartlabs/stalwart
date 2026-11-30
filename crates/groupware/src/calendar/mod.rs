@@ -71,6 +71,7 @@ pub enum SupportedComponent {
     Other,
 }
 
+pub const MAX_SORT_ORDER: u32 = 1 << 31;
 pub const CALENDAR_SUBSCRIBED: u16 = 1;
 pub const CALENDAR_INVISIBLE: u16 = 1 << 1;
 pub const CALENDAR_AVAILABILITY_NONE: u16 = 1 << 2;

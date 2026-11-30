@@ -9,7 +9,7 @@ use common::{network::SessionStream, sharing::EffectiveAcl, storage::index::Obje
 use compact_str::format_compact;
 use email::{
     cache::{MessageCacheFetch, mailbox::MailboxCacheAccess},
-    mailbox::manage::MailboxFnc,
+    mailbox::{INBOX_ID, manage::MailboxFnc},
 };
 use imap_proto::{
     Command, ResponseCode, StatusResponse, protocol::rename::Arguments, receiver::Request,
@@ -133,6 +133,14 @@ impl<T: SessionStream> SessionData<T> {
             }
         };
 
+        if mailbox_id == INBOX_ID {
+            return Err(trc::ImapEvent::Error
+                .into_err()
+                .details("INBOX cannot be renamed.")
+                .code(ResponseCode::Cannot)
+                .id(arguments.tag));
+        }
+
         // Obtain mailbox
         let mailbox_ = self
             .server
@@ -200,7 +208,13 @@ impl<T: SessionStream> SessionData<T> {
         }
 
         // Get new mailbox name from path
-        let new_mailbox_name = params.path.pop().unwrap();
+        let Some(new_mailbox_name) = params.path.pop() else {
+            return Err(trc::ImapEvent::Error
+                .into_err()
+                .details("Invalid mailbox name.")
+                .code(ResponseCode::Cannot)
+                .id(arguments.tag));
+        };
 
         // Validate quota
         if !params.path.is_empty() {

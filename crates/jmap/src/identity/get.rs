@@ -200,22 +200,17 @@ impl IdentityGet for Server {
 
         // Create identities for the new addresses
         if !missing_addresses.is_empty() {
-            let name = account_info.description().unwrap_or(account_info.name());
+            let name = account_info.description().unwrap_or_default();
             let slots = batch.reserve_document_ids(
                 account_id,
                 Collection::Identity,
                 missing_addresses.len() as u32,
             );
             for (email, slot) in missing_addresses.into_iter().zip(slots.iter()) {
-                let name = if name.is_empty() {
-                    email.to_string()
-                } else {
-                    name.to_string()
-                };
                 batch
                     .create_document(slot)
                     .custom(ObjectIndexBuilder::<(), _>::new().with_changes(Identity {
-                        name,
+                        name: name.to_string(),
                         email: email.to_string(),
                         ..Default::default()
                     }))

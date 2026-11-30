@@ -34,6 +34,7 @@ pub enum Namespace {
     CalDav,
     CardDav,
     CalendarServer,
+    AppleICal,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +46,23 @@ pub struct Namespaces {
     pub(crate) cal: bool,
     pub(crate) card: bool,
     pub(crate) cs: bool,
+    pub(crate) ical: bool,
 }
 
 impl Namespaces {
+    pub fn merge(&mut self, other: Namespaces) {
+        self.cal |= other.cal;
+        self.card |= other.card;
+        self.cs |= other.cs;
+        self.ical |= other.ical;
+    }
+
     pub fn set(&mut self, ns: Namespace) {
         match ns {
             Namespace::CalDav => self.cal = true,
             Namespace::CardDav => self.card = true,
             Namespace::CalendarServer => self.cs = true,
+            Namespace::AppleICal => self.ical = true,
             Namespace::Dav => {}
         }
     }
@@ -69,7 +79,8 @@ impl Namespace {
             "urn:ietf:params:xml:ns:caldav" => (Namespace::CalDav, "urn:ietf:params:xml:ns:caldav"),
             "urn:ietf:params:xml:ns:carddav" => (Namespace::CardDav, "urn:ietf:params:xml:ns:carddav"),
             "http://calendarserver.org/ns/" => (Namespace::CalendarServer, "http://calendarserver.org/ns/"),
-            "http://calendarserver.org/ns" => (Namespace::CalendarServer, "http://calendarserver.org/ns")
+            "http://calendarserver.org/ns" => (Namespace::CalendarServer, "http://calendarserver.org/ns"),
+            "http://apple.com/ns/ical/" => (Namespace::AppleICal, "http://apple.com/ns/ical/")
         )
     }
 
@@ -79,6 +90,7 @@ impl Namespace {
             Namespace::CalDav => "A",
             Namespace::CardDav => "B",
             Namespace::CalendarServer => "C",
+            Namespace::AppleICal => "E",
         }
     }
 
@@ -88,6 +100,7 @@ impl Namespace {
             Namespace::CalDav => "urn:ietf:params:xml:ns:caldav",
             Namespace::CardDav => "urn:ietf:params:xml:ns:carddav",
             Namespace::CalendarServer => "http://calendarserver.org/ns/",
+            Namespace::AppleICal => "http://apple.com/ns/ical/",
         }
     }
 }
@@ -156,8 +169,10 @@ pub enum Element {
     BindingName,
     Calendar,
     CalendarAvailability,
+    CalendarColor,
     CalendarData,
     CalendarDescription,
+    CalendarOrder,
     CalendarHomeSet,
     CalendarMultiget,
     CalendarQuery,
@@ -536,8 +551,10 @@ impl Element {
             "binding-name" => Element::BindingName,
             "calendar" => Element::Calendar,
             "calendar-availability" => Element::CalendarAvailability,
+            "calendar-color" => Element::CalendarColor,
             "calendar-data" => Element::CalendarData,
             "calendar-description" => Element::CalendarDescription,
+            "calendar-order" => Element::CalendarOrder,
             "calendar-home-set" => Element::CalendarHomeSet,
             "calendar-multiget" => Element::CalendarMultiget,
             "calendar-query" => Element::CalendarQuery,
@@ -921,8 +938,10 @@ impl AsRef<str> for Element {
             Element::BindingName => "binding-name",
             Element::Calendar => "calendar",
             Element::CalendarAvailability => "calendar-availability",
+            Element::CalendarColor => "calendar-color",
             Element::CalendarData => "calendar-data",
             Element::CalendarDescription => "calendar-description",
+            Element::CalendarOrder => "calendar-order",
             Element::CalendarHomeSet => "calendar-home-set",
             Element::CalendarMultiget => "calendar-multiget",
             Element::CalendarQuery => "calendar-query",

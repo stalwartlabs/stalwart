@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::calendar_event::{
-    CalendarSyntheticId,
-    get::{EventProjector, ProjectedEvent, ProjectionRequest, ProjectionResults},
+use crate::{
+    calendar_event::{
+        CalendarSyntheticId,
+        get::{EventProjector, ProjectedEvent, ProjectionRequest, ProjectionResults},
+    },
+    principal::PrincipalRef,
 };
 use calcard::jscalendar::JSCalendar;
 use common::{
@@ -112,7 +115,11 @@ impl PrincipalGetAvailability for Server {
                 .into_err()
                 .details("Too many availability requests, please try again later"));
         }
-        let principal_id = request.id.document_id();
+        let Some(principal_id) = PrincipalRef::account_id(request.id) else {
+            return Err(trc::JmapEvent::ObjectNotFound
+                .into_err()
+                .details("Principal not found."));
+        };
         let Some(principal_cache) = self
             .try_account(principal_id)
             .await

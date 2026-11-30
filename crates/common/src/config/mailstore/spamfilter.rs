@@ -27,10 +27,11 @@ use std::{
     mem::size_of,
     net::{IpAddr, SocketAddr},
     sync::{Arc, OnceLock},
+    thread::available_parallelism,
     time::Duration,
 };
 use store::registry::{RegistryObject, bootstrap::Bootstrap};
-use tokio::net::lookup_host;
+use tokio::{net::lookup_host, sync::Semaphore};
 use utils::{
     cache::CacheItemWeight,
     glob::GlobMap,
@@ -71,7 +72,16 @@ pub struct SpamFilterConfig {
     pub spam_rules_url: Option<String>,
     pub url_client: OutboundClient,
     pub url_redirect: UrlRedirectConfig,
+    pub qr_code: Option<QrCodeConfig>,
     pub text_limits: SpamTextLimits,
+}
+
+#[derive(Debug, Clone)]
+pub struct QrCodeConfig {
+    pub max_images: usize,
+    pub max_image_size: usize,
+    pub fetch_remote: bool,
+    pub scan_limit: Arc<Semaphore>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +254,7 @@ pub enum Location {
     BodyText,
     BodyHtml,
     Attachment,
+    QrCode,
     Tcp,
 }
 
@@ -290,6 +301,14 @@ impl SpamFilterConfig {
                 max_urls: spam.max_redirect_urls as usize,
                 cache_ttl: spam.redirect_cache_ttl.into_inner(),
             },
+            qr_code: (spam.qr_code_scan && spam.qr_code_max_images > 0).then(|| QrCodeConfig {
+                max_images: usize::try_from(spam.qr_code_max_images).unwrap_or(usize::MAX),
+                max_image_size: usize::try_from(spam.qr_code_max_image_size).unwrap_or(usize::MAX),
+                fetch_remote: spam.qr_code_fetch_remote,
+                scan_limit: Arc::new(Semaphore::new(
+                    available_parallelism().map_or(1, |cores| cores.get().div_ceil(2)),
+                )),
+            }),
         }
     }
 }
@@ -734,6 +753,7 @@ impl Location {
             Location::BodyText => "body_text",
             Location::BodyHtml => "body_html",
             Location::Attachment => "attachment",
+            Location::QrCode => "qr_code",
             Location::Tcp => "tcp",
         }
     }
@@ -825,6 +845,7 @@ pub enum SpamLookup {
     None,
     Dnsbl(Arc<[IpResolver]>),
     Redirect(Arc<str>),
+    QrCode(Arc<str>),
 }
 
 impl CacheItemWeight for SpamLookup {
@@ -833,6 +854,7 @@ impl CacheItemWeight for SpamLookup {
             SpamLookup::None => 0,
             SpamLookup::Dnsbl(codes) => codes.iter().map(IpResolver::weight).sum(),
             SpamLookup::Redirect(url) => url.len() as u64,
+            SpamLookup::QrCode(payload) => payload.len() as u64,
         };
         size_of::<SpamLookup>() as u64 + heap
     }

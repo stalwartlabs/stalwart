@@ -31,9 +31,14 @@ use store::{
 use trc::AddContext;
 use types::id::Id;
 
+#[cfg(stalwart_tests)]
+pub static SESSION_TOKEN_RENEWALS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 pub const MAX_OAUTH_GRANTS: usize = 256;
 pub const RECOVERY_ADMIN_GRANT_ID: u64 = 1 << 62;
 const MAX_WRITE_ATTEMPTS: usize = 3;
+const ROTATION_RETRY_WINDOW_SECS: u64 = 60;
 
 pub struct NewOAuthGrant<'x> {
     pub account_id: u32,
@@ -79,27 +84,33 @@ impl StoredOAuthGrant {
         self.grant.account_id.document_id()
     }
 
+    fn rotated_at(&self) -> u64 {
+        u64::try_from(self.grant.last_used_at.timestamp()).unwrap_or_default()
+    }
+
     fn object_id(&self) -> ObjectId {
         ObjectId::new(ObjectType::OAuthGrant, Id::new(self.id))
     }
 
     pub fn is_current(&self, presented: u64) -> bool {
         matches!(
-            self.rotation(presented),
+            self.rotation(presented, now()),
             RotationStep::Retry | RotationStep::Rotate { .. }
         )
     }
 
-    fn rotation(&self, presented: u64) -> RotationStep {
+    fn rotation(&self, presented: u64, now: u64) -> RotationStep {
         let current = self.grant.generation;
         if presented == current {
-            if self.grant.pending {
-                RotationStep::Retry
-            } else {
+            if !self.grant.pending {
                 RotationStep::Rotate {
                     stored: current,
                     next: current.saturating_add(1),
                 }
+            } else if now.saturating_sub(self.rotated_at()) <= ROTATION_RETRY_WINDOW_SECS {
+                RotationStep::Retry
+            } else {
+                RotationStep::Replay
             }
         } else if self.grant.pending && presented == current.saturating_add(1) {
             RotationStep::Rotate {
@@ -232,6 +243,8 @@ impl Server {
         if access_token.is_built_from(&inner) {
             Ok(None)
         } else {
+            #[cfg(stalwart_tests)]
+            SESSION_TOKEN_RENEWALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             access_token
                 .renew_session(inner, access_token.token_scope(), remote_ip)
                 .map(Some)
@@ -242,7 +255,7 @@ impl Server {
         &self,
         access_token: &AccessToken,
         remote_ip: StdIpAddr,
-    ) -> trc::Result<()> {
+    ) -> trc::Result<Option<AccessToken>> {
         match self.refresh_access_token(access_token, remote_ip).await {
             Ok(Some(renewed))
                 if renewed.effective_permissions() != access_token.effective_permissions() =>
@@ -252,7 +265,7 @@ impl Server {
                     .account_id(access_token.account_id())
                     .reason("Account permissions changed"))
             }
-            Ok(_) => Ok(()),
+            Ok(renewed) => Ok(renewed),
             Err(err) if matches!(err.as_ref(), trc::EventType::Auth(_)) => {
                 Err(trc::SecurityEvent::Unauthorized
                     .into_err()
@@ -458,14 +471,16 @@ impl Server {
         presented_generation: u64,
     ) -> trc::Result<GrantRotation> {
         for _ in 0..MAX_WRITE_ATTEMPTS {
-            let (stored_generation, next_generation) = match stored.rotation(presented_generation) {
+            let (stored_generation, next_generation) = match stored
+                .rotation(presented_generation, now())
+            {
                 RotationStep::Retry => {
                     return Ok(GrantRotation::Issue {
                         next: TokenGrant {
                             id: stored.id,
                             generation: stored.grant.generation.saturating_add(1),
                         },
-                        rotated_at: stored.grant.last_used_at.timestamp() as u64,
+                        rotated_at: stored.rotated_at(),
                     });
                 }
                 RotationStep::Rotate { stored, next } => (stored, next),
@@ -474,7 +489,7 @@ impl Server {
                         Auth(trc::AuthEvent::Failed),
                         AccountId = stored.account_id(),
                         Id = stored.id,
-                        Reason = "Superseded refresh token reused, revoking OAuth grant",
+                        Reason = "Superseded refresh token reused or retried too late, revoking OAuth grant",
                     );
                     let mut invalidator = CacheInvalidationBuilder::default();
                     self.delete_oauth_grant(stored, GrantDeletion::Unconditional, &mut invalidator)

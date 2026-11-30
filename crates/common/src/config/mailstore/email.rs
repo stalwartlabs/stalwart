@@ -16,8 +16,8 @@ use registry::{
         enums::{SearchCalendarField, SearchContactField, SearchEmailField, StorageQuota},
         prelude::ObjectType,
         structs::{
-            AddressBook, Authentication, Calendar, DataRetention, Domain, Email, Encryption,
-            FileStorage, Jmap, Search, SieveUserInterpreter, SystemSettings,
+            AddressBook, Authentication, BackupTarget, Calendar, DataRetention, Domain, Email,
+            Encryption, FileStorage, Jmap, Search, SieveUserInterpreter, SystemSettings,
         },
     },
     types::EnumImpl,
@@ -69,6 +69,8 @@ pub struct EmailConfig {
     pub account_purge_frequency: SimpleCron,
     pub data_purge_frequency: SimpleCron,
     pub blob_purge_frequency: SimpleCron,
+    pub backup_frequency: SimpleCron,
+    pub backup_enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,9 +94,32 @@ pub struct DefaultFolder {
     pub create: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidMailboxName {
+    TooLong,
+    ControlCharacter,
+}
+
+impl InvalidMailboxName {
+    pub const fn description(&self) -> &'static str {
+        match self {
+            InvalidMailboxName::TooLong => "Mailbox name is too long.",
+            InvalidMailboxName::ControlCharacter => {
+                "Mailbox name cannot contain control characters."
+            }
+        }
+    }
+}
+
 impl EmailConfig {
-    pub fn is_mailbox_name_too_long(&self, name: &str) -> bool {
-        name.len() > self.mailbox_name_max_len
+    pub fn validate_mailbox_name(&self, name: &str) -> Result<(), InvalidMailboxName> {
+        if name.len() > self.mailbox_name_max_len {
+            Err(InvalidMailboxName::TooLong)
+        } else if name.chars().any(char::is_control) {
+            Err(InvalidMailboxName::ControlCharacter)
+        } else {
+            Ok(())
+        }
     }
 
     #[inline(always)]
@@ -358,6 +383,8 @@ impl EmailConfig {
             account_purge_frequency: dr.expunge_schedule.into(),
             data_purge_frequency: dr.data_cleanup_schedule.into(),
             blob_purge_frequency: dr.blob_cleanup_schedule.into(),
+            backup_frequency: dr.backup_schedule.into(),
+            backup_enabled: !matches!(dr.backup_target, BackupTarget::Disabled),
             default_domain_id: system.default_domain_id.id() as u32,
             default_domain_name,
         }

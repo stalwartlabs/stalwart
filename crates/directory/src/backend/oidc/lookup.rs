@@ -70,6 +70,9 @@ impl OpenIdDirectory {
                 AuthEvent::Failed.into_err().reason(reason)
             }
             OidcError::TokenExpired(reason) => AuthEvent::TokenExpired.into_err().reason(reason),
+            err @ (OidcError::Network(_) | OidcError::Provider(_)) => {
+                AuthEvent::Unavailable.into_err().reason(err)
+            }
             err => AuthEvent::Error.into_err().reason(err),
         })
     }
@@ -235,14 +238,18 @@ impl OpenIdDirectory {
             .await
             .map_err(|e| OidcError::Network(format!("Introspection request failed: {e}")))?;
         let status = response.status();
-        if !status.is_success() {
+        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
             return Err(OidcError::Provider(format!(
                 "Introspection endpoint returned HTTP {status}"
+            )));
+        } else if !status.is_success() {
+            return Err(OidcError::Config(format!(
+                "Introspection endpoint refused the request with HTTP {status}"
             )));
         }
         let bytes = read_body(response, CLAIMS_MAX_SIZE, "Introspection").await?;
         let claims = serde_json::from_slice::<Value>(&bytes)
-            .map_err(|e| OidcError::Provider(format!("Introspection JSON parse error: {e}")))?;
+            .map_err(|e| OidcError::Config(format!("Introspection JSON parse error: {e}")))?;
 
         if claims.get("active").and_then(Value::as_bool) != Some(true) {
             return Err(OidcError::TokenValidation(
@@ -335,7 +342,10 @@ impl OpenIdDirectory {
             .map_err(|e| OidcError::Network(format!("UserInfo request failed: {e}")))?;
 
         let status = resp.status();
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        if status == StatusCode::BAD_REQUEST
+            || status == StatusCode::UNAUTHORIZED
+            || status == StatusCode::FORBIDDEN
+        {
             let reason = resp
                 .bytes_with_limit(ERROR_MAX_SIZE)
                 .await
@@ -347,16 +357,20 @@ impl OpenIdDirectory {
                 String::from_utf8_lossy(&reason)
             )));
         }
-        if !status.is_success() {
+        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
             return Err(OidcError::Provider(format!(
                 "UserInfo returned HTTP {status}"
+            )));
+        } else if !status.is_success() {
+            return Err(OidcError::Config(format!(
+                "UserInfo endpoint refused the request with HTTP {status}"
             )));
         }
 
         let bytes = read_body(resp, CLAIMS_MAX_SIZE, "UserInfo").await?;
 
         serde_json::from_slice::<Value>(&bytes)
-            .map_err(|e| OidcError::Provider(format!("UserInfo JSON parse error: {e}")))
+            .map_err(|e| OidcError::Config(format!("UserInfo JSON parse error: {e}")))
     }
 
     fn build_account(&self, email: String, claims: &Value) -> Account {

@@ -147,3 +147,93 @@ impl EasCollectionId {
         reader.end().then_some(id)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EasSharedCollectionId {
+    pub account: u32,
+    pub collection: EasCollectionId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EasSharedServerId {
+    pub account: u32,
+    pub item: EasServerId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EasCollectionRef {
+    Own(EasCollectionId),
+    Shared(EasSharedCollectionId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EasItemRef {
+    Own(EasServerId),
+    Shared(EasSharedServerId),
+}
+
+impl EasSharedCollectionId {
+    pub fn encode(&self) -> TokenBuf {
+        let mut writer = TokenWriter::new(kind::EAS_SHARED_COLLECTION_ID);
+        writer
+            .u32(self.account)
+            .object_kind(self.collection.kind)
+            .u32(self.collection.id);
+        writer.finish_eas().unwrap_or_default()
+    }
+}
+
+impl EasSharedServerId {
+    pub fn encode(&self) -> TokenBuf {
+        let mut writer = TokenWriter::new(kind::EAS_SHARED_SERVER_ID);
+        writer
+            .u32(self.account)
+            .u32(self.item.container)
+            .u32(self.item.id);
+        writer.finish_eas().unwrap_or_default()
+    }
+}
+
+impl EasCollectionRef {
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut scratch = SmallVec::new();
+        let (token_kind, mut reader) = TokenReader::decode_eas(text, &mut scratch)?;
+        let id = match token_kind {
+            kind::EAS_COLLECTION_ID => EasCollectionRef::Own(EasCollectionId {
+                kind: reader.object_kind()?,
+                id: reader.u32()?,
+            }),
+            kind::EAS_SHARED_COLLECTION_ID => EasCollectionRef::Shared(EasSharedCollectionId {
+                account: reader.u32()?,
+                collection: EasCollectionId {
+                    kind: reader.object_kind()?,
+                    id: reader.u32()?,
+                },
+            }),
+            _ => return None,
+        };
+        reader.end().then_some(id)
+    }
+}
+
+impl EasItemRef {
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut scratch = SmallVec::new();
+        let (token_kind, mut reader) = TokenReader::decode_eas(text, &mut scratch)?;
+        let id = match token_kind {
+            kind::EAS_SERVER_ID => EasItemRef::Own(EasServerId {
+                container: reader.u32()?,
+                id: reader.u32()?,
+            }),
+            kind::EAS_SHARED_SERVER_ID => EasItemRef::Shared(EasSharedServerId {
+                account: reader.u32()?,
+                item: EasServerId {
+                    container: reader.u32()?,
+                    id: reader.u32()?,
+                },
+            }),
+            _ => return None,
+        };
+        reader.end().then_some(id)
+    }
+}

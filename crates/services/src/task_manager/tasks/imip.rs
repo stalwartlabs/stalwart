@@ -25,7 +25,7 @@ use groupware::{
 };
 use mail_builder::{
     MessageBuilder,
-    headers::{HeaderType, content_type::ContentType},
+    headers::{HeaderType, address::Address, content_type::ContentType},
     mime::{BodyPart, MimePart},
 };
 use mail_parser::decoders::html::html_to_text;
@@ -81,6 +81,13 @@ async fn send_imip(
     // Obtain iMIP payload
     let account_id = imip.account_id.document_id();
     let document_id = imip.document_id.document_id();
+    let Some(account) = server
+        .try_account(account_id)
+        .await
+        .caused_by(trc::location!())?
+    else {
+        return Ok(Outcome::Obsolete("Account no longer exists"));
+    };
 
     let sender_domain = imip
         .messages
@@ -117,7 +124,7 @@ async fn send_imip(
     .cid(&logo_cid);
 
     let account_info = server
-        .account_info(account_id)
+        .build_account_info(account)
         .await
         .caused_by(trc::location!())?;
     let formatter = TextFormatter::new(account_info.locale().as_str())?;
@@ -160,6 +167,14 @@ async fn send_imip(
             }
         };
         let sender_info = organizer_info.as_ref().unwrap_or(&account_info);
+        let from = itip_message.from.as_str();
+        let from_name = itip_message.from_name.as_deref().or_else(|| {
+            sender_info
+                .addresses()
+                .first()
+                .filter(|primary| primary.eq_ignore_ascii_case(from))
+                .map(|_| sender_info.description().unwrap_or(sender_info.name()))
+        });
         let mut template = ItipTemplate::new(
             server,
             &formatter,
@@ -190,10 +205,7 @@ async fn send_imip(
 
             // Build message
             let message = MessageBuilder::new()
-                .from((
-                    sender_info.description().unwrap_or(sender_info.name()),
-                    itip_message.from.as_str(),
-                ))
+                .from(Address::new_address(from_name, from))
                 .to(recipient.as_str())
                 .header("Auto-Submitted", HeaderType::Text("auto-generated".into()))
                 .header(
@@ -345,6 +357,7 @@ async fn send_imip(
         if !retry_to.is_empty() {
             pending.push(TaskCalendarItipContents {
                 from: itip_message.from.clone(),
+                from_name: itip_message.from_name.clone(),
                 to: Map::new(retry_to),
                 is_from_organizer: itip_message.is_from_organizer,
                 i_calendar_data: itip_message.i_calendar_data.clone(),

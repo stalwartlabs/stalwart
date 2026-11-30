@@ -21,7 +21,7 @@ use crate::{
 };
 use ahash::AHashMap;
 use bytes::Bytes;
-use common::{MessageStoreCache, cache::exchange::ExchangeAccountCache};
+use common::{GroupwareResources, MessageStoreCache, cache::exchange::ExchangeAccountCache};
 use email::cache::email::{MailboxCounters, MessageCacheAccess};
 use exchange_proto::{
     common::{FileTime, UtcSeconds},
@@ -117,12 +117,32 @@ impl RopContext<'_, '_> {
         let mailbox = self.mailbox(mailbox_id).await?;
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
         let counters = self.folder_counters(mailbox_id).await?;
+        let groupware = match folder_data_type(node) {
+            Some(data_type @ (DataType::CalendarEvent | DataType::ContactCard))
+                if folder_rights.reads_items() =>
+            {
+                self.container_resources(mailbox_id, data_type)
+                    .await?
+                    .map(|resources| (data_type, resources))
+            }
+            _ => None,
+        };
+        let resources = |wanted: DataType| {
+            groupware
+                .as_ref()
+                .filter(|(data_type, _)| *data_type == wanted)
+                .map(|(_, resources)| resources.as_ref())
+        };
         let mut bag = folder_bag(
             &tree,
             entry,
             &guids,
             &mailbox.exchange,
-            Some(&counters),
+            Some(ContentCounts {
+                mail: &counters,
+                calendars: resources(DataType::CalendarEvent),
+                address_books: resources(DataType::ContactCard),
+            }),
             &rights,
         );
         folder_rights.push_props(&mut bag);
@@ -377,7 +397,7 @@ pub fn folder_bag(
     entry: &FolderEntry,
     guids: &StoreGuids,
     exchange: &ExchangeAccountCache,
-    counters: Option<&FolderCounters>,
+    counts: Option<ContentCounts<'_>>,
     rights: &ViewRights,
 ) -> PropBag {
     let node = entry.node;
@@ -398,17 +418,8 @@ pub fn folder_bag(
         tree.children(node)
             .any(|child| rights.of(child.node).is_visible()),
     );
-    if let Some(counters) = counters {
-        let (total, unread) = match node {
-            FolderNode::Stored(folder)
-                if folder.kind == FolderKind::Mailbox && rights.of(node).reads_items() =>
-            {
-                counters
-                    .get(&folder.id)
-                    .map_or((0, 0), |counters| (counters.total, counters.unread))
-            }
-            _ => (0, 0),
-        };
+    if let Some(counts) = counts {
+        let (total, unread) = counts.of(node, rights);
         props.push_i32(
             tags::CONTENT_COUNT,
             i32::try_from(total).unwrap_or(i32::MAX),
@@ -497,6 +508,50 @@ pub(super) fn push_inbox_ren_entry_ids(
 }
 
 pub type FolderCounters = AHashMap<u32, MailboxCounters>;
+
+#[derive(Clone, Copy)]
+pub struct ContentCounts<'x> {
+    pub mail: &'x FolderCounters,
+    pub calendars: Option<&'x GroupwareResources>,
+    pub address_books: Option<&'x GroupwareResources>,
+}
+
+impl ContentCounts<'_> {
+    pub fn of(&self, node: FolderNode, rights: &ViewRights) -> (usize, usize) {
+        let FolderNode::Stored(folder) = node else {
+            return (0, 0);
+        };
+        if !rights.of(node).reads_items() {
+            return (0, 0);
+        }
+        let resources = match folder.kind {
+            FolderKind::Mailbox => {
+                return self
+                    .mail
+                    .get(&folder.id)
+                    .map_or((0, 0), |counters| (counters.total, counters.unread));
+            }
+            FolderKind::Calendar => self.calendars,
+            FolderKind::AddressBook => self.address_books,
+            FolderKind::FileNode | FolderKind::Virtual => None,
+        };
+        (
+            resources.map_or(0, |resources| groupware_count(resources, folder.id, rights)),
+            0,
+        )
+    }
+}
+
+pub fn groupware_count(
+    resources: &GroupwareResources,
+    folder_id: u32,
+    rights: &ViewRights,
+) -> usize {
+    resources
+        .children_ids(folder_id)
+        .filter(|document_id| !rights.hides(resources, *document_id))
+        .count()
+}
 
 pub fn stored_mailbox(node: FolderNode) -> Option<u32> {
     match node {

@@ -505,6 +505,11 @@ pub enum Property {
     AutoAddInvitations = 209,
     AutoUpdateInterval = 66,
     AvailabilityRateLimit = 201,
+    BackupCompression = 1135,
+    BackupEncryptionKey = 1136,
+    BackupSchedule = 1137,
+    BackupTarget = 1134,
+    BackupVerify = 1138,
     BaseDn = 552,
     BearerToken = 482,
     Beta = 465,
@@ -547,6 +552,7 @@ pub enum Property {
     BufferSize = 764,
     Buffered = 1004,
     CaCertificate = 1092,
+    CaCertificates = 1141,
     CaPath = 1073,
     CaaIdentities = 19,
     CacheSize = 766,
@@ -595,6 +601,7 @@ pub enum Property {
     CompartmentOcid = 398,
     Compression = 1059,
     CompressionAlgorithm = 431,
+    CompressionLevel = 1159,
     Condition = 48,
     Conditions = 1097,
     Config = 1011,
@@ -721,6 +728,12 @@ pub enum Property {
     DomainNames = 178,
     DomainNamesNegative = 179,
     Domains = 177,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    DownDuration = 1155,
+    // SPDX-SnippetEnd
     Dsn = 616,
     Due = 937,
     Duration = 612,
@@ -752,6 +765,7 @@ pub enum Property {
     // SPDX-SnippetEnd
     Enable = 51,
     EnableAssistedDiscovery = 1005,
+    EnableCompression = 1158,
     EnableEdns = 349,
     EnableHsts = 476,
     EnableLogExporter = 1001,
@@ -852,6 +866,12 @@ pub enum Property {
     FailureReasonCode = 981,
     FailureSendFrequency = 320,
     FailureSubject = 322,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    FailureThreshold = 1154,
+    // SPDX-SnippetEnd
     FeatureL2Normalize = 880,
     FeatureLogScale = 881,
     FeedbackType = 81,
@@ -1071,6 +1091,7 @@ pub enum Property {
     LicenseKey = 447,
     // SPDX-SnippetEnd
     Line = 358,
+    ListMailingLists = 1157,
     ListenerIds = 221,
     Listeners = 226,
     LocalIp = 600,
@@ -1236,6 +1257,7 @@ pub enum Property {
     MaxScripts = 837,
     MaxSetObjects = 525,
     MaxShares = 810,
+    MaxSignatureSize = 1133,
     MaxSize = 115,
     MaxSnippetResults = 526,
     MaxStringLength = 835,
@@ -1401,6 +1423,12 @@ pub enum Property {
     PreferredChain = 22,
     Prefix = 997,
     PreserveIntermediates = 350,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    Primary = 1150,
+    // SPDX-SnippetEnd
     Priority = 572,
     PrivateKey = 215,
     PrivateKeyPassword = 397,
@@ -1426,6 +1454,10 @@ pub enum Property {
     PushShardsTotal = 539,
     PushThrottle = 536,
     PushVerifyTimeout = 538,
+    QrCodeFetchRemote = 1147,
+    QrCodeMaxImageSize = 1146,
+    QrCodeMaxImages = 1145,
+    QrCodeScan = 1144,
     QueryEmailAliases = 926,
     QueryLogin = 923,
     QueryMemberOf = 925,
@@ -1455,6 +1487,8 @@ pub enum Property {
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     ReadReplicas = 673,
+    #[cfg(feature = "enterprise")]
+    ReadTimeout = 1152,
     // SPDX-SnippetEnd
     Reason = 59,
     // SPDX-SnippetBegin
@@ -1478,6 +1512,7 @@ pub enum Property {
     RedirectTimeout = 915,
     RedirectUris = 695,
     RefreshInterval = 114,
+    RefreshToken = 1149,
     RefreshTokenExpiry = 720,
     Region = 356,
     Registration = 1063,
@@ -1486,6 +1521,12 @@ pub enum Property {
     RemoteIp = 324,
     RemoveKeywords = 1100,
     RenewBefore = 20,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    RepairInterval = 1156,
+    // SPDX-SnippetEnd
     Reply = 1104,
     Report = 80,
     ReportAddressUri = 420,
@@ -1517,6 +1558,7 @@ pub enum Property {
     ReturnPath = 737,
     ReuseKey = 23,
     ReverseIpVerify = 806,
+    RevocationLists = 1142,
     Rewrite = 660,
     RoleIds = 231,
     Roles = 183,
@@ -1547,6 +1589,12 @@ pub enum Property {
     ScoreSpam = 908,
     Script = 648,
     SearchStore = 154,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    Secondary = 1151,
+    // SPDX-SnippetEnd
     Secret = 3,
     SecretKey = 355,
     Selector = 260,
@@ -1697,13 +1745,16 @@ pub enum Property {
     Title = 69,
     // SPDX-SnippetEnd
     Tls = 637,
+    TlsClientAuth = 1140,
     TlsDisableCipherSuites = 691,
     TlsDisableProtocols = 692,
     TlsIgnoreClientOrder = 693,
+    TlsSettings = 1139,
     TlsTimeout = 668,
     To = 56,
     Token = 373,
     TokenFile = 135,
+    TokenUrl = 1148,
     TotalFailedSessions = 991,
     TotalSuccessfulSessions = 990,
     Tracer = 156,
@@ -1776,6 +1827,7 @@ pub enum Property {
     VerbalMedium = 849,
     // SPDX-SnippetEnd
     VerifyAfterWrite = 768,
+    VerifyHostname = 1143,
     VerifyPeers = 1093,
     Version = 94,
     ViewName = 368,
@@ -1796,6 +1848,12 @@ pub enum Property {
     WebsocketTimeout = 542,
     WindowEnd = 960,
     WorkingHours = 1084,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    WriteTimeout = 1153,
+    // SPDX-SnippetEnd
     Zone = 501,
     ZoneIpV4 = 112,
     ZoneIpV6 = 113,

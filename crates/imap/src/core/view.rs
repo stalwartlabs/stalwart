@@ -50,6 +50,7 @@ pub struct MailboxView {
     tombstones: Vec<u32>,
     pending: Vec<Row>,
     appended: u32,
+    exists_unconfirmed: bool,
     uid_max: u32,
     snapshot: Arc<MessagesCache>,
     sorted: bool,
@@ -89,6 +90,7 @@ impl MailboxView {
             tombstones: Vec::new(),
             pending: Vec::new(),
             appended: 0,
+            exists_unconfirmed: false,
             snapshot: cache.emails.clone(),
             sorted: true,
             mask: None,
@@ -136,12 +138,17 @@ impl MailboxView {
     pub fn announce_appended(&mut self, buf: &mut Vec<u8>) {
         self.publish_pending();
         if self.appended > 0 {
-            self.appended = 0;
-            Exists {
-                total_messages: self.rows.len(),
-            }
-            .serialize(buf);
+            self.write_exists(buf);
         }
+    }
+
+    fn write_exists(&mut self, buf: &mut Vec<u8>) {
+        self.appended = 0;
+        self.exists_unconfirmed = true;
+        Exists {
+            total_messages: self.rows.len(),
+        }
+        .serialize(buf);
     }
 
     fn publish_pending(&mut self) {
@@ -150,6 +157,10 @@ impl MailboxView {
             rows.sort_unstable_by_key(|row| row.uid);
             self.insert_rows(rows);
         }
+    }
+
+    pub fn take_unconfirmed_exists(&mut self) -> bool {
+        mem::take(&mut self.exists_unconfirmed)
     }
 
     pub fn has_pending_changes(&self) -> bool {
@@ -804,17 +815,9 @@ impl MailboxView {
             expunge::Response { use_vanished, ids }.serialize_to(buf);
             Arc::make_mut(&mut self.rows).retain(Row::is_live);
             self.tombstones.clear();
-            self.appended = 0;
-            Exists {
-                total_messages: self.rows.len(),
-            }
-            .serialize(buf);
+            self.write_exists(buf);
         } else if self.appended > 0 {
-            self.appended = 0;
-            Exists {
-                total_messages: self.rows.len(),
-            }
-            .serialize(buf);
+            self.write_exists(buf);
         }
     }
 }
@@ -860,6 +863,16 @@ impl SelectedMailbox {
 
     pub fn announce_appended(&self, buf: &mut Vec<u8>) {
         self.view.lock().announce_appended(buf);
+    }
+
+    pub fn take_unconfirmed_exists(&self) -> bool {
+        self.view.lock().take_unconfirmed_exists()
+    }
+
+    pub fn current_exists(&self) -> Exists {
+        Exists {
+            total_messages: self.view.lock().len(),
+        }
     }
 }
 

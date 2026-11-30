@@ -8,13 +8,21 @@ pub(crate) mod json;
 pub mod pox;
 pub mod soap;
 
-use crate::identity;
+use crate::{
+    access::restrict_data_types, cache::ExchangeCacheFetch, identity, mapi::http::endpoint_path,
+};
 use common::{Server, auth::AccessToken};
+use exchange_proto::{
+    common::{Braces, HexCase},
+    mapi::http::Endpoint,
+};
 use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
 const EWS_PATH: &str = "/EWS/Exchange.asmx";
 const EAS_PATH: &str = "/Microsoft-Server-ActiveSync";
+const MAILBOX_ID_QUERY: &str = "/?MailboxId=";
+const GUID_TEXT_LEN: usize = 36;
 const EWS_DATA_TYPES: [DataType; 3] = [
     DataType::Email,
     DataType::CalendarEvent,
@@ -56,6 +64,18 @@ impl<'x> Endpoints<'x> {
     pub fn eas(&self) -> String {
         self.url(EAS_PATH)
     }
+
+    pub fn mapi_url(&self, endpoint: Endpoint, mailbox_id: &str) -> String {
+        let path = endpoint_path(endpoint);
+        let mut url = String::with_capacity(
+            self.base.len() + path.len() + MAILBOX_ID_QUERY.len() + mailbox_id.len(),
+        );
+        url.push_str(self.base);
+        url.push_str(path);
+        url.push_str(MAILBOX_ID_QUERY);
+        url.push_str(mailbox_id);
+        url
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +103,28 @@ pub(crate) struct Mailbox {
     pub smtp: String,
 }
 
+impl Mailbox {
+    pub async fn mapi_id(&self, server: &Server) -> trc::Result<Option<String>> {
+        let cache = server.get_cached_exchange(self.account_id).await?;
+        let domain = self
+            .primary
+            .rsplit_once('@')
+            .map_or_else(|| Endpoints::new(server).host, |(_, domain)| domain);
+        let mut mailbox_id = Vec::with_capacity(GUID_TEXT_LEN + 1 + domain.len());
+        identity::mailbox_guid(cache.store_instance, self.account_id).write_text(
+            &mut mailbox_id,
+            HexCase::Lower,
+            Braces::None,
+        );
+        mailbox_id.push(b'@');
+        mailbox_id.extend_from_slice(domain.as_bytes());
+        Ok(String::from_utf8(mailbox_id).ok())
+    }
+}
+
 pub(crate) fn has_data_access(access_token: &AccessToken) -> bool {
     let mut types = Bitmap::all();
-    access_token.restrict_data_types(&mut types);
+    restrict_data_types(access_token, &mut types);
     types.contains_any(EWS_DATA_TYPES.into_iter())
 }
 

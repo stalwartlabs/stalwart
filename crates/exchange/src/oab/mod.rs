@@ -10,15 +10,17 @@ pub mod row;
 pub use generate::{OAB_REFRESH, RefreshOutcome, refresh, spawn_refresh};
 pub use row::{OAB_OWNER, OabRow, OabTenant};
 
-use crate::{autodiscover::Endpoints, mapi::nspi::scan::directory_visible};
+use crate::{
+    access::restrict_data_types, autodiscover::Endpoints, mapi::nspi::scan::directory_visible,
+};
 use common::{Server, auth::AccessToken};
-use dav_proto::{ByteRange, schema::property::Rfc1123DateTime};
+use dav_proto::schema::property::Rfc1123DateTime;
 use exchange_proto::{
     common::{Braces, Guid, HexCase, guid::push_hex_lower},
     ids::essdn::GAL_DN,
     oab::{GAL_NAME, OabFile, OabManifest, OabRequest, write_manifest},
 };
-use http_proto::{HttpRequest, HttpResponse};
+use http_proto::{HttpRequest, HttpResponse, range::ByteRange};
 use hyper::{
     Method, StatusCode,
     header::{ALLOW, HeaderValue, IF_RANGE, RANGE},
@@ -100,7 +102,7 @@ impl OabHandler for Server {
 
 pub fn oab_allowed(server: &Server, access_token: &AccessToken) -> bool {
     let mut types = Bitmap::<DataType>::all();
-    access_token.restrict_data_types(&mut types);
+    restrict_data_types(access_token, &mut types);
     types.contains(DataType::Principal) && directory_visible(server, access_token)
 }
 

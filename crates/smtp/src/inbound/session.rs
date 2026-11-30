@@ -71,6 +71,7 @@ impl<T: SessionStream> Session<T> {
                                 }
                             }
                             Request::Data => {
+                                self.assert_session_access().await?;
                                 if let Some(response) = self.can_send_data().await {
                                     self.write(response).await?;
                                 } else {
@@ -88,6 +89,7 @@ impl<T: SessionStream> Session<T> {
                                 chunk_size,
                                 is_last,
                             } => {
+                                self.assert_session_access().await?;
                                 state = if let Some(response) = self.can_send_data().await {
                                     State::SkipData(
                                         DummyDataReceiver::new_bdat(chunk_size),
@@ -605,6 +607,7 @@ impl<T: AsyncWrite + AsyncRead + Unpin> Session<T> {
         self.data.helo_domain.clear();
         self.data.spf_ehlo = None;
         self.data.authenticated_as = None;
+        self.data.access_token = None;
     }
 
     #[inline(always)]

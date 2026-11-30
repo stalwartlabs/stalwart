@@ -14,9 +14,10 @@ use email::cache::email::MessageCacheAccess;
 use email::cache::mailbox::MailboxCacheAccess;
 use email::message::metadata::MetadataRow;
 use groupware::cache::GroupwareCache;
+use http_proto::range::{ByteRange, ContentRange};
 use hyper::body::Bytes;
 use registry::schema::enums::Permission;
-use std::future::Future;
+use std::{future::Future, ops::Range};
 use store::ValueKey;
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -41,6 +42,17 @@ pub enum BlobContents {
         headers: Vec<u8>,
         body_offset: usize,
         blob: FetchedBlob,
+    },
+}
+
+pub enum RangedContents {
+    Partial {
+        prefix: Option<Bytes>,
+        body: Bytes,
+        range: ContentRange,
+    },
+    Unsatisfiable {
+        total: u64,
     },
 }
 
@@ -122,11 +134,24 @@ pub trait BlobDownload: Sync + Send {
         access_token: &AccessToken,
     ) -> impl Future<Output = trc::Result<Option<BlobContents>>> + Send;
 
+    fn blob_contents_range(
+        &self,
+        blob_id: &BlobId,
+        access_token: &AccessToken,
+        range: ByteRange,
+    ) -> impl Future<Output = trc::Result<Option<RangedContents>>> + Send;
+
     fn has_access_blob(
         &self,
         blob_id: &BlobId,
         access_token: &AccessToken,
     ) -> impl Future<Output = trc::Result<BlobAccess>> + Send;
+
+    fn read_blob_contents(
+        &self,
+        blob_id: &BlobId,
+        size: Option<u64>,
+    ) -> impl Future<Output = trc::Result<Option<BlobContents>>> + Send;
 }
 
 impl BlobDownload for Server {
@@ -161,62 +186,58 @@ impl BlobDownload for Server {
             return Ok(None);
         };
 
-        if matches!(blob_id.class, BlobClass::Embedded { .. }) {
-            return match self
-                .embedded_blob(blob_id)
-                .await
-                .caused_by(trc::location!())?
-            {
-                Some(bytes) => self
-                    .account_blob(bytes)
-                    .map(|blob| Some(BlobContents::Plain(blob))),
-                None => Ok(None),
-            };
-        } else if let Some(section) = &blob_id.section {
-            return self
-                .fetch_blob_section(&blob_id.hash, section, size)
-                .await
-                .caused_by(trc::location!())
-                .map(|blob| blob.map(BlobContents::Plain));
-        }
+        self.read_blob_contents(blob_id, size).await
+    }
 
-        let Some(blob) = self
-            .fetch_blob(&blob_id.hash, 0..usize::MAX, size)
-            .await
-            .caused_by(trc::location!())?
+    async fn blob_contents_range(
+        &self,
+        blob_id: &BlobId,
+        access_token: &AccessToken,
+        range: ByteRange,
+    ) -> trc::Result<Option<RangedContents>> {
+        let BlobAccess::Allowed { size } = self.has_access_blob(blob_id, access_token).await?
         else {
             return Ok(None);
         };
-        if let BlobClass::Linked {
-            account_id,
-            collection,
-            document_id,
-        } = &blob_id.class
-            && *collection == Collection::Email as u8
-            && let Some(row) = self
-                .store()
-                .get_value::<MetadataRow>(ValueKey::immutable(
-                    *account_id,
-                    Collection::Email,
-                    *document_id,
-                    EmailField::Metadata,
-                ))
+
+        if let Some(total) = size.filter(|_| is_stored_verbatim(blob_id)) {
+            let Some(resolved) = range.resolve(total) else {
+                return Ok(Some(RangedContents::Unsatisfiable { total }));
+            };
+            let start = resolved.start;
+            let length = resolved.end - resolved.start;
+            match self
+                .fetch_blob(&blob_id.hash, usize_range(resolved), size)
                 .await
                 .caused_by(trc::location!())?
-        {
-            let metadata = row.unarchive().caused_by(trc::location!())?;
-            let body_offset = metadata.blob_body_offset();
-            if metadata.headers_len() != body_offset {
-                let headers = row.raw_headers().caused_by(trc::location!())?;
-                return Ok(Some(BlobContents::Message {
-                    headers: headers.into_owned(),
-                    body_offset,
-                    blob,
-                }));
+            {
+                Some(bytes) if bytes.len() as u64 == length => {
+                    return Ok(Some(RangedContents::Partial {
+                        prefix: None,
+                        body: bytes.into(),
+                        range: ContentRange { start, total },
+                    }));
+                }
+                Some(_) => {}
+                None => return Ok(None),
             }
         }
 
-        Ok(Some(BlobContents::Plain(blob)))
+        let Some(contents) = self.read_blob_contents(blob_id, size).await? else {
+            return Ok(None);
+        };
+        let (prefix, body) = contents.into_http_parts()?;
+        let total = (prefix.as_ref().map_or(0, Bytes::len) + body.len()) as u64;
+        let Some(resolved) = range.resolve(total) else {
+            return Ok(Some(RangedContents::Unsatisfiable { total }));
+        };
+        let start = resolved.start;
+        let (prefix, body) = slice_http_parts(prefix, body, usize_range(resolved));
+        Ok(Some(RangedContents::Partial {
+            prefix,
+            body,
+            range: ContentRange { start, total },
+        }))
     }
 
     async fn has_access_blob(
@@ -327,6 +348,97 @@ impl BlobDownload for Server {
             BlobAccess::Denied
         })
     }
+
+    async fn read_blob_contents(
+        &self,
+        blob_id: &BlobId,
+        size: Option<u64>,
+    ) -> trc::Result<Option<BlobContents>> {
+        if matches!(blob_id.class, BlobClass::Embedded { .. }) {
+            return match self
+                .embedded_blob(blob_id)
+                .await
+                .caused_by(trc::location!())?
+            {
+                Some(bytes) => self
+                    .account_blob(bytes)
+                    .map(|blob| Some(BlobContents::Plain(blob))),
+                None => Ok(None),
+            };
+        } else if let Some(section) = &blob_id.section {
+            return self
+                .fetch_blob_section(&blob_id.hash, section, size)
+                .await
+                .caused_by(trc::location!())
+                .map(|blob| blob.map(BlobContents::Plain));
+        }
+
+        let Some(blob) = self
+            .fetch_blob(&blob_id.hash, 0..usize::MAX, size)
+            .await
+            .caused_by(trc::location!())?
+        else {
+            return Ok(None);
+        };
+        if let BlobClass::Linked {
+            account_id,
+            collection,
+            document_id,
+        } = &blob_id.class
+            && *collection == Collection::Email as u8
+            && let Some(row) = self
+                .store()
+                .get_value::<MetadataRow>(ValueKey::immutable(
+                    *account_id,
+                    Collection::Email,
+                    *document_id,
+                    EmailField::Metadata,
+                ))
+                .await
+                .caused_by(trc::location!())?
+        {
+            let metadata = row.unarchive().caused_by(trc::location!())?;
+            let body_offset = metadata.blob_body_offset();
+            if metadata.headers_len() != body_offset {
+                let headers = row.raw_headers().caused_by(trc::location!())?;
+                return Ok(Some(BlobContents::Message {
+                    headers: headers.into_owned(),
+                    body_offset,
+                    blob,
+                }));
+            }
+        }
+
+        Ok(Some(BlobContents::Plain(blob)))
+    }
+}
+
+fn is_stored_verbatim(blob_id: &BlobId) -> bool {
+    blob_id.section.is_none()
+        && match &blob_id.class {
+            BlobClass::Linked { collection, .. } => *collection != Collection::Email as u8,
+            BlobClass::Reserved { .. } | BlobClass::Queued { .. } => true,
+            BlobClass::Embedded { .. } => false,
+        }
+}
+
+fn usize_range(range: Range<u64>) -> Range<usize> {
+    usize::try_from(range.start).unwrap_or(usize::MAX)
+        ..usize::try_from(range.end).unwrap_or(usize::MAX)
+}
+
+fn slice_http_parts(
+    prefix: Option<Bytes>,
+    body: Bytes,
+    range: Range<usize>,
+) -> (Option<Bytes>, Bytes) {
+    let prefix_len = prefix.as_ref().map_or(0, Bytes::len);
+    let prefix = prefix
+        .filter(|_| range.start < prefix_len)
+        .map(|prefix| prefix.slice(range.start..range.end.min(prefix_len)));
+    let body_end = range.end.saturating_sub(prefix_len).min(body.len());
+    let body_start = range.start.saturating_sub(prefix_len).min(body_end);
+    (prefix, body.slice(body_start..body_end))
 }
 
 // SPDX-SnippetBegin
@@ -373,3 +485,8 @@ pub(crate) fn is_shared_item_readable(
         .iter()
         .any(|name| resources.has_access_to_container(access_token, name.parent_id, Acl::ReadItems))
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/jmap/src/blob/download/tests.rs"]
+mod tests;

@@ -12,7 +12,7 @@ use crate::inbound::dkim::{DkimSign, SignedMessage};
 use crate::queue::encrypt::{OutboundEncryption, QueueEncryption};
 use crate::queue::lease::{Attempt, Backoff, FinalWrite, QueueLease};
 use crate::queue::quota::{QuotaReservation, ReleasedQuota};
-use crate::queue::{FROM_DKIM2_SIGNED, MessageWrapper, RCPT_REWRITTEN};
+use crate::queue::{FROM_DKIM2_SIGNED, MessageWrapper, RCPT_NOTIFY_MASK, RCPT_REWRITTEN};
 use ahash::{AHashMap, AHashSet};
 use common::config::smtp::auth::DkimSigners;
 use common::config::smtp::queue::{ArchivedQueueExpiry, QueueName};
@@ -26,6 +26,7 @@ use registry::schema::structs::SpamTrainingSample;
 use registry::types::datetime::UTCDateTime;
 use registry::types::id::ObjectId;
 use registry::types::{EnumImpl, ObjectImpl};
+use smtp_proto::RCPT_NOTIFY_NEVER;
 use std::borrow::Cow;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -809,8 +810,15 @@ impl MessageWrapper {
                 }
             }
             Ok(RcptResolution::Expand(addrs)) => {
+                let list: Box<str> = rcpt_lcase.into_boxed_str();
                 for addr in addrs.as_ref() {
                     self.add_expanded_recipient(addr, server).await;
+                    if let Some(recipient) = self.message.recipients.last_mut() {
+                        recipient.flags = (recipient.flags & !RCPT_NOTIFY_MASK)
+                            | RCPT_NOTIFY_NEVER
+                            | RCPT_REWRITTEN;
+                        recipient.orcpt = Some(list.clone());
+                    }
                 }
             }
             Ok(_) => {

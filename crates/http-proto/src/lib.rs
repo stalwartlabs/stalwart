@@ -8,6 +8,7 @@
 
 pub mod body;
 pub mod context;
+pub mod range;
 pub mod request;
 pub mod response;
 
@@ -63,8 +64,10 @@ pub struct HttpSessionData {
 pub struct DownloadResponse {
     pub filename: String,
     pub content_type: String,
+    pub etag: String,
     pub prefix: Option<Bytes>,
     pub blob: Bytes,
+    pub range: Option<range::ContentRange>,
 }
 
 pub struct JsonProblemResponse(pub StatusCode);

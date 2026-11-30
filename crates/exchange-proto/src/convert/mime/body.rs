@@ -12,7 +12,10 @@ use crate::{
     convert::{
         ConvertError, code_page_charset,
         model::{MessageContent, PropBag},
-        rtf::{Deencapsulated, rtf_decompress, rtf_deencapsulate, rtf_to_plain},
+        rtf::{
+            Deencapsulated, RtfSource, rtf_compress, rtf_decompress, rtf_deencapsulate,
+            rtf_encapsulate, rtf_to_plain,
+        },
         tags::{self, native_body},
     },
     mapi::prop::{OwnedPropValue, PropKey, PropType},
@@ -34,27 +37,27 @@ pub enum BodySelection<'c> {
 }
 
 pub fn select_body(content: &MessageContent, want: BodyKindRequest) -> Option<BodySelection<'_>> {
-    let bodies = Bodies::new(&content.props);
-    match want {
-        BodyKindRequest::Text => bodies.text_selection(),
-        BodyKindRequest::Html => bodies.html_selection(),
-        BodyKindRequest::Rtf => match bodies.rtf {
-            Some(rtf) => Some(BodySelection::Rtf(rtf)),
-            None => bodies.html_selection(),
-        },
-        BodyKindRequest::Native => match bodies.native {
-            Some(native_body::PLAIN) => bodies.text_selection(),
-            Some(native_body::RTF) => match bodies.rtf {
-                Some(rtf) => Some(BodySelection::Rtf(rtf)),
-                None => bodies.html_selection(),
-            },
-            Some(native_body::HTML) => bodies.html_selection(),
-            _ if bodies.has_html() => bodies.html_selection(),
-            _ => match bodies.rtf {
-                Some(rtf) => Some(BodySelection::Rtf(rtf)),
-                None => bodies.text_selection(),
-            },
-        },
+    Bodies::new(&content.props).select(want)
+}
+
+pub fn native_rtf(props: &PropBag) -> Result<Option<Cow<'_, [u8]>>, ConvertError> {
+    let mut rtf = Vec::new();
+    match Bodies::new(props).select(BodyKindRequest::Native) {
+        Some(BodySelection::Rtf(compressed)) => return Ok(Some(Cow::Borrowed(compressed))),
+        Some(BodySelection::Html(html)) => rtf_encapsulate(RtfSource::Html(&html), &mut rtf),
+        Some(BodySelection::Text(text)) => rtf_encapsulate(RtfSource::Text(&text), &mut rtf),
+        None => return Ok(None),
+    }
+    let mut out = Vec::new();
+    rtf_compress(&rtf, &mut out)?;
+    Ok(Some(Cow::Owned(out)))
+}
+
+pub fn is_native_rtf(props: &PropBag) -> bool {
+    let bodies = Bodies::new(props);
+    match bodies.rtf.filter(|rtf| !rtf.is_empty()) {
+        Some(_) => !bodies.has_html() && bodies.text.is_none_or(str::is_empty),
+        None => bodies.native == Some(native_body::RTF),
     }
 }
 
@@ -166,6 +169,31 @@ impl<'c> Bodies<'c> {
             StoredHtml::Bytes { bytes, code_page } => decode_html(bytes, code_page),
             StoredHtml::Text(html) => Cow::Borrowed(html),
         })
+    }
+
+    fn select(&self, want: BodyKindRequest) -> Option<BodySelection<'c>> {
+        match want {
+            BodyKindRequest::Text => self.text_selection(),
+            BodyKindRequest::Html => self.html_selection(),
+            BodyKindRequest::Rtf => match self.rtf {
+                Some(rtf) => Some(BodySelection::Rtf(rtf)),
+                None => self.html_selection(),
+            },
+            BodyKindRequest::Native => match self.native {
+                Some(native_body::PLAIN) => self.text_selection(),
+                Some(native_body::RTF) => match self.rtf {
+                    Some(rtf) => Some(BodySelection::Rtf(rtf)),
+                    None if self.has_html() => self.html_selection(),
+                    None => self.text_selection(),
+                },
+                Some(native_body::HTML) => self.html_selection(),
+                _ if self.has_html() => self.html_selection(),
+                _ => match self.rtf {
+                    Some(rtf) => Some(BodySelection::Rtf(rtf)),
+                    None => self.text_selection(),
+                },
+            },
+        }
     }
 
     fn text_selection(&self) -> Option<BodySelection<'c>> {

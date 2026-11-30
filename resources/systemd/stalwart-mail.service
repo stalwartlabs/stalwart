@@ -12,10 +12,36 @@ KillSignal=SIGINT
 Restart=on-failure
 RestartSec=5
 ExecStart=__PATH__/bin/stalwart --config=__PATH__/etc/config.json
+ExecReload=/bin/kill -HUP $MAINPID
 SyslogIdentifier=stalwart
 User=stalwart
 Group=stalwart
 AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+UMask=0077
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=__PATH__/etc __PATH__/data -__PATH__/logs
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

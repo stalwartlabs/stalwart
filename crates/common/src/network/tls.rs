@@ -12,11 +12,12 @@ use crate::{Inner, Server};
 use ahash::AHashMap;
 use compact_str::{CompactString, ToCompactString};
 use rustls::{
-    SupportedProtocolVersion,
+    ServerConnection, SupportedProtocolVersion,
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
     version::{TLS12, TLS13},
 };
+use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     fmt::{self, Formatter},
@@ -24,12 +25,33 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::{Accept, LazyConfigAcceptor};
+use utils::text::hex_encode_into;
+use x509_parser::parse_x509_certificate;
 
 pub static TLS13_VERSION: &[&SupportedProtocolVersion] = &[&TLS13];
 pub static TLS12_VERSION: &[&SupportedProtocolVersion] = &[&TLS12];
 
 const MAX_HOSTNAME_LEN: usize = 253;
 const WILDCARD_PREFIX: &[u8] = b"*.";
+const SHA256_HEX_LEN: usize = 64;
+
+pub struct PeerCertificate {
+    pub subject: CompactString,
+    pub fingerprint: CompactString,
+}
+
+impl PeerCertificate {
+    pub fn from_connection(connection: &ServerConnection) -> Option<Self> {
+        let der = connection.peer_certificates()?.first()?;
+        let mut hex = [0u8; SHA256_HEX_LEN];
+        Some(PeerCertificate {
+            subject: parse_x509_certificate(der)
+                .map(|(_, cert)| cert.subject().to_compact_string())
+                .unwrap_or_default(),
+            fingerprint: hex_encode_into(&Sha256::digest(der), &mut hex).into(),
+        })
+    }
+}
 
 pub(crate) fn lookup_certificate<'x>(
     certs: &'x AHashMap<Box<str>, Arc<CertifiedKey>>,

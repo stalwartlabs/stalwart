@@ -96,6 +96,11 @@ impl MultiStatus {
         self
     }
 
+    pub fn with_namespaces(mut self, namespaces: Namespaces) -> Self {
+        self.namespaces.merge(namespaces);
+        self
+    }
+
     pub fn with_namespace(mut self, namespace: Namespace) -> Self {
         self.namespaces.set(namespace);
         self

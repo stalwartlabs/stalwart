@@ -41,6 +41,8 @@ use registry::schema::enums::Permission;
 use std::time::Duration;
 use utils::url_params::UrlParams;
 
+const MAX_ANONYMOUS_BODY_SIZE: usize = 64 * 1024;
+
 pub trait ManagementApi: Sync + Send {
     fn handle_api_request(
         &self,
@@ -63,23 +65,17 @@ impl ManagementApi for Server {
         session: &HttpSessionData,
     ) -> trc::Result<HttpResponse> {
         let is_post = req.method() == Method::POST;
-        let body = if is_post {
-            fetch_body(req, 1024 * 1024, session.session_id).await
-        } else {
-            None
-        };
         let path = req.uri().path().split('/').skip(2).collect::<Vec<_>>();
 
         match path.first().copied().unwrap_or_default() {
             "auth" if is_post => {
                 self.is_http_anonymous_request_allowed(session.remote_ip)
                     .await?;
-                self.handle_login_request(
-                    session,
-                    request_origin(req, session),
-                    body.ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?,
-                )
-                .await
+                let body = fetch_body(req, MAX_ANONYMOUS_BODY_SIZE, session.session_id)
+                    .await
+                    .ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?;
+                self.handle_login_request(session, request_origin(req, session), body)
+                    .await
             }
             "auth" if path.get(1).copied() == Some("client") => {
                 self.is_http_anonymous_request_allowed(session.remote_ip)
@@ -99,10 +95,10 @@ impl ManagementApi for Server {
                 self.is_http_anonymous_request_allowed(session.remote_ip)
                     .await?;
 
-                let request = serde_json::from_slice::<RsvpRequest>(
-                    &body.ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?,
-                )
-                .map_err(|err| {
+                let body = fetch_body(req, MAX_ANONYMOUS_BODY_SIZE, session.session_id)
+                    .await
+                    .ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?;
+                let request = serde_json::from_slice::<RsvpRequest>(&body).map_err(|err| {
                     trc::EventType::Resource(trc::ResourceEvent::BadParameters).from_json_error(err)
                 })?;
 

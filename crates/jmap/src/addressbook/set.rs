@@ -77,10 +77,7 @@ impl Omitted {
             (AddressBookProperty::Description, Value::Null),
             (AddressBookProperty::SortOrder, Value::Number(0u64.into())),
             (AddressBookProperty::IsSubscribed, Value::Bool(false)),
-            (
-                AddressBookProperty::ShareWith,
-                JmapRights::grants_value::<addressbook::AddressBook>(&[]),
-            ),
+            (AddressBookProperty::ShareWith, Value::Null),
         ]
         .into_iter()
         .zip(self.0)
@@ -637,19 +634,47 @@ impl AddressBookSet for Server {
                 set_default = Some(PendingId::Assigned(document_id));
             }
         }
+        let mut changed_default = None;
         if let Some(default_address_book_id) = set_default.filter(|_| !is_shared) {
             if response.not_created.is_empty()
                 && response.not_updated.is_empty()
                 && response.not_destroyed.is_empty()
             {
-                batch
-                    .with_account_id(account_id)
-                    .with_collection(Collection::Principal)
-                    .with_document(0)
-                    .set(
-                        PrincipalField::DefaultAddressBookId,
-                        default_address_book_id,
-                    );
+                let previous_default_id = self
+                    .store()
+                    .get_value::<u32>(ValueKey {
+                        account_id,
+                        collection: Collection::Principal.into(),
+                        document_id: 0,
+                        class: ValueClass::Property(PrincipalField::DefaultAddressBookId.into()),
+                    })
+                    .await
+                    .caused_by(trc::location!())?
+                    .or_else(|| cache.document_ids(true).min());
+                if !matches!(default_address_book_id, PendingId::Assigned(id) if Some(id) == previous_default_id)
+                {
+                    batch
+                        .with_account_id(account_id)
+                        .with_collection(Collection::Principal)
+                        .with_document(0)
+                        .set(
+                            PrincipalField::DefaultAddressBookId,
+                            default_address_book_id,
+                        );
+                    let assigned = match default_address_book_id {
+                        PendingId::Assigned(id) => Some(id),
+                        PendingId::Slot(_) => None,
+                    };
+                    let previous = previous_default_id
+                        .filter(|id| Some(*id) != assigned && !destroyed_books.contains(id));
+                    for id in assigned.into_iter().chain(previous) {
+                        batch
+                            .with_collection(Collection::AddressBook)
+                            .with_document(id)
+                            .log_container_update(SyncCollection::AddressBook);
+                    }
+                    changed_default = Some((default_address_book_id, previous));
+                }
             }
         } else if !destroyed_books.is_empty() {
             batch
@@ -706,6 +731,25 @@ impl AddressBookSet for Server {
                     &create_id,
                     omitted.server_set(default_address_book_id == Some(assigned_ids.slot(slot))),
                 );
+            }
+
+            if let Some((default_address_book_id, previous_default_id)) = changed_default {
+                let default_address_book_id = match default_address_book_id {
+                    PendingId::Assigned(id) => id,
+                    PendingId::Slot(slot) => assigned_ids.slot(slot),
+                };
+                response.add_server_set_property(
+                    Id::from(default_address_book_id),
+                    AddressBookProperty::IsDefault,
+                    true,
+                );
+                if let Some(previous_default_id) = previous_default_id {
+                    response.add_server_set_property(
+                        Id::from(previous_default_id),
+                        AddressBookProperty::IsDefault,
+                        false,
+                    );
+                }
             }
 
             if let Some(change_id) = assigned_ids.change_id(account_id, SyncCollection::AddressBook)

@@ -14,6 +14,7 @@ use super::{
     sync::email::mail_flags,
 };
 use crate::cache::ExchangeCacheFetch;
+use crate::folders::shared::FolderOwner;
 use crate::mapi::nspi::book::BookError;
 use ::email::cache::{MessageCacheFetch, email::MessageCacheAccess};
 use common::Server;
@@ -190,6 +191,13 @@ async fn find_mail(
             empty_store(STORE_MAILBOX, FindStatus::SUCCESS),
         ));
     }
+    let owner = collection_id
+        .and_then(|collection_id| ctx.resolve_collection(collection_id))
+        .map_or(FolderOwner::Own, |scoped| scoped.owner);
+    let Some(ctx) = ctx.scoped(owner) else {
+        return Ok(find_status(ctx, FindStatus::FOLDER_SYNC_REQUIRED));
+    };
+    let ctx = ctx.as_ref();
     let cache = server.get_cached_messages(ctx.account_id).await?;
     let mut search = MailSearch::default();
     search.push_free_text(free_text, server.core.email.default_language);

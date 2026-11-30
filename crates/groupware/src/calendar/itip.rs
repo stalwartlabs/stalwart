@@ -29,14 +29,15 @@ use crate::{
         recipient::RecipientPolicy,
         snapshot::itip_snapshot,
     },
+    strip_mailto_scheme,
 };
 use calcard::{
     common::{IanaString, PartialDateTime, timezone::Tz},
     icalendar::{
-        ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarMethod,
-        ICalendarParameter, ICalendarParameterName, ICalendarParameterValue,
-        ICalendarParticipationRole, ICalendarParticipationStatus, ICalendarProperty,
-        ICalendarValue,
+        ArchivedICalendarProperty, ICalendar, ICalendarComponent, ICalendarComponentType,
+        ICalendarEntry, ICalendarMethod, ICalendarParameter, ICalendarParameterName,
+        ICalendarParameterValue, ICalendarParticipationRole, ICalendarParticipationStatus,
+        ICalendarProperty, ICalendarValue,
     },
 };
 use common::{
@@ -51,6 +52,7 @@ use registry::schema::{
 };
 use std::{net::IpAddr, ops::RangeInclusive, time::Duration};
 use store::{
+    ValueKey,
     rand::{self, RngExt},
     write::{Archive, ArchiveBytes, BatchBuilder, now, serialize::rkyv_deserialize},
 };
@@ -125,6 +127,14 @@ pub trait ItipIngest: Sync + Send {
         itip_message: &str,
         auto_add: ItipAutoAdd,
     ) -> impl Future<Output = Result<Option<ItipMessage<ICalendar>>, ItipIngestError>> + Send;
+
+    fn itip_updates_known_event(
+        &self,
+        account_id: u32,
+        sender: &str,
+        recipient: &str,
+        itip_message: &str,
+    ) -> impl Future<Output = trc::Result<bool>> + Send;
 
     fn http_rsvp_url(
         &self,
@@ -208,6 +218,105 @@ pub trait ItipIngest: Sync + Send {
 }
 
 impl ItipIngest for Server {
+    async fn itip_updates_known_event(
+        &self,
+        account_id: u32,
+        sender: &str,
+        recipient: &str,
+        itip_message: &str,
+    ) -> trc::Result<bool> {
+        let Ok(itip) = ICalendar::parse(itip_message) else {
+            return Ok(false);
+        };
+        let from_organizer = match itip_method(&itip) {
+            Ok(ICalendarMethod::Request | ICalendarMethod::Cancel) => true,
+            Ok(ICalendarMethod::Reply | ICalendarMethod::Counter | ICalendarMethod::Refresh) => {
+                false
+            }
+            _ => return Ok(false),
+        };
+        let Some(uid) = itip.uids().next() else {
+            return Ok(false);
+        };
+        let Some(document_id) = self
+            .document_ids_matching(
+                account_id,
+                Collection::CalendarEvent,
+                CalendarEventField::Uid,
+                uid.as_bytes(),
+            )
+            .await
+            .caused_by(trc::location!())?
+            .iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let Some(content) = self
+            .store()
+            .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
+                account_id,
+                Collection::CalendarEvent,
+                document_id,
+                CalendarEventField::Content,
+            ))
+            .await
+            .caused_by(trc::location!())?
+        else {
+            return Ok(false);
+        };
+        let content = content
+            .unarchive::<CalendarEventContent>()
+            .caused_by(trc::location!())?;
+
+        let organizer_address = if from_organizer { sender } else { recipient };
+        let mut organizer_matches = None;
+        let mut sender_is_attendee = false;
+        let mut delegated_by_recipient = false;
+        for entry in content
+            .data
+            .event
+            .components
+            .iter()
+            .filter(|component| component.component_type.is_scheduling_object())
+            .flat_map(|component| component.entries.iter())
+        {
+            let is_organizer = match entry.name {
+                ArchivedICalendarProperty::Organizer => true,
+                ArchivedICalendarProperty::Attendee => false,
+                _ => continue,
+            };
+            let Some(address) = entry
+                .values
+                .first()
+                .and_then(|value| value.as_text())
+                .map(strip_mailto_scheme)
+            else {
+                continue;
+            };
+            if is_organizer {
+                let matches = address.eq_ignore_ascii_case(organizer_address);
+                if from_organizer && !matches {
+                    return Ok(false);
+                }
+                organizer_matches = Some(organizer_matches.unwrap_or(true) && matches);
+            } else if !from_organizer && address.eq_ignore_ascii_case(sender) {
+                sender_is_attendee = true;
+                delegated_by_recipient |= entry
+                    .parameters(&ICalendarParameterName::DelegatedFrom)
+                    .filter_map(|value| value.as_text())
+                    .any(|value| strip_mailto_scheme(value).eq_ignore_ascii_case(recipient));
+            }
+        }
+
+        let organizer_matches = organizer_matches == Some(true);
+        Ok(if from_organizer {
+            organizer_matches
+        } else {
+            sender_is_attendee && (organizer_matches || delegated_by_recipient)
+        })
+    }
+
     async fn itip_ingest_with(
         &self,
         account_info: &AccountInfo,

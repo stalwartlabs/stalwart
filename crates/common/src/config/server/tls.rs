@@ -12,7 +12,7 @@ use registry::{
         prelude::Object,
         structs::{Certificate, PublicText, SecretText, SystemSettings},
     },
-    types::map::Map,
+    types::{datetime::UTCDateTime, id::ObjectId, map::Map},
 };
 use rustls::{
     SupportedProtocolVersion,
@@ -47,8 +47,8 @@ pub(crate) async fn parse_certificates(
         let revision = cert_obj.revision;
         let mut cert = cert_obj.object;
 
-        let is_file_backed = matches!(cert.certificate, PublicText::File(_))
-            || matches!(cert.private_key, SecretText::File(_));
+        let is_certificate_file = matches!(cert.certificate, PublicText::File(_));
+        let is_file_backed = is_certificate_file || matches!(cert.private_key, SecretText::File(_));
         let mut public = None;
         let mut refreshed_meta = None;
         if is_file_backed {
@@ -69,8 +69,12 @@ pub(crate) async fn parse_certificates(
                         || cert.issuer != parsed.issuer
                         || cert.subject_alternative_names != sans
                     {
-                        refreshed_meta =
-                            Some((not_valid_after, not_valid_before, parsed.issuer, sans));
+                        refreshed_meta = Some(CertificateMetadata {
+                            not_valid_after,
+                            not_valid_before,
+                            issuer: parsed.issuer,
+                            sans,
+                        });
                     }
                     public = Some(pem);
                 }
@@ -82,7 +86,10 @@ pub(crate) async fn parse_certificates(
         }
 
         let (not_valid_after, not_valid_before) = match refreshed_meta.as_ref() {
-            Some((after, before, _, _)) => (after.timestamp(), before.timestamp()),
+            Some(meta) => (
+                meta.not_valid_after.timestamp(),
+                meta.not_valid_before.timestamp(),
+            ),
             None => (
                 cert.not_valid_after.timestamp(),
                 cert.not_valid_before.timestamp(),
@@ -90,14 +97,24 @@ pub(crate) async fn parse_certificates(
         };
 
         if not_valid_after <= now {
-            certs_expired.push((
-                obj_id,
-                cert.subject_alternative_names.clone().into_inner(),
-                Object {
-                    inner: cert.into(),
-                    revision,
-                },
-            ));
+            if is_certificate_file {
+                if let Some(meta) = refreshed_meta {
+                    meta.write(bp, obj_id, revision, &mut cert).await;
+                }
+                bp.build_warning(
+                    obj_id,
+                    "Certificate file contains an expired certificate, skipping until it is renewed",
+                );
+            } else {
+                certs_expired.push((
+                    obj_id,
+                    cert.subject_alternative_names.clone().into_inner(),
+                    Object {
+                        inner: cert.into(),
+                        revision,
+                    },
+                ));
+            }
             continue;
         } else if not_valid_before > now {
             continue; // Skip certificates that are not yet valid
@@ -124,29 +141,16 @@ pub(crate) async fn parse_certificates(
             },
         };
 
-        if let Some((not_valid_after, not_valid_before, issuer, sans)) = refreshed_meta {
-            let old = Object {
-                inner: cert.clone().into(),
-                revision,
-            };
-            cert.not_valid_after = not_valid_after;
-            cert.not_valid_before = not_valid_before;
-            cert.issuer = issuer;
-            cert.subject_alternative_names = sans;
-            let new = Object {
-                inner: cert.clone().into(),
-                revision,
-            };
-            if let Err(err) = bp
-                .registry
-                .write(RegistryWrite::update(obj_id.id(), &new, &old))
-                .await
-            {
-                trc::error!(
-                    err.details("Failed to refresh TLS certificate metadata in registry.")
-                        .caused_by(trc::location!())
-                );
+        let key = match build_certified_key(public, secret) {
+            Ok(key) => Arc::new(key),
+            Err(err) => {
+                bp.build_error(obj_id, format!("Invalid certificate: {err}"));
+                continue;
             }
+        };
+
+        if let Some(meta) = refreshed_meta {
+            meta.write(bp, obj_id, revision, &mut cert).await;
         }
 
         // Add default certificate
@@ -160,29 +164,14 @@ pub(crate) async fn parse_certificates(
         }
 
         // Ensure that the most up-to-date certificate is used
-        cert.subject_alternative_names.inner_mut().retain(|name| {
+        for name in cert.subject_alternative_names.into_inner() {
             if certs_expirations
-                .get(name)
+                .get(&name)
                 .is_none_or(|expires| *expires < not_valid_after)
             {
                 certs_expirations.insert(name.clone(), not_valid_after);
-                true
-            } else {
-                false
-            }
-        });
-
-        match build_certified_key(public, secret) {
-            Ok(key) => {
-                // Add certificates
-                let key = Arc::new(key);
-                for name in cert.subject_alternative_names.into_inner() {
-                    subject_names.insert(name.as_str().into());
-                    certificates.insert(name.into_boxed_str(), key.clone());
-                }
-            }
-            Err(err) => {
-                bp.build_error(obj_id, format!("Invalid certificate: {err}"));
+                subject_names.insert(name.as_str().into());
+                certificates.insert(name.into_boxed_str(), key.clone());
             }
         }
     }
@@ -213,6 +202,40 @@ pub(crate) async fn parse_certificates(
                     Details = sans
                 );
             }
+        }
+    }
+}
+
+struct CertificateMetadata {
+    not_valid_after: UTCDateTime,
+    not_valid_before: UTCDateTime,
+    issuer: String,
+    sans: Map<String>,
+}
+
+impl CertificateMetadata {
+    async fn write(self, bp: &mut Bootstrap, id: ObjectId, revision: u64, cert: &mut Certificate) {
+        let old = Object {
+            inner: cert.clone().into(),
+            revision,
+        };
+        cert.not_valid_after = self.not_valid_after;
+        cert.not_valid_before = self.not_valid_before;
+        cert.issuer = self.issuer;
+        cert.subject_alternative_names = self.sans;
+        let new = Object {
+            inner: cert.clone().into(),
+            revision,
+        };
+        if let Err(err) = bp
+            .registry
+            .write(RegistryWrite::update(id.id(), &new, &old))
+            .await
+        {
+            trc::error!(
+                err.details("Failed to refresh TLS certificate metadata in registry.")
+                    .caused_by(trc::location!())
+            );
         }
     }
 }

@@ -17,6 +17,7 @@ pub mod get;
 pub mod props;
 pub mod recipients;
 pub mod render;
+pub mod rows;
 pub mod send;
 pub mod sync;
 pub mod transfer;

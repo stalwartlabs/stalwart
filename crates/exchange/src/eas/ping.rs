@@ -6,24 +6,28 @@
 
 use super::{
     context::EasContext,
-    folder_sync::is_current,
+    folder_sync::{is_current, write_state},
     response::EasResponse,
+    shared_hierarchy::{StickyFolders, shared_marker},
     sync::{
         KeyInput, MIN_HEARTBEAT,
-        estimate::{MailHierarchy, MailProbes, Prepared, mail_folder, prepare_probe},
-        groupware::{GroupwareProbe, GroupwareProbes, GroupwareTarget, Hierarchy},
-        max_heartbeat, write_device,
+        estimate::{Prepared, mail_folder, prepare_probe},
+        groupware::{GroupwareProbe, GroupwareTarget, Hierarchy},
+        max_heartbeat,
+        watch::{Probe, WatchProbes},
     },
     wait::{ChangeWait, WaitOutcome},
 };
 use crate::{
-    folders::{ExchangeFolders, FolderNode, FolderTree},
+    folders::{
+        ExchangeFolders, FolderNode, FolderTree,
+        shared::{FolderOwner, ScopedNode, SharedView, group_root, shared_root, shared_view},
+    },
     store::{
         FolderRef,
-        eas::{EasPing, EasStore, StoredFolder},
+        eas::{EasPing, EasStore},
     },
 };
-use ::email::cache::MessageCacheFetch;
 use common::Server;
 use exchange_proto::{
     common::token::TokenBuf,
@@ -47,6 +51,7 @@ pub trait EasPingCommand: Sync + Send {
 
 struct Watched {
     collection_id: TokenBuf,
+    owner: FolderOwner,
     source: Source,
 }
 
@@ -78,25 +83,32 @@ impl EasPingCommand for Server {
         };
 
         let (device_archive, device_state) = self
-            .eas_device_state_seen(ctx.account_id, ctx.device.slot)
+            .eas_device_state_seen(ctx.device_account, ctx.device.slot)
             .await?;
+        let (shared_archive, mut shared) = self
+            .eas_shared_state(ctx.device_account, ctx.device.slot)
+            .await?;
+        shared.adopt(&device_state.hierarchy);
 
-        let tree = self
-            .exchange_folder_tree(ctx.account_id, ctx.data_types)
-            .await?;
         let folders = match &request.folders {
             Some(folders) => {
-                let mut stored = Vec::with_capacity(folders.len());
-                for folder in folders {
-                    match FolderNode::from_eas_collection_id(&folder.id) {
-                        Some(node) => stored.push(node.to_stored()),
-                        None => return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED)),
-                    }
+                if folders
+                    .iter()
+                    .any(|folder| ctx.resolve_collection(&folder.id).is_none())
+                {
+                    return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
                 }
-                stored
+                StickyFolders::collect(ctx, folders.iter().map(|folder| folder.id.as_ref()))
             }
             None => match &device_state.ping {
-                Some(ping) => ping.folders.clone(),
+                Some(ping) => StickyFolders {
+                    shared: if ping.folders.contains(&shared_marker()) {
+                        shared.ping.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    own: ping.folders.clone(),
+                },
                 None if has_body && request.heartbeat.is_none() => {
                     return Ok(respond(PingStatus::SYNTAX_ERROR));
                 }
@@ -121,83 +133,83 @@ impl EasPingCommand for Server {
                 },
             ));
         }
-        if folders.is_empty() {
+        if folders.own.is_empty() {
             return Ok(respond(PingStatus::MISSING_PARAMETERS));
         }
-        if !is_current(&device_state.hierarchy, &tree) {
+        let tree = self
+            .exchange_folder_tree(ctx.account_id, ctx.data_types)
+            .await?;
+        let view = shared_view(self, &ctx.access_token, ctx.data_types).await?;
+        if !is_current(&device_state.hierarchy, &tree) || !shared.is_current(&view) {
             return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
         }
 
-        let next = EasPing { heartbeat, folders };
-        let watched = watched_folders(ctx, &next.folders, &tree);
-        let Some(watched) = watched else {
+        let Some(watched) = watched_folders(ctx, &folders, &tree, &view) else {
             return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
         };
-        if device_state.ping.as_ref() != Some(&next) {
+        drop(view);
+        drop(tree);
+        let next = EasPing {
+            heartbeat,
+            folders: folders.own,
+        };
+        let shared_next = (shared.ping != folders.shared).then(|| {
+            shared.ping = folders.shared;
+            shared
+        });
+        if device_state.ping.as_ref() != Some(&next) || shared_next.is_some() {
             let mut state = device_state;
             state.ping = Some(next);
-            write_device(self, ctx, device_archive.as_ref(), state).await?;
+            write_state(
+                self,
+                ctx,
+                device_archive.as_ref(),
+                state,
+                shared_archive.as_ref(),
+                shared_next,
+            )
+            .await?;
         }
 
         let mut wait = ChangeWait::new(self, ctx, heartbeat);
-        let mut probes = MailProbes::default();
-        let mut groupware = GroupwareProbes::default();
-        let mut probed = Vec::new();
-        let mut groupware_probed = Vec::new();
+        wait.supersede_parked(self, ctx);
+        let mut probes = WatchProbes::default();
         let mut changed = Vec::new();
-        for folder in &watched {
-            let collection_id = folder.collection_id.as_str();
+        for (slot, folder) in watched.iter().enumerate() {
             let (container, class) = match folder.source {
                 Source::Mailbox(mailbox) => (mailbox, Class::Email),
                 Source::Groupware(container, target) => (container, target.kind.class()),
                 Source::Unwatched => continue,
             };
+            let Some(scoped) = ctx.scoped(folder.owner) else {
+                return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
+            };
             let prepared =
-                prepare_probe(self, ctx, container, &KeyInput::Current, &[], class).await?;
+                prepare_probe(self, &scoped, container, &KeyInput::Current, &[], class).await?;
             match (prepared, folder.source) {
-                (Prepared::Ready(probe), Source::Groupware(_, target)) => {
-                    groupware.push(GroupwareProbe::new(target, probe));
-                    groupware_probed.push(collection_id);
-                }
+                (Prepared::Ready(probe), Source::Groupware(_, target)) => probes.push(
+                    scoped.account_id,
+                    slot,
+                    Probe::Groupware(GroupwareProbe::new(target, probe)),
+                ),
                 (Prepared::Ready(probe), _) => {
-                    probes.push(probe);
-                    probed.push(collection_id);
+                    probes.push(scoped.account_id, slot, Probe::Mail(probe))
                 }
-                (Prepared::NotPrimed, _) => changed.push(collection_id),
+                (Prepared::NotPrimed, _) => changed.push(folder.collection_id.as_str()),
                 (Prepared::InvalidKey, _) => {}
             }
         }
-        let mut seen = None;
-        let mut hierarchy = None;
+        wait.watch(probes.account_ids());
         let mut woken = Bitmap::new();
         loop {
-            if !probes.is_empty() {
-                let cache = self.get_cached_messages(ctx.account_id).await?;
-                let digest = hierarchy.get_or_insert_with(|| MailHierarchy::new(&cache));
-                if !digest.matches(&cache) || probes.has_missing_mailbox(&cache) {
-                    return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
-                }
-                if seen != Some(cache.last_change_id) {
-                    seen = Some(cache.last_change_id);
-                    probes.scan(&cache, |index| {
-                        if let Some(collection_id) = probed.get(index) {
-                            changed.push(*collection_id);
-                        }
-                    });
-                }
-            }
-            if !groupware.is_empty()
-                && groupware
-                    .scan(self, ctx.account_id, woken, |index, count| {
-                        if count > 0
-                            && let Some(collection_id) = groupware_probed.get(index)
-                        {
-                            changed.push(*collection_id);
-                        }
-                    })
-                    .await?
-                    == Hierarchy::Changed
-            {
+            let hierarchy = probes
+                .scan(self, woken, |slot| {
+                    if let Some(folder) = watched.get(slot) {
+                        changed.push(folder.collection_id.as_str());
+                    }
+                })
+                .await?;
+            if hierarchy == Hierarchy::Changed {
                 return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
             }
             if !changed.is_empty() {
@@ -221,26 +233,57 @@ impl EasPingCommand for Server {
 
 fn watched_folders(
     ctx: &EasContext<'_>,
-    folders: &[StoredFolder],
+    folders: &StickyFolders,
     tree: &FolderTree,
+    view: &SharedView,
 ) -> Option<Vec<Watched>> {
-    let mut watched = Vec::with_capacity(folders.len());
-    for stored in folders {
-        let node = FolderNode::from_eas_stored(*stored).filter(|node| tree.get(*node).is_some())?;
-        let source = match (mail_folder(ctx, node), node) {
-            (Some(mailbox), _) => Source::Mailbox(mailbox),
-            (None, FolderNode::Stored(container)) => GroupwareTarget::resolve(ctx, tree, node)
-                .map_or(Source::Unwatched, |target| {
-                    Source::Groupware(container, target)
-                }),
-            (None, FolderNode::Special(_)) => Source::Unwatched,
+    let mut watched = Vec::with_capacity(folders.own.len() + folders.shared.len());
+    for stored in &folders.own {
+        let node = FolderNode::from_eas_stored(*stored)?;
+        let source = if node == shared_root() {
+            if view.is_empty() {
+                return None;
+            }
+            Source::Unwatched
+        } else {
+            tree.get(node)?;
+            watched_source(ctx, tree, node)
         };
         watched.push(Watched {
             collection_id: node.eas_collection_id(),
+            owner: FolderOwner::Own,
+            source,
+        });
+    }
+    for folder in &folders.shared {
+        let node = FolderNode::from_eas_stored(folder.folder)?;
+        let shared = view.get(folder.account_id)?;
+        let source = if node == group_root() {
+            Source::Unwatched
+        } else if shared.lists(node) {
+            watched_source(ctx, &shared.tree, node)
+        } else {
+            return None;
+        };
+        let owner = FolderOwner::Shared(folder.account_id);
+        watched.push(Watched {
+            collection_id: ScopedNode { owner, node }.eas_collection_id(),
+            owner,
             source,
         });
     }
     Some(watched)
+}
+
+fn watched_source(ctx: &EasContext<'_>, tree: &FolderTree, node: FolderNode) -> Source {
+    match (mail_folder(ctx, node), node) {
+        (Some(mailbox), _) => Source::Mailbox(mailbox),
+        (None, FolderNode::Stored(container)) => GroupwareTarget::resolve(ctx, tree, node)
+            .map_or(Source::Unwatched, |target| {
+                Source::Groupware(container, target)
+            }),
+        (None, FolderNode::Special(_)) => Source::Unwatched,
+    }
 }
 
 fn respond(status: PingStatus) -> EasResponse {

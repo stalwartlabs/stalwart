@@ -15,12 +15,9 @@ use super::{
 };
 use crate::folders::FolderNode;
 use common::Server;
-use exchange_proto::{
-    eas::{
-        commands::search::{SearchProperties, SearchRequest, SearchResult, SearchStoreResult},
-        status::SearchStatus,
-    },
-    ids::eas::EasServerId,
+use exchange_proto::eas::{
+    commands::search::{SearchProperties, SearchRequest, SearchResult, SearchStoreResult},
+    status::SearchStatus,
 };
 use groupware::cache::GroupwareCache;
 use std::cmp::Reverse;
@@ -97,11 +94,7 @@ pub async fn groupware_search(
             if let Some(item) =
                 load_item(server, ctx.account_id, kind, hit.document_id, body).await?
             {
-                let server_id = EasServerId {
-                    container: scope.target.container_id,
-                    id: hit.document_id,
-                }
-                .encode();
+                let server_id = ctx.server_id(scope.target.container_id, hit.document_id);
                 items.push((server_id, item));
             }
         }
@@ -111,7 +104,7 @@ pub async fn groupware_search(
     } else {
         Some(render_context(server, ctx.account_id, ctx.version).await?)
     };
-    let collection_id = scope.node.eas_collection_id();
+    let collection_id = ctx.collection_id(scope.node);
     let results: Vec<SearchResult<'_>> = context
         .as_ref()
         .map(|context| {

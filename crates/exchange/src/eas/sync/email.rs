@@ -20,7 +20,7 @@ use crate::eas::{
 };
 use crate::{
     cache::ExchangeCacheFetch,
-    folders::ContainerClass,
+    folders::{ContainerClass, shared::FolderOwner},
     mail::{AccountCategories, CategoryOutcome, CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
     store::{
         QuotaOwner,
@@ -54,7 +54,6 @@ use exchange_proto::{
         types::{Class, EasDateTime},
         wbxml::WbxmlLimits,
     },
-    ids::eas::EasServerId,
 };
 use smallvec::SmallVec;
 use std::{borrow::Cow, sync::Arc};
@@ -77,6 +76,7 @@ const FORWARDED_BIT: u32 = 1 << FORWARDED;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MailTarget {
+    pub owner: FolderOwner,
     pub mailbox_id: u32,
     pub trash_id: Option<u32>,
     pub deletes_as_moves: bool,
@@ -144,6 +144,7 @@ fn is_valid_flag(flag: &EmailFlag<'_>) -> bool {
 
 pub struct LoadedMail {
     pub document_id: u32,
+    owner: FolderOwner,
     pub thread_id: u32,
     pub received_at: u64,
     pub body: BodyChoice,
@@ -162,7 +163,8 @@ enum Planned {
 
 impl MailTarget {
     fn held_id(&self, server_id: &str) -> Option<u32> {
-        EasServerId::decode(server_id)
+        self.owner
+            .decode_eas_server_id(server_id)
             .filter(|id| id.container == self.mailbox_id)
             .map(|id| id.id)
     }
@@ -560,7 +562,7 @@ pub async fn apply_mail_commands(
 
 pub async fn load_mail(
     server: &Server,
-    account_id: u32,
+    ctx: &EasContext<'_>,
     cache: &MessageStoreCache,
     document_id: u32,
     options: Option<&SyncOptions>,
@@ -571,7 +573,7 @@ pub async fn load_mail(
     let Some(row) = server
         .store()
         .get_value::<MetadataRow>(ValueKey::immutable(
-            account_id,
+            ctx.account_id,
             Collection::Email,
             document_id,
             EmailField::Metadata,
@@ -624,6 +626,7 @@ pub async fn load_mail(
     };
     Ok(Some(LoadedMail {
         document_id,
+        owner: ctx.owner(),
         thread_id: message.thread_id(),
         received_at: message.received_at(),
         body,
@@ -738,6 +741,7 @@ impl LoadedMail {
             .map(|blob| meta.raw_message(Some(&headers), blob));
         let source = MailSource {
             document_id: self.document_id,
+            owner: self.owner,
             thread_id: self.thread_id,
             received_at: self.received_at,
             meta,

@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use common::manager::application::Resource;
+use common::{
+    config::network::{CORS_ALLOW_HEADERS, CORS_ALLOW_METHODS},
+    manager::application::Resource,
+};
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
     StatusCode,
@@ -15,7 +18,7 @@ use serde_json::json;
 
 use crate::{
     DownloadResponse, HtmlResponse, HttpResponse, HttpResponseBody, JsonProblemResponse,
-    JsonResponse, ToHttpResponse, body::PrefixedBody,
+    JsonResponse, ToHttpResponse, body::PrefixedBody, range::ContentRange,
 };
 
 impl HttpResponse {
@@ -200,14 +203,8 @@ impl HttpResponse {
         self.builder = self
             .builder
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .header(
-                header::ACCESS_CONTROL_ALLOW_HEADERS,
-                "Authorization, Content-Type, Accept, X-Requested-With",
-            )
-            .header(
-                header::ACCESS_CONTROL_ALLOW_METHODS,
-                "POST, GET, PATCH, PUT, DELETE, HEAD, OPTIONS",
-            );
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, CORS_ALLOW_HEADERS)
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, CORS_ALLOW_METHODS);
         self
     }
 
@@ -345,7 +342,16 @@ impl ToHttpResponse for DownloadResponse {
                 "attachment; filename=\"{}\"",
                 self.filename.replace('\"', "\\\"")
             ))
-            .with_cache_control("private, immutable, max-age=31536000");
+            .with_cache_control("private, immutable, max-age=31536000")
+            .with_etag(self.etag)
+            .with_accept_ranges();
+        let len = self.prefix.as_ref().map_or(0, Bytes::len) + self.blob.len();
+        let response = match self.range {
+            Some(ContentRange { start, total }) if len > 0 => response
+                .with_status_code(StatusCode::PARTIAL_CONTENT)
+                .with_content_range(format!("bytes {start}-{}/{total}", start + len as u64 - 1)),
+            _ => response,
+        };
         match self.prefix {
             Some(prefix) => response.with_prefixed_body(prefix, self.blob),
             None => response.with_binary_body(self.blob),

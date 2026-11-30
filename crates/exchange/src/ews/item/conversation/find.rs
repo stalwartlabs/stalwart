@@ -13,6 +13,7 @@ use crate::{
             find::mailbox_of,
             mail_allowed, reads_mailbox,
             render::{LoadedMail, MailShape, MailView, date_time, seconds},
+            rows::MailRows,
         },
         reply::{RESPONSE_CAPACITY, ews_response},
     },
@@ -89,6 +90,14 @@ struct Digest {
     classes: SmallVec<[&'static str; 4]>,
     importance: Option<Importance>,
     has_attachments: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Selected {
+    item: MailItem,
+    unread: bool,
+    in_folder: bool,
+    in_global: bool,
 }
 
 struct Summarizer<'a> {
@@ -244,9 +253,15 @@ async fn conversations(
         probe: MailShape::classified(),
     };
     let mut conversations = Vec::with_capacity(page.len());
+    let mut rows = MailRows::new();
+    let mut selected = Vec::with_capacity(summarizer.digests.saturating_mul(2));
     for ((thread_id, totals), messages) in page.iter().zip(&mut members) {
         messages.sort_unstable_by_key(|message| (message.received_at(), message.document_id()));
-        conversations.push(summarizer.summarize(*thread_id, totals, messages).await?);
+        conversations.push(
+            summarizer
+                .summarize(&mut rows, &mut selected, *thread_id, totals, messages)
+                .await?,
+        );
     }
     Ok(Ok(FindConversationBody {
         conversations,
@@ -258,6 +273,8 @@ async fn conversations(
 impl Summarizer<'_> {
     async fn summarize(
         &self,
+        rows: &mut MailRows,
+        selected: &mut Vec<Selected>,
         thread_id: u32,
         totals: &ThreadTotals,
         messages: &[MessageRef<'_>],
@@ -267,6 +284,7 @@ impl Summarizer<'_> {
         let mut topic = None;
         let mut folder_left = self.digests;
         let mut global_left = self.digests;
+        selected.clear();
         for message in messages.iter().rev() {
             if folder_left == 0 && global_left == 0 {
                 break;
@@ -278,27 +296,42 @@ impl Summarizer<'_> {
             }
             folder_left -= usize::from(in_folder);
             global_left -= usize::from(in_global);
-            let Some(first) = readable(*message, self.access).next() else {
-                continue;
-            };
-            let item = MailItem {
-                mailbox_id: first,
-                document_id: message.document_id(),
-            };
-            let Some(mail) = LoadedMail::load(
-                self.server,
-                self.ids.account_id(),
-                self.cache,
-                item,
-                &self.probe,
-            )
-            .await?
+            if let Some(first) = readable(*message, self.access).next() {
+                selected.push(Selected {
+                    item: MailItem {
+                        mailbox_id: first,
+                        document_id: message.document_id(),
+                    },
+                    unread: message.keywords() & (1 << SEEN) == 0,
+                    in_folder,
+                    in_global,
+                });
+            }
+        }
+        let account_id = self.ids.account_id();
+        rows.read(
+            self.server,
+            account_id,
+            &self.probe,
+            selected.iter().map(|selected| selected.item.document_id),
+        )
+        .await?;
+        let rows = &*rows;
+        for &Selected {
+            item,
+            unread,
+            in_folder,
+            in_global,
+        } in selected.iter()
+        {
+            let Some(mail) =
+                LoadedMail::load_from(self.server, account_id, self.cache, rows, item, &self.probe)
+                    .await?
             else {
                 continue;
             };
             let headers = mail.headers()?;
             let view = MailView::new(&mail, &headers, false)?;
-            let unread = message.keywords() & (1 << SEEN) == 0;
             if in_folder {
                 folder.add(&view, unread);
             }

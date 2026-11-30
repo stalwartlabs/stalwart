@@ -31,6 +31,9 @@ use utils::{map::vec_map::VecMap, memory::available_memory};
 
 const BUFFERED_MEMORY_SHARE: u64 = 4;
 const FALLBACK_BUFFERED_MEMORY: u64 = 1024 * 1024 * 1024;
+pub const CORS_ALLOW_HEADERS: &str =
+    "Authorization, Content-Type, Accept, X-Requested-With, Cache-Control";
+pub const CORS_ALLOW_METHODS: &str = "POST, GET, PATCH, PUT, DELETE, HEAD, OPTIONS";
 
 #[derive(Clone)]
 pub struct Network {
@@ -326,6 +329,21 @@ impl Network {
             }
         }
 
+        let mut is_logo_omitted = false;
+        if let Some(logos) = &mut pacc.info.provider.logo {
+            logos.retain_mut(|logo| match Logo::media_type_from_url(&logo.url) {
+                Some(media_type) => {
+                    logo.content_type = media_type.to_string();
+                    true
+                }
+                None => false,
+            });
+            if logos.is_empty() {
+                pacc.info.provider.logo = None;
+                is_logo_omitted = true;
+            }
+        }
+
         let (prefix, suffix) = serde_json::to_string(&pacc)
             .unwrap_or_default()
             .rsplit_once(SPLIT_HERE)
@@ -346,6 +364,12 @@ impl Network {
             });
         }
         let server_name = default_hostname.to_string();
+        if is_logo_omitted {
+            bp.build_warning(
+                ObjectType::SystemSettings.singleton(),
+                "The provider logo was left out of the autoconfiguration document because its URL does not end in a known image extension (png, svg, jpg, jpeg, gif, webp, avif or ico)",
+            );
+        }
         let http = Http::parse(bp, &http_host).await;
         let resources = ResourceIdentifiers::build(&http.url_https, &system.services, &server_name);
         let mut network = Network {
@@ -459,15 +483,11 @@ impl Http {
             ));
             http_headers.push((
                 hyper::header::ACCESS_CONTROL_ALLOW_HEADERS,
-                hyper::header::HeaderValue::from_static(
-                    "Authorization, Content-Type, Accept, X-Requested-With",
-                ),
+                hyper::header::HeaderValue::from_static(CORS_ALLOW_HEADERS),
             ));
             http_headers.push((
                 hyper::header::ACCESS_CONTROL_ALLOW_METHODS,
-                hyper::header::HeaderValue::from_static(
-                    "POST, GET, PATCH, PUT, DELETE, HEAD, OPTIONS",
-                ),
+                hyper::header::HeaderValue::from_static(CORS_ALLOW_METHODS),
             ));
         }
 

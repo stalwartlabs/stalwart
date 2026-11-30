@@ -35,7 +35,9 @@ impl<'x> Context<'x> {
         };
         if self.num_redirects >= self.runtime.max_redirects
             || self.num_out_messages >= self.runtime.max_out_messages
-            || (!redirect.list && address.eq_ignore_ascii_case(self.user_address.as_ref()))
+            || (!redirect.list
+                && (address.eq_ignore_ascii_case(self.user_address.as_ref())
+                    || address.eq_ignore_ascii_case(self.reply_address.as_ref())))
         {
             return Ok(());
         }

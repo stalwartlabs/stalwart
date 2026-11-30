@@ -12,6 +12,7 @@ use crate::{
         query::{RegistryQueryFilters, with_page_position},
     },
 };
+use common::{Server, auth::AccessToken};
 use compact_str::format_compact;
 use jmap_proto::{error::set::SetError, types::state::State};
 use jmap_tools::JsonPointer;
@@ -193,7 +194,7 @@ pub(crate) async fn spam_sample_set(
     for id in set.destroy.drain(..) {
         let item_id = id.id();
 
-        if let Some(sample) = set
+        let sample = set
             .server
             .store()
             .get_value::<SpamTrainingSample>(ValueKey::from(ValueClass::Registry(
@@ -202,13 +203,16 @@ pub(crate) async fn spam_sample_set(
                     item_id: id.id(),
                 },
             )))
-            .await?
-            .filter(|sample| {
-                !set.is_account_filtered
-                    || sample
-                        .account_id
-                        .is_some_and(|account_id| account_id.document_id() == set.account_id)
-            })
+            .await?;
+        if let Some(sample) = sample
+            && (!set.is_account_filtered
+                || can_access_samples(
+                    set.server,
+                    set.access_token,
+                    set.account_id,
+                    sample.account_id,
+                )
+                .await?)
         {
             let account_id = sample
                 .account_id
@@ -269,7 +273,7 @@ pub(crate) async fn spam_sample_get(
     };
 
     for id in ids {
-        if let Some(mut sample) = get
+        let sample = get
             .server
             .store()
             .get_value::<SpamTrainingSample>(ValueKey::from(ValueClass::Registry(
@@ -278,13 +282,16 @@ pub(crate) async fn spam_sample_get(
                     item_id: id.id(),
                 },
             )))
-            .await?
-            .filter(|sample| {
-                !get.is_account_filtered
-                    || sample
-                        .account_id
-                        .is_some_and(|account_id| account_id.document_id() == get.account_id)
-            })
+            .await?;
+        if let Some(mut sample) = sample
+            && (!get.is_account_filtered
+                || can_access_samples(
+                    get.server,
+                    get.access_token,
+                    get.account_id,
+                    sample.account_id,
+                )
+                .await?)
         {
             if get.is_account_filtered {
                 sample.blob_id.class = BlobClass::Reserved {
@@ -306,11 +313,12 @@ pub(crate) async fn spam_sample_query(
     mut req: RegistryQueryResponse<'_>,
 ) -> trc::Result<QueryResponseBuilder> {
     let can_impersonate = req.access_token.has_permission(Permission::Impersonate);
+    let can_filter_account = can_impersonate || is_tenant_admin(req.access_token);
     let mut account_id = None;
 
     req.request
         .extract_filters(|property, _, value| match property {
-            Property::AccountId if can_impersonate => {
+            Property::AccountId if can_filter_account => {
                 if let Some(id) = value.as_str().and_then(|s| Id::from_str(s).ok()) {
                     account_id = Some(id);
                     true
@@ -321,6 +329,21 @@ pub(crate) async fn spam_sample_query(
 
             _ => false,
         })?;
+
+    if let Some(account_id) = account_id
+        && !can_impersonate
+        && !can_access_samples(
+            req.server,
+            req.access_token,
+            req.request.account_id.document_id(),
+            Some(account_id),
+        )
+        .await?
+    {
+        return Err(trc::JmapEvent::Forbidden
+            .into_err()
+            .details("Spam training samples of this account are not accessible."));
+    }
 
     let query = if let Some(account_id) = account_id {
         RegistryQuery::new(req.object_type).with_account(account_id.document_id())
@@ -376,4 +399,38 @@ pub(crate) async fn spam_sample_query(
     }
 
     Ok(response)
+}
+
+async fn can_access_samples(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    owner_id: Option<Id>,
+) -> trc::Result<bool> {
+    let Some(owner_id) = owner_id.map(|id| id.document_id()) else {
+        return Ok(false);
+    };
+    if owner_id == account_id {
+        return Ok(true);
+    }
+
+    Ok(is_tenant_admin(access_token)
+        && server
+            .try_account(owner_id)
+            .await?
+            .is_some_and(|owner| owner.is_same_tenant(access_token)))
+}
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+fn is_tenant_admin(access_token: &AccessToken) -> bool {
+    access_token.tenant_id().is_some() && access_token.has_permission(Permission::SysAccountUpdate)
+}
+// SPDX-SnippetEnd
+
+#[cfg(not(feature = "enterprise"))]
+fn is_tenant_admin(_access_token: &AccessToken) -> bool {
+    false
 }

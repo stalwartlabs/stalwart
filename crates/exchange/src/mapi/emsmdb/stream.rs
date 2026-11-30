@@ -15,9 +15,8 @@ use super::{
 };
 use exchange_proto::{
     convert::{
-        mime::{BodyKindRequest, BodySelection, select_body},
+        mime::{BodyKindRequest, BodySelection, native_rtf, select_body},
         model::{AttachData, PropBag as ContentBag},
-        rtf::{RtfSource, rtf_compress, rtf_encapsulate},
     },
     mapi::{
         ErrorCode,
@@ -330,16 +329,11 @@ impl RopContext<'_, '_> {
 }
 
 fn rtf_body(content: &exchange_proto::convert::model::MessageContent) -> Result<Vec<u8>, RopError> {
-    let mut rtf = Vec::new();
-    match select_body(content, BodyKindRequest::Native) {
-        Some(BodySelection::Rtf(compressed)) => return Ok(compressed.to_vec()),
-        Some(BodySelection::Html(html)) => rtf_encapsulate(RtfSource::Html(&html), &mut rtf),
-        Some(BodySelection::Text(text)) => rtf_encapsulate(RtfSource::Text(&text), &mut rtf),
-        None => return Err(RopError::Code(ErrorCode::NOT_FOUND)),
+    match native_rtf(&content.props) {
+        Ok(Some(rtf)) => Ok(rtf.into_owned()),
+        Ok(None) => Err(RopError::Code(ErrorCode::NOT_FOUND)),
+        Err(_) => Err(RopError::Code(ErrorCode::TOO_BIG)),
     }
-    let mut out = Vec::new();
-    rtf_compress(&rtf, &mut out).map_err(|_| ErrorCode::TOO_BIG)?;
-    Ok(out)
 }
 
 fn value_bytes(

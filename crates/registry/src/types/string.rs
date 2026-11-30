@@ -17,6 +17,7 @@ pub enum StringValidator {
     Lowercase,
     Uppercase,
     Trim,
+    SingleLine,
 }
 
 pub enum StringValidatorResult {
@@ -67,6 +68,20 @@ impl StringValidator {
                     StringValidatorResult::Valid
                 }
             }
+            Self::SingleLine => {
+                if value.bytes().any(|b| b.is_ascii_control()) {
+                    StringValidatorResult::Invalid(
+                        "Value cannot contain line breaks or control characters",
+                    )
+                } else {
+                    StringValidatorResult::Valid
+                }
+            }
         }
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/registry/src/types/string/tests.rs"]
+mod tests;

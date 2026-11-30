@@ -18,10 +18,11 @@ use crate::{
 use futures::{TryStreamExt, pin_mut};
 use nlp::language::Language;
 use roaring::RoaringBitmap;
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use std::{cmp::Ordering, fmt::Write};
 use tokio_postgres::{
     RowStream,
-    types::{FromSql, IsNull, ToSql, Type, WrongType},
+    types::{FromSql, IsNull, Json, ToSql, Type, WrongType},
 };
 
 const MAX_TSVECTOR_CHARS: usize = 250_000;
@@ -36,6 +37,9 @@ enum TsQueryForm {
     InitPlan,
     DenseInitPlan,
 }
+
+const GROUP_CLOSE: &str = ")";
+const NOT_CLOSE: &str = ") IS NOT TRUE";
 
 impl TsQueryForm {
     fn of(documents: u64) -> Self {
@@ -405,20 +409,20 @@ impl PostgresStore {
                     query.push_str(field.column());
                     query.push(' ');
                     let key_pos = values.len() + 1;
-                    values.push(FilterParam::Text(key));
                     match op {
                         KeyValueMatch::Equals(value) => {
-                            let value_pos = values.len() + 1;
-                            let _ = write!(query, "->> ${key_pos} = ${value_pos}");
-                            values.push(FilterParam::Text(value));
+                            let _ = write!(query, "@> ${key_pos}");
+                            values.push(FilterParam::Pair(JsonPair { key, value }));
                         }
                         KeyValueMatch::Contains(value) => {
+                            values.push(FilterParam::Text(key));
                             let value_pos = values.len() + 1;
                             let _ =
                                 write!(query, "->> ${key_pos} ILIKE '%' || ${value_pos} || '%'");
                             values.push(FilterParam::Text(value));
                         }
                         KeyValueMatch::Exists => {
+                            values.push(FilterParam::Text(key));
                             let _ = write!(query, " ? ${key_pos}");
                         }
                     }
@@ -459,7 +463,7 @@ impl PostgresStore {
                         is_first = false;
                     }
 
-                    operator_stack.push((operator, is_first));
+                    operator_stack.push((operator, is_first, GROUP_CLOSE));
                     operator = filter;
                     is_first = true;
                     query.push('(');
@@ -475,16 +479,19 @@ impl PostgresStore {
                         is_first = false;
                     }
 
-                    operator_stack.push((operator, is_first));
+                    operator_stack.push((operator, is_first, NOT_CLOSE));
                     operator = &SearchFilter::Or;
                     is_first = true;
-                    query.push_str("NOT (");
+                    query.push('(');
                 }
                 SearchFilter::End => {
-                    let p = operator_stack.pop().unwrap_or((&SearchFilter::And, true));
-                    operator = p.0;
-                    is_first = p.1;
-                    query.push(')');
+                    let (parent, parent_first, close) =
+                        operator_stack
+                            .pop()
+                            .unwrap_or((&SearchFilter::And, true, GROUP_CLOSE));
+                    operator = parent;
+                    is_first = parent_first;
+                    query.push_str(close);
                 }
                 SearchFilter::DocumentSet(_) => {
                     debug_assert!(
@@ -791,6 +798,21 @@ enum FilterParam<'x> {
     Text(&'x str),
     Integer(u64, IntegerColumn),
     Ids(&'x [i32]),
+    Pair(JsonPair<'x>),
+}
+
+#[derive(Debug)]
+struct JsonPair<'x> {
+    key: &'x str,
+    value: &'x str,
+}
+
+impl Serialize for JsonPair<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry(self.key, self.value)?;
+        map.end()
+    }
 }
 
 impl FilterParam<'_> {
@@ -800,6 +822,7 @@ impl FilterParam<'_> {
             FilterParam::Integer(_, IntegerColumn::Int4) => Type::INT4,
             FilterParam::Integer(_, IntegerColumn::Int8) => Type::INT8,
             FilterParam::Ids(_) => Type::INT4_ARRAY,
+            FilterParam::Pair(_) => Type::JSONB,
         }
     }
 }
@@ -817,6 +840,7 @@ impl ToSql for FilterParam<'_> {
                 _ => i64::try_from(*value)?.to_sql(ty, out),
             },
             FilterParam::Ids(ids) => ids.to_sql(ty, out),
+            FilterParam::Pair(pair) => Json(pair).to_sql(ty, out),
         }
     }
 
@@ -836,6 +860,7 @@ impl ToSql for FilterParam<'_> {
                 _ => i64::try_from(*value)?.to_sql_checked(ty, out),
             },
             FilterParam::Ids(ids) => ids.to_sql_checked(ty, out),
+            FilterParam::Pair(pair) => Json(pair).to_sql_checked(ty, out),
         }
     }
 }

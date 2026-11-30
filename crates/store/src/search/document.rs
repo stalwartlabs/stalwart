@@ -310,7 +310,7 @@ fn write_sanitized(out: &mut String, text: &str) {
 
 #[inline(always)]
 fn sanitize_text_to_buf(out: &mut String, text: &str) {
-    out.reserve_exact(text.len());
+    out.reserve(text.len());
     write_sanitized(out, text);
 }
 

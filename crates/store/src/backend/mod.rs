@@ -159,6 +159,18 @@ pub(crate) mod worker {
         }
     }
 
+    #[cfg(any(feature = "rocks", feature = "sqlite"))]
+    pub(crate) async fn spawn_long<U, V>(f: U) -> trc::Result<V>
+    where
+        U: FnOnce() -> trc::Result<V> + Send + 'static,
+        V: Send + 'static,
+    {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(result) => result,
+            Err(err) => Err(trc::EventType::Server(trc::ServerEvent::ThreadError).reason(err)),
+        }
+    }
+
     pub(crate) fn block<U, V>(mut f: U) -> trc::Result<V>
     where
         U: FnMut() -> trc::Result<V> + Send,

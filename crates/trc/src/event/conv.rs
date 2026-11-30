@@ -10,6 +10,7 @@ use compact_str::{CompactString, ToCompactString, format_compact};
 
 use crate::*;
 use mail_auth::{arc::ArcError, dkim::DkimError, dkim2::Dkim2Error};
+use serde_json::error::Category;
 
 impl AsRef<EventType> for Error {
     fn as_ref(&self) -> &EventType {
@@ -201,6 +202,25 @@ impl EventType {
 
     pub fn from_json_error(self, err: serde_json::Error) -> Error {
         self.reason(err).details("JSON deserialization failed")
+    }
+
+    pub fn from_json_error_redacted(self, err: serde_json::Error) -> Error {
+        let category = match err.classify() {
+            Category::Io => "I/O",
+            Category::Syntax => "Syntax",
+            Category::Data => "Data",
+            Category::Eof => "EOF",
+        };
+        self.into_err()
+            .ctx(
+                Key::Reason,
+                format_compact!(
+                    "{category} error at line {}, column {}",
+                    err.line(),
+                    err.column()
+                ),
+            )
+            .details("JSON deserialization failed")
     }
 
     pub fn from_http_error(self, err: reqwest::Error) -> Error {

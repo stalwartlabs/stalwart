@@ -76,7 +76,7 @@ impl EasProvision for Server {
             let acknowledged = request.remote_wipe.or(request.account_only_remote_wipe);
             match acknowledged {
                 Some(WIPE_ACK_SUCCESS) => {
-                    self.update_eas_device(ctx.account_id, ctx.device.slot, |device| {
+                    self.update_eas_device(ctx.device_account, ctx.device.slot, |device| {
                         device.wipe = WipeState::Wiped.code();
                     })
                     .await?;
@@ -120,7 +120,7 @@ async fn eas_policy(
     if policy.status.is_none() {
         let key = PolicyKey::new_temporary();
         server
-            .update_eas_device(ctx.account_id, ctx.device.slot, |device| {
+            .update_eas_device(ctx.device_account, ctx.device.slot, |device| {
                 device.policy_key = key;
             })
             .await?;
@@ -139,7 +139,7 @@ async fn eas_policy(
         (Some(PolicyKey::Temporary(issued)), Some(sent)) if issued == sent => {
             let key = PolicyKey::new_permanent();
             server
-                .update_eas_device(ctx.account_id, ctx.device.slot, |device| {
+                .update_eas_device(ctx.device_account, ctx.device.slot, |device| {
                     device.policy_key = key;
                 })
                 .await?;

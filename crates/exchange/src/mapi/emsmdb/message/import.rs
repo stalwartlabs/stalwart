@@ -8,8 +8,9 @@ use super::{
     attach_row::push_imported_attachment_properties,
     object_row::{
         MESSAGE_CLASS_KEY, carried_properties, carry_meeting_type, carry_message_class,
-        category_names, encode_key,
+        category_names, encode_key, push_native_body,
     },
+    recipient_order::push_recipient_order,
     save::{MailFlags, SaveMode, SaveTarget, Saved, category_target, write_error},
 };
 use crate::{
@@ -280,6 +281,7 @@ fn imported_properties(
         None => stored.props.text(tags::MESSAGE_CLASS.id()),
     };
     carry_message_class(&mut properties, &uploaded.props, implied);
+    push_native_body(&mut properties, &uploaded.props);
     push_imported_attachment_properties(
         account_id,
         uploaded,
@@ -288,5 +290,6 @@ fn imported_properties(
         max_size,
         &mut properties,
     );
+    push_recipient_order(uploaded, &mut properties);
     properties
 }

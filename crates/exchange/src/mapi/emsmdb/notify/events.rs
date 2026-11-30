@@ -60,10 +60,14 @@ pub enum ObjectEvent {
 pub struct GroupEvents {
     pub objects: Vec<ObjectEvent>,
     pub contents: Vec<u64>,
+    pub hierarchy: Vec<u64>,
+    pub created: Vec<u64>,
+    pub deleted: Vec<u64>,
     pub parents: Vec<u64>,
     pub ancestors: Vec<u64>,
     pub all_contents: bool,
     pub all_hierarchy: bool,
+    pub container_updated: bool,
     pub rows: Vec<RowEvent>,
 }
 
@@ -72,8 +76,14 @@ pub struct RowEvent {
     pub handle: u32,
     pub logon_id: u8,
     pub row: Fid,
-    pub after: Fid,
-    pub data: Vec<u8>,
+    pub change: RowChange,
+}
+
+#[derive(Debug)]
+pub enum RowChange {
+    Added { after: Fid, data: Vec<u8> },
+    Modified { after: Fid, data: Vec<u8> },
+    Deleted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,11 +224,15 @@ impl GroupEvents {
     pub fn clear(&mut self) {
         self.objects.clear();
         self.contents.clear();
+        self.hierarchy.clear();
+        self.created.clear();
+        self.deleted.clear();
         self.parents.clear();
         self.ancestors.clear();
         self.rows.clear();
         self.all_contents = false;
         self.all_hierarchy = false;
+        self.container_updated = false;
     }
 
     pub fn degrade(&mut self) {
@@ -228,10 +242,26 @@ impl GroupEvents {
     }
 
     pub fn seal(&mut self) {
-        for list in [&mut self.contents, &mut self.parents, &mut self.ancestors] {
+        for list in [
+            &mut self.contents,
+            &mut self.hierarchy,
+            &mut self.created,
+            &mut self.deleted,
+            &mut self.parents,
+            &mut self.ancestors,
+        ] {
             list.sort_unstable();
             list.dedup();
         }
+    }
+
+    pub fn changed_rows(&self) -> Vec<u64> {
+        let mut keys = Vec::with_capacity(self.contents.len() + self.hierarchy.len());
+        keys.extend_from_slice(&self.contents);
+        keys.extend_from_slice(&self.hierarchy);
+        keys.sort_unstable();
+        keys.dedup();
+        keys
     }
 
     fn table_changed(&self, target: &TableTarget, folders: FolderKind) -> bool {
@@ -245,6 +275,7 @@ impl GroupEvents {
             }
             TableKind::Hierarchy { depth } => {
                 self.all_hierarchy
+                    || self.container_updated
                     || if depth {
                         self.ancestors.binary_search(&target.folder).is_ok()
                     } else {
@@ -257,6 +288,14 @@ impl GroupEvents {
             | TableKind::Rules
             | TableKind::Empty => false,
         }
+    }
+}
+
+fn folder_row(fid: Fid) -> TableRowId {
+    TableRowId {
+        fid,
+        mid: Mid::from_le_u64(0),
+        instance: 0,
     }
 }
 
@@ -395,24 +434,25 @@ impl Targets {
             }
         }
         for row in &events.rows {
+            let event = match &row.change {
+                RowChange::Added { after, data } => TableChange::RowAdded(TableRow {
+                    row: folder_row(row.row),
+                    insert_after: folder_row(*after),
+                    data,
+                }),
+                RowChange::Modified { after, data } => TableChange::RowModified(TableRow {
+                    row: folder_row(row.row),
+                    insert_after: folder_row(*after),
+                    data,
+                }),
+                RowChange::Deleted => TableChange::RowDeleted(folder_row(row.row)),
+            };
             writer.notify(
                 row.handle,
                 row.logon_id,
                 &NotificationData::Table(TableNotification {
                     message_rows: false,
-                    event: TableChange::RowModified(TableRow {
-                        row: TableRowId {
-                            fid: row.row,
-                            mid: Mid::from_le_u64(0),
-                            instance: 0,
-                        },
-                        insert_after: TableRowId {
-                            fid: row.after,
-                            mid: Mid::from_le_u64(0),
-                            instance: 0,
-                        },
-                        data: &row.data,
-                    }),
+                    event,
                 }),
             )?;
         }

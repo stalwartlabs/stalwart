@@ -6,7 +6,6 @@
 
 use super::{GrantType, crypto::SymmetricEncrypt};
 use crate::Server;
-use compact_str::CompactString;
 use encodify::base64::URL_SAFE_NO_PAD;
 use std::time::SystemTime;
 use store::{
@@ -170,7 +169,6 @@ impl Server {
                 .into_err()
                 .ctx(trc::Key::Reason, FAILED_TO_DECODE_TOKEN)
                 .caused_by(trc::location!())
-                .details(CompactString::from(token_))
         })?;
 
         let now = seconds_since_oauth_epoch();

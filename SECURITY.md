@@ -6,12 +6,11 @@ We provide security updates for the following versions of Stalwart:
 
 | Version | Supported          | End of Support |
 | ------- | ------------------ | -------------- |
-| 1.0.x   | :white_check_mark: | TBD            |
+| 1.x     | :white_check_mark: | TBD            |
 | 0.16.x  | :white_check_mark: | 2027-06-01     |
-| 0.15.x  | :white_check_mark: | 2026-12-01     |
-| < 0.14  | :x:                | Ended          |
+| < 0.16  | :x:                | Ended          |
 
-**Note**: We typically support the current major version and one previous major version. Users are strongly encouraged to upgrade to the latest version for the best security posture.
+**Note**: We support the current major version and one previous major version. Within the current major version, security fixes are released in the latest minor release only and are not backported to earlier minor releases: every 1.x release is compatible with the previous ones, and upgrading from one 1.x release to a later one requires no migration. Users are strongly encouraged to upgrade to the latest version for the best security posture.
 
 ## Reporting a Vulnerability
 
@@ -156,7 +155,7 @@ We believe in recognizing security researchers who help keep Stalwart secure:
 - Enable GitHub notifications for security advisories
 
 **Update Process:**
-- Security updates are published as patch releases (e.g., 0.12.1 → 0.12.2)
+- Security updates are published as patch releases of the latest minor release (e.g., 1.2.0 → 1.2.1)
 - Critical vulnerabilities may receive out-of-band releases
 - Docker images are updated simultaneously with releases
 - Security advisories are published through GitHub Security Advisories

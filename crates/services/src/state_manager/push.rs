@@ -8,13 +8,14 @@ use super::{
     Event,
     http::{build_push_client, http_request},
 };
-use crate::state_manager::{PushBatch, PushRegistration};
+use crate::state_manager::{PushBatch, PushRegistration, UpdateTrigger};
 use common::{
     BuildServer, IPC_CHANNEL_BUFFER, Inner, LONG_1Y_SLUMBER, Server,
     auth::BuildAccessToken,
     ipc::{PushEvent, PushNotification},
 };
 use email::push::{PushSubscription, PushSubscriptions, Urgency};
+use registry::schema::enums::Permission;
 use std::{
     collections::hash_map::Entry,
     sync::Arc,
@@ -187,10 +188,18 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
 
             match event_or_timeout {
                 Ok(Some(event)) => match event {
-                    Event::Update { account_id } => {
-                        if server.core.jmap.push_total_shards > 1
-                            && account_id % server.core.jmap.push_total_shards
-                                != server.registry().cluster_push_shard()
+                    Event::Update {
+                        account_id,
+                        trigger,
+                    } => {
+                        if !server.core.network.roles.push_notifications
+                            || (server.core.jmap.push_total_shards > 1
+                                && account_id % server.core.jmap.push_total_shards
+                                    != server.registry().cluster_push_shard())
+                            || (trigger == UpdateTrigger::AccessChange
+                                && !account_push_ids.get(&account_id).is_some_and(|ids| {
+                                    ids.iter().any(|id| id.document_id() == account_id)
+                                }))
                         {
                             continue;
                         }
@@ -211,6 +220,8 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
                         // Process subscriptions
                         let current_time = now();
                         let mut newest_unverified: Option<Arc<PushSubscription>> = None;
+                        let mut members_changed = false;
+                        let mut inactive_account_ids = Vec::new();
                         for subscription in subscriptions
                             .subscriptions
                             .into_iter()
@@ -229,7 +240,25 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
                                         // Update existing subscription
                                         let entry = entry.get_mut();
                                         entry.server = subscription.clone();
-                                        entry.member_account_ids = member_account_ids.clone();
+                                        if entry.member_account_ids != member_account_ids {
+                                            members_changed = true;
+                                            for old_account_id in
+                                                entry.member_account_ids.iter().filter(|old_id| {
+                                                    !member_account_ids.contains(old_id)
+                                                })
+                                            {
+                                                if let Some(ids) =
+                                                    account_push_ids.get_mut(old_account_id)
+                                                {
+                                                    ids.remove(&id);
+                                                    if ids.is_empty() {
+                                                        account_push_ids.remove(old_account_id);
+                                                        inactive_account_ids.push(*old_account_id);
+                                                    }
+                                                }
+                                            }
+                                            entry.member_account_ids = member_account_ids.clone();
+                                        }
                                     }
                                     Entry::Vacant(entry) => {
                                         entry.insert(PushRegistration {
@@ -243,7 +272,7 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
                                         });
                                     }
                                 }
-                            } else {
+                            } else if trigger == UpdateTrigger::Subscription {
                                 match &newest_unverified {
                                     Some(existing) if existing.id >= subscription.id => {}
                                     _ => newest_unverified = Some(subscription),
@@ -304,19 +333,21 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
                                     pending_verify.insert(account_id, (verify_due, subscription));
                                 }
                             }
-                        } else {
+                        } else if trigger == UpdateTrigger::Subscription {
                             pending_verify.remove(&account_id);
                         }
 
                         // Update subscriptions
                         let mut remove_push_ids = AHashSet::new();
                         let mut active_account_ids = Vec::new();
-                        let mut inactive_account_ids = Vec::new();
                         match (old_account_push_ids, account_push_ids.get(&account_id)) {
                             (Some(old), Some(current)) if &old != current => {
                                 for id in old.difference(current) {
                                     remove_push_ids.insert(*id);
                                 }
+                                active_account_ids = member_account_ids;
+                            }
+                            (Some(_), Some(_)) if members_changed => {
                                 active_account_ids = member_account_ids;
                             }
                             (Some(old), None) => {
@@ -440,6 +471,37 @@ pub fn spawn_push_manager(inner: Arc<Inner>) -> mpsc::Sender<Event> {
                                 }
                             }
                         }
+                    }
+                    Event::AccessChangedAll => {
+                        if !server.core.network.roles.push_notifications {
+                            continue;
+                        }
+                        let mut owner_ids = push_servers
+                            .keys()
+                            .map(|id| id.document_id())
+                            .collect::<Vec<_>>();
+                        owner_ids.sort_unstable();
+                        owner_ids.dedup();
+                        let push_tx = push_tx.clone();
+                        tokio::spawn(async move {
+                            for account_id in owner_ids {
+                                if push_tx
+                                    .send(Event::Update {
+                                        account_id,
+                                        trigger: UpdateTrigger::AccessChange,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    trc::event!(
+                                        Server(ServerEvent::ThreadError),
+                                        Details = "Error sending push updates.",
+                                        CausedBy = trc::location!()
+                                    );
+                                    break;
+                                }
+                            }
+                        });
                     }
                     Event::Reset => {
                         push_servers.clear();
@@ -653,13 +715,12 @@ async fn load_push_subscriptions(
     server: &Server,
     account_id: u32,
 ) -> trc::Result<(PushSubscriptions, Vec<u32>)> {
-    let member_of = server
+    let access_token = server
         .access_token(account_id)
         .await
         .caused_by(trc::location!())?
-        .build()
-        .member_ids()
-        .collect::<Vec<_>>();
+        .build();
+    let member_of = access_token.member_ids().collect::<Vec<_>>();
 
     if let Some(push_subscriptions) = server
         .store()
@@ -671,10 +732,15 @@ async fn load_push_subscriptions(
         ))
         .await?
     {
-        push_subscriptions
+        let mut push_subscriptions = push_subscriptions
             .deserialize::<PushSubscriptions>()
-            .map(|push_subscriptions| (push_subscriptions, member_of))
-            .caused_by(trc::location!())
+            .caused_by(trc::location!())?;
+        if !access_token.has_permission(Permission::JmapEmailGet) {
+            for subscription in &mut push_subscriptions.subscriptions {
+                subscription.email_push.clear();
+            }
+        }
+        Ok((push_subscriptions, member_of))
     } else {
         Ok((PushSubscriptions::default(), member_of))
     }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::principal::PrincipalRef;
 use common::{
     Server,
     auth::AccessToken,
@@ -39,12 +40,12 @@ impl JmapRights {
             let account_id = key
                 .try_into_property()
                 .and_then(|p| Id::try_from(p).ok())
+                .and_then(PrincipalRef::account_id)
                 .ok_or_else(|| {
                     SetError::invalid_properties()
                         .with_property(T::SHARE_WITH_PROPERTY)
                         .with_description("Invalid account id.")
-                })?
-                .document_id();
+                })?;
 
             if !grants
                 .iter()
@@ -77,12 +78,12 @@ impl JmapRights {
             .and_then(|item| item.as_property_key())
             .cloned()
             .and_then(|p| Id::try_from(p).ok())
+            .and_then(PrincipalRef::account_id)
             .ok_or_else(|| {
                 SetError::invalid_properties()
                     .with_property(T::SHARE_WITH_PROPERTY)
                     .with_description("Invalid account id.")
-            })?
-            .document_id();
+            })?;
 
         if let Some(right) = path.next() {
             if path.next().is_some() {
@@ -254,8 +255,9 @@ impl JmapRights {
     where
         T::Property: From<Id>,
     {
-        if access_token.is_member(account_id)
-            || grants.effective_acl(access_token).contains(Acl::Share)
+        if !grants.is_empty()
+            && (access_token.is_member(account_id)
+                || grants.effective_acl(access_token).contains(Acl::Share))
         {
             Self::grants_value::<T>(grants)
         } else {

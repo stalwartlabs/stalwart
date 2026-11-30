@@ -26,9 +26,10 @@ use exchange_proto::{
     common::Utf16Le,
     ids::Eid,
     mapi::{
-        ErrorCode,
+        ErrorCode, MapiLimits,
         prop::{PropTag, PropValue, tags},
         rop::{DecodedRop, requests::ModifyRules},
+        rule::RuleActions,
         rule_logic::{
             DELEGATE_PROVIDER, EncodedRule, MappedAction, MappedDelegate, MappedPredicate,
             MappedRule, RuleFolder, RuleNames, RuleRecipient,
@@ -186,6 +187,15 @@ fn utf16(text: &Utf16Le<'_>) -> String {
     out
 }
 
+fn stored_actions(actions: &[u8]) -> Box<[u8]> {
+    match RuleActions::parse(actions) {
+        Ok(parsed) => parsed
+            .clear_recipient_reserved(&MapiLimits::DEFAULT)
+            .into_boxed_slice(),
+        Err(_) => actions.into(),
+    }
+}
+
 impl RopContext<'_, '_> {
     pub async fn modify_rules(
         &mut self,
@@ -307,7 +317,7 @@ impl RopContext<'_, '_> {
                     user_flags: props.user_flags.unwrap_or_default(),
                     level: props.level.unwrap_or_default(),
                     condition: props.condition.unwrap_or_default().into(),
-                    actions: props.actions.unwrap_or_default().into(),
+                    actions: stored_actions(props.actions.unwrap_or_default()),
                 };
                 let body = match mapping {
                     Mapping::Exact if &*mapi.provider == DELEGATE_PROVIDER => {
@@ -401,7 +411,7 @@ impl RopContext<'_, '_> {
                     mapi.condition = condition.into();
                 }
                 if let Some(actions) = props.actions {
-                    mapi.actions = actions.into();
+                    mapi.actions = stored_actions(actions);
                 }
                 if props.remaps() {
                     let previous = match mem::replace(&mut rule.body, RuleBody::StoredOnly) {

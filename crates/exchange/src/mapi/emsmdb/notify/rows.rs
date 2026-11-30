@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::events::{GroupEvents, RowEvent, Targets};
+use super::events::{GroupEvents, RowChange, RowEvent, Targets};
 use crate::mapi::{
     emsmdb::{
         execute::{RopContext, RopError},
@@ -43,9 +43,12 @@ impl RopContext<'_, '_> {
         targets: &Targets,
         events: &mut GroupEvents,
     ) -> trc::Result<()> {
-        if events.contents.is_empty() || events.all_hierarchy {
+        if (events.contents.is_empty() && events.hierarchy.is_empty() && events.deleted.is_empty())
+            || events.all_hierarchy
+        {
             return Ok(());
         }
+        let keys = events.changed_rows();
         let exchange = self.mailbox(mailbox_id).await?.exchange;
         for (handle, logon_id) in targets.hierarchy_tables() {
             let table = match self.state.get(Handle(handle)) {
@@ -54,14 +57,25 @@ impl RopContext<'_, '_> {
             };
             let target = RowTarget {
                 table: &table,
+                keys: &keys,
                 handle,
                 logon_id,
                 exchange: &exchange,
             };
-            match self.table_row_events(target, events).await {
-                Ok(()) | Err(RopError::Code(_) | RopError::Overflow) => {}
-                Err(RopError::Internal(err)) => return Err(err),
+            if !keys.is_empty() {
+                match self.table_row_events(target, events).await {
+                    Ok(()) | Err(RopError::Code(_) | RopError::Overflow) => {}
+                    Err(RopError::Internal(err)) => return Err(err),
+                }
             }
+            events
+                .rows
+                .extend(events.deleted.iter().map(|key| RowEvent {
+                    handle,
+                    logon_id,
+                    row: row_fid(&exchange, *key),
+                    change: RowChange::Deleted,
+                }));
             if events.all_hierarchy {
                 events.rows.clear();
                 break;
@@ -77,18 +91,19 @@ impl RopContext<'_, '_> {
     ) -> Result<(), RopError> {
         let RowTarget {
             table,
+            keys,
             handle,
             logon_id,
             exchange,
         } = target;
-        let mut rows = self.changed_rows(table, &events.contents).await?;
+        let mut rows = self.changed_rows(table, keys).await?;
         let columns: SmallVec<[PropTag; 32]> =
             table.columns.iter().map(|tag| PropTag(*tag)).collect();
         let options = table_row_options(table.unicode, self.code_page());
         let mut previous = None;
         for row in &mut rows {
             let key = row.key;
-            if events.contents.binary_search(&key).is_ok() {
+            if keys.binary_search(&key).is_ok() {
                 self.complete_hierarchy_rows(table, slice::from_mut(row))
                     .await?;
                 let mut data = Vec::new();
@@ -102,13 +117,17 @@ impl RopContext<'_, '_> {
                     events.all_hierarchy = true;
                     return Ok(());
                 }
+                let after =
+                    previous.map_or(Fid::from_le_u64(0), |previous| row_fid(exchange, previous));
                 events.rows.push(RowEvent {
                     handle,
                     logon_id,
                     row: row_fid(exchange, key),
-                    after: previous
-                        .map_or(Fid::from_le_u64(0), |previous| row_fid(exchange, previous)),
-                    data,
+                    change: if events.created.binary_search(&key).is_ok() {
+                        RowChange::Added { after, data }
+                    } else {
+                        RowChange::Modified { after, data }
+                    },
                 });
             }
             previous = Some(key);
@@ -120,6 +139,7 @@ impl RopContext<'_, '_> {
 #[derive(Clone, Copy)]
 struct RowTarget<'x> {
     table: &'x TableObject,
+    keys: &'x [u64],
     handle: u32,
     logon_id: u8,
     exchange: &'x ExchangeAccountCache,

@@ -8,6 +8,7 @@ use crate::{Subspace, backend::worker::BlockingPermits};
 use rocksdb::{BoundColumnFamily, MultiThreaded, OptimisticTransactionDB};
 use std::sync::Arc;
 
+pub mod backup;
 pub mod blob;
 mod blob_gc;
 mod cache;
@@ -62,6 +63,7 @@ pub struct RocksDbStore {
     blocking: BlockingPermits,
     blob_gc: blob_gc::BlobGcState,
     counter_slots: slots::CounterSlots,
+    backup_lock: crate::backup::BackupLock,
     #[cfg(stalwart_tests)]
     probe: probe::RocksDbProbe,
 }

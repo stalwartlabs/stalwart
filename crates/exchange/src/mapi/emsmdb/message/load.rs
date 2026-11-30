@@ -6,7 +6,7 @@
 
 use super::{
     MAX_EMBED_DEPTH, attach_row::merge_attachment_properties, fill_conversation_index,
-    object_row::merge_properties, save::meeting_message,
+    object_row::merge_properties, recipient_order::merge_recipient_order, save::meeting_message,
 };
 use crate::{
     identity::org_dn,
@@ -223,6 +223,7 @@ impl RopContext<'_, '_> {
                     if let Some((_, row)) = archived {
                         merge_properties(row.properties.iter(), &mut content.props);
                         merge_attachment_properties(row, &mut content);
+                        merge_recipient_order(row, &mut content);
                     }
                     let content = Arc::new(content);
                     if cacheable {

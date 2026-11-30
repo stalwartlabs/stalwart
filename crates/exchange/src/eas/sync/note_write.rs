@@ -7,7 +7,6 @@
 use super::{
     email::{ItemReply, MailTarget},
     groupware_write::store_status,
-    server_id,
     state::ClientView,
 };
 use crate::{
@@ -156,7 +155,7 @@ impl<'x> NoteWriter<'x> {
                         Ok(document_id) => ItemReply::Add {
                             class: *class,
                             client_id: client_id.to_string(),
-                            server_id: Some(server_id(target.mailbox_id, document_id)),
+                            server_id: Some(ctx.server_id(target.mailbox_id, document_id)),
                             status: SyncStatus::SUCCESS,
                             uid: None,
                         },

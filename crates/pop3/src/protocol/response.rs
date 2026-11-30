@@ -268,7 +268,8 @@ impl SerializeResponse for trc::Error {
                 trc::LimitEvent::TooManyRequests
                 | trc::LimitEvent::ConcurrentRequest
                 | trc::LimitEvent::MemoryBudget,
-            ) => SYS_TEMP_CODE,
+            )
+            | trc::EventType::Auth(trc::AuthEvent::Unavailable) => SYS_TEMP_CODE,
             _ => b"",
         };
         serialize_err(

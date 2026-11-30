@@ -360,7 +360,8 @@ impl<'x> Tokenizer<'x> {
                             }
                             DavProperty::CalDav(
                                 CalDavProperty::MaxInstances
-                                | CalDavProperty::MaxAttendeesPerInstance,
+                                | CalDavProperty::MaxAttendeesPerInstance
+                                | CalDavProperty::CalendarOrder,
                             ) => match self.parse_value()? {
                                 Some(Ok(value)) => DavValue::Uint64(value),
                                 Some(Err(value)) => DavValue::String(value),
@@ -636,6 +637,12 @@ impl DavProperty {
             (Namespace::CalendarServer, Element::Getctag) => {
                 Some(DavProperty::WebDav(WebDavProperty::GetCTag))
             }
+            (Namespace::AppleICal, Element::CalendarColor) => {
+                Some(DavProperty::CalDav(CalDavProperty::CalendarColor))
+            }
+            (Namespace::AppleICal, Element::CalendarOrder) => {
+                Some(DavProperty::CalDav(CalDavProperty::CalendarOrder))
+            }
             (Namespace::CalendarServer, Element::CalendarAvailability) => {
                 Some(DavProperty::CalDav(CalDavProperty::CalendarAvailability(
                     AvailabilityNamespace::CalendarServer,
@@ -759,11 +766,13 @@ impl XmlValueParser for ICalendar {
 
 impl XmlValueParser for u64 {
     fn parse_bytes(bytes: &[u8]) -> Option<Self> {
-        std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok())
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
     }
 
     fn parse_str(text: &str) -> Option<Self> {
-        text.parse().ok()
+        text.trim().parse().ok()
     }
 }
 

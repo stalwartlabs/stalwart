@@ -37,6 +37,7 @@ use super::{
     },
 };
 use crate::{
+    access::restrict_data_types,
     cache::{ExchangeCacheFetch, last_change_ids},
     identity::principal_from_dn,
     push::{ExchangePush, ExchangeReceiver},
@@ -367,7 +368,7 @@ impl EmsmdbRequest<'_> {
         };
         let account_id = self.access_token.account_id();
         let mut types = Bitmap::from_iter(WATCHED_TYPES);
-        self.access_token.restrict_data_types(&mut types);
+        restrict_data_types(self.access_token, &mut types);
         let mut cursors: SmallVec<[MailboxCursor; MAX_LOGON_MAILBOXES]> = SmallVec::new();
         let mut mailboxes: SmallVec<[u32; MAX_LOGON_MAILBOXES]> = SmallVec::new();
         match load_archive(self.server, key).await? {

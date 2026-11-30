@@ -189,7 +189,10 @@ impl<T: SessionStream> Session<T> {
         SessionResult::Continue
     }
 
-    async fn validate_request(&self, command: Request<Command>) -> trc::Result<Request<Command>> {
+    async fn validate_request(
+        &mut self,
+        command: Request<Command>,
+    ) -> trc::Result<Request<Command>> {
         match &command.command {
             Command::Capability | Command::Logout | Command::Noop => Ok(command),
             Command::Authenticate => {
@@ -226,13 +229,15 @@ impl<T: SessionStream> Session<T> {
             | Command::RenameScript
             | Command::CheckScript
             | Command::Unauthenticate => {
-                if let State::Authenticated { access_token, .. } = &self.state {
-                    if !self.server.is_access_token_current(access_token) {
-                        Box::pin(
+                if let State::Authenticated { access_token, .. } = &mut self.state {
+                    if !self.server.is_access_token_current(access_token)
+                        && let Some(renewed) = Box::pin(
                             self.server
                                 .assert_session_access(access_token, self.remote_addr),
                         )
-                        .await?;
+                        .await?
+                    {
+                        *access_token = renewed;
                     }
                     self.server
                         .is_imap_request_allowed(access_token)

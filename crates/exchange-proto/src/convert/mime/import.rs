@@ -281,7 +281,13 @@ impl Context<'_, '_> {
         }
         self.recipients(msg, &mut content.recipients);
         let signing = structure_class(msg, None).unwrap_or(Signing::None);
-        if !matches!(signing, Signing::Opaque) {
+        if matches!(signing, Signing::Opaque) {
+            set(
+                &mut content.props,
+                tags::NATIVE_BODY,
+                OwnedPropValue::I32(native_body::UNDEFINED),
+            );
+        } else {
             self.body(msg, &mut content.props)?;
         }
         let is_smime = self.smime(msg, signing, &mut content)?;
@@ -372,6 +378,16 @@ impl Context<'_, '_> {
         let html = msg
             .html_body()
             .find(|part| matches!(part.kind(), PartKind::Html));
+        let preference = self.opts.body_preference;
+        let want_html = preference != BodyPreference::Text;
+        if let Some(part) = html.filter(|_| want_html).or(text) {
+            if let Some(location) = part.content_location() {
+                set_string(bag, tags::BODY_CONTENT_LOCATION, location);
+            }
+            if let Some(id) = part.content_id() {
+                set_string(bag, tags::BODY_CONTENT_ID, id);
+            }
+        }
         let html = match html {
             Some(part) => Some(self.charge_text(part)?),
             None => None,
@@ -380,9 +396,7 @@ impl Context<'_, '_> {
             Some(part) => Some(self.charge_text(part)?),
             None => None,
         };
-        let preference = self.opts.body_preference;
         let want_text = preference != BodyPreference::Html || html.is_none();
-        let want_html = preference != BodyPreference::Text;
         if want_text {
             match (&text, &html) {
                 (Some(text), _) => set_string(bag, tags::BODY, text),
@@ -390,7 +404,14 @@ impl Context<'_, '_> {
                 (None, None) => {}
             }
         }
-        if let Some(html) = html.filter(|_| want_html) {
+        let has_body = html.is_some() || text.as_deref().is_some_and(|text| !text.is_empty());
+        if !has_body {
+            set(
+                bag,
+                tags::NATIVE_BODY,
+                OwnedPropValue::I32(native_body::UNDEFINED),
+            );
+        } else if let Some(html) = html.filter(|_| want_html) {
             set(
                 bag,
                 tags::HTML,

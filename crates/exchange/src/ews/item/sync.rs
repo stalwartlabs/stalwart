@@ -9,6 +9,7 @@ use super::{
     fields::ShapeUse,
     mail_allowed,
     render::{DisplayNames, LoadedMail, MailShape, MailView, render},
+    rows::{MAIL_ROWS_PER_READ, MailRows},
 };
 use crate::{
     ews::{
@@ -18,7 +19,7 @@ use crate::{
             sync::{logged_changes, plan as groupware_plan},
         },
         context::EwsContext,
-        folder::{FolderSelector, resolve_folder},
+        folder::{FolderSelector, resolve_folder, shared::names_shared_root},
         groupware::{
             GroupwareFields,
             items::{GroupwareItems, GroupwareRef},
@@ -26,7 +27,7 @@ use crate::{
         reply::{RESPONSE_CAPACITY, ews_response},
         task::Tasks,
     },
-    folders::{ContainerClass, FolderEntry, FolderNode},
+    folders::{ContainerClass, FolderNode, shared::shared_root},
     store::{FolderKind, FolderRef},
 };
 use common::Server;
@@ -82,12 +83,18 @@ pub(crate) async fn sync_folder_items(
 ) -> trc::Result<HttpResponse> {
     let account_id = ctx.account.account_id;
     let tree = ctx.folder_tree(server).await?;
-    let prepared = match resolve_folder(server, ctx, &tree, FolderSelector::from(&request.folder))
-        .await?
-    {
-        Ok(entry) if !ctx.access.of(entry.node).reads_items() => Err(ItemError::Forbidden.status()),
-        Ok(entry) => prepare(ctx, entry, request.state.as_deref()).map_err(SyncError::status),
-        Err(status) => Err(status),
+    let selector = FolderSelector::from(&request.folder);
+    let state = request.state.as_deref();
+    let prepared = if names_shared_root(ctx, selector) {
+        prepare(ctx, shared_root(), &ContainerClass::Note, state).map_err(SyncError::status)
+    } else {
+        match resolve_folder(server, ctx, &tree, selector).await? {
+            Ok(entry) if !ctx.access.of(entry.node).reads_items() => {
+                Err(ItemError::Forbidden.status())
+            }
+            Ok(entry) => prepare(ctx, entry.node, &entry.class, state).map_err(SyncError::status),
+            Err(status) => Err(status),
+        }
     };
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::SyncFolderItems);
@@ -234,22 +241,35 @@ pub(crate) async fn sync_folder_items(
                     .map(|&identity| ids.current(mailbox_id, identity).document_id),
             )
             .await?;
+        let mut rows = MailRows::new();
         for (identities, created) in [(&window.updates, false), (&window.creates, true)] {
-            for &identity in identities {
-                let item = ids.current(mailbox_id, identity);
-                let Some(mut mail) =
-                    LoadedMail::load(server, account_id, &cache, item, &shape).await?
-                else {
-                    continue;
-                };
-                mail.take_flags(&mut flags);
-                let headers = mail.headers()?;
-                let view = MailView::new(&mail, &headers, false)?;
-                let item = render(&shape, &ids, &mail, &view, DisplayNames::Header);
-                if created {
-                    SyncChange::Create(item).write(w);
-                } else {
-                    SyncChange::Update(item).write(w);
+            for chunk in identities.chunks(MAIL_ROWS_PER_READ) {
+                rows.read(
+                    server,
+                    account_id,
+                    &shape,
+                    chunk
+                        .iter()
+                        .map(|&identity| ids.current(mailbox_id, identity).document_id),
+                )
+                .await?;
+                for &identity in chunk {
+                    let item = ids.current(mailbox_id, identity);
+                    let Some(mut mail) =
+                        LoadedMail::load_from(server, account_id, &cache, &rows, item, &shape)
+                            .await?
+                    else {
+                        continue;
+                    };
+                    mail.take_flags(&mut flags);
+                    let headers = mail.headers()?;
+                    let view = MailView::new(&mail, &headers, false)?;
+                    let item = render(&shape, &ids, &mail, &view, DisplayNames::Header);
+                    if created {
+                        SyncChange::Create(item).write(w);
+                    } else {
+                        SyncChange::Update(item).write(w);
+                    }
                 }
             }
         }
@@ -319,10 +339,10 @@ async fn write_groupware_changes<F: GroupwareFields>(
 
 fn prepare(
     ctx: &EwsContext,
-    entry: &FolderEntry,
+    node: FolderNode,
+    class: &ContainerClass,
     state: Option<&str>,
 ) -> Result<(SyncSource, EwsItemsState), SyncError> {
-    let node = entry.node;
     let source = match node {
         FolderNode::Stored(FolderRef {
             kind: FolderKind::Mailbox,
@@ -338,11 +358,11 @@ fn prepare(
         FolderNode::Stored(FolderRef {
             kind: FolderKind::Calendar,
             id,
-        }) if matches!(entry.class, ContainerClass::Task) => SyncSource::TaskList(id),
+        }) if matches!(class, ContainerClass::Task) => SyncSource::TaskList(id),
         FolderNode::Stored(FolderRef {
             kind: FolderKind::Calendar,
             id,
-        }) if matches!(entry.class, ContainerClass::Appointment) => SyncSource::Calendar(id),
+        }) if matches!(class, ContainerClass::Appointment) => SyncSource::Calendar(id),
         _ => SyncSource::Empty,
     };
     let Some((kind, container)) = node.object_id() else {

@@ -49,6 +49,10 @@ impl BlobStore {
             #[cfg(feature = "enterprise")]
             structs::BlobStore::Sharded(store) => {
                 crate::backend::composite::sharded_blob::ShardedBlob::open(store, bp).await
+            }
+            #[cfg(feature = "enterprise")]
+            structs::BlobStore::Mirrored(store) => {
+                crate::backend::composite::mirrored_blob::MirroredBlob::open(store, bp).await
             } // SPDX-SnippetEnd
             _ => Err("Binary was not compiled with the selected blob store backend".to_string()),
         };
@@ -69,13 +73,14 @@ impl BlobStore {
     pub fn downgrade_store(self) -> BlobStore {
         match self {
             BlobStore::Sharded(_) => BlobStore::default(),
+            BlobStore::Mirrored(store) => store.primary().clone(),
             other => other,
         }
     }
 
     #[cfg(feature = "enterprise")]
     pub fn is_enterprise(&self) -> bool {
-        matches!(self, BlobStore::Sharded(_))
+        matches!(self, BlobStore::Sharded(_) | BlobStore::Mirrored(_))
     }
     // SPDX-SnippetEnd
 }

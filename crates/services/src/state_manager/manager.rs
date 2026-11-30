@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{Event, push::spawn_push_manager};
+use super::{Event, UpdateTrigger, push::spawn_push_manager};
 use common::{
     Inner,
     ipc::{BroadcastEvent, PushEvent},
@@ -66,12 +66,49 @@ pub fn spawn_push_router(inner: Arc<Inner>, mut change_rx: mpsc::Receiver<PushEv
                         );
                     }
 
-                    if push_tx.send(Event::Update { account_id }).await.is_err() {
+                    if push_tx
+                        .send(Event::Update {
+                            account_id,
+                            trigger: UpdateTrigger::Subscription,
+                        })
+                        .await
+                        .is_err()
+                    {
                         trc::event!(
                             Server(ServerEvent::ThreadError),
                             Details = "Error sending push updates.",
                             CausedBy = trc::location!()
                         );
+                    }
+                }
+
+                PushEvent::AccessChangedAll => {
+                    if push_tx.send(Event::AccessChangedAll).await.is_err() {
+                        trc::event!(
+                            Server(ServerEvent::ThreadError),
+                            Details = "Error sending push updates.",
+                            CausedBy = trc::location!()
+                        );
+                    }
+                }
+
+                PushEvent::AccessChanged { account_ids } => {
+                    for account_id in account_ids {
+                        if push_tx
+                            .send(Event::Update {
+                                account_id,
+                                trigger: UpdateTrigger::AccessChange,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            trc::event!(
+                                Server(ServerEvent::ThreadError),
+                                Details = "Error sending push updates.",
+                                CausedBy = trc::location!()
+                            );
+                            break;
+                        }
                     }
                 }
             }

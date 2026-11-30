@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     cache::ExchangeCacheFetch,
-    folders::{ExchangeFolders, FolderNode, FolderTree},
+    folders::{ExchangeFolders, FolderNode, FolderTree, shared::FolderOwner},
     mapi::nspi::book::BookError,
     store::{FolderKind, FolderRef},
 };
@@ -44,7 +44,6 @@ use exchange_proto::{
         types::{Class, EasDateTime},
         wbxml::Decoder,
     },
-    ids::eas::EasServerId,
 };
 use nlp::language::Language;
 use smallvec::SmallVec;
@@ -171,6 +170,14 @@ async fn mailbox_search(
     if request.query.has_and_with_siblings() {
         return Ok(store_status(ctx, SearchStatus::TOO_COMPLEX));
     }
+    let owner = match search_owner(ctx, &request.query) {
+        Ok(owner) => owner,
+        Err(status) => return Ok(store_status(ctx, status)),
+    };
+    let Some(ctx) = ctx.scoped(owner) else {
+        return Ok(store_status(ctx, SearchStatus::FOLDER_SYNC_REQUIRED));
+    };
+    let ctx = ctx.as_ref();
     let groupware = match groupware_scope(server, ctx, &request.query).await? {
         Ok(groupware) => groupware,
         Err(status) => return Ok(store_status(ctx, status)),
@@ -345,24 +352,17 @@ pub async fn load_row(
     mailbox_id: u32,
     options: &SyncOptions,
 ) -> trc::Result<Option<MailRow>> {
-    Ok(
-        load_mail(server, ctx.account_id, cache, document_id, Some(options))
-            .await?
-            .map(|mail| MailRow {
-                mail,
-                mailbox_id,
-                server_id: EasServerId {
-                    container: mailbox_id,
-                    id: document_id,
-                }
-                .encode(),
-                collection_id: FolderNode::Stored(FolderRef {
-                    kind: FolderKind::Mailbox,
-                    id: mailbox_id,
-                })
-                .eas_collection_id(),
-            }),
-    )
+    Ok(load_mail(server, ctx, cache, document_id, Some(options))
+        .await?
+        .map(|mail| MailRow {
+            mail,
+            mailbox_id,
+            server_id: ctx.server_id(mailbox_id, document_id),
+            collection_id: ctx.collection_id(FolderNode::Stored(FolderRef {
+                kind: FolderKind::Mailbox,
+                id: mailbox_id,
+            })),
+        }))
 }
 
 fn render<'a>(
@@ -404,7 +404,7 @@ async fn groupware_scope(
     let mut tree: Option<FolderTree> = None;
     let mut scope: Option<GroupwareScope> = None;
     for id in ids {
-        let Some(node) = FolderNode::from_eas_collection_id(id) else {
+        let Some(node) = ctx.collection_node(id) else {
             continue;
         };
         if mail_folder(ctx, node).is_some() {
@@ -430,6 +430,22 @@ async fn groupware_scope(
         }
     }
     Ok(Ok(scope))
+}
+
+fn search_owner(
+    ctx: &EasContext<'_>,
+    query: &SearchQuery<'_>,
+) -> Result<FolderOwner, SearchStatus> {
+    let mut ids = SmallVec::<[&str; 2]>::new();
+    collection_ids(query, query.root, &mut ids);
+    let mut owner = None;
+    for scoped in ids.iter().filter_map(|id| ctx.resolve_collection(id)) {
+        match owner {
+            Some(current) if current != scoped.owner => return Err(SearchStatus::TOO_COMPLEX),
+            _ => owner = Some(scoped.owner),
+        }
+    }
+    Ok(owner.unwrap_or(FolderOwner::Own))
 }
 
 fn collection_ids<'q>(query: &'q SearchQuery<'q>, index: u16, ids: &mut SmallVec<[&'q str; 2]>) {

@@ -27,7 +27,7 @@ pub enum RequestTarget<'a> {
 }
 
 impl<'a> RequestTarget<'a> {
-    fn of_folder(id: &'a BaseFolderId<'_>) -> Option<Self> {
+    pub fn of_folder(id: &'a BaseFolderId<'_>) -> Option<Self> {
         match id {
             BaseFolderId::Folder(id) => Self::of_object(id.id.as_str()),
             BaseFolderId::Distinguished(id) => Some(Self::of_distinguished(id)),

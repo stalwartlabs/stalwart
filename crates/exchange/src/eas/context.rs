@@ -4,9 +4,25 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::{
+    access::restrict_data_types,
+    folders::{
+        FolderNode,
+        access::LogonAccess,
+        shared::{FolderOwner, ScopedNode},
+    },
+};
 use common::{auth::AccessToken, cache::exchange::ExchangeDevice};
-use exchange_proto::eas::{http::RequestParams, tokens::ProtocolVersion};
+use exchange_proto::{
+    common::token::TokenBuf,
+    eas::{http::RequestParams, tokens::ProtocolVersion},
+    ids::eas::{
+        EasCollectionId, EasCollectionRef, EasItemRef, EasServerId, EasSharedCollectionId,
+        EasSharedServerId,
+    },
+};
 use http_proto::HttpSessionData;
+use std::borrow::Cow;
 use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
@@ -27,9 +43,11 @@ impl From<&ExchangeDevice> for ActiveDevice {
     }
 }
 
+#[derive(Clone)]
 pub struct EasContext<'x> {
     pub access_token: AccessToken,
     pub account_id: u32,
+    pub device_account: u32,
     pub device: ActiveDevice,
     pub version: ProtocolVersion,
     pub params: RequestParams<'x>,
@@ -65,9 +83,10 @@ impl<'x> EasContext<'x> {
             DataType::ContactCard,
             DataType::Principal,
         ]);
-        access_token.restrict_data_types(&mut data_types);
+        restrict_data_types(&access_token, &mut data_types);
         EasContext {
             account_id: access_token.account_id(),
+            device_account: access_token.account_id(),
             access_token,
             device,
             version,
@@ -90,5 +109,80 @@ impl<'x> EasContext<'x> {
 
     pub fn allows_type(&self, data_type: DataType) -> bool {
         self.data_types.contains(data_type)
+    }
+
+    pub fn owner(&self) -> FolderOwner {
+        if self.account_id == self.device_account {
+            FolderOwner::Own
+        } else {
+            FolderOwner::Shared(self.account_id)
+        }
+    }
+
+    pub fn scoped(&self, owner: FolderOwner) -> Option<Cow<'_, Self>> {
+        match owner {
+            _ if owner == self.owner() => Some(Cow::Borrowed(self)),
+            FolderOwner::Own => Some(Cow::Owned(EasContext {
+                account_id: self.device_account,
+                ..self.clone()
+            })),
+            FolderOwner::Shared(account_id) => (LogonAccess::of(&self.access_token, account_id)
+                == Some(LogonAccess::Member))
+            .then(|| {
+                Cow::Owned(EasContext {
+                    account_id,
+                    ..self.clone()
+                })
+            }),
+        }
+    }
+
+    pub fn resolve_collection(&self, collection_id: &str) -> Option<ScopedNode> {
+        let (owner, EasCollectionId { kind, id }) = match EasCollectionRef::decode(collection_id)? {
+            EasCollectionRef::Own(collection) => (FolderOwner::Own, collection),
+            EasCollectionRef::Shared(EasSharedCollectionId {
+                account,
+                collection,
+            }) if account != self.device_account => (FolderOwner::Shared(account), collection),
+            EasCollectionRef::Shared(_) => return None,
+        };
+        Some(ScopedNode {
+            owner,
+            node: FolderNode::from_object_id(kind, id)?,
+        })
+    }
+
+    pub fn collection_node(&self, collection_id: &str) -> Option<FolderNode> {
+        self.resolve_collection(collection_id)
+            .filter(|scoped| scoped.owner == self.owner())
+            .map(|scoped| scoped.node)
+    }
+
+    pub fn resolve_item(&self, server_id: &str) -> Option<FolderOwner> {
+        match EasItemRef::decode(server_id)? {
+            EasItemRef::Own(_) => Some(FolderOwner::Own),
+            EasItemRef::Shared(EasSharedServerId { account, .. })
+                if account != self.device_account =>
+            {
+                Some(FolderOwner::Shared(account))
+            }
+            EasItemRef::Shared(_) => None,
+        }
+    }
+
+    pub fn collection_id(&self, node: FolderNode) -> TokenBuf {
+        ScopedNode {
+            owner: self.owner(),
+            node,
+        }
+        .eas_collection_id()
+    }
+
+    pub fn server_id(&self, container: u32, id: u32) -> TokenBuf {
+        self.owner().eas_server_id(container, id)
+    }
+
+    pub fn decode_server_id(&self, server_id: &str) -> Option<EasServerId> {
+        self.owner().decode_eas_server_id(server_id)
     }
 }

@@ -571,11 +571,21 @@ impl AccessToken {
     }
 
     pub fn state(&self) -> u32 {
-        // Hash state
-        let mut s = AHasher::default();
+        self.state_hasher().finish() as u32
+    }
+
+    pub fn session_state(&self) -> u32 {
+        let mut s = self.state_hasher();
+        self.effective_permissions().hash(&mut s);
+        self.oauth_scopes().hash(&mut s);
+        s.finish() as u32
+    }
+
+    fn state_hasher(&self) -> xxh3::Xxh3Default {
+        let mut s = xxh3::Xxh3Default::new();
         self.inner.member_of.hash(&mut s);
         self.inner.access_to.hash(&mut s);
-        s.finish() as u32
+        s
     }
 
     #[inline(always)]
@@ -782,6 +792,12 @@ impl AccessToken {
     #[inline(always)]
     pub fn revision(&self) -> u64 {
         self.inner.revision
+    }
+
+    pub fn has_permissions(&self, permissions: &[Permission]) -> bool {
+        permissions
+            .iter()
+            .all(|permission| self.has_permission(*permission))
     }
 
     pub fn assert_has_permissions(self, permissions: &[Permission]) -> trc::Result<Self> {

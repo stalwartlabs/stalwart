@@ -11,7 +11,7 @@ use common::{
         oauth::scope::OAuthScopes,
         sasl::{BearerFailure, BearerMechanism, SASL_CANCEL, SASL_EMPTY},
     },
-    network::{SessionStream, limiter::LimiterResult},
+    network::{SessionResult, SessionStream, limiter::LimiterResult},
 };
 use compact_str::CompactString;
 use directory::Credentials;
@@ -24,6 +24,9 @@ use imap_proto::{
 use registry::schema::enums::Permission;
 use std::sync::Arc;
 use tokio::sync::OwnedSemaphorePermit;
+
+const UNAUTHENTICATE_PIPELINED_BYE: &[u8] =
+    b"* BYE Commands pipelined after UNAUTHENTICATE on a compressed connection.\r\n";
 
 impl<T: SessionStream> Session<T> {
     pub async fn handle_authenticate(&mut self, request: Request<Command>) -> trc::Result<()> {
@@ -247,8 +250,9 @@ impl<T: SessionStream> Session<T> {
     pub async fn handle_unauthenticate(
         &mut self,
         request: Request<Command>,
+        is_last_request: bool,
         _permit: Option<OwnedSemaphorePermit>,
-    ) -> trc::Result<()> {
+    ) -> trc::Result<SessionResult> {
         self.state = State::NotAuthenticated {
             auth_failures: 0,
             sasl_failure: None,
@@ -260,11 +264,31 @@ impl<T: SessionStream> Session<T> {
         self.is_objectid = false;
         self.is_uidonly = false;
 
-        self.write_bytes(
-            StatusResponse::completed(Command::Unauthenticate)
-                .with_tag(request.tag)
-                .into_bytes(),
-        )
-        .await
+        let response = StatusResponse::completed(Command::Unauthenticate)
+            .with_tag(request.tag)
+            .into_bytes();
+        if !self.stream_rx.is_active() {
+            return self
+                .write_bytes(response)
+                .await
+                .map(|_| SessionResult::Continue);
+        }
+
+        if !is_last_request
+            || self.receiver.has_pending_input()
+            || self.stream_rx.has_buffered_input()
+        {
+            self.write_bytes(UNAUTHENTICATE_PIPELINED_BYE).await?;
+            return self
+                .write_bytes(response)
+                .await
+                .map(|_| SessionResult::Close);
+        }
+
+        self.stream_rx.disable();
+        let mut stream_tx = self.stream_tx.lock().await;
+        self.write_bytes_to(&mut stream_tx, &response).await?;
+        stream_tx.disable();
+        Ok(SessionResult::Continue)
     }
 }

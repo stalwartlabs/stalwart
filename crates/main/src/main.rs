@@ -22,7 +22,7 @@ use std::{process::ExitCode, time::Duration};
 use trc::Collector;
 use utils::{
     runtime::{exit, run_server},
-    wait_for_shutdown,
+    signal::{ReloadSignal, ShutdownSignals},
 };
 
 #[cfg(all(
@@ -31,6 +31,7 @@ use utils::{
     any(target_os = "linux", target_os = "freebsd")
 ))]
 mod cpu;
+mod reload;
 #[cfg(feature = "dev_mode")]
 pub mod test_data;
 
@@ -46,6 +47,8 @@ fn main() -> std::io::Result<ExitCode> {
 }
 
 async fn async_main() -> ExitCode {
+    let mut reload_signal = ReloadSignal::new();
+
     // Install AWS-LC-RS as the default Rustls crypto provider
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -136,11 +139,22 @@ async fn async_main() -> ExitCode {
     let inner = init.inner.clone();
     spawn_broadcast_subscriber(init.inner, shutdown_rx);
 
+    let mut shutdown_signals = ShutdownSignals::new();
+
     #[cfg(target_os = "linux")]
     ServiceState::Ready.notify();
 
     // Wait for shutdown signal
-    wait_for_shutdown().await;
+    let caused_by = loop {
+        tokio::select! {
+            signal = shutdown_signals.recv() => break signal,
+            _ = reload_signal.recv() => tokio::select! {
+                signal = shutdown_signals.recv() => break signal,
+                _ = reload::reload_on_signal(&inner) => {}
+            },
+        }
+    };
+    trc::event!(Server(trc::ServerEvent::Shutdown), CausedBy = caused_by);
 
     #[cfg(target_os = "linux")]
     ServiceState::Stopping.notify();

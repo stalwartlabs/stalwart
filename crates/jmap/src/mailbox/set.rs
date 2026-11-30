@@ -815,19 +815,21 @@ impl MailboxSet for Server {
             match (&property, value) {
                 (Key::Property(MailboxProperty::Name), Value::Str(value)) => {
                     let value = value.trim();
-                    if !value.is_empty() && !self.core.email.is_mailbox_name_too_long(value) {
-                        changes.name = value.into();
+                    let result = if value.is_empty() {
+                        Err("Mailbox name cannot be empty.")
                     } else {
-                        return Ok(Err(SetError::invalid_properties()
-                            .with_property(MailboxProperty::Name)
-                            .with_description(
-                                if !value.is_empty() {
-                                    "Mailbox name is too long."
-                                } else {
-                                    "Mailbox name cannot be empty."
-                                }
-                                .to_string(),
-                            )));
+                        self.core
+                            .email
+                            .validate_mailbox_name(value)
+                            .map_err(|err| err.description())
+                    };
+                    match result {
+                        Ok(()) => changes.name = value.into(),
+                        Err(description) => {
+                            return Ok(Err(SetError::invalid_properties()
+                                .with_property(MailboxProperty::Name)
+                                .with_description(description)));
+                        }
                     }
                 }
                 (

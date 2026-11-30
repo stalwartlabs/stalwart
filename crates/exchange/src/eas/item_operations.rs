@@ -18,7 +18,9 @@ use super::{
     sync::{
         email::{LoadedMail, load_mail, mail_class, mail_flags},
         estimate::mail_folder,
-        groupware::{GroupwareItem, GroupwareKind, GroupwareTarget, load_item, render_context},
+        groupware::{
+            GroupwareItem, GroupwareKind, GroupwareTarget, RenderContext, load_item, render_context,
+        },
         groupware_write::empty_container,
         meetings::resolve_meetings,
     },
@@ -27,6 +29,7 @@ use crate::{
     cache::ExchangeCacheFetch,
     folders::{
         ExchangeFolders, FolderContents, FolderNode, FolderTree, FolderWriteError, FolderWrites,
+        shared::FolderOwner,
     },
     mail::{CommitOutcome, MailEdits},
     store::{FolderKind, FolderRef},
@@ -37,25 +40,22 @@ use ::email::{
 };
 use bytes::Bytes;
 use common::{MessageStoreCache, Server, cache::exchange::ExchangeAccountCache};
-use exchange_proto::{
-    eas::{
-        commands::{
-            ItemRange,
-            appdata::{ApplicationData, Blob, base::Body},
-            item_operations::{
-                FetchOptions, FetchProperties, FetchRequest, FetchResult, FileProperties,
-                ItemOperation, ItemOperationResult, ItemOperationsRequest, ItemOperationsResponse,
-                MoveAlways,
-            },
-            sync::SyncOptions,
+use exchange_proto::eas::{
+    commands::{
+        ItemRange,
+        appdata::{ApplicationData, Blob, base::Body},
+        item_operations::{
+            FetchOptions, FetchProperties, FetchRequest, FetchResult, FileProperties,
+            ItemOperation, ItemOperationResult, ItemOperationsRequest, ItemOperationsResponse,
+            MoveAlways,
         },
-        http::Command,
-        multipart::write_multipart_header,
-        status::{CommonStatus, HttpOutcome, ItemOperationsStatus},
-        types::Class,
-        wbxml::Decoder,
+        sync::SyncOptions,
     },
-    ids::eas::EasServerId,
+    http::Command,
+    multipart::write_multipart_header,
+    status::{CommonStatus, HttpOutcome, ItemOperationsStatus},
+    types::Class,
+    wbxml::Decoder,
 };
 use groupware::cache::GroupwareCache;
 use hyper::header::HeaderValue;
@@ -99,6 +99,16 @@ struct Attachment {
 
 struct FetchBudget(usize);
 
+struct AccountState<'c, 'x> {
+    ctx: Cow<'c, EasContext<'x>>,
+    cache: Arc<MessageStoreCache>,
+    exchange: Option<Arc<ExchangeAccountCache>>,
+    tree: Option<FolderTree>,
+    stored: StoredFlags,
+    meeting_owner: Vec<String>,
+    render: Option<RenderContext>,
+}
+
 impl FetchBudget {
     fn charge(&mut self, size: u32) -> bool {
         if self.0 == 0 {
@@ -114,10 +124,12 @@ impl EasItemOperations for Server {
         let Some(reference) = ctx.params.attachment_name.as_deref() else {
             return Ok(EasResponse::Http(HttpOutcome::BadRequest));
         };
+        let owner = ctx.resolve_item(reference).unwrap_or(FolderOwner::Own);
+        let ctx = ctx.scoped(owner).unwrap_or(Cow::Borrowed(ctx));
         let cache = self.get_cached_messages(ctx.account_id).await?;
         let mut budget = FetchBudget(MAX_RESPONSE_BYTES);
         Ok(
-            match load_attachment(self, ctx, &cache, reference, None, &mut budget).await? {
+            match load_attachment(self, &ctx, &cache, reference, None, &mut budget).await? {
                 Ok(attachment) => EasResponse::Raw {
                     content_type: HeaderValue::try_from(attachment.content_type)
                         .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_CONTENT_TYPE)),
@@ -149,101 +161,116 @@ impl EasItemOperations for Server {
             }
         };
 
-        let mut cache = self.get_cached_messages(ctx.account_id).await?;
+        let mut accounts: SmallVec<[AccountState<'_, '_>; 2]> = SmallVec::new();
         let mut budget = FetchBudget(MAX_RESPONSE_BYTES);
         let mut prepared = Vec::with_capacity(request.operations.len());
-        let mut exchange = None;
-        let mut tree = None;
         for operation in &request.operations {
-            prepared.push(match operation {
-                ItemOperation::Fetch(fetch) => {
-                    prepare_fetch(
-                        self,
-                        ctx,
-                        &cache,
-                        fetch,
-                        &mut budget,
-                        &mut exchange,
-                        &mut tree,
-                    )
-                    .await?
-                }
-                ItemOperation::EmptyFolderContents {
-                    collection_id,
-                    delete_sub_folders,
-                } => Prepared::Empty(
-                    empty_folder(
-                        self,
-                        ctx,
-                        &mut cache,
+            let index =
+                account_index(self, ctx, &mut accounts, operation_owner(ctx, operation)).await?;
+            let Some(account) = accounts.get_mut(index) else {
+                return Ok(EasResponse::status(
+                    Command::ItemOperations,
+                    ItemOperationsStatus::SERVER_ERROR.into(),
+                ));
+            };
+            let AccountState {
+                ctx,
+                cache,
+                exchange,
+                tree,
+                ..
+            } = account;
+            prepared.push((
+                index,
+                match operation {
+                    ItemOperation::Fetch(fetch) => {
+                        prepare_fetch(self, ctx, cache, fetch, &mut budget, exchange, tree).await?
+                    }
+                    ItemOperation::EmptyFolderContents {
                         collection_id,
-                        *delete_sub_folders,
-                        &mut tree,
-                    )
-                    .await?,
-                ),
-                ItemOperation::Move {
-                    conversation_id,
-                    dst_fld_id,
-                    move_always,
-                } => Prepared::Move(
-                    move_conversation(
-                        self,
-                        ctx,
-                        &mut cache,
+                        delete_sub_folders,
+                    } => Prepared::Empty(
+                        empty_folder(self, ctx, cache, collection_id, *delete_sub_folders, tree)
+                            .await?,
+                    ),
+                    ItemOperation::Move {
                         conversation_id,
                         dst_fld_id,
-                        *move_always,
-                        &mut exchange,
-                    )
-                    .await?,
-                ),
-            });
+                        move_always,
+                    } => Prepared::Move(
+                        move_conversation(
+                            self,
+                            ctx,
+                            cache,
+                            conversation_id,
+                            dst_fld_id,
+                            *move_always,
+                            exchange,
+                        )
+                        .await?,
+                    ),
+                },
+            ));
         }
 
-        let (stored, owner) = match exchange.as_deref() {
-            Some(exchange) => {
+        for (index, account) in accounts.iter_mut().enumerate() {
+            if let Some(exchange) = account.exchange.as_deref() {
                 let documents = prepared
                     .iter()
-                    .filter_map(|prepared| match prepared {
+                    .filter(|(owner, _)| *owner == index)
+                    .filter_map(|(_, prepared)| match prepared {
                         Prepared::Mail(_, Some((mail, class))) if *class != Class::Notes => {
                             Some(mail.document_id)
                         }
                         _ => None,
                     })
                     .collect::<RoaringBitmap>();
-                let stored = StoredFlags::load(self, exchange, ctx.account_id, &documents).await?;
-                let owner = resolve_meetings(
+                account.stored =
+                    StoredFlags::load(self, exchange, account.ctx.account_id, &documents).await?;
+                account.meeting_owner = resolve_meetings(
                     self,
                     &ctx.access_token,
-                    ctx.account_id,
+                    account.ctx.account_id,
                     ctx.version,
                     exchange,
-                    &stored,
-                    prepared.iter_mut().filter_map(|prepared| match prepared {
-                        Prepared::Mail(_, Some((mail, class))) if *class != Class::Notes => {
-                            Some(mail)
-                        }
-                        _ => None,
-                    }),
+                    &account.stored,
+                    prepared
+                        .iter_mut()
+                        .filter(|(owner, _)| *owner == index)
+                        .filter_map(|(_, prepared)| match prepared {
+                            Prepared::Mail(_, Some((mail, class))) if *class != Class::Notes => {
+                                Some(mail)
+                            }
+                            _ => None,
+                        }),
                 )
                 .await?;
-                (stored, owner)
             }
-            None => (StoredFlags::default(), Vec::new()),
-        };
-        let render = if prepared
-            .iter()
-            .any(|prepared| matches!(prepared, Prepared::Groupware(_, Ok(_))))
-        {
-            Some(render_context(self, ctx.account_id, ctx.version).await?)
-        } else {
-            None
-        };
+            if prepared.iter().any(|(owner, prepared)| {
+                *owner == index && matches!(prepared, Prepared::Groupware(_, Ok(_)))
+            }) {
+                account.render =
+                    Some(render_context(self, account.ctx.account_id, ctx.version).await?);
+            }
+        }
         let multipart = ctx.params.accept_multipart;
         let mut parts: Vec<Bytes> = Vec::new();
         let mut results = Vec::with_capacity(prepared.len());
-        for (operation, prepared) in request.operations.iter().zip(&prepared) {
+        for (operation, (index, prepared)) in request.operations.iter().zip(&prepared) {
+            let Some(AccountState {
+                cache,
+                exchange,
+                stored,
+                meeting_owner,
+                render,
+                ..
+            }) = accounts.get(*index)
+            else {
+                return Ok(EasResponse::status(
+                    Command::ItemOperations,
+                    ItemOperationsStatus::SERVER_ERROR.into(),
+                ));
+            };
             results.push(match (operation, prepared) {
                 (ItemOperation::Fetch(fetch), Prepared::Mail(status, mail)) => {
                     let class = mail.as_ref().map_or(Class::Email, |(_, class)| *class);
@@ -256,7 +283,7 @@ impl EasItemOperations for Server {
                         Some((mail, Class::Notes)) => exchange
                             .as_deref()
                             .and_then(|exchange| {
-                                mail_flags(&cache, exchange, &stored, mail.document_id)
+                                mail_flags(cache, exchange, stored, mail.document_id)
                             })
                             .map(|flags| {
                                 mail.note(flags).map(|mut note| {
@@ -271,10 +298,10 @@ impl EasItemOperations for Server {
                             })
                             .transpose()?,
                         Some((mail, _)) => match exchange.as_deref().and_then(|exchange| {
-                            mail_flags(&cache, exchange, &stored, mail.document_id)
+                            mail_flags(cache, exchange, stored, mail.document_id)
                         }) {
                             Some(flags) => {
-                                let mut email = mail.email(flags, &owner, ctx.version)?;
+                                let mut email = mail.email(flags, meeting_owner, ctx.version)?;
                                 if let Some(schema) = schema {
                                     email.retain_fields(schema);
                                 }
@@ -467,18 +494,17 @@ async fn prepare_fetch(
                 kind: FolderKind::Calendar | FolderKind::AddressBook,
                 ..
             }),
-        ) = FolderNode::from_eas_collection_id(collection_id)
+        ) = ctx.collection_node(collection_id)
     {
         return prepare_groupware_fetch(server, ctx, fetch, node, server_id, budget, tree).await;
     }
     let target = match (&fetch.collection_id, &fetch.server_id, &fetch.long_id) {
-        (Some(collection_id), Some(server_id), _) => {
-            FolderNode::from_eas_collection_id(collection_id)
-                .and_then(|node| mail_folder(ctx, node))
-                .zip(EasServerId::decode(server_id))
-                .filter(|(folder, id)| id.container == folder.id)
-        }
-        (_, _, Some(long_id)) => EasServerId::decode(long_id).and_then(|id| {
+        (Some(collection_id), Some(server_id), _) => ctx
+            .collection_node(collection_id)
+            .and_then(|node| mail_folder(ctx, node))
+            .zip(ctx.decode_server_id(server_id))
+            .filter(|(folder, id)| id.container == folder.id),
+        (_, _, Some(long_id)) => ctx.decode_server_id(long_id).and_then(|id| {
             mail_folder(
                 ctx,
                 FolderNode::Stored(FolderRef {
@@ -510,8 +536,7 @@ async fn prepare_fetch(
             None,
         ));
     }
-    let Some(mail) = load_mail(server, ctx.account_id, cache, document_id, Some(&options)).await?
-    else {
+    let Some(mail) = load_mail(server, ctx, cache, document_id, Some(&options)).await? else {
         return Ok(Prepared::Mail(ItemOperationsStatus::SUCCESS, None));
     };
     let exchange = match exchange {
@@ -539,7 +564,9 @@ async fn prepare_groupware_fetch(
         return Ok(Prepared::Mail(ItemOperationsStatus::NOT_FOUND, None));
     };
     let kind = target.kind;
-    let Some(id) = EasServerId::decode(server_id).filter(|id| id.container == target.container_id)
+    let Some(id) = ctx
+        .decode_server_id(server_id)
+        .filter(|id| id.container == target.container_id)
     else {
         return Ok(Prepared::Groupware(
             kind,
@@ -587,7 +614,8 @@ async fn load_attachment(
     budget: &mut FetchBudget,
 ) -> trc::Result<Result<Attachment, ItemOperationsStatus>> {
     const NOT_FOUND: ItemOperationsStatus = ItemOperationsStatus::ATTACHMENT_FETCH_FAILED;
-    let Some((id, message)) = EasServerId::decode(reference)
+    let Some((id, message)) = ctx
+        .decode_server_id(reference)
         .filter(|_| ctx.allows(EasDataKind::Mail))
         .and_then(|id| Some((id, cache.email_by_id(&id.container)?)))
     else {
@@ -686,7 +714,7 @@ async fn empty_folder(
     delete_sub_folders: bool,
     tree: &mut Option<FolderTree>,
 ) -> trc::Result<ItemOperationsStatus> {
-    let Some(node) = FolderNode::from_eas_collection_id(collection_id) else {
+    let Some(node) = ctx.collection_node(collection_id) else {
         return Ok(ItemOperationsStatus::NOT_FOUND);
     };
     let status = match mail_folder(ctx, node) {
@@ -812,7 +840,7 @@ async fn move_conversation(
         }
         MoveAlways::Malformed => return Ok(ItemOperationsStatus::PROTOCOL_ERROR),
     }
-    let Some(node) = FolderNode::from_eas_collection_id(dst_fld_id) else {
+    let Some(node) = ctx.collection_node(dst_fld_id) else {
         return Ok(ItemOperationsStatus::NOT_FOUND);
     };
     let Some(to) = mail_folder(ctx, node) else {
@@ -891,6 +919,59 @@ async fn move_conversation(
         *cache = server.get_cached_messages(ctx.account_id).await?;
     }
     Ok(move_failure(committed))
+}
+
+fn operation_owner(ctx: &EasContext<'_>, operation: &ItemOperation<'_>) -> FolderOwner {
+    let collection_owner = |id: &str| ctx.resolve_collection(id).map(|scoped| scoped.owner);
+    match operation {
+        ItemOperation::Fetch(fetch) => match (
+            &fetch.file_reference,
+            &fetch.collection_id,
+            &fetch.server_id,
+            &fetch.long_id,
+        ) {
+            (Some(reference), ..) => ctx.resolve_item(reference),
+            (None, Some(collection_id), Some(_), _) => collection_owner(collection_id),
+            (None, _, _, Some(long_id)) => ctx.resolve_item(long_id),
+            _ => None,
+        },
+        ItemOperation::EmptyFolderContents { collection_id, .. } => collection_owner(collection_id),
+        ItemOperation::Move { dst_fld_id, .. } => collection_owner(dst_fld_id),
+    }
+    .unwrap_or(FolderOwner::Own)
+}
+
+async fn account_index<'c, 'x>(
+    server: &Server,
+    ctx: &'c EasContext<'x>,
+    accounts: &mut SmallVec<[AccountState<'c, 'x>; 2]>,
+    owner: FolderOwner,
+) -> trc::Result<usize> {
+    let position = |accounts: &SmallVec<[AccountState<'c, 'x>; 2]>, account_id: u32| {
+        accounts
+            .iter()
+            .position(|account| account.ctx.account_id == account_id)
+    };
+    if let Some(index) = position(accounts, owner.account_id(ctx.device_account)) {
+        return Ok(index);
+    }
+    let ctx = match ctx.scoped(owner) {
+        Some(scoped) => scoped,
+        None => match position(accounts, ctx.account_id) {
+            Some(index) => return Ok(index),
+            None => Cow::Borrowed(ctx),
+        },
+    };
+    accounts.push(AccountState {
+        cache: server.get_cached_messages(ctx.account_id).await?,
+        ctx,
+        exchange: None,
+        tree: None,
+        stored: StoredFlags::default(),
+        meeting_owner: Vec::new(),
+        render: None,
+    });
+    Ok(accounts.len() - 1)
 }
 
 fn move_failure(committed: bool) -> ItemOperationsStatus {

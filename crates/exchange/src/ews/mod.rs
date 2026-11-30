@@ -52,7 +52,7 @@ use folder::{
     write::{create_folder, delete_folder, empty_folder, move_folder, update_folder},
 };
 use http_proto::{HttpRequest, HttpResponse, HttpSessionData, request::fetch_body};
-use hyper::{Method, StatusCode, header::ALLOW};
+use hyper::{Method, StatusCode};
 use impersonation::{Impersonation, impersonate};
 use item::{
     attach::{create_attachment, delete_attachment},
@@ -74,7 +74,7 @@ use oof::{get_user_oof_settings, set_user_oof_settings};
 use people::{find_people, get_persona};
 use registry::schema::enums::EwsVersion;
 use reminder::{get_reminders, perform_reminder_action};
-use reply::{RESPONSE_CAPACITY, ews_response, write_operation_error};
+use reply::{RESPONSE_CAPACITY, ews_response, non_soap_response, write_operation_error};
 use rules::{get_inbox_rules, update_inbox_rules};
 use search::{end_search_session, execute_search, get_search_suggestions, start_search_session};
 use service::{
@@ -112,7 +112,7 @@ impl EwsHandler for Server {
         session: &HttpSessionData,
     ) -> trc::Result<HttpResponse> {
         if request.method() != Method::POST {
-            return Ok(HttpResponse::new(StatusCode::METHOD_NOT_ALLOWED).with_header(ALLOW, "POST"));
+            return Ok(non_soap_response(request.method(), request.uri().path()));
         }
         let Some(body) = fetch_body(
             &mut request,

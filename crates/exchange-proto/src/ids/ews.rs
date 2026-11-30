@@ -10,10 +10,13 @@ use roaring::RoaringBitmap;
 use smallvec::SmallVec;
 
 use super::token::{EAS_CHANGE_ID_MAX, ObjectKind, TokenReader, TokenWriter, kind};
-use crate::common::token::TokenBuf;
+use crate::common::token::{TOKEN_MAX, TokenBuf};
 
 pub const ATTACHMENT_PATH_MAX: usize = 8;
 pub const MAX_ITEMS_STATE_LEN: usize = 16 * 1024 * 1024;
+pub const SHARED_ACCOUNTS_MAX: usize = 16;
+pub const EWS_HIERARCHY_STATE_MAX: usize = 1024;
+const HIERARCHY_STATE_BYTES: usize = EWS_HIERARCHY_STATE_MAX / 4 * 3;
 const GROUPS: usize = 4;
 const RULE_ID_TEXT_LEN: usize = 12;
 
@@ -418,9 +421,18 @@ pub struct HierarchyPage {
     pub snapshot: [u64; GROUPS],
     pub synthetic: u32,
     pub offset: u32,
+    pub shared: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SharedBase {
+    pub account: u32,
+    pub groups: [u64; GROUPS],
+}
+
+pub type SharedBases = ArrayVec<SharedBase, SHARED_ACCOUNTS_MAX>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EwsSyncState {
     Hierarchy {
         root: Option<u32>,
@@ -428,11 +440,12 @@ pub enum EwsSyncState {
         synthetic: u32,
         page: Option<HierarchyPage>,
         visible: Option<u32>,
+        shared: SharedBases,
     },
 }
 
 impl EwsSyncState {
-    pub fn encode(&self) -> Option<TokenBuf> {
+    pub fn encode(&self) -> Option<String> {
         let writer = match self {
             EwsSyncState::Hierarchy {
                 root,
@@ -440,11 +453,16 @@ impl EwsSyncState {
                 synthetic,
                 page,
                 visible,
+                shared,
             } => {
                 if groups
                     .iter()
                     .chain(page.iter().flat_map(|page| page.snapshot.iter()))
+                    .chain(shared.iter().flat_map(|base| base.groups.iter()))
                     .any(|change_id| *change_id > EAS_CHANGE_ID_MAX)
+                    || shared
+                        .windows(2)
+                        .any(|pair| matches!(pair, [a, b] if a.account >= b.account))
                 {
                     return None;
                 }
@@ -468,15 +486,37 @@ impl EwsSyncState {
                 if let Some(visible) = visible {
                     writer.u32(*visible);
                 }
+                let page_shared = page.map_or(0, |page| page.shared);
+                if !shared.is_empty() || page_shared != 0 {
+                    writer.u32(u32::try_from(shared.len()).ok()?);
+                    for base in shared {
+                        writer.u32(base.account);
+                        for group in &base.groups {
+                            writer.u64(*group);
+                        }
+                    }
+                    if page.is_some() {
+                        writer.u64(page_shared);
+                    }
+                }
                 writer
             }
         };
-        writer.finish_base64()
+        let text = STANDARD.encode(writer.as_bytes());
+        (text.len() <= EWS_HIERARCHY_STATE_MAX).then_some(text)
     }
 
     pub fn decode(text: &str) -> Option<Self> {
         let mut scratch = SmallVec::new();
-        let (token_kind, mut reader) = TokenReader::decode_base64(text, &mut scratch)?;
+        let mut long = [0u8; HIERARCHY_STATE_BYTES];
+        let (token_kind, mut reader) = if text.len() <= TOKEN_MAX {
+            TokenReader::decode_base64(text, &mut scratch)?
+        } else if text.len() <= EWS_HIERARCHY_STATE_MAX {
+            let len = STANDARD.decode_slice(text, &mut long).ok()?;
+            TokenReader::from_bytes(long.get(..len)?)?
+        } else {
+            return None;
+        };
         let state = match token_kind {
             kind::EWS_HIERARCHY_SYNC => {
                 let root = if reader.flag()? {
@@ -486,11 +526,12 @@ impl EwsSyncState {
                 };
                 let groups = read_groups(&mut reader)?;
                 let synthetic = reader.u32()?;
-                let page = if reader.flag()? {
+                let mut page = if reader.flag()? {
                     Some(HierarchyPage {
                         snapshot: read_groups(&mut reader)?,
                         synthetic: reader.u32()?,
                         offset: reader.u32()?,
+                        shared: 0,
                     })
                 } else {
                     None
@@ -500,12 +541,36 @@ impl EwsSyncState {
                 } else {
                     None
                 };
+                let mut shared = SharedBases::new();
+                if !reader.end() {
+                    let count = usize::try_from(reader.u32()?).ok()?;
+                    if count > SHARED_ACCOUNTS_MAX {
+                        return None;
+                    }
+                    for _ in 0..count {
+                        let account = reader.u32()?;
+                        if shared.last().is_some_and(|last| last.account >= account) {
+                            return None;
+                        }
+                        shared.push(SharedBase {
+                            account,
+                            groups: read_groups(&mut reader)?,
+                        });
+                    }
+                    if let Some(page) = &mut page {
+                        page.shared = reader.u64()?;
+                    }
+                    if shared.is_empty() && page.is_none_or(|page| page.shared == 0) {
+                        return None;
+                    }
+                }
                 EwsSyncState::Hierarchy {
                     root,
                     groups,
                     synthetic,
                     page,
                     visible,
+                    shared,
                 }
             }
             _ => return None,

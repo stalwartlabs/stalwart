@@ -5,7 +5,6 @@
  */
 
 use super::{context::EasContext, sync::estimate::mail_folder};
-use crate::folders::FolderNode;
 use ::email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use common::{MessageStoreCache, Server, cache::email::MessageRef};
 use exchange_proto::eas::kql::{FreeText, KqlNode, KqlProperty};
@@ -125,8 +124,9 @@ impl MailSearch {
         collection_id: &str,
         deep: bool,
     ) -> Result<(), ScopeError> {
-        let node =
-            FolderNode::from_eas_collection_id(collection_id).ok_or(ScopeError::UnknownFolder)?;
+        let node = ctx
+            .collection_node(collection_id)
+            .ok_or(ScopeError::UnknownFolder)?;
         self.scope.get_or_insert_default();
         let folder = mail_folder(ctx, node).ok_or(ScopeError::NotMail)?;
         if !cache.mailboxes.has_mailbox_id(&folder.id) {

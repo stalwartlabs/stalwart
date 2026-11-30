@@ -9,13 +9,17 @@ use crate::{
     auth::{
         ACCOUNT_IS_EQUIPMENT, ACCOUNT_IS_ROOM, ACCOUNT_IS_USER, ACCOUNT_TYPE_MASK, AccountCache,
         AccountInfo, AccountStorage, ChangedBy, DOMAIN_FLAG_DKIM2_STRICT, DOMAIN_FLAG_DNS_MANAGED,
-        DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, DomainCache, EmailAddress, EmailAddressRef,
-        EmailCache, MailingListCache, PermissionsGroup, RECOVERY_ADMIN_ID, RoleCache,
-        permissions::BuildPermissions,
+        DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP,
+        DomainCache, EmailAddress, EmailAddressRef, EmailCache, MailingListCache, PermissionsGroup,
+        RECOVERY_ADMIN_ID, RoleCache, permissions::BuildPermissions,
     },
     config::smtp::auth::DkimSigners,
-    expr::{Bump, if_block::BootstrapExprExt},
-    network::{masked::MaskedAddress, mta::AddressResolver},
+    expr::{
+        ExpressionItem,
+        functions::{F_IS_LOCAL_ADDRESS, FUNCTIONS},
+        if_block::BootstrapExprExt,
+    },
+    network::masked::MaskedAddress,
     storage::{
         ObjectQuota,
         encryption::{AccountEncryption, EncryptionKeys},
@@ -181,6 +185,12 @@ impl Server {
                             &custom.ctx_custom_rule(),
                         );
                         if bp.errors.is_empty() {
+                            if custom.all_items().any(|item| {
+                                matches!(item, ExpressionItem::Function { id, .. }
+                                    if *id == FUNCTIONS.len() as u32 + F_IS_LOCAL_ADDRESS)
+                            }) {
+                                flags |= DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP;
+                            }
                             Some(Box::new(custom))
                         } else {
                             bp.log_errors();
@@ -331,7 +341,12 @@ impl Server {
         let address = address.to_canonical_address();
         if let Some((local_part, domain)) = address.split_once('@') {
             if let Some(domain) = self.domain(domain).await? {
-                self.rcpt_id_from_parts(local_part, domain.id).await
+                let local_part = if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP == 0 {
+                    self.resolve_sub_address(&domain, local_part, 0).await
+                } else {
+                    Cow::Borrowed(local_part)
+                };
+                self.rcpt_id_from_parts(&local_part, domain.id).await
             } else {
                 Ok(None)
             }
@@ -549,41 +564,26 @@ impl Server {
         let address = address.to_canonical_address();
         if let Some((local_part, domain)) = address.split_once('@') {
             if let Some(domain) = self.domain(domain).await? {
-                let mut local_part = Cow::Borrowed(local_part);
-                if resolve {
-                    if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING != 0 {
-                        if let Some(sub_addressing) = &domain.sub_addressing_custom {
-                            // Custom sub-addressing resolution
-                            let mut arena = Bump::new();
-                            if let Some(result) = self
-                                .eval_if::<String, _>(
-                                    sub_addressing,
-                                    &AddressResolver(local_part.as_ref()),
-                                    &mut arena,
-                                    0,
-                                )
-                                .await
-                            {
-                                local_part = Cow::Owned(result);
-                            }
-                        } else if let Some((new_local_part, _)) = address.split_once('+') {
-                            local_part = Cow::Borrowed(new_local_part);
-                        }
-                    }
+                let local_part = if resolve {
+                    let local_part = self.resolve_sub_address(&domain, local_part, 0).await;
                     if let Some(masked_id) = MaskedAddress::parse(local_part.as_ref())
                         && let Some(masked_entry) = self
                             .registry()
                             .object::<MaskedEmail>(Id::new(masked_id))
                             .await
                             .caused_by(trc::location!())?
-                        && masked_entry.enable
-                        && masked_entry
-                            .expires_at
-                            .is_none_or(|at| at.timestamp() > now() as i64)
+                        && MaskedAddress::is_deliverable(
+                            &masked_entry,
+                            local_part.as_ref(),
+                            &domain,
+                        )
                     {
                         return Ok(Some(masked_entry.account_id.document_id()));
                     }
-                }
+                    local_part
+                } else {
+                    Cow::Borrowed(local_part)
+                };
 
                 let mut result = self
                     .rcpt_id_from_parts(local_part.as_ref(), domain.id)

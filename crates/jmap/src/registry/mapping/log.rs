@@ -25,8 +25,9 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     mem,
+    str::FromStr,
 };
-use store::ahash::AHashMap;
+use store::{ahash::AHashMap, registry::RegistryFilterOp};
 use tokio::sync::oneshot;
 use trc::EventType;
 use types::id::Id;
@@ -80,17 +81,44 @@ pub(crate) async fn log_query(
             .details("No log tracers configured on the server"));
     };
 
-    let mut filter = None;
+    let mut filter = LogFilter::default();
 
     req.request
-        .extract_filters(|property, _, value| match property {
-            Property::Text => {
-                if let serde_json::Value::String(due) = value {
-                    filter = Some(due);
-                    true
-                } else {
-                    false
+        .extract_filters(|property, op, value| match (property, value) {
+            (Property::Text, serde_json::Value::String(text)) => {
+                filter.text = Some(text);
+                true
+            }
+            (Property::Level, serde_json::Value::String(level)) => {
+                filter.level = TracingLevel::parse(&level);
+                filter.level.is_some()
+            }
+            (Property::Event, serde_json::Value::String(mut event)) => {
+                if event.ends_with('.') {
+                    event.pop();
                 }
+                if event.is_empty() {
+                    return false;
+                }
+                filter.event = Some(event);
+                true
+            }
+            (Property::Timestamp, serde_json::Value::String(timestamp)) => {
+                let Ok(timestamp) = UTCDateTime::from_str(&timestamp) else {
+                    return false;
+                };
+                let timestamp = timestamp.timestamp();
+                let (from, to) = match op {
+                    RegistryFilterOp::Equal => (timestamp, timestamp),
+                    RegistryFilterOp::GreaterThan => (timestamp.saturating_add(1), i64::MAX),
+                    RegistryFilterOp::GreaterEqualThan => (timestamp, i64::MAX),
+                    RegistryFilterOp::LowerThan => (i64::MIN, timestamp.saturating_sub(1)),
+                    RegistryFilterOp::LowerEqualThan => (i64::MIN, timestamp),
+                    _ => return false,
+                };
+                filter.from = filter.from.max(from);
+                filter.to = filter.to.min(to);
+                filter.from <= filter.to
             }
             _ => false,
         })?;
@@ -120,7 +148,7 @@ pub(crate) async fn log_query(
     let (tx, rx) = oneshot::channel();
 
     tokio::task::spawn_blocking(move || {
-        let _ = tx.send(read_log_offsets(&files, filter.as_deref(), anchor, limit));
+        let _ = tx.send(read_log_offsets(&files, &filter, anchor, limit));
     });
 
     // Build response
@@ -149,15 +177,111 @@ pub(crate) async fn log_query(
     Ok(response)
 }
 
+const OUT_OF_ORDER_SECS: i64 = 60;
+
+struct LogFilter {
+    text: Option<String>,
+    level: Option<TracingLevel>,
+    event: Option<String>,
+    from: i64,
+    to: i64,
+}
+
+struct HeaderFilter<'x> {
+    level: Option<TracingLevel>,
+    event: Option<&'x str>,
+    from: i64,
+    older_than: i64,
+    to: i64,
+}
+
+enum LogLine {
+    Continuation,
+    Entry,
+    Excluded,
+    Older,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self {
+            text: None,
+            level: None,
+            event: None,
+            from: i64::MIN,
+            to: i64::MAX,
+        }
+    }
+}
+
+impl LogFilter {
+    fn header_filter(&self) -> Option<HeaderFilter<'_>> {
+        (self.level.is_some()
+            || self.event.is_some()
+            || self.from != i64::MIN
+            || self.to != i64::MAX)
+            .then(|| HeaderFilter {
+                level: self.level,
+                event: self.event.as_deref(),
+                from: self.from,
+                older_than: self.from.saturating_sub(OUT_OF_ORDER_SECS),
+                to: self.to,
+            })
+    }
+}
+
+impl HeaderFilter<'_> {
+    fn classify(&self, timestamp: Timestamp, rest: &str) -> LogLine {
+        let timestamp = timestamp.as_second();
+        if timestamp < self.from {
+            return if timestamp < self.older_than {
+                LogLine::Older
+            } else {
+                LogLine::Excluded
+            };
+        }
+        if timestamp > self.to {
+            return LogLine::Excluded;
+        }
+        if self.level.is_none() && self.event.is_none() {
+            return LogLine::Entry;
+        }
+        let Some((level, rest)) = rest.trim_start().split_once(' ') else {
+            return LogLine::Excluded;
+        };
+        if self
+            .level
+            .is_some_and(|expected| !level.eq_ignore_ascii_case(expected.as_str()))
+        {
+            return LogLine::Excluded;
+        }
+        if let Some(prefix) = self.event {
+            let is_match = rest
+                .split_once(" (")
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .and_then(|(event_id, _)| event_id.strip_prefix(prefix))
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'));
+            if !is_match {
+                return LogLine::Excluded;
+            }
+        }
+        LogLine::Entry
+    }
+}
+
 fn read_log_offsets(
     files: &LogFiles,
-    filter: Option<&str>,
+    filter: &LogFilter,
     anchor: u64,
     limit: usize,
 ) -> io::Result<Vec<Id>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let logs = files.newest_first()?;
     let mut entries = Vec::with_capacity(limit);
-    let finder = filter.map(memmem::Finder::new);
+    let finder = filter.text.as_deref().map(memmem::Finder::new);
+    let header_filter = filter.header_filter();
     let mut file_number = 0u64;
     let mut found_anchor = anchor == 0;
     let file_anchor = anchor >> 48;
@@ -184,12 +308,22 @@ fn read_log_offsets(
                 .as_ref()
                 .is_some_and(|finder| finder.find(&line).is_some());
 
-            if !is_log_header(&line) {
+            let kind = match &header_filter {
+                None if is_log_header(&line) => LogLine::Entry,
+                None => LogLine::Continuation,
+                Some(header_filter) => with_log_header(&line, |timestamp, rest| {
+                    header_filter.classify(timestamp, rest)
+                })
+                .unwrap_or(LogLine::Continuation),
+            };
+
+            if matches!(kind, LogLine::Continuation) {
                 continuation_matches |= line_matches;
                 continue;
             }
 
-            let matches = finder.is_none() || mem::take(&mut continuation_matches) || line_matches;
+            let text_matches =
+                finder.is_none() || mem::take(&mut continuation_matches) || line_matches;
             let id = (file_number << 48) | offset;
 
             if !found_anchor {
@@ -197,11 +331,15 @@ fn read_log_offsets(
                 continue;
             }
 
-            if matches {
-                entries.push(Id::from(id));
-                if entries.len() == limit {
-                    break 'outer;
+            match kind {
+                LogLine::Entry if text_matches => {
+                    entries.push(Id::from(id));
+                    if entries.len() == limit {
+                        break 'outer;
+                    }
                 }
+                LogLine::Older => break 'outer,
+                _ => {}
             }
         }
 
@@ -220,7 +358,7 @@ fn read_log_entries(
         ids.truncate(limit);
         ids
     } else {
-        read_log_offsets(files, None, 0, limit)?
+        read_log_offsets(files, &LogFilter::default(), 0, limit)?
     };
 
     let logs = files.newest_first()?;
@@ -282,20 +420,26 @@ fn read_log_entries(
 const ESC_BYTE: u8 = 0x1b;
 
 fn is_log_header(line: &[u8]) -> bool {
+    with_log_header(line, |_, _| ()).is_some()
+}
+
+fn with_log_header<T>(line: &[u8], f: impl FnOnce(Timestamp, &str) -> T) -> Option<T> {
     if !line
         .first()
         .is_some_and(|byte| byte.is_ascii_digit() || *byte == ESC_BYTE)
     {
-        return false;
+        return None;
     }
-    let Ok(line) = std::str::from_utf8(line) else {
-        return false;
-    };
+    let line = std::str::from_utf8(line).ok()?;
     let line = strip_ansi(line);
-    line.split_once(' ').is_some_and(|(timestamp, _)| {
-        timestamp.starts_with(|c: char| c.is_ascii_digit())
-            && timestamp.parse::<Timestamp>().is_ok()
-    })
+    let (timestamp, rest) = line.split_once(' ')?;
+    if !timestamp.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    timestamp
+        .parse::<Timestamp>()
+        .ok()
+        .map(|timestamp| f(timestamp, rest))
 }
 
 fn log_from_line(line: &str) -> Option<Log> {

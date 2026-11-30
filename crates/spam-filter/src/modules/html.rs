@@ -76,7 +76,7 @@ pub(crate) const HTTP_EQUIV: u64 = (b'h' as u64)
     | ((b'q' as u64) << 48)
     | ((b'u' as u64) << 56);
 
-const fn tag_name(name: &[u8]) -> u64 {
+pub(crate) const fn tag_name(name: &[u8]) -> u64 {
     let mut key = 0u64;
     let mut index = 0;
     while index < name.len() && index < 8 {
@@ -86,7 +86,13 @@ const fn tag_name(name: &[u8]) -> u64 {
     key
 }
 
-const STYLE: u64 = tag_name(b"style");
+pub(crate) const STYLE: u64 = tag_name(b"style");
+pub(crate) const TABLE: u64 = tag_name(b"table");
+pub(crate) const TR: u64 = tag_name(b"tr");
+pub(crate) const TD: u64 = tag_name(b"td");
+pub(crate) const TH: u64 = tag_name(b"th");
+pub(crate) const BGCOLOR: u64 = tag_name(b"bgcolor");
+pub(crate) const COLSPAN: u64 = tag_name(b"colspan");
 const CLASS: u64 = tag_name(b"class");
 const HIDDEN: u64 = tag_name(b"hidden");
 const SCRIPT: u64 = tag_name(b"script");

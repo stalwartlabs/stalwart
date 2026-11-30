@@ -622,7 +622,8 @@ impl ValueClass {
                             | ExchangeClass::Categories
                             | ExchangeClass::TaskList
                             | ExchangeClass::Rules => serializer,
-                            ExchangeClass::Device { slot } => serializer.write(*slot),
+                            ExchangeClass::Device { slot }
+                            | ExchangeClass::DeviceShared { slot } => serializer.write(*slot),
                             ExchangeClass::DeviceFolder { slot, folder } => {
                                 serializer.write(*slot).write(folder.kind).write(folder.id)
                             }
@@ -636,6 +637,15 @@ impl ValueClass {
                                 serializer.write(*tenant)
                             }
                             ExchangeClass::SpecialFolder { code } => serializer.write(*code),
+                            ExchangeClass::DeviceSharedFolder {
+                                slot,
+                                account,
+                                folder,
+                            } => serializer
+                                .write(*slot)
+                                .write(*account)
+                                .write(folder.kind)
+                                .write(folder.id),
                         }
                     }
                 }
@@ -1102,6 +1112,12 @@ impl CounterKind {
 pub enum SystemKind {
     SchemaVersion = 0x00,
     NodeId = 0x01,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    BlobMirrorRepair = 0x02,
+    // SPDX-SnippetEnd
 }
 
 impl QueueEvent {

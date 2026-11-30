@@ -2,7 +2,7 @@ name: "CI retry"
 
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "CI macOS"]
     types: [completed]
 
 permissions:
@@ -22,8 +22,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
         run: |
           set -eu
-          echo "Run $RUN_ID failed on attempt $RUN_ATTEMPT, re-running failed jobs"
+          echo "$WORKFLOW run $RUN_ID failed on attempt $RUN_ATTEMPT, re-running failed jobs"
           sleep 60
           gh run rerun "$RUN_ID" --failed

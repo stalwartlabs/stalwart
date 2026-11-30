@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     ews::calendar::invitation::{MeetingMethod, meeting_part, within_limit},
+    folders::shared::FolderOwner,
     mail::AccountCategories,
 };
 use calcard::icalendar::ICalendar;
@@ -41,7 +42,6 @@ use exchange_proto::{
         tokens::ProtocolVersion,
         types::EasDateTime,
     },
-    ids::eas::EasServerId,
 };
 use smallvec::SmallVec;
 use std::{borrow::Cow, fmt::Write};
@@ -170,6 +170,7 @@ pub struct ParsedMeeting {
 
 pub struct MailSource<'a, 'r> {
     pub document_id: u32,
+    pub owner: FolderOwner,
     pub thread_id: u32,
     pub received_at: u64,
     pub meta: &'a ArchivedMessageMetadata,
@@ -339,11 +340,7 @@ impl<'a> MailSource<'a, '_> {
         let attachments = listed_attachments(root)
             .filter(|part| Some(part.id()) != calendar_part)
             .map(|part| {
-                let file_reference = EasServerId {
-                    container: self.document_id,
-                    id: part.id(),
-                }
-                .encode();
+                let file_reference = self.owner.eas_server_id(self.document_id, part.id());
                 let (display_name, method) = attachment_label(&part);
                 AttachmentEntry::Attachment(Attachment {
                     display_name: Some(display_name),

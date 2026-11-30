@@ -6,7 +6,7 @@
 
 use crate::{
     core::{Session, SessionAddress},
-    queue::RCPT_REWRITTEN,
+    queue::{RCPT_NOTIFY_MASK, RCPT_REWRITTEN},
     scripts::ScriptResult,
 };
 use ahash::AHashSet;
@@ -135,6 +135,13 @@ impl<T: SessionStream> Session<T> {
                 .iter()
                 .any(|h| h.run_on_stage.contains(&Stage::Rcpt))
         {
+            let received = self
+                .data
+                .rcpt_to
+                .last()
+                .map(|rcpt| rcpt.address_lcase.clone())
+                .unwrap_or_default();
+
             // Sieve filtering
             if let Some((script, script_id)) = rcpt_script {
                 match self
@@ -186,6 +193,12 @@ impl<T: SessionStream> Session<T> {
                 }
             }
 
+            if let Some(rcpt) = self.data.rcpt_to.last_mut()
+                && rcpt.address_lcase != received
+            {
+                rcpt.mark_rewritten(received);
+            }
+
             // Check for duplicates
             let (rcpt, previous) = self.data.rcpt_to.split_last().unwrap();
             if previous.contains(rcpt) {
@@ -215,8 +228,9 @@ impl<T: SessionStream> Session<T> {
                 let mut new_addr = SessionAddress::new(address);
 
                 if !self.data.rcpt_to.contains(&new_addr) {
-                    new_addr.flags = orig_addr.flags | RCPT_REWRITTEN;
-                    new_addr.dsn_info = orig_addr.address_lcase.into();
+                    new_addr.flags = orig_addr.flags;
+                    new_addr.dsn_info = orig_addr.dsn_info;
+                    new_addr.mark_rewritten(orig_addr.address_lcase);
                     self.data.rcpt_to.push(new_addr);
                 } else {
                     trc::event!(
@@ -369,6 +383,11 @@ impl<T: SessionStream> Session<T> {
         // Expand list
         if let Some(members) = rcpt_members {
             let list_addr = self.data.rcpt_to.pop().unwrap();
+            let list_received = if list_addr.flags & RCPT_REWRITTEN != 0 {
+                list_addr.orig_address()
+            } else {
+                list_addr.address_lcase.as_str()
+            };
             let mut expanded = Vec::with_capacity(members.len());
             for member in members.as_ref() {
                 let member_lcase = member.to_lowercase();
@@ -416,8 +435,9 @@ impl<T: SessionStream> Session<T> {
                     None => SessionAddress::with_lcase(member.to_string(), member_lcase),
                 };
                 if member_addr != list_addr {
-                    member_addr.dsn_info = Some(list_addr.address_lcase.clone());
-                    member_addr.flags = list_addr.flags;
+                    member_addr.dsn_info = Some(list_received.to_string());
+                    member_addr.flags =
+                        (list_addr.flags & !RCPT_NOTIFY_MASK) | RCPT_NOTIFY_NEVER | RCPT_REWRITTEN;
                     expanded.push(member_addr);
                 }
             }

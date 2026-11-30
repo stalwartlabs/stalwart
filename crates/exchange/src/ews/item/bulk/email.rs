@@ -19,6 +19,7 @@ use crate::{
     mapi::emsmdb::message::{
         attach_row::{attachment_entry, is_attachment_entry},
         object_row::{decode_property, encode_property},
+        recipient_order::is_recipient_order_entry,
     },
     store::{
         ExchangeProperty,
@@ -58,6 +59,9 @@ impl<'x> EmailRecord<'x> {
     ) -> Result<Self, ItemError> {
         let mut carried = Vec::with_capacity(properties.len());
         for property in properties {
+            if is_recipient_order_entry(property.key) {
+                continue;
+            }
             if is_attachment_entry(property.key) {
                 carried.push(
                     attachment_entry(property.key, property.value).ok_or(ItemError::CorruptData)?,

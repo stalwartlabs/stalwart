@@ -63,6 +63,7 @@ const NAME_SEPARATOR: char = ';';
 const TEXT_CALENDAR: &str = "text/calendar";
 const MULTIPART_ALTERNATIVE: &str = "multipart/alternative";
 const PREFIX_MEETING: &str = "IPM.Schedule.Meeting.";
+const MAX_BODY_LABEL_LEN: usize = 900;
 
 type ExportAddress<'c> = (Option<Cow<'c, str>>, Cow<'c, str>);
 
@@ -119,6 +120,44 @@ impl ClassShape {
             ClassShape::Ordinary
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct BodyLabels<'c> {
+    location: Option<&'c str>,
+    id: Option<&'c str>,
+}
+
+impl<'c> BodyLabels<'c> {
+    fn of(props: &'c PropBag) -> Self {
+        BodyLabels {
+            location: props
+                .text(tags::BODY_CONTENT_LOCATION)
+                .map(str::trim)
+                .filter(|location| is_header_token(location)),
+            id: props
+                .text(tags::BODY_CONTENT_ID)
+                .map(unbracket)
+                .filter(|id| is_header_token(id) && !id.contains(['<', '>'])),
+        }
+    }
+
+    fn apply(self, part: MimePart<'c>) -> MimePart<'c> {
+        let part = match self.location {
+            Some(location) => part.location(location),
+            None => part,
+        };
+        match self.id {
+            Some(id) => part.cid(id),
+            None => part,
+        }
+    }
+}
+
+fn is_header_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_BODY_LABEL_LEN
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 struct Exporter<'r, 'o> {
@@ -329,6 +368,7 @@ impl Exporter<'_, '_> {
             (None, Some(html)) => Cow::Owned(html_to_text(html)),
             (None, None) => Cow::Borrowed(""),
         };
+        let labels = BodyLabels::of(&content.props);
         let text_part = MimePart::new("text/plain", text);
         let mut inline = Vec::new();
         let mut attached = Vec::new();
@@ -341,11 +381,11 @@ impl Exporter<'_, '_> {
             }
         }
         let mut body = match (html, calendar) {
-            (None, None) => text_part,
+            (None, None) => labels.apply(text_part),
             (html, calendar) => {
                 let mut alternative = Vec::with_capacity(3);
                 alternative.push(text_part);
-                alternative.extend(html.map(|html| MimePart::new("text/html", html)));
+                alternative.extend(html.map(|html| labels.apply(MimePart::new("text/html", html))));
                 alternative.extend(calendar.map(calendar_part));
                 MimePart::new(MULTIPART_ALTERNATIVE, alternative)
             }

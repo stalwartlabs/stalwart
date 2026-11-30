@@ -14,11 +14,11 @@ use registry::{
     jmap::JmapValue,
     schema::{
         prelude::Property,
-        structs::{AcmeProvider, Certificate},
+        structs::{AcmeProvider, Certificate, NetworkListener, TlsClientAuth, TlsClientSettings},
     },
     types::map::Map,
 };
-use utils::{map::vec_map::VecMap, outbound::OutboundPolicy};
+use utils::{map::vec_map::VecMap, outbound::OutboundPolicy, tls::validate_client_auth};
 
 pub(crate) async fn validate_acme_provider(
     provider: &mut AcmeProvider,
@@ -97,6 +97,51 @@ pub(crate) async fn validate_certificate(
     } else {
         Ok(Ok(ObjectResponse::default()))
     }
+}
+
+pub(crate) async fn validate_listener_tls(
+    listener: &NetworkListener,
+) -> Result<ObjectResponse, SetError<Property>> {
+    let TlsClientAuth::Required(required) = &listener.tls_client_auth else {
+        return Ok(ObjectResponse::default());
+    };
+    let result = if !listener.use_tls || !listener.implicit_tls {
+        Err("Client certificates require TLS with implicit TLS enabled".to_string())
+    } else {
+        match (
+            required.ca_certificates.value().await,
+            required.revocation_lists.value().await,
+        ) {
+            (Ok(ca_certificates), Ok(revocation_lists)) => validate_client_auth(
+                ca_certificates.as_bytes(),
+                revocation_lists.as_ref().map(|crl| crl.as_bytes()),
+            ),
+            (Err(err), _) | (_, Err(err)) => Err(err),
+        }
+    };
+    result.map(|_| ObjectResponse::default()).map_err(|err| {
+        SetError::invalid_properties()
+            .with_property(Property::TlsClientAuth)
+            .with_description(err)
+    })
+}
+
+pub(crate) async fn validate_tls_settings(
+    settings: &TlsClientSettings,
+) -> Result<ObjectResponse, SetError<Property>> {
+    if matches!(settings, TlsClientSettings::Default) {
+        return Ok(ObjectResponse::default());
+    }
+    settings
+        .material()
+        .await
+        .and_then(|material| material.client_config(false))
+        .map(|_| ObjectResponse::default())
+        .map_err(|err| {
+            SetError::invalid_properties()
+                .with_property(Property::TlsSettings)
+                .with_description(err)
+        })
 }
 
 pub(crate) fn validate_acme_directory(

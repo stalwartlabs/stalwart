@@ -156,7 +156,7 @@ impl MailboxFnc for Server {
         if !create_paths.is_empty() {
             if create_paths
                 .iter()
-                .any(|name| self.core.email.is_mailbox_name_too_long(name))
+                .any(|name| self.core.email.validate_mailbox_name(name).is_err())
             {
                 return Ok(None);
             }

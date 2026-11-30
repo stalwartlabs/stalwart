@@ -26,7 +26,7 @@ use groupware::{
         ALERT_EMAIL, ALERT_RELATIVE_TO_END, ALERT_WITH_TIME, CALENDAR_AVAILABILITY_ALL,
         CALENDAR_AVAILABILITY_ATTENDING, CALENDAR_AVAILABILITY_NONE, CALENDAR_INVISIBLE,
         CALENDAR_SUBSCRIBED, Calendar, CalendarEvent, CalendarPreferences, DefaultAlert,
-        EVENT_HAS_ALARMS, MAX_USER_ALERTS, Timezone,
+        EVENT_HAS_ALARMS, MAX_SORT_ORDER, MAX_USER_ALERTS, Timezone,
         alerts::{CalendarAlarmsReschedule, CalendarSettings, DefaultAlertsResolver},
         color::CssColor,
         notification::CalendarNotificationReap,
@@ -782,6 +782,18 @@ impl CalendarSet for Server {
                         .with_collection(Collection::Principal)
                         .with_document(0)
                         .set(PrincipalField::DefaultCalendarId, default_calendar_id);
+                    let assigned = match default_calendar_id {
+                        PendingId::Assigned(id) => Some(id),
+                        PendingId::Slot(_) => None,
+                    };
+                    let previous = previous_default_id
+                        .filter(|id| Some(*id) != assigned && !destroyed_calendars.contains(id));
+                    for id in assigned.into_iter().chain(previous) {
+                        batch
+                            .with_collection(Collection::Calendar)
+                            .with_document(id)
+                            .log_container_update(SyncCollection::Calendar);
+                    }
                     changed_default = Some((default_calendar_id, previous_default_id));
                 }
             }
@@ -1049,7 +1061,7 @@ fn update_calendar(
                 calendar.preferences_mut(personal_id).time_zone = Timezone::Default;
             }
             (CalendarProperty::SortOrder, Value::Number(value))
-                if value.is_u64() && value.cast_to_u64() < 1 << 31 =>
+                if value.is_u64() && value.cast_to_u64() < u64::from(MAX_SORT_ORDER) =>
             {
                 calendar.preferences_mut(personal_id).sort_order = value.cast_to_u64() as u32;
             }
@@ -1357,10 +1369,7 @@ impl CalendarServerSet for Calendar {
             (CalendarProperty::Description, Value::Null),
             (CalendarProperty::Color, Value::Null),
             (CalendarProperty::TimeZone, Value::Null),
-            (
-                CalendarProperty::ShareWith,
-                JmapRights::grants_value::<calendar::Calendar>(&[]),
-            ),
+            (CalendarProperty::ShareWith, Value::Null),
         ]
         .into_iter()
         .filter(|(property, _)| !client_properties.contains(property))

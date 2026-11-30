@@ -26,6 +26,7 @@ pub mod resolve_recipients;
 pub mod response;
 pub mod search;
 pub mod settings;
+mod shared_hierarchy;
 pub mod sync;
 pub mod wait;
 

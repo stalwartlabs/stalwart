@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::changes::state::StateManager;
 use common::{Server, auth::AccountCache, sharing::notification::ShareNotification};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse},
@@ -15,7 +16,6 @@ use jmap_proto::{
         mailbox::MailboxRight,
         share_notification::{self, ShareNotificationProperty, ShareNotificationValue},
     },
-    request::IntoValid,
     types::{date::UTCDate, state::State},
 };
 use jmap_tools::{Key, Map, Value};
@@ -65,28 +65,18 @@ impl ShareNotificationGet for Server {
 
         let mut account_cache: AHashMap<u32, Arc<AccountCache>> = AHashMap::new();
 
-        let has_ids = request.ids.is_some();
-        let mut ids = if let Some(ids) = request.ids.take() {
-            let ids = ids.unwrap();
-            if ids.len() <= self.core.jmap.get_max_objects {
-                ids.into_valid()
-                    .map(|id| {
-                        let id_num = *id.as_ref();
-                        if id_num < min_id {
-                            min_id = id_num;
-                        }
-                        if id_num > max_id {
-                            max_id = id_num;
-                        }
-                        id_num
-                    })
-                    .collect::<AHashSet<_>>()
-            } else {
-                return Err(trc::JmapEvent::RequestTooLarge.into_err());
-            }
-        } else {
-            AHashSet::new()
-        };
+        let (ids, not_found) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
+        let has_ids = ids.is_some();
+        let mut ids = ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| {
+                let id_num = *id.as_ref();
+                min_id = min_id.min(id_num);
+                max_id = max_id.max(id_num);
+                id_num
+            })
+            .collect::<AHashSet<_>>();
 
         if min_id == u64::MAX {
             min_id = SnowflakeIdGenerator::from_duration(
@@ -104,51 +94,60 @@ impl ShareNotificationGet for Server {
 
         let mut response = GetResponse {
             account_id: request.account_id.into(),
-            state: None,
+            state: if has_ids {
+                self.get_state(account_id, SyncCollection::ShareNotification)
+                    .await?
+                    .into()
+            } else {
+                None
+            },
             list: Vec::with_capacity(ids.len()),
-            not_found: vec![],
+            not_found,
         };
         let mut notifications = Vec::new();
-        let params = IterateParams::new(
-            LogKey {
-                account_id,
-                collection: SyncCollection::ShareNotification.into(),
-                change_id: min_id,
-            },
-            LogKey {
-                account_id,
-                collection: SyncCollection::ShareNotification.into(),
-                change_id: max_id.saturating_add(1),
-            },
-        )
-        .descending();
-
-        self.store()
-            .iterate(
-                match (has_ids, ids.is_empty()) {
-                    (false, _) => params.limit(self.core.jmap.get_max_objects.saturating_add(1)),
-                    (true, true) => params.only_first(),
-                    (true, false) => params,
+        if !has_ids || !ids.is_empty() {
+            let params = IterateParams::new(
+                LogKey {
+                    account_id,
+                    collection: SyncCollection::ShareNotification.into(),
+                    change_id: min_id,
                 },
-                |key, value| {
-                    let change_id = key.deserialize_be_u64(key.len() - U64_LEN)?;
-                    if response.state.is_none() {
-                        response.state = Some(State::Exact(change_id));
-                    }
-
-                    if !has_ids || ids.remove(&change_id) {
-                        notifications.push((
-                            change_id,
-                            ShareNotification::deserialize(value).caused_by(trc::location!())?,
-                        ));
-                    }
-
-                    Ok((!has_ids || !ids.is_empty())
-                        && notifications.len() <= self.core.jmap.get_max_objects)
+                LogKey {
+                    account_id,
+                    collection: SyncCollection::ShareNotification.into(),
+                    change_id: max_id.saturating_add(1),
                 },
             )
-            .await
-            .caused_by(trc::location!())?;
+            .descending();
+
+            self.store()
+                .iterate(
+                    if has_ids {
+                        params
+                    } else {
+                        params.limit(self.core.jmap.get_max_objects.saturating_add(1))
+                    },
+                    |key, value| {
+                        let change_id = key.deserialize_be_u64(key.len() - U64_LEN)?;
+                        if response.state.is_none() {
+                            response.state = Some(State::Exact(change_id));
+                        }
+
+                        if !has_ids || ids.remove(&change_id) {
+                            notifications.push((
+                                change_id,
+                                ShareNotification::deserialize(value)
+                                    .caused_by(trc::location!())?,
+                            ));
+                        }
+
+                        Ok((!has_ids || !ids.is_empty())
+                            && notifications.len() <= self.core.jmap.get_max_objects)
+                    },
+                )
+                .await
+                .caused_by(trc::location!())?;
+        }
         if notifications.len() > self.core.jmap.get_max_objects {
             return Err(trc::JmapEvent::RequestTooLarge.into_err());
         }

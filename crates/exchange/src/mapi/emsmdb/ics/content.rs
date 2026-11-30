@@ -49,6 +49,7 @@ use crate::{
 use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     convert::{
+        mime::native_rtf,
         model::{AttachData, Attachment, MessageContent, PropBag as ContentBag},
         tags::native_body,
     },
@@ -766,10 +767,18 @@ pub(super) fn write_message_props(
         }
         match value {
             PropOut::Value(PropValue::Error(ErrorCode::NOT_ENOUGH_MEMORY)) => {
-                let Some((key, value)) = oversized_value(content, tag, names) else {
-                    continue;
-                };
-                encoder.prop_owned(key, value, names)
+                match oversized_value(content, tag, names) {
+                    Some((key, value)) => encoder.prop_owned(key, value, names),
+                    None if native == Some(tags::RTF_COMPRESSED.id())
+                        && tag.id() == tags::RTF_COMPRESSED.id() =>
+                    {
+                        let Some(rtf) = native_rtf(content).map_err(|_| ErrorCode::TOO_BIG)? else {
+                            continue;
+                        };
+                        encoder.prop(tag, &PropValue::Binary(&rtf), names)
+                    }
+                    None => continue,
+                }
             }
             PropOut::Value(value) => encoder.prop(tag, &value, names),
             PropOut::Text(text) => encoder.prop_text(tag, text, names),

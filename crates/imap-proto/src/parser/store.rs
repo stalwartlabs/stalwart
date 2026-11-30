@@ -96,7 +96,7 @@ impl Request<Command> {
                     match token {
                         Token::Argument(flag) => {
                             let flag =
-                                Flag::parse_imap(flag).map_err(|v| bad(self.tag.clone(), v))?;
+                                Flag::parse_storable(flag).map_err(|v| bad(self.tag.clone(), v))?;
                             if !keywords.contains(&flag) {
                                 if keywords.len() == MAX_FLAGS {
                                     return Err(bad(self.tag.clone(), "Too many flags."));
@@ -114,7 +114,7 @@ impl Request<Command> {
                 }
             }
             Token::Argument(flag) => {
-                keywords.push(Flag::parse_imap(flag).map_err(|v| bad(self.tag.clone(), v))?);
+                keywords.push(Flag::parse_storable(flag).map_err(|v| bad(self.tag.clone(), v))?);
             }
             _ => {
                 return Err(bad(self.tag, "Invalid flags parameter."));

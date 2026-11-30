@@ -7,10 +7,10 @@
 use crate::{UpdateLock, Verification};
 use ahash::AHashMap;
 use arc_swap::ArcSwapOption;
-use std::sync::Arc;
+use std::{any::Any, sync::Arc};
 use store::{roaring::RoaringBitmap, write::metadata::ExchangeFolder};
-use types::collection::Collection;
-use utils::cache::CacheItemWeight;
+use types::{collection::Collection, type_state::DataType};
+use utils::{cache::CacheItemWeight, map::bitmap::Bitmap};
 
 pub const EXCHANGE_GROUPS: usize = 4;
 const CONTAINER_META_WEIGHT: u64 = 64;
@@ -103,7 +103,27 @@ pub struct ExchangeAccountCache {
     pub verification: Verification,
     pub update_lock: Arc<UpdateLock>,
     pub containers: Arc<ArcSwapOption<ContainerMeta>>,
+    pub folder_tree: Arc<ArcSwapOption<CachedFolderTree>>,
     pub size: u64,
+}
+
+pub type FolderTreeValue = Arc<dyn Any + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderTreeKey {
+    pub data_types: Bitmap<DataType>,
+    pub store_instance: u64,
+    pub calendar: u64,
+    pub address_book: u64,
+    pub exchange_change: u64,
+    pub folder_base: [u64; EXCHANGE_GROUPS],
+}
+
+#[derive(Debug)]
+pub struct CachedFolderTree {
+    pub key: FolderTreeKey,
+    pub size: u64,
+    pub tree: FolderTreeValue,
 }
 
 #[derive(Debug, Default)]
@@ -333,6 +353,18 @@ impl ExchangeAccountCache {
 
     pub fn publish_containers(&self, meta: Arc<ContainerMeta>) {
         self.containers.store(Some(meta));
+    }
+
+    pub fn folder_tree(&self, key: &FolderTreeKey) -> Option<FolderTreeValue> {
+        self.folder_tree
+            .load()
+            .as_ref()
+            .filter(|cached| cached.key == *key)
+            .map(|cached| cached.tree.clone())
+    }
+
+    pub fn publish_folder_tree(&self, cached: Arc<CachedFolderTree>) {
+        self.folder_tree.store(Some(cached));
     }
 
     pub fn folder_change_id(&self, folder: FolderKey) -> Option<u64> {

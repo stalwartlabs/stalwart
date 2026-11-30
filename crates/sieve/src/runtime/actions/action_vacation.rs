@@ -69,6 +69,9 @@ impl<'x> Context<'x> {
         if !self.user_address.is_empty() {
             user_addresses.push(Cow::Borrowed(self.user_address.as_ref()));
         }
+        if !self.reply_address.is_empty() {
+            user_addresses.push(Cow::Borrowed(self.reply_address.as_ref()));
+        }
 
         if from.is_empty()
             || user_addresses.is_empty()
@@ -233,6 +236,8 @@ impl<'x> Context<'x> {
 
         let vacation_from = if let Some(from) = self.eval_opt(script, vacation.from)? {
             header_safe(from.into_string(), self.runtime.max_header_size)
+        } else if !self.reply_address.is_empty() {
+            self.reply_address.to_string().into()
         } else if !self.user_address.is_empty() {
             self.user_from_field().into()
         } else if let Some(addr) = self

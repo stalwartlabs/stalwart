@@ -133,12 +133,14 @@ impl JmapAuthorization for AccessToken {
                         Permission::JmapIdentityUpdate,
                         Permission::JmapIdentityDestroy,
                     ),
-                    SetRequestMethod::EmailSubmission(s) => validate_set(
+                    SetRequestMethod::EmailSubmission(s) => check_set(
                         s,
-                        self,
-                        Permission::JmapEmailSubmissionCreate,
-                        Permission::JmapEmailSubmissionUpdate,
-                        Permission::JmapEmailSubmissionDestroy,
+                        self.has_permissions(&[
+                            Permission::JmapEmailSubmissionCreate,
+                            Permission::EmailSend,
+                        ]),
+                        self.has_permission(Permission::JmapEmailSubmissionUpdate),
+                        self.has_permission(Permission::JmapEmailSubmissionDestroy),
                     ),
                     SetRequestMethod::PushSubscription(s) => validate_set(
                         s,

@@ -51,7 +51,7 @@ use store::{
 use trc::AddContext;
 use types::{collection::Collection, field::CalendarEventField};
 
-pub(crate) static CALENDAR_CONTAINER_PROPS: [DavProperty; 31] = [
+pub(crate) static CALENDAR_CONTAINER_PROPS: [DavProperty; 33] = [
     DavProperty::WebDav(WebDavProperty::CreationDate),
     DavProperty::WebDav(WebDavProperty::DisplayName),
     DavProperty::WebDav(WebDavProperty::GetETag),
@@ -83,6 +83,8 @@ pub(crate) static CALENDAR_CONTAINER_PROPS: [DavProperty; 31] = [
     DavProperty::CalDav(CalDavProperty::MaxAttendeesPerInstance),
     DavProperty::CalDav(CalDavProperty::TimezoneServiceSet),
     DavProperty::CalDav(CalDavProperty::TimezoneId),
+    DavProperty::CalDav(CalDavProperty::CalendarColor),
+    DavProperty::CalDav(CalDavProperty::CalendarOrder),
 ];
 
 pub(crate) static CALENDAR_ITEM_PROPS: [DavProperty; 20] = [

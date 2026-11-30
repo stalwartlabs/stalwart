@@ -38,6 +38,10 @@ pub enum PushEvent {
         account_id: u32,
         broadcast: bool,
     },
+    AccessChanged {
+        account_ids: Vec<u32>,
+    },
+    AccessChangedAll,
     Stop,
 }
 

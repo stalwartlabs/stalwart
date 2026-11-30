@@ -35,12 +35,31 @@ pub struct PushBatch {
 
 #[derive(Debug)]
 pub enum Event {
-    Push { notification: PushNotification },
-    Update { account_id: u32 },
-    DeliverySuccess { id: Id },
-    DeliveryFailure { id: Id, failed: PushBatch },
-    DeliveryGone { id: Id },
+    Push {
+        notification: PushNotification,
+    },
+    Update {
+        account_id: u32,
+        trigger: UpdateTrigger,
+    },
+    DeliverySuccess {
+        id: Id,
+    },
+    DeliveryFailure {
+        id: Id,
+        failed: PushBatch,
+    },
+    DeliveryGone {
+        id: Id,
+    },
+    AccessChangedAll,
     Reset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateTrigger {
+    Subscription,
+    AccessChange,
 }
 
 impl PushBatch {

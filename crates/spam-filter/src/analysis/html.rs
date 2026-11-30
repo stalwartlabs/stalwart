@@ -21,6 +21,9 @@ pub trait SpamFilterAnalyzeHtml: Sync + Send {
     ) -> impl Future<Output = ()> + Send;
 }
 
+const LARGE_IMAGE_DIMENSIONS: u64 = 400;
+const IMAGE_ONLY_MAX_TEXT: usize = 50;
+
 #[derive(Debug)]
 struct Href<'x> {
     url_parsed: Option<Cow<'x, Uri>>,
@@ -61,6 +64,7 @@ impl SpamFilterContext<'_> {
             };
 
             let mut has_link_to_img = false;
+            let mut has_large_img = false;
             let mut last_href: Option<Href> = None;
             let mut html_img_words = 0;
             let mut in_head: i32 = 0;
@@ -125,6 +129,7 @@ impl SpamFilterContext<'_> {
                         IMG if is_body_part => {
                             let mut img_width = 800;
                             let mut img_height = 600;
+                            let mut has_dimension = false;
 
                             for (attr, value) in attributes {
                                 if let Some(value) =
@@ -159,6 +164,7 @@ impl SpamFilterContext<'_> {
                                         }
                                     } else if let Ok(value) = value.parse::<u64>() {
                                         *dimension = value;
+                                        has_dimension = true;
                                     }
                                 }
                             }
@@ -171,6 +177,13 @@ impl SpamFilterContext<'_> {
                                 } else {
                                     ctx.result.add_tag("HAS_LINK_TO_IMG");
                                 }
+                            }
+
+                            if has_dimension
+                                && last_href.is_none()
+                                && dimensions >= LARGE_IMAGE_DIMENSIONS
+                            {
+                                has_large_img = true;
                             }
 
                             if dimensions > 100 {
@@ -355,6 +368,10 @@ impl SpamFilterContext<'_> {
                 {
                     // Message contains more images than text
                     ctx.result.add_tag("HTML_TEXT_IMG_RATIO");
+                }
+
+                if is_whole && has_large_img && html_text_chars < IMAGE_ONLY_MAX_TEXT {
+                    ctx.result.add_tag("HTML_IMAGE_ONLY");
                 }
 
                 if is_whole && html_uris > 0 && html_words == 0 {

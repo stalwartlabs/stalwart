@@ -13,6 +13,7 @@ use super::{
         find::mailbox_of,
         mail_allowed,
         render::{DisplayNames, LoadedMail, MailShape, MailView, render},
+        rows::{MAIL_ROWS_PER_READ, MailRows},
     },
     people::directory_page,
     reply::{RESPONSE_CAPACITY, ews_response},
@@ -196,22 +197,34 @@ pub(crate) async fn execute_search(
     SearchResultsSummary::start(w);
     let mut written = 0;
     let mut scratch = Vec::with_capacity(ENTRY_ID_CAPACITY);
-    for hit in page {
-        let item = MailItem {
-            mailbox_id: hit.mailbox_id,
-            document_id: hit.document_id,
-        };
-        let Some(mail) = LoadedMail::load(server, account_id, &cache, item, &shape).await? else {
-            continue;
-        };
-        let headers = mail.headers()?;
-        let view = MailView::new(&mail, &headers, false)?;
-        let mut rendered = render(&shape, &ids, &mail, &view, DisplayNames::Header);
-        if let Some(guids) = &guids {
-            hex_ids(&mut rendered, guids, &ids, item, &mut scratch);
+    let mut rows = MailRows::new();
+    for chunk in page.chunks(MAIL_ROWS_PER_READ) {
+        rows.read(
+            server,
+            account_id,
+            &shape,
+            chunk.iter().map(|hit| hit.document_id),
+        )
+        .await?;
+        for hit in chunk {
+            let item = MailItem {
+                mailbox_id: hit.mailbox_id,
+                document_id: hit.document_id,
+            };
+            let Some(mail) =
+                LoadedMail::load_from(server, account_id, &cache, &rows, item, &shape).await?
+            else {
+                continue;
+            };
+            let headers = mail.headers()?;
+            let view = MailView::new(&mail, &headers, false)?;
+            let mut rendered = render(&shape, &ids, &mail, &view, DisplayNames::Header);
+            if let Some(guids) = &guids {
+                hex_ids(&mut rendered, guids, &ids, item, &mut scratch);
+            }
+            rendered.write_untyped(w);
+            written += 1;
         }
-        rendered.write_untyped(w);
-        written += 1;
     }
     let terms = search_terms(&request.query).collect::<SmallVec<[&str; MAX_TEXT_TOKENS]>>();
     SearchResultsSummary {

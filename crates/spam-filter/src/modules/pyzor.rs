@@ -14,11 +14,12 @@ use super::html::{TEXT_STOP, byte_table, push_span, scan_until};
 use sha1::{Digest, Sha1};
 use std::{
     borrow::Cow,
-    net::SocketAddr,
-    ops::Range,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    ops::{Range, RangeInclusive},
     time::{Duration, SystemTime},
 };
-use tokio::net::UdpSocket;
+use store::rand::{self, RngExt};
+use tokio::{net::UdpSocket, time::Instant};
 use utils::HexEncode;
 
 static TAG_STOP: [bool; 256] = byte_table(b"<>/! \t\r\n");
@@ -36,60 +37,78 @@ pub struct PyzorResponse {
     pub wl_count: u64,
 }
 
+const MAX_RESPONSE_SIZE: usize = 1024;
+const THREAD_IDS: RangeInclusive<u16> = 1024..=u16::MAX;
+
 async fn pyzor_send_message(
     addr: SocketAddr,
     timeout: Duration,
     message: &str,
+    thread: u16,
 ) -> std::io::Result<PyzorResponse> {
-    let socket = UdpSocket::bind("0.0.0.0:0").await?;
-    tokio::time::timeout(timeout, socket.send_to(message.as_bytes(), addr)).await??;
-
-    let mut buffer = vec![0u8; 1024];
-    let (size, _) = tokio::time::timeout(timeout, socket.recv_from(&mut buffer)).await??;
-
-    let raw_response = std::str::from_utf8(&buffer[..size])
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let mut response = PyzorResponse {
-        code: u32::MAX,
-        count: u64::MAX,
-        wl_count: u64::MAX,
+    let local: SocketAddr = match addr {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
+    let socket = UdpSocket::bind(local).await?;
+    socket.connect(addr).await?;
+    let deadline = Instant::now() + timeout;
+    tokio::time::timeout_at(deadline, socket.send(message.as_bytes())).await??;
 
-    for line in raw_response.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("code") {
-                response.code = v.trim().parse().map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Invalid line: {raw_response}"),
-                    )
-                })?;
-            } else if k.eq_ignore_ascii_case("count") {
-                response.count = v.trim().parse().map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Invalid line: {raw_response}"),
-                    )
-                })?;
-            } else if k.eq_ignore_ascii_case("wl-count") {
-                response.wl_count = v.trim().parse().map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Invalid line: {raw_response}"),
-                    )
-                })?;
-            }
+    let mut buffer = vec![0u8; MAX_RESPONSE_SIZE];
+    loop {
+        let size = tokio::time::timeout_at(deadline, socket.recv(&mut buffer)).await??;
+        if let Some(response) = buffer
+            .get(..size)
+            .and_then(|raw| std::str::from_utf8(raw).ok())
+            .and_then(|raw| parse_response(raw, thread))
+        {
+            return response;
         }
     }
+}
 
-    if response.code != u32::MAX && response.count != u64::MAX && response.wl_count != u64::MAX {
-        Ok(response)
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Invalid response: {raw_response}"),
-        ))
+fn parse_response(raw_response: &str, thread: u16) -> Option<std::io::Result<PyzorResponse>> {
+    let mut thread_matches = false;
+    let mut code = None;
+    let mut count = None;
+    let mut wl_count = None;
+
+    for (key, value) in raw_response.lines().filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        hashify::fnc_map_ignore_case!(key.as_bytes(),
+            "thread" => { thread_matches |= value.parse::<u16>().is_ok_and(|value| value == thread); },
+            "code" => { code = Some(value); },
+            "count" => { count = Some(value); },
+            "wl-count" => { wl_count = Some(value); },
+            _ => {}
+        );
     }
+
+    if !thread_matches {
+        return None;
+    }
+
+    Some(
+        code.zip(count)
+            .zip(wl_count)
+            .and_then(|((code, count), wl_count)| {
+                Some(PyzorResponse {
+                    code: code.parse().ok()?,
+                    count: count.parse().ok()?,
+                    wl_count: wl_count.parse().ok()?,
+                })
+            })
+            .ok_or_else(|| invalid_response(raw_response)),
+    )
+}
+
+#[cold]
+fn invalid_response(raw_response: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("Invalid response: {raw_response}"),
+    )
 }
 
 pub trait PyzorWrite {
@@ -113,7 +132,8 @@ impl SpamFilterInput<'_> {
         &self,
         config: &PyzorConfig,
     ) -> trc::Result<Option<PyzorResponse>> {
-        let Some(request) = self.pyzor_check_message() else {
+        let thread = rand::rng().random_range(THREAD_IDS);
+        let Some(request) = self.pyzor_check_message(thread) else {
             return Ok(None);
         };
 
@@ -143,7 +163,7 @@ impl SpamFilterInput<'_> {
             }
         }
 
-        pyzor_send_message(config.address, config.timeout, &request)
+        pyzor_send_message(config.address, config.timeout, &request, thread)
             .await
             .map(Into::into)
             .map_err(|err| {
@@ -171,15 +191,12 @@ impl SpamFilterInput<'_> {
         pyzor_digest(writer, parts.iter().flat_map(|text| text.lines()))
     }
 
-    pub fn pyzor_check_message(&self) -> Option<String> {
+    pub fn pyzor_check_message(&self, thread: u16) -> Option<String> {
         let time = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
 
-        self.pyzor_create_message(
-            time,
-            (time & 0xFFFF) as u16 ^ ((time >> 16) & 0xFFFF) as u16,
-        )
+        self.pyzor_create_message(time, thread)
     }
 
     fn pyzor_create_message(&self, time: u64, thread: u16) -> Option<String> {

@@ -37,7 +37,7 @@ use registry::schema::enums::StorageQuota;
 use smtp::{
     core::{Session, SessionData},
     inbound::data::MessageOrigin,
-    queue::spool::SmtpSpool,
+    queue::{Status, spool::SmtpSpool},
 };
 use smtp_proto::{MailFrom, RcptTo, request::parser::Rfc5321Parser};
 use std::{borrow::Cow, future::Future};
@@ -53,6 +53,10 @@ use types::{
     id::Id,
 };
 use utils::{map::vec_map::VecMap, sanitize_envelope_address};
+
+#[cfg(stalwart_tests)]
+pub static FAIL_NEXT_SUBMISSION_COMMIT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub trait EmailSubmissionSet: Sync + Send {
     fn email_submission_set<'x>(
@@ -71,6 +75,11 @@ pub trait EmailSubmissionSet: Sync + Send {
     ) -> impl Future<
         Output = trc::Result<Result<EmailSubmission, SetError<EmailSubmissionProperty>>>,
     > + Send;
+
+    fn unqueue_message(
+        &self,
+        queue_id: u64,
+    ) -> impl Future<Output = Result<(), &'static str>> + Send;
 }
 
 impl EmailSubmissionSet for Server {
@@ -138,6 +147,7 @@ impl EmailSubmissionSet for Server {
                     );
 
                     let send_at = submission.send_at;
+                    let queue_id = submission.queue_id;
                     let undo_status = match submission.undo_status {
                         UndoStatus::Pending => email_submission::UndoStatus::Pending,
                         UndoStatus::Final => email_submission::UndoStatus::Final,
@@ -154,7 +164,7 @@ impl EmailSubmissionSet for Server {
                         .caused_by(trc::location!())?
                         .commit_point();
 
-                    pending_creates.push((id, slot, send_at, undo_status));
+                    pending_creates.push((id, slot, send_at, undo_status, queue_id));
                 }
                 Err(err) => {
                     response.not_created.append(id, err);
@@ -239,51 +249,31 @@ impl EmailSubmissionSet for Server {
 
             match undo_status {
                 Some(email_submission::UndoStatus::Canceled) => {
-                    if let Some((queue_message, version)) = self
-                        .read_message_versioned(queue_id, QueueName::default())
-                        .await
-                    {
-                        // Delete message from queue
-                        let prev_events = queue_message.message.next_events();
-                        if let Some(description) = queue_message
-                            .remove_registry(self, prev_events, version)
-                            .await
-                            .failure("The message could not be removed from the queue.")
-                        {
-                            response.not_updated.append(
-                                id,
-                                SetError::new(SetErrorType::CannotUnsend)
-                                    .with_description(description),
-                            );
-                            continue 'update;
-                        }
-
-                        // Update record
-                        let mut new_submission = submission.inner.clone();
-                        new_submission.undo_status = UndoStatus::Canceled;
-                        let email_id =
-                            Id::from_parts(new_submission.thread_id, new_submission.email_id);
-                        batch
-                            .with_account_id(account_id)
-                            .with_collection(Collection::EmailSubmission)
-                            .with_document(document_id)
-                            .custom(
-                                ObjectIndexBuilder::new()
-                                    .with_current(submission)
-                                    .with_changes(new_submission),
-                            )
-                            .caused_by(trc::location!())?
-                            .commit_point();
-                        changed_email_ids.insert(id, email_id);
-                        response.updated.append(id, None);
-                    } else {
+                    if let Err(description) = self.unqueue_message(queue_id).await {
                         response.not_updated.append(
                             id,
-                            SetError::new(SetErrorType::CannotUnsend).with_description(
-                                "The requested message is no longer in the queue.",
-                            ),
+                            SetError::new(SetErrorType::CannotUnsend).with_description(description),
                         );
+                        continue 'update;
                     }
+
+                    let mut new_submission = submission.inner.clone();
+                    new_submission.undo_status = UndoStatus::Canceled;
+                    let email_id =
+                        Id::from_parts(new_submission.thread_id, new_submission.email_id);
+                    batch
+                        .with_account_id(account_id)
+                        .with_collection(Collection::EmailSubmission)
+                        .with_document(document_id)
+                        .custom(
+                            ObjectIndexBuilder::new()
+                                .with_current(submission)
+                                .with_changes(new_submission),
+                        )
+                        .caused_by(trc::location!())?
+                        .commit_point();
+                    changed_email_ids.insert(id, email_id);
+                    response.updated.append(id, None);
                 }
                 Some(_) => {
                     response.not_updated.append(
@@ -343,13 +333,49 @@ impl EmailSubmissionSet for Server {
 
         // Write changes
         if !batch.is_empty() {
-            let assigned_ids = self.commit_batch(batch).await.caused_by(trc::location!())?;
+            #[cfg(stalwart_tests)]
+            let _failure = FAIL_NEXT_SUBMISSION_COMMIT
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+                .then(|| store::dispatch::StoreOps::fail_commits(0, 1));
+            let assigned_ids = match self.commit_batch(batch).await {
+                Ok(assigned_ids) => assigned_ids,
+                Err(err) => {
+                    let mut rollback = BatchBuilder::new();
+                    for queue_id in pending_creates
+                        .iter()
+                        .filter_map(|(.., queue_id)| *queue_id)
+                    {
+                        match self.unqueue_message(queue_id).await {
+                            Ok(()) => {
+                                DeliveryResults::clear(&mut rollback, account_id, queue_id);
+                            }
+                            Err(reason) => {
+                                trc::error!(
+                                    trc::StoreEvent::UnexpectedError
+                                        .into_err()
+                                        .details("Failed to roll back queued submission.")
+                                        .reason(reason)
+                                        .account_id(account_id)
+                                        .ctx(trc::Key::QueueId, queue_id)
+                                        .caused_by(trc::location!())
+                                );
+                            }
+                        }
+                    }
+                    if !rollback.is_empty()
+                        && let Err(err) = self.commit_batch(rollback).await
+                    {
+                        trc::error!(err.details("Failed to clear rolled back delivery results."));
+                    }
+                    return Err(err.caused_by(trc::location!()));
+                }
+            };
             response.new_state = State::Exact(
                 assigned_ids.last_change_id(account_id, SyncCollection::EmailSubmission),
             )
             .into();
 
-            for (id, slot, send_at, undo_status) in pending_creates {
+            for (id, slot, send_at, undo_status, _) in pending_creates {
                 response.created.insert(
                     id,
                     Value::Object(
@@ -801,6 +827,32 @@ impl EmailSubmissionSet for Server {
                 .reason(err)
                 .caused_by(trc::location!())
                 .details("Join Error")),
+        }
+    }
+
+    async fn unqueue_message(&self, queue_id: u64) -> Result<(), &'static str> {
+        let Some((queue_message, version)) = self
+            .read_message_versioned(queue_id, QueueName::default())
+            .await
+        else {
+            return Err("The requested message is no longer in the queue.");
+        };
+        if queue_message
+            .message
+            .recipients
+            .iter()
+            .any(|rcpt| matches!(rcpt.status, Status::Completed(_)))
+        {
+            return Err("The message was already delivered to at least one recipient.");
+        }
+        let prev_events = queue_message.message.next_events();
+        match queue_message
+            .remove_registry(self, prev_events, version)
+            .await
+            .failure("The message could not be removed from the queue.")
+        {
+            Some(description) => Err(description),
+            None => Ok(()),
         }
     }
 }

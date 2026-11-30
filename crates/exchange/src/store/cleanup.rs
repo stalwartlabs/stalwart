@@ -10,7 +10,9 @@ use super::{
         ExchangeAccount, ExchangeAccountStore, ExchangeCounter, MAX_UPDATE_ATTEMPTS,
         bump_objects_epoch, merge_exchange_account,
     },
-    account_key, exchange_key, exchange_range, fai_key_tail,
+    account_key,
+    eas::device_shared_folder,
+    exchange_key, exchange_range, fai_key_tail,
     folder::{
         ArchivedVirtualFolder, FaiMessage, FolderStore, TOMBSTONE_HORIZON_ID, VirtualFolder,
         VirtualFolderNext, VirtualFolderWrite, purge_virtual_tombstones, tombstone_change,
@@ -239,6 +241,122 @@ impl ExchangeCleanup for Server {
             )
             .await
             .caused_by(trc::location!())?;
+
+        self.store()
+            .iterate(
+                IterateParams::new(
+                    account_key(account_id, ExchangeClass::DeviceShared { slot: 0 }),
+                    account_key(account_id, ExchangeClass::DeviceShared { slot: u16::MAX }),
+                )
+                .no_values(),
+                |key, _| {
+                    let slot = key
+                        .last_chunk::<U16_LEN>()
+                        .map(|slot| u16::from_be_bytes(*slot))
+                        .ok_or_else(|| trc::Error::corrupted_key(key, None, trc::location!()))?;
+                    if is_dead_slot(slot) {
+                        rows.push(SweepRow {
+                            collection: Collection::Principal,
+                            document_id: 0,
+                            class: ExchangeClass::DeviceShared { slot },
+                            size: 0,
+                            assert: None,
+                            owner: None,
+                        });
+                    }
+                    Ok(true)
+                },
+            )
+            .await
+            .caused_by(trc::location!())?;
+
+        let principal = self.try_account(account_id).await?;
+        let member_of = principal
+            .as_deref()
+            .map_or(&[][..], |principal| &principal.id_member_of);
+        let mut shared_rows = Vec::new();
+        self.store()
+            .iterate(
+                IterateParams::new(
+                    account_key(account_id, device_shared_folder(0, 0, 0, 0)),
+                    account_key(
+                        account_id,
+                        device_shared_folder(u16::MAX, u32::MAX, u8::MAX, u32::MAX),
+                    ),
+                )
+                .no_values(),
+                |key, _| {
+                    let (slot, account, folder) = key
+                        .last_chunk::<{ U16_LEN + (U32_LEN * 2) + 1 }>()
+                        .and_then(|tail| {
+                            let (slot, rest) = tail.split_first_chunk::<U16_LEN>()?;
+                            let (account, rest) = rest.split_first_chunk::<U32_LEN>()?;
+                            let (kind, folder) = rest.split_first()?;
+                            Some((
+                                u16::from_be_bytes(*slot),
+                                u32::from_be_bytes(*account),
+                                ExchangeFolder {
+                                    kind: *kind,
+                                    id: u32::from_be_bytes(*folder.first_chunk::<U32_LEN>()?),
+                                },
+                            ))
+                        })
+                        .ok_or_else(|| trc::Error::corrupted_key(key, None, trc::location!()))?;
+                    let row = SweepRow {
+                        collection: Collection::Principal,
+                        document_id: 0,
+                        class: ExchangeClass::DeviceSharedFolder {
+                            slot,
+                            account,
+                            folder,
+                        },
+                        size: 0,
+                        assert: None,
+                        owner: None,
+                    };
+                    if is_dead_slot(slot) || !member_of.contains(&account) {
+                        rows.push(row);
+                        return Ok(true);
+                    }
+                    match FolderRef::from_stored(folder).map(FolderRef::collection) {
+                        Some(Some(collection)) => {
+                            shared_rows.push((account, collection, folder.id, row))
+                        }
+                        Some(None) => {}
+                        None => rows.push(row),
+                    }
+                    Ok(true)
+                },
+            )
+            .await
+            .caused_by(trc::location!())?;
+        if !shared_rows.is_empty() {
+            let mut candidates: AHashMap<(u32, Collection), RoaringBitmap> = AHashMap::new();
+            for (account, collection, document_id, _) in &shared_rows {
+                candidates
+                    .entry((*account, *collection))
+                    .or_default()
+                    .insert(*document_id);
+            }
+            let mut existing = AHashMap::with_capacity(candidates.len());
+            for ((account, collection), documents) in candidates {
+                existing.insert(
+                    (account, collection),
+                    self.existing_documents(account, collection, &documents)
+                        .await?,
+                );
+            }
+            rows.extend(
+                shared_rows
+                    .into_iter()
+                    .filter(|(account, collection, document_id, _)| {
+                        !existing
+                            .get(&(*account, *collection))
+                            .is_some_and(|documents| documents.contains(*document_id))
+                    })
+                    .map(|(_, _, _, row)| row),
+            );
+        }
 
         let mut virtuals = Vec::new();
         if owners_moved {

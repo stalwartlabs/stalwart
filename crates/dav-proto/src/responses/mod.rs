@@ -83,6 +83,9 @@ impl Display for Namespaces {
         if self.cs {
             f.write_str(" xmlns:C=\"http://calendarserver.org/ns/\"")?;
         }
+        if self.ical {
+            f.write_str(" xmlns:E=\"http://apple.com/ns/ical/\"")?;
+        }
         Ok(())
     }
 }

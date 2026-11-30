@@ -9,6 +9,7 @@ mod rows;
 
 use super::{
     execute::{MailboxView, RopContext, RopError, RopResult},
+    folder::groupware_count,
     search::SearchFlags,
     state::{
         MailboxCursor, NOTIFY_GROUPS, ServerObject, Subscription, SubscriptionScope, TableNotify,
@@ -488,6 +489,7 @@ impl RopContext<'_, '_> {
                 })
             })
         };
+        let mut groupware_deletes = false;
         for change in &changes.changes {
             match *change {
                 Change::InsertContainer(id) | Change::UpdateContainer(id) => {
@@ -499,31 +501,40 @@ impl RopContext<'_, '_> {
                         continue;
                     };
                     let folder = MapiId::from_node(node);
+                    let parent_id = MapiId::from_node(parent);
                     if matches!(change, Change::InsertContainer(_)) {
                         events.objects.push(ObjectEvent::Created {
                             folder,
                             message: None,
-                            parent: MapiId::from_node(parent),
+                            parent: parent_id,
                         });
-                        push_parent(&tree, parent, events);
+                        events.created.push(folder.counter());
                     } else {
                         events.objects.push(ObjectEvent::Modified {
                             folder,
                             message: None,
                             counts: None,
                         });
-                        events.all_hierarchy = true;
+                        events.container_updated = true;
                     }
+                    events
+                        .hierarchy
+                        .extend([folder.counter(), parent_id.counter()]);
+                    push_parent(&tree, parent, events);
                 }
                 Change::DeleteContainer(id) => {
-                    events.all_hierarchy = true;
-                    if let Some(node) = folder_node(id).filter(|node| rights.of(*node).is_visible())
-                    {
-                        events.objects.push(ObjectEvent::Deleted {
-                            folder: MapiId::from_node(node),
-                            parent: fixed::IPM_SUBTREE,
-                        });
-                    }
+                    let Some(node) = folder_node(id).filter(|node| rights.of(*node).is_visible())
+                    else {
+                        events.all_hierarchy = true;
+                        continue;
+                    };
+                    let folder = MapiId::from_node(node);
+                    events.objects.push(ObjectEvent::Deleted {
+                        folder,
+                        parent: fixed::IPM_SUBTREE,
+                    });
+                    events.deleted.push(folder.counter());
+                    events.container_updated = true;
                 }
                 Change::UpdateContainerPartial(id, partial) if partial.has_properties() => {
                     let Some(node) = folder_node(id)
@@ -611,6 +622,7 @@ impl RopContext<'_, '_> {
                 }
                 Change::DeleteItem(_) if exact && group.folders != FolderKind::Mailbox => {
                     events.all_contents = true;
+                    groupware_deletes = true;
                 }
                 Change::InsertItem(_)
                 | Change::UpdateItem(_)
@@ -621,6 +633,24 @@ impl RopContext<'_, '_> {
                     events.all_contents = true;
                 }
                 _ => {}
+            }
+        }
+        if groupware_deletes && let Some(resources) = &resources {
+            for entry in tree.iter() {
+                let FolderNode::Stored(folder) = entry.node else {
+                    continue;
+                };
+                if folder.kind != group.folders || !rights.of(entry.node).reads_items() {
+                    continue;
+                }
+                let folder_id = MapiId::from_node(entry.node);
+                let total = groupware_count(resources, folder.id, &rights);
+                events.objects.push(ObjectEvent::Modified {
+                    folder: folder_id,
+                    message: None,
+                    counts: Some((u32::try_from(total).unwrap_or(u32::MAX), 0)),
+                });
+                events.contents.push(folder_id.counter());
             }
         }
         events.seal();

@@ -16,6 +16,7 @@ use crate::{
             get::{MailRender, render_mail},
             reads_mailbox,
             render::{LoadedMail, MailShape, MailView},
+            rows::MailRows,
         },
         reply::{RESPONSE_CAPACITY, ews_response},
     },
@@ -97,6 +98,7 @@ pub(crate) async fn get_conversation_items(
             }
         }
     }
+    let mut rows = MailRows::new();
     for thread in decoded {
         let (thread, ignored) = match (thread, &ignored) {
             (_, Err(status)) => {
@@ -161,10 +163,18 @@ pub(crate) async fn get_conversation_items(
         }
         candidates.sort_unstable_by_key(newest);
         loads -= candidates.len();
+        rows.read(
+            server,
+            account_id,
+            &probe,
+            candidates.iter().map(|(_, item)| item.document_id),
+        )
+        .await?;
         let mut mails = Vec::with_capacity(candidates.len());
         let mut keys = Vec::with_capacity(candidates.len());
         for (received, item) in candidates {
-            let Some(mail) = LoadedMail::load(server, account_id, &cache, item, &probe).await?
+            let Some(mail) =
+                LoadedMail::load_from(server, account_id, &cache, &rows, item, &probe).await?
             else {
                 continue;
             };

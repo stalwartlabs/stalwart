@@ -184,7 +184,7 @@ pub async fn prepare_probe(
     class: Class,
 ) -> trc::Result<Prepared> {
     let Some(archive) = server
-        .eas_folder_state(ctx.account_id, ctx.device.slot, folder)
+        .eas_folder_state(ctx.device_account, ctx.device.slot, ctx.owner(), folder)
         .await?
     else {
         return Ok(Prepared::NotPrimed);
@@ -242,6 +242,7 @@ pub async fn pending_changes(
         match prepare_probe(server, ctx, folder, &key, options, Class::Email).await? {
             Prepared::Ready(probe) => {
                 let target = MailTarget {
+                    owner: ctx.owner(),
                     mailbox_id: folder.id,
                     trash_id: None,
                     deletes_as_moves: true,

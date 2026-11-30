@@ -10,6 +10,7 @@ use super::{
     create::{DISPOSITION_NOTIFICATION_TO, RETURN_RECEIPT_TO},
     fields::{ItemFieldSet, ShapeUse},
     props::{ItemProp, is_carried},
+    rows::MailRows,
     update::{FLAG_STATUS_COMPLETED, FLAG_STATUS_FLAGGED},
 };
 use crate::{
@@ -37,14 +38,19 @@ use crate::{
 };
 use bytes::Bytes;
 use common::{
-    MessageStoreCache, Server, cache::exchange::ExchangeAccountCache, storage::blob::FetchedBlob,
+    MessageStoreCache, Server,
+    cache::exchange::ExchangeAccountCache,
+    storage::{batch::Lookup, blob::FetchedBlob},
 };
 use compact_str::CompactString;
 use email::{
     cache::email::MessageCacheAccess,
-    message::metadata::{
-        AddressHeader, Addresses, ArchivedMessageMetadata, HeaderId, Mailbox, MessageView,
-        MetadataRow, Occurrence, PartKind, PartSource, PartView, RawMessage,
+    message::{
+        messagedata::MetadataValue,
+        metadata::{
+            AddressHeader, Addresses, ArchivedMessageMetadata, HeaderId, Mailbox, MessageView,
+            MetadataRow, Occurrence, PartKind, PartSource, PartView, RawMessage,
+        },
     },
 };
 use exchange_proto::{
@@ -70,7 +76,7 @@ use exchange_proto::{
     mapi::prop::{OwnedPropValue, PropType},
 };
 use jiff::Timestamp;
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Deref};
 use store::{ValueKey, roaring::RoaringBitmap};
 use trc::AddContext;
 use types::{
@@ -252,6 +258,10 @@ impl<'r> MailShape<'r> {
         self.fields.needs_metadata() || self.mapped().any(ItemProp::needs_metadata)
     }
 
+    pub fn reads_metadata(&self) -> bool {
+        self.needs_metadata() || self.needs_blob()
+    }
+
     fn needs_blob(&self) -> bool {
         self.fields.needs_text() || self.fields.has(ItemFieldSet::MIME)
     }
@@ -287,9 +297,25 @@ pub(crate) struct LoadedMail<'c> {
     categories: &'c [CompactString],
     carried: Vec<(usize, OwnedPropValue)>,
     stored: Option<StoredMail>,
-    row: Option<MetadataRow>,
+    row: Option<MailRow<'c>>,
     blob: Option<FetchedBlob>,
     reply_limit: Option<usize>,
+}
+
+enum MailRow<'r> {
+    Owned(MetadataRow),
+    Shared(&'r MetadataRow),
+}
+
+impl Deref for MailRow<'_> {
+    type Target = MetadataRow;
+
+    fn deref(&self) -> &MetadataRow {
+        match self {
+            MailRow::Owned(row) => row,
+            MailRow::Shared(row) => row,
+        }
+    }
 }
 
 impl<'c> LoadedMail<'c> {
@@ -300,10 +326,54 @@ impl<'c> LoadedMail<'c> {
         item: MailItem,
         shape: &MailShape<'_>,
     ) -> trc::Result<Option<Self>> {
-        let Some(message) = cache.email_by_id(&item.document_id) else {
+        Self::build(server, account_id, cache, None, item, shape).await
+    }
+
+    pub async fn load_from(
+        server: &Server,
+        account_id: u32,
+        cache: &'c MessageStoreCache,
+        rows: &'c MailRows,
+        item: MailItem,
+        shape: &MailShape<'_>,
+    ) -> trc::Result<Option<Self>> {
+        Self::build(server, account_id, cache, Some(rows), item, shape).await
+    }
+
+    async fn build(
+        server: &Server,
+        account_id: u32,
+        cache: &'c MessageStoreCache,
+        rows: Option<&'c MailRows>,
+        item: MailItem,
+        shape: &MailShape<'_>,
+    ) -> trc::Result<Option<Self>> {
+        let Some(mut mail) = Self::cached(server, cache, item, shape) else {
             return Ok(None);
         };
-        let mut mail = LoadedMail {
+        if shape.reads_metadata() {
+            let row = match rows.map_or(Lookup::Skip, |rows| rows.lookup(item.document_id)) {
+                Lookup::Found(MetadataValue::Row(row)) => MailRow::Shared(row),
+                Lookup::Found(MetadataValue::Structure(_)) | Lookup::Missing => return Ok(None),
+                Lookup::Skip => match read_row(server, account_id, item.document_id).await? {
+                    Some(row) => MailRow::Owned(row),
+                    None => return Ok(None),
+                },
+            };
+            mail.row = Some(row);
+            mail.fetch_content(server, shape.needs_blob()).await?;
+        }
+        Ok(Some(mail))
+    }
+
+    fn cached(
+        server: &Server,
+        cache: &'c MessageStoreCache,
+        item: MailItem,
+        shape: &MailShape<'_>,
+    ) -> Option<Self> {
+        let message = cache.email_by_id(&item.document_id)?;
+        Some(LoadedMail {
             item,
             keywords: message.keywords(),
             change_id: message.change_id(),
@@ -320,25 +390,7 @@ impl<'c> LoadedMail<'c> {
             reply_limit: shape
                 .needs_class()
                 .then_some(server.core.groupware.itip_inbound_max_ical_size),
-        };
-        if shape.needs_metadata() || shape.needs_blob() {
-            let Some(row) = server
-                .store()
-                .get_value::<MetadataRow>(ValueKey::immutable(
-                    account_id,
-                    Collection::Email,
-                    item.document_id,
-                    EmailField::Metadata,
-                ))
-                .await
-                .caused_by(trc::location!())?
-            else {
-                return Ok(None);
-            };
-            mail.row = Some(row);
-            mail.fetch_content(server, shape.needs_blob()).await?;
-        }
-        Ok(Some(mail))
+        })
     }
 
     pub async fn load_carried(
@@ -1185,4 +1237,21 @@ fn same_text_type(stored: PropType, requested: PropType) -> bool {
                 | (PropType::MvString8, PropType::MvUnicode)
                 | (PropType::MvUnicode, PropType::MvString8)
         )
+}
+
+async fn read_row(
+    server: &Server,
+    account_id: u32,
+    document_id: u32,
+) -> trc::Result<Option<MetadataRow>> {
+    server
+        .store()
+        .get_value::<MetadataRow>(ValueKey::immutable(
+            account_id,
+            Collection::Email,
+            document_id,
+            EmailField::Metadata,
+        ))
+        .await
+        .caused_by(trc::location!())
 }

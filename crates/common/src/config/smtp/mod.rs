@@ -5,6 +5,7 @@
  */
 
 pub mod auth;
+pub mod oauth;
 pub mod queue;
 pub mod report;
 pub mod resolver;

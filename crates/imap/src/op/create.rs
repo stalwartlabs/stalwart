@@ -238,10 +238,8 @@ impl<T: SessionStream> SessionData<T> {
                 return Err(trc::ImapEvent::Error
                     .into_err()
                     .details("Invalid empty path item."));
-            } else if self.server.core.email.is_mailbox_name_too_long(path_item) {
-                return Err(trc::ImapEvent::Error
-                    .into_err()
-                    .details("Mailbox name is too long."));
+            } else if let Err(err) = self.server.core.email.validate_mailbox_name(path_item) {
+                return Err(trc::ImapEvent::Error.into_err().details(err.description()));
             }
             path.push(path_item);
         }

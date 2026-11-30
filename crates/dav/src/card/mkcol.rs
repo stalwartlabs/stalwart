@@ -137,9 +137,11 @@ impl CardMkColRequestHandler for Server {
                 .caused_by(trc::location!())?;
             if prop_stat.has_errors() {
                 prop_stat.fail_dependencies();
+                let namespaces = prop_stat.namespaces();
                 return Ok(HttpResponse::new(StatusCode::FORBIDDEN).with_xml_body(
                     MkColResponse::new(prop_stat.build())
                         .with_namespace(Namespace::CardDav)
+                        .with_namespaces(namespaces)
                         .to_string(),
                 ));
             }
@@ -171,10 +173,12 @@ impl CardMkColRequestHandler for Server {
             .etag();
 
         if let Some(prop_stat) = return_prop_stat {
+            let namespaces = prop_stat.namespaces();
             Ok(HttpResponse::new(StatusCode::CREATED)
                 .with_xml_body(
                     MkColResponse::new(prop_stat.build())
                         .with_namespace(Namespace::CardDav)
+                        .with_namespaces(namespaces)
                         .to_string(),
                 )
                 .with_etag_opt(etag))

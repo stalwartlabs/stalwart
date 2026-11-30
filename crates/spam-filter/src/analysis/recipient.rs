@@ -14,6 +14,11 @@ use smtp_proto::{MAIL_BODY_8BITMIME, MAIL_BODY_BINARYMIME, MAIL_SMTPUTF8};
 use std::future::Future;
 use store::ahash::HashSet;
 
+const MAX_SIMILARITY_RECIPIENTS: usize = 50;
+const MAX_LOCAL_PART_LEN: usize = 64;
+const MAX_FQDN_LEN: usize = 255;
+const MAX_SUBJECT_SCAN: usize = 1024;
+
 pub trait SpamFilterAnalyzeRecipient: Sync + Send {
     fn spam_filter_analyze_recipient(
         &self,
@@ -148,6 +153,11 @@ impl SpamFilterAnalyzeRecipient for Server {
         let mut to_dn_count = 0;
         let mut to_match_envrcpt = 0;
 
+        let subject_lc = ctx
+            .output
+            .subject_lc
+            .get(..ctx.output.subject_lc.floor_char_boundary(MAX_SUBJECT_SCAN))
+            .unwrap_or_default();
         for rcpt in &unique_recipients {
             // Validate name
             if let Some(rcpt_name) = &rcpt.name {
@@ -165,13 +175,10 @@ impl SpamFilterAnalyzeRecipient for Server {
 
             // Check if the local part is present in the subject
             if !rcpt.email.local_part.is_empty() {
-                if ctx.output.subject_lc.contains(rcpt.email.address.as_str()) {
+                if subject_lc.contains(rcpt.email.address.as_str()) {
                     ctx.result.add_tag("RCPT_IN_SUBJECT");
                 } else if rcpt.email.local_part.len() > 3
-                    && ctx
-                        .output
-                        .subject_lc
-                        .contains(rcpt.email.local_part.as_str())
+                    && subject_lc.contains(rcpt.email.local_part.as_str())
                 {
                     ctx.result.add_tag("RCPT_LOCAL_IN_SUBJECT");
                 }
@@ -236,17 +243,23 @@ impl SpamFilterAnalyzeRecipient for Server {
             is_sorted = true;
         }
 
-        let combinations = rcpts.len() * rcpts.len().saturating_sub(1) / 2;
+        rcpts.retain(|rcpt| {
+            rcpt.email.local_part.len() <= MAX_LOCAL_PART_LEN
+                && rcpt.email.domain_part.fqdn.len() <= MAX_FQDN_LEN
+        });
+        rcpts.truncate(MAX_SIMILARITY_RECIPIENTS);
+        let sample = rcpts.as_slice();
+        let combinations = sample.len() * sample.len().saturating_sub(1) / 2;
         if !is_sorted && rcpt_count >= 5 && combinations != 0 {
             // Look for similar recipients
             let mut hits = 0;
             let mut remaining = combinations;
             let is_suspicious = |hits: usize| hits as f64 / combinations as f64 > 0.65;
 
-            'pairs: for i in 0..rcpts.len() {
-                for j in i + 1..rcpts.len() {
-                    let a = &rcpts[i].email;
-                    let b = &rcpts[j].email;
+            'pairs: for (pos, a) in sample.iter().enumerate() {
+                let a = &a.email;
+                for b in sample.iter().skip(pos + 1) {
+                    let b = &b.email;
 
                     if levenshtein_below(&a.local_part, &b.local_part, 3)
                         || (a.domain_part.fqdn != b.domain_part.fqdn

@@ -21,6 +21,7 @@ pub mod report;
 pub mod secret;
 pub mod spam;
 pub mod task;
+pub mod tls;
 
 impl Roles {
     pub fn role_ids(&self) -> Option<&[Id]> {

@@ -15,7 +15,7 @@ pub(crate) use get::requested_href;
 
 use super::{
     ArchivedResource, CacheFit, CachedItem, DavCollection, DavQuery, DavQueryFilter,
-    DavQueryResource,
+    DavQueryResource, assert_propfind_permission,
     uri::{DavUriResource, SyncCursor, UriResource},
 };
 use crate::{
@@ -152,17 +152,7 @@ impl PropFindRequestHandler for Server {
                 | Collection::Calendar
                 | Collection::AddressBook
                 | Collection::CalendarEventNotification => {
-                    // Validate permissions
-                    access_token.enforce_permission(match resource.collection {
-                        Collection::FileNode => Permission::DavFilePropFind,
-                        Collection::Calendar
-                        | Collection::CalendarEvent
-                        | Collection::CalendarEventNotification => Permission::DavCalPropFind,
-                        Collection::AddressBook | Collection::ContactCard => {
-                            Permission::DavCardPropFind
-                        }
-                        _ => unreachable!(),
-                    })?;
+                    assert_propfind_permission(access_token, resource.collection)?;
 
                     self.handle_dav_query(
                         access_token,
@@ -239,17 +229,7 @@ impl PropFindRequestHandler for Server {
 
             if return_children {
                 let ids = if !matches!(resource.collection, Collection::Principal) {
-                    // Validate permissions
-                    access_token.enforce_permission(match resource.collection {
-                        Collection::FileNode => Permission::DavFilePropFind,
-                        Collection::Calendar
-                        | Collection::CalendarEvent
-                        | Collection::CalendarEventNotification => Permission::DavCalPropFind,
-                        Collection::AddressBook | Collection::ContactCard => {
-                            Permission::DavCardPropFind
-                        }
-                        _ => unreachable!(),
-                    })?;
+                    assert_propfind_permission(access_token, resource.collection)?;
                     RoaringBitmap::from_iter(
                         access_token.all_ids_by_collection(resource.collection),
                     )

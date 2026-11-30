@@ -6,9 +6,9 @@
 
 use super::{Endpoints, Mailbox, MailboxAddress, has_data_access, resolve_mailbox};
 use crate::{
-    cache::ExchangeCacheFetch,
+    folders::shared::{SharedMailbox, shared_mailboxes},
     identity,
-    mapi::{emsmdb::access::LogonAccess, http::endpoint_path},
+    mapi::emsmdb::access::LogonAccess,
     oab::advertised_url,
 };
 use common::{Server, auth::AccessToken};
@@ -21,7 +21,7 @@ use exchange_proto::{
         user_agent_is_mapi_http_outlook, write_mobilesync_response, write_outlook_response,
         write_pox_error,
     },
-    common::{Braces, HexCase, time::UtcSeconds},
+    common::time::UtcSeconds,
     mapi::http::Endpoint,
 };
 use http_proto::{HttpRequest, HttpResponse, HttpSessionData, request::fetch_body};
@@ -33,11 +33,8 @@ use store::write::now;
 
 const MOBILESYNC_CULTURE: &str = "en:us";
 const MOBILESYNC_ERROR_STATUS: u8 = 2;
-const MAILBOX_ID_QUERY: &str = "/?MailboxId=";
-const GUID_TEXT_LEN: usize = 36;
 const X_MAPI_HTTP_CAPABILITY: &str = "x-mapihttpcapability";
 const X_CLIENT_CAN_HANDLE: &str = "x-clientcanhandle";
-const MAX_ALTERNATIVE_MAILBOXES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutlookClient {
@@ -49,12 +46,6 @@ enum OutlookClient {
 enum ExHttp {
     Requested,
     NotRequested,
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct MappedMailbox {
-    display_name: Box<str>,
-    smtp: String,
 }
 
 impl OutlookClient {
@@ -133,13 +124,13 @@ impl PoxAutodiscover for Server {
                             && data_access
                             && LogonAccess::of(&access_token, mailbox.account_id).is_some()
                         {
-                            mailbox_id(self, &mailbox).await?
+                            mailbox.mapi_id(self).await?
                         } else {
                             None
                         };
                         let mapped =
                             if data_access && access_token.is_account_id(mailbox.account_id) {
-                                mapped_mailboxes(self, &access_token).await?
+                                shared_mailboxes(self, &access_token).await?
                             } else {
                                 Vec::new()
                             };
@@ -229,61 +220,6 @@ async fn mobilesync(
     Ok(xml_response(out))
 }
 
-async fn mailbox_id(server: &Server, mailbox: &Mailbox) -> trc::Result<Option<String>> {
-    let cache = server.get_cached_exchange(mailbox.account_id).await?;
-    let domain = mailbox
-        .primary
-        .rsplit_once('@')
-        .map_or_else(|| Endpoints::new(server).host, |(_, domain)| domain);
-    let mut mailbox_id = Vec::with_capacity(GUID_TEXT_LEN + 1 + domain.len());
-    identity::mailbox_guid(cache.store_instance, mailbox.account_id).write_text(
-        &mut mailbox_id,
-        HexCase::Lower,
-        Braces::None,
-    );
-    mailbox_id.push(b'@');
-    mailbox_id.extend_from_slice(domain.as_bytes());
-    Ok(String::from_utf8(mailbox_id).ok())
-}
-
-async fn mapped_mailboxes(
-    server: &Server,
-    access_token: &AccessToken,
-) -> trc::Result<Vec<MappedMailbox>> {
-    let member_ids = access_token.member_ids();
-    let mut mapped = Vec::with_capacity(member_ids.size_hint().0.saturating_sub(1));
-    for account_id in member_ids.filter(|&account_id| !access_token.is_account_id(account_id)) {
-        let Some(account) = server.try_account(account_id).await? else {
-            continue;
-        };
-        let Some(smtp) = identity::primary_address(server, &account).await? else {
-            continue;
-        };
-        mapped.push(MappedMailbox {
-            display_name: account
-                .description
-                .clone()
-                .unwrap_or_else(|| account.name.clone()),
-            smtp,
-        });
-    }
-    mapped.sort_unstable();
-    mapped.truncate(MAX_ALTERNATIVE_MAILBOXES);
-    Ok(mapped)
-}
-
-fn mapi_url(endpoints: &Endpoints<'_>, endpoint: Endpoint, mailbox_id: &str) -> String {
-    let path = endpoint_path(endpoint);
-    let mut url = String::with_capacity(
-        endpoints.base.len() + path.len() + MAILBOX_ID_QUERY.len() + mailbox_id.len(),
-    );
-    url.push_str(endpoints.base);
-    url.push_str(path);
-    url.push_str(MAILBOX_ID_QUERY);
-    url.push_str(mailbox_id);
-    url
-}
-
 fn url_pair(url: &str) -> UrlPair<'_> {
     UrlPair::Both {
         internal: Cow::Borrowed(url),
@@ -321,7 +257,7 @@ fn outlook_response(
     data_access: bool,
     client: OutlookClient,
     mapi_mailbox_id: Option<&str>,
-    mapped: &[MappedMailbox],
+    mapped: &[SharedMailbox],
     oab_url: Option<&str>,
 ) -> Vec<u8> {
     let endpoints = Endpoints::new(server);
@@ -331,8 +267,8 @@ fn outlook_response(
     let host = endpoints.host;
     let mapi_urls = mapi_mailbox_id.map(|mailbox_id| {
         (
-            mapi_url(&endpoints, Endpoint::Emsmdb, mailbox_id),
-            mapi_url(&endpoints, Endpoint::Nspi, mailbox_id),
+            endpoints.mapi_url(Endpoint::Emsmdb, mailbox_id),
+            endpoints.mapi_url(Endpoint::Nspi, mailbox_id),
         )
     });
     let mailbox_access = match (&mapi_urls, client) {
@@ -394,7 +330,7 @@ fn outlook_response(
                 .iter()
                 .map(|mailbox| AlternativeMailbox {
                     kind: AltMailboxKind::Delegate,
-                    display_name: Cow::Borrowed(&mailbox.display_name),
+                    display_name: Cow::Borrowed(&mailbox.name),
                     target: AltMailboxTarget::Smtp(Cow::Borrowed(&mailbox.smtp)),
                     owner_smtp_address: Some(Cow::Borrowed(&mailbox.smtp)),
                 })

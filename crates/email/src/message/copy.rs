@@ -9,6 +9,7 @@ use crate::message::{
     index::extractors::VisitText,
     ingest::ThreadInfo,
     ingest_metadata::IngestMetadata,
+    is_valid_date,
     messagedata::{MessageData, PendingMessageData},
     metadata::{HeaderId, MetadataRow},
     sortkeys::MessageSortKeys,
@@ -139,7 +140,10 @@ impl EmailCopy for Server {
         }
         let envelope = metadata.root().envelope();
         let subject = metadata.thread_subject_with(root_headers, &headers);
-        let sent_at = envelope.datetime().map(|date| date.to_timestamp());
+        let sent_at = envelope
+            .datetime()
+            .filter(is_valid_date)
+            .map(|date| date.to_timestamp());
 
         message_ids.sort_unstable();
         message_ids.dedup();

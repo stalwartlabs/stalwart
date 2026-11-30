@@ -11,9 +11,10 @@ use super::{
     mail_allowed,
     props::ItemProp,
     render::{DisplayNames, LoadedMail, MailShape, MailView, render},
+    rows::{MAIL_ROWS_PER_READ, MailRows},
 };
 use crate::{
-    eas::convert::flag::StoredFlags,
+    eas::{convert::flag::StoredFlags, mail_search::MailSearch},
     ews::{
         calendar::{
             Events, calendar_of,
@@ -23,7 +24,7 @@ use crate::{
         contact::{Contacts, address_book_of},
         context::EwsContext,
         filter::{Filter, FilterProp, PropValue},
-        folder::{FolderSelector, get::Window, resolve_folder},
+        folder::{FolderSelector, get::Window, resolve_folder, shared::names_shared_root},
         groupware::find::find_items,
         reply::{RESPONSE_CAPACITY, ews_response},
         task::{Tasks, task_list_of},
@@ -56,6 +57,8 @@ use store::roaring::RoaringBitmap;
 
 const GROUP_BY_UNSUPPORTED: &str = "GroupBy is not supported.";
 const SORT_UNSUPPORTED: &str = "The property cannot be used for sorting.";
+const QUERY_STRING_UNSUPPORTED: &str = "QueryString is supported only on mail folders.";
+const QUERY_STRING_NO_TERMS: &str = "The query string has no searchable terms.";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SortKey {
@@ -101,6 +104,7 @@ pub(crate) async fn find_item(
     let ids = EmailIds::load(server, ctx).await?;
     let mut shape = MailShape::new(&request.shape, ShapeUse::List);
     let mut receiver_loaded = false;
+    let mut rows = MailRows::new();
     let view = request.view.as_ref().map(page_view);
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::FindItem);
@@ -108,7 +112,19 @@ pub(crate) async fn find_item(
     let mut tasks = None;
     let mut events = None;
     for id in &request.parent_folder_ids {
-        let parent = match resolve_folder(server, ctx, &tree, FolderSelector::from(id)).await? {
+        let selector = FolderSelector::from(id);
+        if names_shared_root(ctx, selector) {
+            let mut body = messages.begin_message(&Status::SUCCESS);
+            let w = body.writer();
+            w.start(M, "RootFolder");
+            Window::new(view.as_ref(), 0).paging.write_attrs(w);
+            w.start(T, "Items");
+            w.end(T, "Items");
+            w.end(M, "RootFolder");
+            body.finish();
+            continue;
+        }
+        let parent = match resolve_folder(server, ctx, &tree, selector).await? {
             Ok(entry) => entry,
             Err(status) => {
                 messages.message(&MessageResult::<FindItemMessage> { status, body: None });
@@ -118,6 +134,19 @@ pub(crate) async fn find_item(
         if !ctx.access.of(parent.node).reads_items() {
             messages.message(&MessageResult::<FindItemMessage> {
                 status: ItemError::Forbidden.status(),
+                body: None,
+            });
+            continue;
+        }
+        if request.query_string.is_some()
+            && (request.traversal == ItemQueryTraversal::Associated
+                || mailbox_of(parent.node).is_none())
+        {
+            messages.message(&MessageResult::<FindItemMessage> {
+                status: Status::error(
+                    ResponseCode::ErrorInvalidOperation,
+                    QUERY_STRING_UNSUPPORTED,
+                ),
                 body: None,
             });
             continue;
@@ -257,19 +286,29 @@ pub(crate) async fn find_item(
                 page.iter().map(|candidate| candidate.document_id),
             )
             .await?;
-        for candidate in page {
-            let item = MailItem {
-                mailbox_id,
-                document_id: candidate.document_id,
-            };
-            let Some(mut mail) = LoadedMail::load(server, account_id, &cache, item, &shape).await?
-            else {
-                continue;
-            };
-            mail.take_flags(&mut flags);
-            let headers = mail.headers()?;
-            let view = MailView::new(&mail, &headers, false)?;
-            render(&shape, &ids, &mail, &view, DisplayNames::Header).write(w);
+        for chunk in page.chunks(MAIL_ROWS_PER_READ) {
+            rows.read(
+                server,
+                account_id,
+                &shape,
+                chunk.iter().map(|candidate| candidate.document_id),
+            )
+            .await?;
+            for candidate in chunk {
+                let item = MailItem {
+                    mailbox_id,
+                    document_id: candidate.document_id,
+                };
+                let Some(mut mail) =
+                    LoadedMail::load_from(server, account_id, &cache, &rows, item, &shape).await?
+                else {
+                    continue;
+                };
+                mail.take_flags(&mut flags);
+                let headers = mail.headers()?;
+                let view = MailView::new(&mail, &headers, false)?;
+                render(&shape, &ids, &mail, &view, DisplayNames::Header).write(w);
+            }
         }
         w.end(T, "Items");
         w.end(M, "RootFolder");
@@ -329,6 +368,34 @@ async fn select(
             SortDirection::Descending,
         ));
     }
+    let account_id = ctx.account.account_id;
+    let found = match &request.query_string {
+        Some(query) => {
+            let mut search = MailSearch::default();
+            search.add_mailbox(cache, mailbox_id, false);
+            search.push_free_text(&query.text, server.core.email.default_language);
+            if search.text.is_empty() {
+                return Ok(Err(Status::error(
+                    ResponseCode::ErrorInvalidOperation,
+                    QUERY_STRING_NO_TERMS,
+                )));
+            }
+            Some(
+                search
+                    .run(server, account_id, cache)
+                    .await?
+                    .into_iter()
+                    .map(|hit| hit.document_id)
+                    .collect::<RoaringBitmap>(),
+            )
+        }
+        None => None,
+    };
+    let in_scope = |document_id: &u32| {
+        found
+            .as_ref()
+            .is_none_or(|found| found.contains(*document_id))
+    };
     let filter_props = || filter.iter().flat_map(|filter| filter.props());
     let needs_metadata = filter_props().any(ItemProp::needs_metadata)
         || order.iter().any(|(source, _)| source.needs_metadata());
@@ -346,7 +413,6 @@ async fn select(
     } else {
         MailShape::id_only()
     };
-    let account_id = ctx.account.account_id;
     let reads_flags = filter_props()
         .chain(order.iter().filter_map(|(source, _)| match source {
             SortSource::Value(prop) => Some(*prop),
@@ -366,6 +432,7 @@ async fn select(
             &cache
                 .in_mailbox(mailbox_id)
                 .map(|message| message.document_id())
+                .filter(in_scope)
                 .collect::<RoaringBitmap>(),
         )
         .await?
@@ -373,58 +440,76 @@ async fn select(
         StoredFlags::default()
     };
     let mut candidates = Vec::new();
-    for message in cache.in_mailbox(mailbox_id) {
-        let item = MailItem {
-            mailbox_id,
-            document_id: message.document_id(),
-        };
-        let Some(mut mail) = LoadedMail::load(server, account_id, cache, item, &probe).await?
-        else {
-            continue;
-        };
-        mail.take_flags(&mut flags);
-        let mut headers = mail.headers()?;
-        let location = if reads_location {
-            meeting_location(server, &mail, &headers).await?
-        } else {
-            None
-        };
-        let mut view = MailView::new(&mail, &headers, joined)?;
-        if (filters_class || sorts_class) && view.has_unresolved_class() {
-            let ambiguous = sorts_class
-                || filter.as_ref().is_some_and(|filter| {
-                    let mut outcomes = REPLY_CLASSES.into_iter().map(|class| {
-                        view.assume_reply_class(class);
-                        filter.matches(&|prop| item_value(&mail, &view, location.as_deref(), prop))
+    let mut rows = MailRows::new();
+    let mut chunk = Vec::with_capacity(MAIL_ROWS_PER_READ);
+    let mut document_ids = cache
+        .in_mailbox(mailbox_id)
+        .map(|message| message.document_id())
+        .filter(in_scope);
+    loop {
+        chunk.clear();
+        chunk.extend(document_ids.by_ref().take(MAIL_ROWS_PER_READ));
+        if chunk.is_empty() {
+            break;
+        }
+        rows.read(server, account_id, &probe, chunk.iter().copied())
+            .await?;
+        for &document_id in &chunk {
+            let item = MailItem {
+                mailbox_id,
+                document_id,
+            };
+            let Some(mut mail) =
+                LoadedMail::load_from(server, account_id, cache, &rows, item, &probe).await?
+            else {
+                continue;
+            };
+            mail.take_flags(&mut flags);
+            let mut headers = mail.headers()?;
+            let location = if reads_location {
+                meeting_location(server, &mail, &headers).await?
+            } else {
+                None
+            };
+            let mut view = MailView::new(&mail, &headers, joined)?;
+            if (filters_class || sorts_class) && view.has_unresolved_class() {
+                let ambiguous = sorts_class
+                    || filter.as_ref().is_some_and(|filter| {
+                        let mut outcomes = REPLY_CLASSES.into_iter().map(|class| {
+                            view.assume_reply_class(class);
+                            filter.matches(&|prop| {
+                                item_value(&mail, &view, location.as_deref(), prop)
+                            })
+                        });
+                        let first = outcomes.next();
+                        outcomes.any(|outcome| Some(outcome) != first)
                     });
-                    let first = outcomes.next();
-                    outcomes.any(|outcome| Some(outcome) != first)
-                });
-            if ambiguous {
-                drop(view);
-                drop(headers);
-                mail.resolve_reply(server).await?;
-                headers = mail.headers()?;
-                view = MailView::new(&mail, &headers, joined)?;
+                if ambiguous {
+                    drop(view);
+                    drop(headers);
+                    mail.resolve_reply(server).await?;
+                    headers = mail.headers()?;
+                    view = MailView::new(&mail, &headers, joined)?;
+                }
             }
+            let value = |prop| item_value(&mail, &view, location.as_deref(), prop);
+            if filter
+                .as_ref()
+                .is_some_and(|filter| !filter.matches(&value))
+            {
+                continue;
+            }
+            candidates.push(Candidate {
+                document_id: item.document_id,
+                keys: order
+                    .iter()
+                    .map(|(source, _)| match source {
+                        SortSource::Value(prop) => sort_key(value(*prop)),
+                        SortSource::Ranked(_) => SortKey::Missing,
+                    })
+                    .collect(),
+            });
         }
-        let value = |prop| item_value(&mail, &view, location.as_deref(), prop);
-        if filter
-            .as_ref()
-            .is_some_and(|filter| !filter.matches(&value))
-        {
-            continue;
-        }
-        candidates.push(Candidate {
-            document_id: item.document_id,
-            keys: order
-                .iter()
-                .map(|(source, _)| match source {
-                    SortSource::Value(prop) => sort_key(value(*prop)),
-                    SortSource::Ranked(_) => SortKey::Missing,
-                })
-                .collect(),
-        });
     }
     rank(server, account_id, &order, &mut candidates).await?;
     candidates.sort_unstable_by(|a, b| {

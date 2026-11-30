@@ -18,7 +18,6 @@ use jmap_proto::{
     error::set::SetError,
     method::set::{SetRequest, SetResponse},
     object::calendar_event_notification,
-    request::IntoValid,
     types::state::State,
 };
 use store::{
@@ -71,7 +70,7 @@ impl CalendarEventNotificationSet for Server {
         }
 
         // Process updates
-        for (id, _) in request.unwrap_update().into_valid() {
+        for (id, _) in request.unwrap_update() {
             response.not_updated.append(
                 id,
                 SetError::forbidden().with_description("Cannot update event notifications."),
@@ -79,7 +78,7 @@ impl CalendarEventNotificationSet for Server {
         }
 
         // Process deletions
-        for id in request.unwrap_destroy().into_valid() {
+        for id in response.collect_will_destroy(request.unwrap_destroy()) {
             let document_id = id.document_id();
 
             if !cache.item_by_id(document_id).is_some_and(|resource| {

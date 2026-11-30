@@ -225,9 +225,12 @@ impl FilePropPatchRequestHandler for Server {
         };
 
         if headers.ret != Return::Minimal || !is_success {
+            let namespaces = items.namespaces();
             Ok(HttpResponse::new(StatusCode::MULTI_STATUS)
                 .with_xml_body(
-                    MultiStatus::new(vec![Response::new_propstat(href, items.build())]).to_string(),
+                    MultiStatus::new(vec![Response::new_propstat(href, items.build())])
+                        .with_namespaces(namespaces)
+                        .to_string(),
                 )
                 .with_etag(etag))
         } else {

@@ -58,12 +58,7 @@ pub mod telemetry;
 
 pub(crate) struct RegistryGetResponse<'x> {
     pub server: &'x Server,
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
     pub access_token: &'x AccessToken,
-    // SPDX-SnippetEnd
     pub account_id: u32,
     pub ids: Option<Vec<Id>>,
     pub properties: AHashSet<Property>,

@@ -134,6 +134,27 @@ pub struct Logo {
     pub height: Option<u32>,
 }
 
+impl Logo {
+    pub fn media_type_from_url(url: &str) -> Option<&'static str> {
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        let file_name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        let (_, extension) = file_name.rsplit_once('.')?;
+        hashify::map_ignore_case!(
+            extension.as_bytes(),
+            &'static str,
+            "png" => "image/png",
+            "svg" => "image/svg+xml",
+            "jpg" => "image/jpeg",
+            "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "ico" => "image/x-icon",
+        )
+        .copied()
+    }
+}
+
 /// Help links for users and developers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Help {

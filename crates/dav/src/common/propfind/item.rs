@@ -39,6 +39,7 @@ use groupware::{
     calendar::{
         ArchivedTimezone, SupportedComponent,
         availability::{Inclusion, PrincipalRole},
+        color::CssColor,
         privacy::EventPrivacy,
         working_hours::{WorkingHoursHandler, ical::always_available_vavailability},
     },
@@ -548,6 +549,34 @@ impl PropFindItemBuilder for Server {
                         } else {
                             fields_not_found.push(DavPropertyValue::empty(property.clone()));
                         }
+                    }
+                    (CalDavProperty::CalendarColor, ArchivedResource::Calendar(calendar)) => {
+                        if let Some(rgb) = calendar
+                            .inner
+                            .preferences(personal_id)
+                            .and_then(|preferences| preferences.color.as_deref())
+                            .and_then(CssColor::parse_rgb)
+                        {
+                            fields.push(DavPropertyValue::new(
+                                property.clone(),
+                                format!("#{rgb:06X}FF"),
+                            ));
+                        } else {
+                            fields_not_found.push(DavPropertyValue::empty(property.clone()));
+                        }
+                    }
+                    (CalDavProperty::CalendarOrder, ArchivedResource::Calendar(calendar)) => {
+                        fields.push(DavPropertyValue::new(
+                            property.clone(),
+                            DavValue::Uint64(
+                                calendar
+                                    .inner
+                                    .personal_preferences(personal_id)
+                                    .map_or(0, |preferences| {
+                                        u64::from(preferences.sort_order.to_native())
+                                    }),
+                            ),
+                        ));
                     }
                     (CalDavProperty::CalendarTimezone, ArchivedResource::Calendar(calendar)) => {
                         if let Some(ArchivedTimezone::Custom(tz)) = calendar

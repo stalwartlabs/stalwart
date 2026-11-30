@@ -9,6 +9,7 @@ use crate::{
     analysis::{ExcessEncoding, excess_encoding},
 };
 use common::Server;
+use mail_auth::DmarcResult;
 use mail_parser::HeaderName;
 use nlp::tokenizers::types::{TokenType, TypesTokenizer};
 use smtp_proto::{MAIL_BODY_8BITMIME, MAIL_BODY_BINARYMIME, MAIL_SMTPUTF8};
@@ -111,8 +112,15 @@ pub fn analyze_from(ctx: &mut SpamFilterContext<'_>) {
                     })
                     .next()
             {
-                if (from_addr_is_valid
-                    && from_name_addr.domain_part.sld != from_addr.domain_part.sld)
+                let same_sld = from_name_addr.domain_part.sld == from_addr.domain_part.sld;
+                if from_addr_is_valid
+                    && same_sld
+                    && matches!(ctx.input.dmarc_result, Some(DmarcResult::Pass))
+                {
+                    if from_name_addr != *from_addr {
+                        ctx.result.add_tag("FROM_NEQ_DISPLAY_NAME");
+                    }
+                } else if (from_addr_is_valid && !same_sld)
                     || (!env_from_empty
                         && ctx.output.env_from_addr.domain_part.sld
                             != from_name_addr.domain_part.sld)
@@ -223,3 +231,8 @@ pub fn analyze_from(ctx: &mut SpamFilterContext<'_>) {
         }
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/spam-filter/src/analysis/from/tests.rs"]
+mod tests;

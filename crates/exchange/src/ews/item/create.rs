@@ -658,6 +658,7 @@ async fn create_one(
                     message: Outgoing::Composed {
                         raw,
                         save_copy: save_copy.map(|mailbox_id| SaveCopy {
+                            account_id: ctx.account.account_id,
                             mailbox_id,
                             carried: (!carried.is_empty()).then_some(carried),
                         }),

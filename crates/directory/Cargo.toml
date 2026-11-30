@@ -1,6 +1,6 @@
 [package]
 name = "directory"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 
 [dependencies]
@@ -30,6 +30,7 @@ compact_str = "0.10.0"
 hashify = "0.3"
 form_urlencoded = "1.2.3"
 parking_lot = "0.13.0"
+subtle = "2.6"
 
 [dev-dependencies]
 tokio = { version = "1.54", features = ["full"] }

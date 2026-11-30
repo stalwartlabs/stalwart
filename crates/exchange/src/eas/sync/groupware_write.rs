@@ -7,7 +7,6 @@
 use super::{
     email::ItemReply,
     groupware::{GroupwareKind, GroupwareTarget, OwnBound, shows_event},
-    server_id,
     state::ClientView,
 };
 use crate::{
@@ -50,7 +49,6 @@ use exchange_proto::{
         types::{Class, EasDateTime},
         wbxml::WbxmlLimits,
     },
-    ids::eas::EasServerId,
 };
 use groupware::{
     cache::GroupwareCache,
@@ -215,7 +213,7 @@ impl<'x> GroupwareWriter<'x> {
                     Ok(Added { document_id, uid }) => ItemReply::Add {
                         class: *class,
                         client_id: client_id.to_string(),
-                        server_id: Some(server_id(self.target.container_id, document_id)),
+                        server_id: Some(self.ctx.server_id(self.target.container_id, document_id)),
                         status: SyncStatus::SUCCESS,
                         uid,
                     },
@@ -917,7 +915,8 @@ impl<'x> GroupwareWriter<'x> {
     }
 
     fn item_id(&self, server_id: &str) -> Option<u32> {
-        EasServerId::decode(server_id)
+        self.ctx
+            .decode_server_id(server_id)
             .filter(|id| id.container == self.target.container_id)
             .map(|id| id.id)
     }

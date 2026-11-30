@@ -65,6 +65,10 @@ impl JmapConfig {
             Capability::Mail,
             Capabilities::Empty(EmptyCapabilities::default()),
         );
+        self.capabilities.session.append(
+            Capability::MailShare,
+            Capabilities::Empty(EmptyCapabilities::default()),
+        );
         self.capabilities.account.insert(
             Capability::Mail,
             Capabilities::Mail(MailCapabilities {

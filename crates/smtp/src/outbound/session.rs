@@ -11,6 +11,7 @@ use crate::outbound::error::ClientError;
 use crate::queue::{Error, MessageWrapper, Recipient, RecipientBlob, Status};
 use crate::queue::{ErrorDetails, HostResponse, UnexpectedResponse};
 use common::Server;
+use common::config::smtp::oauth::RelayAuth;
 use common::config::smtp::queue::ConnectionStrategy;
 use compact_str::CompactString;
 use directory::Credentials;
@@ -33,6 +34,7 @@ pub struct SessionParams<'x> {
     pub server: &'x Server,
     pub hostname: &'x str,
     pub credentials: Option<&'x Credentials>,
+    pub relay_auth: Option<&'x RelayAuth>,
     pub capabilities: Option<EhloResponse<String>>,
     pub is_smtp: bool,
     pub local_hostname: &'x str,
@@ -87,6 +89,11 @@ impl MessageWrapper {
         if let Some(credentials) = params.credentials {
             let time = Instant::now();
             if let Err(err) = smtp_client.authenticate(credentials, &capabilities).await {
+                if let (ClientError::AuthenticationFailed(_), Some(relay_auth)) =
+                    (&err, params.relay_auth)
+                {
+                    relay_auth.invalidate(credentials);
+                }
                 trc::event!(
                     Delivery(DeliveryEvent::AuthFailed),
                     SpanId = params.session_id,

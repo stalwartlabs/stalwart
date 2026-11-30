@@ -5,9 +5,9 @@
  */
 
 use crate::schema::prelude::{
-    PublicStringOptional, PublicStringValue, PublicText, SecretKey, SecretKeyEnvironmentVariable,
-    SecretKeyFile, SecretKeyOptional, SecretKeyValue, SecretText, SecretTextOptional,
-    SecretTextValue,
+    PublicStringOptional, PublicStringValue, PublicText, PublicTextOptional, SecretKey,
+    SecretKeyEnvironmentVariable, SecretKeyFile, SecretKeyOptional, SecretKeyValue, SecretText,
+    SecretTextOptional, SecretTextValue,
 };
 use std::borrow::Cow;
 
@@ -37,6 +37,19 @@ impl PublicText {
             PublicText::Text(value) => Ok(Cow::Borrowed(value.value.as_str())),
             PublicText::File(file) => file.secret().await.map(Cow::Owned),
             PublicText::EnvironmentVariable(env_var) => env_var.secret().map(Cow::Owned),
+        }
+    }
+}
+
+impl PublicTextOptional {
+    pub async fn value(&self) -> Result<Option<Cow<'_, str>>, String> {
+        match self {
+            PublicTextOptional::None => Ok(None),
+            PublicTextOptional::Text(value) => Ok(Some(Cow::Borrowed(value.value.as_str()))),
+            PublicTextOptional::File(file) => file.secret().await.map(|s| Some(Cow::Owned(s))),
+            PublicTextOptional::EnvironmentVariable(env_var) => {
+                env_var.secret().map(|s| Some(Cow::Owned(s)))
+            }
         }
     }
 }

@@ -5,13 +5,19 @@
  */
 
 use crate::{
-    folders::{ContainerClass, FolderEntry, FolderNode, SpecialFolder, WritableFolder},
+    folders::{
+        ContainerClass, FolderEntry, FolderNode, SpecialFolder, WritableFolder,
+        shared::{FolderOwner, ScopedNode},
+    },
     store::{FolderKind, FolderRef, eas::StoredFolder},
 };
 use exchange_proto::{
     common::token::TokenBuf,
     eas::types::FolderType,
-    ids::{eas::EasCollectionId, token::ObjectKind},
+    ids::{
+        eas::{EasCollectionId, EasItemRef, EasServerId, EasSharedCollectionId, EasSharedServerId},
+        token::ObjectKind,
+    },
 };
 
 const STORED_KIND_MASK: u8 = 0x3F;
@@ -22,10 +28,14 @@ const VIRTUAL_GROUP: usize = 3;
 
 impl FolderNode {
     pub(crate) fn eas_collection_id(&self) -> TokenBuf {
+        self.eas_collection().encode()
+    }
+
+    fn eas_collection(&self) -> EasCollectionId {
         let (kind, id) = self
             .object_id()
             .unwrap_or((ObjectKind::VirtualFolder, self.to_stored().id));
-        EasCollectionId { kind, id }.encode()
+        EasCollectionId { kind, id }
     }
 
     pub(crate) fn from_eas_collection_id(id: &str) -> Option<Self> {
@@ -46,6 +56,40 @@ impl FolderNode {
                 FolderKind::FileNode | FolderKind::Virtual => VIRTUAL_GROUP,
             },
             FolderNode::Special(_) => VIRTUAL_GROUP,
+        }
+    }
+}
+
+impl ScopedNode {
+    pub(crate) fn eas_collection_id(self) -> TokenBuf {
+        match self.owner {
+            FolderOwner::Own => self.node.eas_collection_id(),
+            FolderOwner::Shared(account) => EasSharedCollectionId {
+                account,
+                collection: self.node.eas_collection(),
+            }
+            .encode(),
+        }
+    }
+}
+
+impl FolderOwner {
+    pub(crate) fn eas_server_id(self, container: u32, id: u32) -> TokenBuf {
+        let item = EasServerId { container, id };
+        match self {
+            FolderOwner::Own => item.encode(),
+            FolderOwner::Shared(account) => EasSharedServerId { account, item }.encode(),
+        }
+    }
+
+    pub(crate) fn decode_eas_server_id(self, server_id: &str) -> Option<EasServerId> {
+        match (EasItemRef::decode(server_id)?, self) {
+            (EasItemRef::Own(item), FolderOwner::Own) => Some(item),
+            (
+                EasItemRef::Shared(EasSharedServerId { account, item }),
+                FolderOwner::Shared(owner),
+            ) if account == owner => Some(item),
+            _ => None,
         }
     }
 }

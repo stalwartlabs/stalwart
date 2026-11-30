@@ -34,10 +34,19 @@ impl LdapDirectory {
         };
 
         let timeout = config.timeout.into_inner();
-        let settings = LdapConnSettings::new()
+        let mut settings = LdapConnSettings::new()
             .set_conn_timeout(timeout)
             .set_starttls(config.use_tls)
             .set_no_tls_verify(config.allow_invalid_certs);
+        if matches!(config.tls_settings, structs::TlsClientSettings::Custom(_)) {
+            settings = settings.set_config(Arc::new(
+                config
+                    .tls_settings
+                    .material()
+                    .await?
+                    .client_config(config.allow_invalid_certs)?,
+            ));
+        }
         #[cfg_attr(not(feature = "enterprise"), allow(unused_mut))]
         let mut urls = vec![config.url];
         // SPDX-SnippetBegin

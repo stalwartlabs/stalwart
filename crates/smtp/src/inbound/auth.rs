@@ -250,13 +250,18 @@ impl<T: SessionStream> Session<T> {
         };
 
         let result = match result {
-            Ok(access_token) => self.server.account_info(access_token.account_id()).await,
+            Ok(access_token) => self
+                .server
+                .account_info(access_token.account_id())
+                .await
+                .map(|account_info| (account_info, access_token)),
             Err(err) => Err(err),
         };
 
         match result {
-            Ok(account_info) => {
+            Ok((account_info, access_token)) => {
                 self.data.authenticated_as = account_info.into();
+                self.data.access_token = access_token.into();
                 self.eval_post_auth_params().await;
                 self.write(b"235 2.7.0 Authentication succeeded.\r\n")
                     .await?;
@@ -337,6 +342,36 @@ impl<T: SessionStream> Session<T> {
                 .await?;
             Err(())
         }
+    }
+
+    pub async fn assert_session_access(&mut self) -> Result<(), ()> {
+        let Some(access_token) = &self.data.access_token else {
+            return Ok(());
+        };
+        if self.server.is_access_token_current(access_token) {
+            return Ok(());
+        }
+        let err = match Box::pin(
+            self.server
+                .assert_session_access(access_token, self.data.remote_ip),
+        )
+        .await
+        {
+            Ok(Some(renewed)) => {
+                self.data.access_token = Some(renewed);
+                return Ok(());
+            }
+            Ok(None) => return Ok(()),
+            Err(err) => err,
+        };
+        let response: &[u8] = if matches!(err.as_ref(), trc::EventType::Security(_)) {
+            b"421 4.7.0 Account access changed, closing connection.\r\n"
+        } else {
+            b"421 4.3.0 Temporary server failure, closing connection.\r\n"
+        };
+        trc::error!(err.span_id(self.data.session_id));
+        self.write(response).await?;
+        Err(())
     }
 
     pub fn authenticated_as(&self) -> Option<&str> {

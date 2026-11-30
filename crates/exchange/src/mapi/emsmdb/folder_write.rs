@@ -66,6 +66,7 @@ impl From<FolderWriteError> for ErrorCode {
             FolderWriteError::Unsupported => ErrorCode::NOT_SUPPORTED,
             FolderWriteError::EmptyName
             | FolderWriteError::NameTooLong
+            | FolderWriteError::InvalidName
             | FolderWriteError::InvalidParent
             | FolderWriteError::InvalidSearch => ErrorCode::INVALID_PARAM,
             FolderWriteError::Cycle => ErrorCode::FOLDER_CYCLE,

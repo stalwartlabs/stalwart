@@ -84,6 +84,7 @@ pub enum FolderWriteError {
     Unsupported,
     EmptyName,
     NameTooLong,
+    InvalidName,
     ParentNotFound,
     InvalidParent,
     Cycle,
@@ -335,20 +336,25 @@ impl FolderWrites for Server {
                 .await?
             }
             WritableFolder::Calendar => {
-                let content = if class == Some(ContainerClass::Task) {
-                    if let Err(err) = groupware::task_list(self, access_token, account_id).await? {
-                        return Ok(Err(err));
-                    }
-                    CalendarContent::Tasks
+                let (content, parent) = if class == Some(ContainerClass::Task) {
+                    let list = match groupware::task_list(self, access_token, account_id).await? {
+                        Ok(list) => list,
+                        Err(err) => return Ok(Err(err)),
+                    };
+                    let parent = match create.parent {
+                        FolderNode::Special(SpecialFolder::Tasks) => FolderNode::Stored(list),
+                        parent => parent,
+                    };
+                    (CalendarContent::Tasks, parent)
                 } else {
-                    CalendarContent::Events
+                    (CalendarContent::Events, create.parent)
                 };
                 groupware::create_calendar(
                     self,
                     access_token,
                     account_id,
                     create.name,
-                    create.parent,
+                    parent,
                     content,
                     create.client_key,
                 )

@@ -234,6 +234,7 @@ impl MailDelivery for Server {
                                 received_at: None,
                                 source: IngestSource::Smtp {
                                     deliver_to: &rcpt.address,
+                                    original_to: rcpt.rcpt_to.as_deref(),
                                     envelope_from: &message.sender_address,
                                     sender_authentication: message.sender_authentication,
                                     is_spam: rcpt.is_spam(),

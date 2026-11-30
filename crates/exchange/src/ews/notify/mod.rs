@@ -11,12 +11,19 @@ pub mod subscription;
 
 use super::{
     context::EwsContext,
-    folder::{FolderSelector, folder_id, resolve_folder},
+    folder::{
+        FolderSelector, folder_id, folder_not_found, resolve_folder, shared::names_shared_root,
+        special_of,
+    },
     item::{EmailIds, mail_allowed},
     reply::{RESPONSE_CAPACITY, ews_response},
+    target::admitted,
 };
 use crate::{
-    folders::{ContainerClass, FolderNode, FolderTree},
+    folders::{
+        ContainerClass, FolderNode, FolderTree,
+        shared::{group_root, is_listed, shared_mailboxes},
+    },
     session::ExchangeSessionSlot,
     store::{FolderKind, FolderRef},
 };
@@ -58,8 +65,8 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, slice, sync::Arc, time::Duration};
 use store::{rand, write::now};
 use subscription::{
-    Batch, Delivery, EwsSubscription, EwsTombstone, NewSubscription, Next, STREAMING_IDLE_TTL,
-    ServerBusy, TOMBSTONE_TTL,
+    AccountEvent, Batch, Cursors, Delivery, EwsSubscription, EwsTombstone, NewSubscription, Next,
+    STREAMING_IDLE_TTL, ServerBusy, TOMBSTONE_TTL, Watch, Watches,
 };
 
 const PUSH_UNSUPPORTED: &str =
@@ -97,6 +104,16 @@ pub(crate) struct Snapshot {
     pub groupware: [Option<GroupwareScan>; GROUPWARE_KINDS],
 }
 
+pub(crate) struct AccountSnapshot {
+    pub account_id: u32,
+    pub mail: bool,
+    pub snapshot: Snapshot,
+}
+
+pub(crate) struct Snapshots(SmallVec<[AccountSnapshot; 1]>);
+
+pub(crate) type Accounts = SmallVec<[u32; 4]>;
+
 impl Snapshot {
     pub async fn load(server: &Server, ctx: &EwsContext) -> trc::Result<Self> {
         let account_id = ctx.account.account_id;
@@ -131,7 +148,7 @@ impl Snapshot {
             if let Some(scan) = slot {
                 let windows = subscriptions
                     .iter()
-                    .map(|subscription| subscription.groupware_window(index));
+                    .filter_map(|subscription| subscription.groupware_window(account_id, index));
                 scan.load_log(server, account_id, windows).await?;
             }
         }
@@ -143,10 +160,6 @@ impl Snapshot {
             .iter()
             .flatten()
             .any(GroupwareScan::is_behind)
-    }
-
-    pub fn input<'x>(&'x self, subscription: &'x EwsSubscription, now: u64) -> ScanInput<'x> {
-        self.scoped_input(&subscription.scope, subscription.mail, now)
     }
 
     fn scoped_input<'x>(&'x self, scope: &'x Scope, mail: bool, now: u64) -> ScanInput<'x> {
@@ -161,61 +174,6 @@ impl Snapshot {
                 .groupware
                 .each_ref()
                 .map(|slot| slot.as_ref().map(GroupwareScan::input)),
-        }
-    }
-
-    pub fn notification(
-        &self,
-        subscription: &EwsSubscription,
-        batch: &Batch,
-    ) -> Notification<'static> {
-        let watermark = |seq| {
-            Some(Watermark(Cow::Owned(
-                subscription.watermark(seq).encode().as_str().into(),
-            )))
-        };
-        let timestamp = DateTime::utc(UtcSeconds(
-            i64::try_from(batch.timestamp).unwrap_or(i64::MAX),
-        ));
-        let events = if batch.events.is_empty() {
-            vec![Event::Status {
-                watermark: watermark(batch.watermark(0)),
-            }]
-        } else {
-            batch
-                .events
-                .iter()
-                .enumerate()
-                .map(|(index, event)| {
-                    let object = |place: &Place, live: bool| ObjectEvent {
-                        watermark: watermark(batch.watermark(index)),
-                        timestamp,
-                        object: self.object(place.object, live),
-                        parent_folder_id: self.folder(place.parent, true),
-                    };
-                    match event {
-                        ScanEvent::Created(place) => Event::Created(object(place, true)),
-                        ScanEvent::NewMail(place) => Event::NewMail(object(place, true)),
-                        ScanEvent::Deleted(place) => Event::Deleted(object(place, false)),
-                        ScanEvent::Modified { place, unread } => Event::Modified {
-                            event: object(place, true),
-                            unread_count: unread
-                                .map(|unread| i32::try_from(unread).unwrap_or(i32::MAX)),
-                        },
-                        ScanEvent::Moved { to, from } => Event::Moved(MovedEvent {
-                            event: object(to, true),
-                            old_object: self.object(from.object, false),
-                            old_parent_folder_id: self.folder(from.parent, true),
-                        }),
-                    }
-                })
-                .collect()
-        };
-        Notification {
-            subscription_id: SubscriptionId(Cow::Owned(subscription.id.encode().as_str().into())),
-            previous_watermark: watermark(batch.previous),
-            more_events: Some(batch.more),
-            events,
         }
     }
 
@@ -276,6 +234,144 @@ impl Snapshot {
             }
         }
     }
+}
+
+impl Snapshots {
+    pub async fn load(server: &Server, ctx: &EwsContext, accounts: &[u32]) -> trc::Result<Self> {
+        let mut loaded = SmallVec::with_capacity(accounts.len());
+        for &account_id in accounts {
+            if account_id == ctx.account.account_id {
+                loaded.push(AccountSnapshot {
+                    account_id,
+                    mail: mail_allowed(ctx).is_ok(),
+                    snapshot: Snapshot::load(server, ctx).await?,
+                });
+            } else if let Some(group) = admitted(server, ctx, account_id).await? {
+                loaded.push(AccountSnapshot {
+                    account_id,
+                    mail: mail_allowed(&group).is_ok(),
+                    snapshot: Snapshot::load(server, &group).await?,
+                });
+            }
+        }
+        Ok(Snapshots(loaded))
+    }
+
+    pub fn get(&self, account_id: u32) -> Option<&AccountSnapshot> {
+        self.0.iter().find(|loaded| loaded.account_id == account_id)
+    }
+
+    pub async fn load_logs(
+        &mut self,
+        server: &Server,
+        subscriptions: &[Arc<EwsSubscription>],
+    ) -> trc::Result<()> {
+        for loaded in &mut self.0 {
+            loaded
+                .snapshot
+                .load_logs(server, loaded.account_id, subscriptions)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub fn is_behind(&self) -> bool {
+        self.0.iter().any(|loaded| loaded.snapshot.is_behind())
+    }
+
+    pub fn inputs<'x>(
+        &'x self,
+        subscription: &'x EwsSubscription,
+        now: u64,
+    ) -> SmallVec<[Option<ScanInput<'x>>; 1]> {
+        subscription
+            .watches
+            .iter()
+            .map(|watch| {
+                self.get(watch.account_id)
+                    .map(|loaded| loaded.snapshot.scoped_input(&watch.scope, watch.mail, now))
+            })
+            .collect()
+    }
+
+    pub fn notification(
+        &self,
+        subscription: &EwsSubscription,
+        batch: &Batch,
+    ) -> Notification<'static> {
+        let watermark = |seq| {
+            Some(Watermark(Cow::Owned(
+                subscription.watermark(seq).encode().as_str().into(),
+            )))
+        };
+        let timestamp = DateTime::utc(UtcSeconds(
+            i64::try_from(batch.timestamp).unwrap_or(i64::MAX),
+        ));
+        let mut events = batch
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, AccountEvent { account_id, event })| {
+                let snapshot = &self.get(*account_id)?.snapshot;
+                let object = |place: &Place, live: bool| ObjectEvent {
+                    watermark: watermark(batch.watermark(index)),
+                    timestamp,
+                    object: snapshot.object(place.object, live),
+                    parent_folder_id: snapshot.folder(place.parent, true),
+                };
+                Some(match event {
+                    ScanEvent::Created(place) => Event::Created(object(place, true)),
+                    ScanEvent::NewMail(place) => Event::NewMail(object(place, true)),
+                    ScanEvent::Deleted(place) => Event::Deleted(object(place, false)),
+                    ScanEvent::Modified { place, unread } => Event::Modified {
+                        event: object(place, true),
+                        unread_count: unread
+                            .map(|unread| i32::try_from(unread).unwrap_or(i32::MAX)),
+                    },
+                    ScanEvent::Moved { to, from } => Event::Moved(MovedEvent {
+                        event: object(to, true),
+                        old_object: snapshot.object(from.object, false),
+                        old_parent_folder_id: snapshot.folder(from.parent, true),
+                    }),
+                })
+            })
+            .collect::<Vec<_>>();
+        if events.is_empty() {
+            events.push(Event::Status {
+                watermark: watermark(batch.watermark(batch.events.len().saturating_sub(1))),
+            });
+        }
+        Notification {
+            subscription_id: SubscriptionId(Cow::Owned(subscription.id.encode().as_str().into())),
+            previous_watermark: watermark(batch.previous),
+            more_events: Some(batch.more),
+            events,
+        }
+    }
+}
+
+pub(crate) fn accounts_of(subscriptions: &[Arc<EwsSubscription>]) -> Accounts {
+    let mut accounts = Accounts::new();
+    for account_id in subscriptions
+        .iter()
+        .flat_map(|subscription| subscription.accounts())
+    {
+        if !accounts.contains(&account_id) {
+            accounts.push(account_id);
+        }
+    }
+    accounts
+}
+
+async fn group_accounts(server: &Server, ctx: &EwsContext) -> trc::Result<Accounts> {
+    if !ctx.targets_caller() {
+        return Ok(Accounts::new());
+    }
+    Ok(shared_mailboxes(server, &ctx.caller)
+        .await?
+        .into_iter()
+        .map(|mailbox| mailbox.account_id)
+        .collect())
 }
 
 pub(crate) fn lookup(
@@ -453,32 +549,100 @@ async fn create(
     requested: Requested<'_, '_>,
 ) -> trc::Result<Result<Arc<EwsSubscription>, Status<'static>>> {
     let account_id = ctx.account.account_id;
-    let snapshot = Snapshot::load(server, ctx).await?;
-    let scope = match requested.folders {
-        SubscriptionFolders::All => Scope::All,
+    let groups = group_accounts(server, ctx).await?;
+    let mut accounts = Accounts::new();
+    accounts.push(account_id);
+    let mut mailboxes: SmallVec<[(&str, u32); 2]> = SmallVec::new();
+    match requested.folders {
+        SubscriptionFolders::All => accounts.extend(groups.iter().copied()),
         SubscriptionFolders::Some(ids) => {
-            let mut nodes = SmallVec::with_capacity(ids.len().min(snapshot.tree.len()));
-            let mut verified: Option<&str> = None;
+            for id in ids {
+                let account = match id {
+                    BaseFolderId::Folder(id) => match EwsObjectId::decode(id.id.as_str()) {
+                        Some(EwsObjectId::Folder { account, .. }) if groups.contains(&account) => {
+                            account
+                        }
+                        _ => continue,
+                    },
+                    BaseFolderId::Distinguished(id) => {
+                        let Some(address) = mailbox_address(id) else {
+                            continue;
+                        };
+                        if mailboxes
+                            .iter()
+                            .any(|(known, _)| known.eq_ignore_ascii_case(address))
+                        {
+                            continue;
+                        }
+                        let Some(owner) = server
+                            .account_id_from_email(address, false)
+                            .await?
+                            .filter(|owner| *owner == account_id || groups.contains(owner))
+                        else {
+                            return Ok(Err(Status::error(
+                                ResponseCode::ErrorSubscriptionDelegateAccessNotSupported,
+                                DELEGATE_ACCESS,
+                            )));
+                        };
+                        mailboxes.push((address, owner));
+                        owner
+                    }
+                };
+                if !accounts.contains(&account) {
+                    accounts.push(account);
+                }
+            }
+        }
+    }
+    let snapshots = Snapshots::load(server, ctx, &accounts).await?;
+    let Some(own) = snapshots.get(account_id) else {
+        return Ok(Err(folder_not_found()));
+    };
+    let watches: Watches = match requested.folders {
+        SubscriptionFolders::All => snapshots
+            .0
+            .iter()
+            .map(|loaded| Watch {
+                account_id: loaded.account_id,
+                scope: Scope::All,
+                mail: loaded.mail,
+            })
+            .collect(),
+        SubscriptionFolders::Some(ids) => {
+            let mut nodes: SmallVec<[(u32, FolderNode); 4]> =
+                SmallVec::with_capacity(ids.len().min(own.snapshot.tree.len()));
             for id in ids {
                 let local;
                 let selector = match id {
                     BaseFolderId::Distinguished(id) => {
-                        if let Some(address) = id
-                            .mailbox
-                            .as_ref()
-                            .and_then(|mailbox| mailbox.email_address.as_deref())
-                            .filter(|address| !address.is_empty())
-                            && verified.is_none_or(|known| !known.eq_ignore_ascii_case(address))
-                        {
-                            if server.account_id_from_email(address, false).await?
-                                != Some(account_id)
-                            {
-                                return Ok(Err(Status::error(
-                                    ResponseCode::ErrorSubscriptionDelegateAccessNotSupported,
-                                    DELEGATE_ACCESS,
-                                )));
+                        let owner = mailbox_address(id)
+                            .and_then(|address| {
+                                mailboxes
+                                    .iter()
+                                    .find(|(known, _)| known.eq_ignore_ascii_case(address))
+                            })
+                            .map_or(account_id, |(_, owner)| *owner);
+                        if owner != account_id {
+                            let node = snapshots.get(owner).zip(special_of(id.name)).and_then(
+                                |(loaded, special)| {
+                                    let node = FolderNode::Special(special);
+                                    if node == group_root() {
+                                        Some(node)
+                                    } else {
+                                        loaded
+                                            .snapshot
+                                            .tree
+                                            .special(special)
+                                            .filter(|entry| is_listed(entry))
+                                            .map(|entry| entry.node)
+                                    }
+                                },
+                            );
+                            match node {
+                                Some(node) => nodes.push((owner, node)),
+                                None => return Ok(Err(folder_not_found())),
                             }
-                            verified = Some(address);
+                            continue;
                         }
                         local = DistinguishedFolderId {
                             name: id.name,
@@ -489,12 +653,47 @@ async fn create(
                     }
                     BaseFolderId::Folder(id) => FolderSelector::Id(id),
                 };
-                match resolve_folder(server, ctx, &snapshot.tree, selector).await? {
-                    Ok(entry) => nodes.push(entry.node),
+                if let FolderSelector::Id(folder) = selector
+                    && let Some(EwsObjectId::Folder { account, kind, id }) =
+                        EwsObjectId::decode(folder.id.as_str())
+                    && account != account_id
+                {
+                    let node = snapshots.get(account).and_then(|loaded| {
+                        FolderNode::from_object_id(kind, id).filter(|node| {
+                            *node == group_root()
+                                || loaded.snapshot.tree.get(*node).is_some_and(is_listed)
+                        })
+                    });
+                    match node {
+                        Some(node) => nodes.push((account, node)),
+                        None => return Ok(Err(folder_not_found())),
+                    }
+                    continue;
+                }
+                if names_shared_root(ctx, selector) {
+                    continue;
+                }
+                match resolve_folder(server, ctx, &own.snapshot.tree, selector).await? {
+                    Ok(entry) => nodes.push((account_id, entry.node)),
                     Err(status) => return Ok(Err(status)),
                 }
             }
-            Scope::folders(nodes)
+            snapshots
+                .0
+                .iter()
+                .filter_map(|loaded| {
+                    let held = nodes
+                        .iter()
+                        .filter(|(account, _)| *account == loaded.account_id)
+                        .map(|(_, node)| *node)
+                        .collect::<SmallVec<_>>();
+                    (!held.is_empty()).then(|| Watch {
+                        account_id: loaded.account_id,
+                        scope: Scope::folders(held),
+                        mail: loaded.mail,
+                    })
+                })
+                .collect()
         }
     };
     let subscription = NewSubscription {
@@ -504,28 +703,40 @@ async fn create(
             account: account_id,
             id: rand::random::<u128>(),
         },
-        scope,
         events: requested.events,
-        mail: mail_allowed(ctx).is_ok(),
         data_types: ctx.account.data_types,
         ttl: requested.ttl,
     };
     let now = now();
     let resumed = match requested.watermark {
-        Some(watermark) => match resume(server, principal, watermark, &subscription, now) {
+        Some(watermark) => match resume(server, principal, watermark, &subscription, &watches, now)
+        {
             Ok(resumed) => Some(resumed),
             Err(InvalidWatermark) => return Ok(Err(invalid_watermark())),
         },
         None => None,
     };
-    let (cursor, source) = resumed.unzip();
-    let cursor = cursor.unwrap_or_else(|| {
-        Cursor::baseline(&snapshot.scoped_input(&subscription.scope, subscription.mail, now))
+    let (cursors, source) = resumed.unzip();
+    let cursors = cursors.unwrap_or_else(|| {
+        watches
+            .iter()
+            .map(|watch| {
+                snapshots
+                    .get(watch.account_id)
+                    .map_or_else(Cursor::default, |loaded| {
+                        Cursor::baseline(&loaded.snapshot.scoped_input(
+                            &watch.scope,
+                            watch.mail,
+                            now,
+                        ))
+                    })
+            })
+            .collect()
     });
     let (id, ttl) = (subscription.id, subscription.ttl);
     let Ok(subscription) = EwsSubscription::new(
         subscription,
-        cursor,
+        watches.into_iter().zip(cursors),
         server.memory_reservation(MemoryClass::Read),
         now,
     ) else {
@@ -559,25 +770,32 @@ fn resume(
     principal: u32,
     watermark: &Watermark<'_>,
     subscription: &NewSubscription,
+    watches: &Watches,
     now: u64,
-) -> Result<(Cursor, u128), InvalidWatermark> {
+) -> Result<(Cursors, u128), InvalidWatermark> {
     let watermark = EwsWatermark::decode(watermark.0.as_ref())
         .filter(|watermark| watermark.account == subscription.id.account)
         .ok_or(InvalidWatermark)?;
     match find(server, watermark.account, watermark.subscription, now) {
         Found::Live(source) | Found::Tombstone(source)
             if source.owner == principal
-                && source.scope == subscription.scope
-                && source.mail == subscription.mail
+                && source.watches == *watches
                 && source.data_types == subscription.data_types =>
         {
             source
-                .cursor_at(watermark.seq)
-                .map(|cursor| (cursor, watermark.subscription))
+                .cursors_at(watermark.seq)
+                .map(|cursors| (cursors, watermark.subscription))
                 .ok_or(InvalidWatermark)
         }
         Found::Live(_) | Found::Tombstone(_) | Found::Gone => Err(InvalidWatermark),
     }
+}
+
+fn mailbox_address<'r>(id: &'r DistinguishedFolderId<'_>) -> Option<&'r str> {
+    id.mailbox
+        .as_ref()
+        .and_then(|mailbox| mailbox.email_address.as_deref())
+        .filter(|address| !address.is_empty())
 }
 
 pub(crate) fn busy() -> Status<'static> {
@@ -619,22 +837,19 @@ pub(crate) async fn get_events(
             .filter(|watermark| subscription.accepts(watermark))
         {
             Some(watermark) => {
-                let mut snapshot = Snapshot::load(server, ctx).await?;
-                snapshot
-                    .load_logs(
-                        server,
-                        ctx.account.account_id,
-                        slice::from_ref(&subscription),
-                    )
-                    .await?;
+                let watched = slice::from_ref(&subscription);
+                let mut snapshots = Snapshots::load(server, ctx, &accounts_of(watched)).await?;
+                snapshots.load_logs(server, watched).await?;
+                let now = now();
                 match subscription.next_batch(
-                    &snapshot.input(&subscription, now()),
+                    &snapshots.inputs(&subscription, now),
+                    now,
                     Delivery::Pull {
                         expected: watermark.seq,
                     },
                 ) {
                     Ok(Next::Batch(batch) | Next::Replay(batch)) => {
-                        Ok(snapshot.notification(&subscription, &batch))
+                        Ok(snapshots.notification(&subscription, &batch))
                     }
                     Ok(Next::InvalidWatermark) => Err(invalid_watermark()),
                     Ok(Next::Closed) => Err(Lookup::NotFound.status()),

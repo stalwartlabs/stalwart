@@ -25,6 +25,7 @@ pub struct JmapConfig {
 
     pub get_max_objects: usize,
     pub set_max_objects: usize,
+    pub identity_max_signature_size: usize,
 
     pub upload_max_size: usize,
     pub upload_max_concurrent: Option<u64>,
@@ -89,6 +90,7 @@ impl JmapConfig {
             request_max_concurrent: jmap.max_concurrent_requests,
             get_max_objects: jmap.max_get_results as usize,
             set_max_objects: jmap.max_set_objects as usize,
+            identity_max_signature_size: jmap.max_signature_size as usize,
             upload_max_size: jmap.max_upload_size as usize,
             upload_max_concurrent: jmap.max_concurrent_uploads,
             upload_tmp_quota_size: jmap.upload_quota as usize,

@@ -27,7 +27,7 @@ use http_proto::{request::fetch_body, *};
 use hyper::StatusCode;
 use jmap::registry::mapping::oauth_client::is_superuser;
 use registry::schema::{
-    enums::{OAuthGrantType, PasswordHashAlgorithm, Permission},
+    enums::{OAuthGrantType, Permission},
     prelude::UTCDateTime,
     structs::OAuthClient,
 };
@@ -260,7 +260,7 @@ impl ClientRegistrationHandler for Server {
         client.secret = Some(
             hash_secret(
                 &self.inner.data.password_verifier,
-                PasswordHashAlgorithm::Argon2id,
+                self.core.network.security.password_hash_algorithm,
                 client_secret.clone().into_bytes(),
             )
             .await

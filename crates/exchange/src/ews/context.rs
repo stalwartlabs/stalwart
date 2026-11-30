@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::folders::{ExchangeFolders, FolderTree, access::ViewRights};
+use crate::{
+    access::restrict_data_types,
+    folders::{ExchangeFolders, FolderTree, access::ViewRights},
+};
 use common::{Server, auth::AccessToken};
 use exchange_proto::ews::{
     ServerVersionInfo,
@@ -60,7 +63,7 @@ pub(crate) enum MailboxOwner {
 impl EwsAccount {
     pub fn new(access_token: &AccessToken) -> Self {
         let mut data_types = Bitmap::all();
-        access_token.restrict_data_types(&mut data_types);
+        restrict_data_types(access_token, &mut data_types);
         EwsAccount {
             account_id: access_token.account_id(),
             data_types,
@@ -99,11 +102,16 @@ impl EwsContext {
         if let Some(tree) = self.owner_tree.get() {
             return Ok(tree);
         }
-        let tree = Arc::new(
-            server
-                .exchange_folder_tree(self.account.account_id, self.account.data_types)
-                .await?,
-        );
+        let EwsAccount {
+            account_id,
+            data_types,
+        } = self.account;
+        let tree = match self.access {
+            ViewRights::Member => server.shared_folder_tree(account_id, data_types).await?,
+            ViewRights::Owner | ViewRights::Delegate(_) | ViewRights::Revoked => {
+                Arc::new(server.exchange_folder_tree(account_id, data_types).await?)
+            }
+        };
         self.owner_tree.set(tree.clone());
         Ok(tree)
     }

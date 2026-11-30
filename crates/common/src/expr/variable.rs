@@ -97,6 +97,22 @@ impl<'x> Variable<'x> {
         }
     }
 
+    pub fn op_modulo(self, other: Variable<'_>) -> Variable<'static> {
+        match (self, other) {
+            (Variable::Integer(a), Variable::Integer(b)) => {
+                Variable::Integer(a.checked_rem_euclid(b).unwrap_or(0))
+            }
+            (Variable::Float(a), Variable::Float(b)) => Variable::Float(float_modulo(a, b)),
+            (Variable::Integer(a), Variable::Float(b)) => {
+                Variable::Float(float_modulo(a as f64, b))
+            }
+            (Variable::Float(a), Variable::Integer(b)) => {
+                Variable::Float(float_modulo(a, b as f64))
+            }
+            (a, b) => a.parse_number().op_modulo(b.parse_number()),
+        }
+    }
+
     pub fn op_binary(
         self,
         op: BinaryOperator,
@@ -108,6 +124,7 @@ impl<'x> Variable<'x> {
             BinaryOperator::Subtract => self.op_subtract(other, arena),
             BinaryOperator::Multiply => self.op_multiply(other),
             BinaryOperator::Divide => self.op_divide(other),
+            BinaryOperator::Modulo => self.op_modulo(other),
             BinaryOperator::And => Variable::Integer(i64::from(self.to_bool() & other.to_bool())),
             BinaryOperator::Or => Variable::Integer(i64::from(self.to_bool() | other.to_bool())),
             BinaryOperator::Xor => Variable::Integer(i64::from(self.to_bool() ^ other.to_bool())),
@@ -424,3 +441,12 @@ impl<'x> TryFrom<Variable<'x>> for StatusCode {
             .ok_or(())
     }
 }
+
+fn float_modulo(a: f64, b: f64) -> f64 {
+    if b != 0.0 { a.rem_euclid(b) } else { 0.0 }
+}
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/common/src/expr/variable/tests.rs"]
+mod tests;

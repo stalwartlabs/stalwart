@@ -325,7 +325,10 @@ fn links<'x>(ctx: &'x SpamFilterContext<'_>, max: usize) -> Vec<Link<'x>> {
             .filter(|url| {
                 matches!(
                     url.location,
-                    Location::BodyText | Location::BodyHtml | Location::HeaderSubject
+                    Location::BodyText
+                        | Location::BodyHtml
+                        | Location::QrCode
+                        | Location::HeaderSubject
                 ) && url.element.url_parsed.is_some()
                     && url.element.url.contains("://")
                     && !seen.contains(url.element.url.as_str())

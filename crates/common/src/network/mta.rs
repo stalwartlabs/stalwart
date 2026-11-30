@@ -6,7 +6,9 @@
 
 use crate::{
     Server,
-    auth::{DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, EmailAddressRef, EmailCache},
+    auth::{
+        DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, DomainCache, EmailAddressRef, EmailCache,
+    },
     config::{
         mailstore::spamfilter::SpamClassifier,
         smtp::{
@@ -34,13 +36,40 @@ use std::{
 };
 use store::{
     Deserialize, IterateParams, ValueKey,
-    write::{Archive, ArchiveBytes, QueueClass, ValueClass, now},
+    write::{Archive, ArchiveBytes, QueueClass, ValueClass},
 };
 use trc::{AddContext, SpamEvent};
 use types::id::Id;
 use utils::DomainPart;
 
 impl Server {
+    pub(crate) async fn resolve_sub_address<'x>(
+        &self,
+        domain: &DomainCache,
+        local_part: &'x str,
+        session_id: u64,
+    ) -> Cow<'x, str> {
+        if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING == 0 {
+            Cow::Borrowed(local_part)
+        } else if let Some(sub_addressing) = &domain.sub_addressing_custom {
+            let mut arena = Bump::new();
+            Box::pin(self.eval_if::<String, _>(
+                sub_addressing,
+                &AddressResolver(local_part),
+                &mut arena,
+                session_id,
+            ))
+            .await
+            .map_or(Cow::Borrowed(local_part), Cow::Owned)
+        } else {
+            Cow::Borrowed(
+                local_part
+                    .split_once('+')
+                    .map_or(local_part, |(base, _)| base),
+            )
+        }
+    }
+
     pub async fn rcpt_resolve(
         &self,
         rcpt: &str,
@@ -57,26 +86,9 @@ impl Server {
 
         // Sub-addressing resolution
         let local_part_orig = local_part;
-        let mut local_part = Cow::Borrowed(local_part);
-        if domain.flags & DOMAIN_FLAG_SUB_ADDRESSING != 0 {
-            if let Some(sub_addressing) = &domain.sub_addressing_custom {
-                // Custom sub-addressing resolution
-                let mut arena = Bump::new();
-                if let Some(result) = self
-                    .eval_if::<String, _>(
-                        sub_addressing,
-                        &AddressResolver(local_part.as_ref()),
-                        &mut arena,
-                        session_id,
-                    )
-                    .await
-                {
-                    local_part = Cow::Owned(result);
-                }
-            } else if let Some((new_local_part, _)) = rcpt.split_once('+') {
-                local_part = Cow::Borrowed(new_local_part);
-            }
-        }
+        let local_part = self
+            .resolve_sub_address(&domain, local_part, session_id)
+            .await;
 
         if let Some(masked_id) = MaskedAddress::parse(local_part.as_ref())
             && let Some(masked_entry) = self
@@ -86,10 +98,7 @@ impl Server {
                 .caused_by(trc::location!())?
         {
             // Masked email resolution
-            return if masked_entry.enable
-                && masked_entry
-                    .expires_at
-                    .is_none_or(|at| at.timestamp() > now() as i64)
+            return if MaskedAddress::is_deliverable(&masked_entry, local_part.as_ref(), &domain)
                 && let Some(account) = self
                     .try_account(masked_entry.account_id.document_id())
                     .await

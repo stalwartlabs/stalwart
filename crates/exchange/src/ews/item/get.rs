@@ -11,6 +11,7 @@ use super::{
     fields::{ItemFieldSet, ShapeUse},
     recipients::RecipientNames,
     render::{DisplayNames, LoadedMail, MailShape, MailView, render},
+    rows::MailRows,
 };
 use crate::ews::{
     calendar::{Events, instance::EventTarget, invitation::MeetingValues},
@@ -91,8 +92,22 @@ pub(crate) async fn get_item(
         None
     };
     let mut shape = MailShape::new(&request.shape, ShapeUse::Get);
-    if mail_side.is_some() {
+    let mut rows = MailRows::new();
+    if let Some((ids, cache)) = &mail_side {
         shape.load_receiver(server, account_id).await?;
+        rows.read(
+            server,
+            account_id,
+            &shape,
+            request
+                .item_ids
+                .iter()
+                .zip(&targets)
+                .filter(|(_, target)| matches!(target, Target::Mail))
+                .filter_map(|(id, _)| ids.resolve(ctx, cache, id).ok())
+                .map(|item| item.document_id),
+        )
+        .await?;
     }
     let contact_fields = ContactFieldSet::from_shape(&request.shape).with_kind();
     let task_fields = TaskFieldSet::from_shape(&request.shape);
@@ -179,9 +194,11 @@ pub(crate) async fn get_item(
                     continue;
                 };
                 let loaded = match ids.resolve(ctx, cache, id) {
-                    Ok(item) => LoadedMail::load(server, account_id, cache, item, &shape)
-                        .await?
-                        .ok_or(ItemError::NotFound),
+                    Ok(item) => {
+                        LoadedMail::load_from(server, account_id, cache, &rows, item, &shape)
+                            .await?
+                            .ok_or(ItemError::NotFound)
+                    }
                     Err(err) => Err(err),
                 };
                 let mut mail = match loaded {

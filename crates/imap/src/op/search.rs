@@ -15,7 +15,7 @@ use email::{
         email::{MessageCacheAccess, SearchOperator},
     },
     message::{
-        index::subject::search_subject_query,
+        index::{search::header_value_match, subject::search_subject_query},
         sortkeys::{EmailSortKeys, MessageCacheField, MessageComparator, MessageSortField},
     },
 };
@@ -618,16 +618,8 @@ impl<T: SessionStream> SessionData<T> {
                             header => {
                                 let op = if value.is_empty() {
                                     KeyValueMatch::Exists
-                                } else if matches!(
-                                    header,
-                                    HeaderName::MessageId
-                                        | HeaderName::InReplyTo
-                                        | HeaderName::References
-                                        | HeaderName::ResentMessageId
-                                ) {
-                                    KeyValueMatch::Equals(value)
                                 } else {
-                                    KeyValueMatch::Contains(value)
+                                    header_value_match(&header, value)
                                 };
 
                                 filters.push(SearchFilter::KeyValue {

@@ -25,6 +25,7 @@ pub struct ImapConfig {
     pub max_messages_per_save: u32,
     pub min_uid_batch_size: u32,
     pub max_uid_batches: u32,
+    pub compression_level: Option<u32>,
 }
 
 impl ImapConfig {
@@ -44,6 +45,9 @@ impl ImapConfig {
             max_messages_per_save: imap.max_messages_per_save.min(u32::MAX as u64) as u32,
             min_uid_batch_size: imap.min_uid_batch_size.min(u32::MAX as u64) as u32,
             max_uid_batches: imap.max_uid_batches.min(u32::MAX as u64) as u32,
+            compression_level: imap
+                .enable_compression
+                .then(|| imap.compression_level.clamp(1, 9) as u32),
         }
     }
 }

@@ -17,6 +17,7 @@ pub mod load;
 mod meeting_copy;
 mod meeting_decline;
 pub mod object_row;
+pub mod recipient_order;
 mod recipient_row;
 pub mod save;
 pub mod status;
@@ -436,6 +437,14 @@ impl RopContext<'_, '_> {
         }
     }
 
+    pub(super) fn announce_recipient_columns(&mut self, handle: super::state::Handle) {
+        if let Some(ServerObject::Message(message)) = self.state.get_mut(handle)
+            && message.recipient_columns == RecipientColumns::Unannounced
+        {
+            message.recipient_columns = RecipientColumns::Fixed;
+        }
+    }
+
     pub fn message_object(&self, handle: super::state::Handle) -> Result<MessageObject, RopError> {
         match self.state.get(handle) {
             Some(ServerObject::Message(message)) => Ok(message.without_columns()),
@@ -511,7 +520,9 @@ impl RopContext<'_, '_> {
             Some(ServerObject::Message(message)) => (
                 message.without_columns(),
                 match &message.recipient_columns {
-                    RecipientColumns::Unannounced => SmallVec::new(),
+                    RecipientColumns::Unannounced => {
+                        return Err(RopError::Code(ErrorCode::NOT_FOUND));
+                    }
                     RecipientColumns::Fixed => SmallVec::from_slice(&RECIPIENT_COLUMNS),
                     RecipientColumns::Client(tags) => tags.iter().copied().map(PropTag).collect(),
                 },

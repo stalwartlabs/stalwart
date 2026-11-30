@@ -16,6 +16,7 @@ use crate::queue::{MessageWrapper, UnexpectedResponse, eval_strategy};
 use common::{Server, config::smtp::auth::DkimSigners, expr::Bump};
 use compact_str::{CompactString, ToCompactString};
 use email::message::delivery::ORCPT_ADDR_TYPE;
+use encodify::{Fold, rfc2047};
 use mail_auth::AuthenticatedMessage;
 use mail_auth::dkim2::ChainBinding;
 use mail_builder::MessageBuilder;
@@ -23,13 +24,15 @@ use mail_builder::headers::HeaderType;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::{BodyPart, MimePart, make_boundary};
 use mail_parser::DateTime;
+use memchr::{memchr2, memchr2_iter};
 use smtp_proto::{
     RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Response,
-    xtext::XText,
+    xtext::{Utf8AddrXText, XText},
 };
 use std::borrow::Cow;
-use std::fmt::Write;
+use std::fmt::{self, Display, Write};
 use std::future::Future;
+use std::iter::once;
 use std::sync::Arc;
 use store::write::now;
 
@@ -190,7 +193,10 @@ impl PropagateDsn for Server {
         let delivery_status = parsed_dsn
             .root_part()
             .children()
-            .find(|part| part.is_content_type("message", "delivery-status"))?
+            .find(|part| {
+                part.is_content_type("message", "delivery-status")
+                    || part.is_content_type("message", "global-delivery-status")
+            })?
             .decoded();
         let delivery_status = std::str::from_utf8(&delivery_status).ok()?;
         let ForwardedDsn {
@@ -361,10 +367,7 @@ impl PropagateDsn for Server {
                 ContentType::new("multipart/report").attribute("report-type", "delivery-status"),
                 BodyPart::Multipart(vec![
                     MimePart::new(ContentType::new("text/plain"), BodyPart::Text(txt.into())),
-                    MimePart::new(
-                        ContentType::new("message/delivery-status"),
-                        BodyPart::Text(status.into()),
-                    ),
+                    delivery_status_part(status),
                     rfc822_headers_part(arrival_headers.into()),
                 ]),
             ))
@@ -547,7 +550,7 @@ impl MessageWrapper {
                     }
                     rcpt.write_dsn(&mut dsn);
                     rcpt.status.write_dsn(&mut dsn);
-                    response.write_dsn_text(&rcpt.address, &mut txt_success);
+                    response.write_dsn_text(rcpt.dsn_address(), &mut txt_success);
                 }
                 Status::TemporaryFailure(response)
                     if rcpt.notify.due <= now && rcpt.has_flag(RCPT_NOTIFY_DELAY) =>
@@ -555,7 +558,7 @@ impl MessageWrapper {
                     rcpt.write_dsn(&mut dsn);
                     rcpt.status.write_dsn(&mut dsn);
                     rcpt.write_dsn_will_retry_until(self.message.created, &mut dsn);
-                    response.write_dsn_text(&rcpt.address, &mut txt_delay);
+                    response.write_dsn_text(rcpt, &mut txt_delay);
                 }
                 Status::PermanentFailure(response) => {
                     if !rcpt.has_flag(RCPT_NOTIFY_FAILURE) {
@@ -563,7 +566,7 @@ impl MessageWrapper {
                     }
                     rcpt.write_dsn(&mut dsn);
                     rcpt.status.write_dsn(&mut dsn);
-                    response.write_dsn_text(&rcpt.address, &mut txt_failed);
+                    response.write_dsn_text(rcpt, &mut txt_failed);
                 }
                 Status::Scheduled if rcpt.notify.due <= now && rcpt.has_flag(RCPT_NOTIFY_DELAY) => {
                     // This case should not happen under normal circumstances
@@ -574,7 +577,7 @@ impl MessageWrapper {
                         entity: "localhost".into(),
                         details: Error::ConcurrencyLimited,
                     }
-                    .write_dsn_text(&rcpt.address, &mut txt_delay);
+                    .write_dsn_text(rcpt, &mut txt_delay);
                 }
                 _ => continue,
             }
@@ -772,10 +775,7 @@ impl MessageWrapper {
                 ContentType::new("multipart/report").attribute("report-type", "delivery-status"),
                 BodyPart::Multipart(vec![
                     MimePart::new(ContentType::new("text/plain"), BodyPart::Text(txt.into())),
-                    MimePart::new(
-                        ContentType::new("message/delivery-status"),
-                        BodyPart::Text(dsn.into()),
-                    ),
+                    delivery_status_part(dsn),
                     returned.into_mime_part(),
                 ]),
             ))
@@ -851,7 +851,7 @@ impl MessageWrapper {
             {
                 rcpt.flags |= RCPT_DSN_SENT;
                 let mut dsn = String::new();
-                err.write_dsn_text(&rcpt.address, &mut dsn);
+                err.write_dsn_text(rcpt, &mut dsn);
                 is_double_bounce.push(dsn);
             }
 
@@ -891,11 +891,26 @@ impl HostResponse<Box<str>> {
 }
 
 impl UnexpectedResponse {
-    fn write_dsn_text(&self, host: &str, addr: &str, dsn: &mut String) {
+    fn write_dsn_text(&self, host: &str, rcpt: &Recipient, dsn: &mut String) {
+        let addr = rcpt.dsn_address();
         let _ = write!(dsn, "<{addr}> (host '{host}' rejected ");
 
         if !self.command.is_empty() {
-            let _ = write!(dsn, "command '{}'", self.command);
+            match self
+                .command
+                .split_once('<')
+                .and_then(|(verb, rest)| Some((verb, rest.split_once('>')?)))
+            {
+                Some((verb, (command_addr, tail)))
+                    if addr != rcpt.address()
+                        && command_addr.eq_ignore_ascii_case(rcpt.address()) =>
+                {
+                    let _ = write!(dsn, "command '{verb}<{addr}>{tail}'");
+                }
+                _ => {
+                    let _ = write!(dsn, "command '{}'", self.command);
+                }
+            }
         } else {
             dsn.push_str("transaction");
         }
@@ -911,11 +926,12 @@ impl UnexpectedResponse {
 }
 
 impl ErrorDetails {
-    fn write_dsn_text(&self, addr: &str, dsn: &mut String) {
+    fn write_dsn_text(&self, rcpt: &Recipient, dsn: &mut String) {
         let entity = self.entity.as_ref();
+        let addr = rcpt.dsn_address();
         match &self.details {
             Error::UnexpectedResponse(response) => {
-                response.write_dsn_text(entity, addr, dsn);
+                response.write_dsn_text(entity, rcpt, dsn);
             }
             Error::DnsError(err) => {
                 let _ = write!(dsn, "<{addr}> (failed to lookup '{entity}': {err})\r\n",);
@@ -986,7 +1002,11 @@ impl Recipient {
         {
             let _ = write!(dsn, "Original-Recipient: {ORCPT_ADDR_TYPE}{orcpt}\r\n");
         }
-        let _ = write!(dsn, "Final-Recipient: rfc822;{}\r\n", self.address);
+        let _ = write!(
+            dsn,
+            "Final-Recipient: {}\r\n",
+            DsnAddress(self.dsn_address())
+        );
     }
 
     fn write_dsn_will_retry_until(&self, created: u64, dsn: &mut String) {
@@ -1117,16 +1137,93 @@ impl WriteDsn for Response<Box<str>> {
     }
 
     fn write_dsn_diagnostic(&self, dsn: &mut String) {
-        let _ = write!(dsn, "Diagnostic-Code: smtp;{} ", self.code);
-        self.write_response(dsn);
+        let line_start = dsn.len();
+        let _ = write!(dsn, "Diagnostic-Code: smtp;{}", self.code);
+        let mut column = dsn.len() - line_start;
+        if !self.message.is_ascii() {
+            let text = if memchr2(b'\r', b'\n', self.message.as_bytes()).is_some() {
+                let mut joined = String::with_capacity(self.message.len());
+                for (pos, line) in reply_lines(&self.message).enumerate() {
+                    if pos > 0 {
+                        joined.push(' ');
+                    }
+                    joined.push_str(line);
+                }
+                Cow::Owned(joined)
+            } else {
+                Cow::Borrowed(self.message.as_ref())
+            };
+            dsn.push_str(" (");
+            column += 2;
+            rfc2047::Q_PHRASE.encode_words("utf-8", &text, &mut column, COMMENT_FOLD, dsn);
+            dsn.push(')');
+        } else if column + 1 + self.message.len() <= MAX_LINE_LEN {
+            dsn.push(' ');
+            self.write_response(dsn);
+        } else {
+            for mut word in reply_lines(&self.message)
+                .flat_map(|line| line.split(' '))
+                .filter(|word| !word.is_empty())
+            {
+                loop {
+                    if column + 1 + word.len() > FOLD_WIDTH && column > 1 {
+                        dsn.push_str("\r\n ");
+                        column = 1;
+                    } else {
+                        dsn.push(' ');
+                        column += 1;
+                    }
+                    match word.split_at_checked(MAX_LINE_LEN - 2) {
+                        Some((head, tail)) if !tail.is_empty() => {
+                            dsn.push_str(head);
+                            column += head.len();
+                            word = tail;
+                        }
+                        _ => {
+                            dsn.push_str(word);
+                            column += word.len();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         dsn.push_str("\r\n");
     }
 
     fn write_response(&self, dsn: &mut String) {
-        for ch in self.message.chars() {
-            if ch != '\n' && ch != '\r' {
-                dsn.push(ch);
-            }
+        for line in reply_lines(&self.message) {
+            dsn.push_str(line);
+        }
+    }
+}
+
+const MAX_LINE_LEN: usize = 998;
+const FOLD_WIDTH: usize = 78;
+const COMMENT_FOLD: Fold<'static> = Fold {
+    width: Fold::HEADER.width - 1,
+    ..Fold::HEADER
+};
+
+fn reply_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    memchr2_iter(b'\r', b'\n', text.as_bytes())
+        .chain(once(text.len()))
+        .filter_map(move |end| {
+            let line = text.get(start..end);
+            start = end + 1;
+            line.filter(|line| !line.is_empty())
+        })
+}
+
+struct DsnAddress<'x>(&'x str);
+
+impl Display for DsnAddress<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_ascii() {
+            write!(f, "rfc822;{}", self.0)
+        } else {
+            write!(f, "utf-8;{}", Utf8AddrXText(self.0))
         }
     }
 }
@@ -1213,7 +1310,8 @@ fn rewrite_delivery_status(
         written.push(recipient);
         let _ = write!(
             out,
-            "\r\nFinal-Recipient: rfc822;{recipient}\r\nAction: {action}\r\nStatus: {status}\r\n"
+            "\r\nFinal-Recipient: {}\r\nAction: {action}\r\nStatus: {status}\r\n",
+            DsnAddress(recipient)
         );
     }
     (!written.is_empty()).then_some(out)
@@ -1273,6 +1371,19 @@ fn is_same_or_subdomain(domain: &str, parent: &str) -> bool {
 
 fn strip_brackets(address: &str) -> &str {
     address.trim_start_matches('<').trim_end_matches('>')
+}
+
+fn delivery_status_part(status: String) -> MimePart<'static> {
+    let (content_type, encoding) = if status.is_ascii() {
+        ("message/delivery-status", "7bit")
+    } else {
+        ("message/global-delivery-status", "8bit")
+    };
+    MimePart::new(
+        ContentType::new(content_type),
+        BodyPart::Binary(status.into_bytes().into()),
+    )
+    .transfer_encoding(encoding)
 }
 
 fn rfc822_headers_part(headers: Cow<'_, [u8]>) -> MimePart<'_> {

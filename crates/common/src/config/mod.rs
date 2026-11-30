@@ -79,7 +79,7 @@ impl Core {
                 if storage.blob.is_enterprise() {
                     bp.build_warning(
                         ObjectType::BlobStore.singleton(),
-                        "Sharded blob stores require an Enterprise licence, the configured store remains in use.",
+                        "Sharded and mirrored blob stores require an Enterprise licence, the configured store remains in use.",
                     );
                 }
                 if storage.memory.is_enterprise() {

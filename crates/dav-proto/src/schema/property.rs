@@ -123,6 +123,8 @@ pub enum CalDavProperty {
     ScheduleTag,
     ScheduleCalendarTransp,
     CalendarAvailability(AvailabilityNamespace),
+    CalendarColor,
+    CalendarOrder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -118,7 +118,14 @@ pub(super) struct Emitter {
     pub(super) events: Vec<ScanEvent>,
     pub(super) filter: EventTypes,
     pub(super) budget: usize,
+    pub(super) admission: Admission,
     pub(super) more: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    FirstGroup,
+    WithinBudget,
 }
 
 struct Entered {
@@ -229,7 +236,7 @@ impl ScanEvent {
 
 impl Emitter {
     fn admits(&self, events: &[ScanEvent]) -> bool {
-        self.events.is_empty()
+        (self.admission == Admission::FirstGroup && self.events.is_empty())
             || events
                 .iter()
                 .filter(|event| self.filter.contains(event.kind()))
@@ -393,8 +400,14 @@ impl Cursor {
                 .sum::<u64>()
     }
 
-    pub fn scan(&mut self, input: &ScanInput<'_>, filter: EventTypes, budget: usize) -> ScanBatch {
-        self.scan_with(input, filter, budget, DiffMode::Auto)
+    pub fn scan(
+        &mut self,
+        input: &ScanInput<'_>,
+        filter: EventTypes,
+        budget: usize,
+        admission: Admission,
+    ) -> ScanBatch {
+        self.scan_with(input, filter, budget, admission, DiffMode::Auto)
     }
 
     pub(crate) fn scan_with(
@@ -402,6 +415,7 @@ impl Cursor {
         input: &ScanInput<'_>,
         filter: EventTypes,
         budget: usize,
+        admission: Admission,
         mode: DiffMode,
     ) -> ScanBatch {
         let last_change_id = input.messages.last_change_id;
@@ -419,6 +433,7 @@ impl Cursor {
             events: Vec::new(),
             filter,
             budget,
+            admission,
             more: false,
         };
         for (cursor, groupware) in self.groupware.iter_mut().zip(&input.groupware) {
