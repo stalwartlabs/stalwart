@@ -57,21 +57,22 @@ use jmap_tools::{JsonPointer, JsonPointerItem, Key};
 use registry::{
     jmap::{JmapValue, JsonPointerPatch, MaybeUnpatched, RegistryValue},
     schema::{
-        enums::Permission,
+        enums::{DnsRecordType, Permission},
         prelude::{OBJ_FILTER_ACCOUNT, OBJ_SINGLETON, Object, ObjectInner, ObjectType, Property},
         structs::{
-            Account, Certificate, Directory, DkimSignature, DnsServer, Domain, ExternalPublicKey,
-            KeySource, MtaRoute, PublicKey, Role, SymmetricKey, Task,
-            TaskExternalPublicKeyMaintenance, TaskStatus, UserAccount,
+            Account, Certificate, Directory, DkimSignature, DnsManagement, DnsServer, Domain,
+            ExternalPublicKey, KeySource, MtaRoute, PublicKey, Role, SymmetricKey, Task,
+            TaskDnsManagement, TaskExternalPublicKeyMaintenance, TaskStatus, UserAccount,
         },
     },
-    types::id::ObjectId,
+    types::{datetime::UTCDateTime, id::ObjectId, map::Map},
 };
 use services::task_manager::reconcile::schedule_replacing;
 use services::task_manager::tasks::rebuild_shares::RevokeAccountGrants;
 use std::borrow::Cow;
 use store::{
     registry::{
+        RegistryQuery,
         bootstrap::Bootstrap,
         write::{RegistryWrite, RegistryWriteResult},
     },
@@ -202,6 +203,7 @@ async fn registry_object_set(
     // Process modifications
     let mut cache_invalidator = CacheInvalidationBuilder::default();
     let mut resource_delegates = Vec::new();
+    let mut republish_mx = false;
     'outer: for (modification, mut value, mut new_object) in modifications {
         // Initial validations
         let is_create = matches!(modification, Modification::Create { .. });
@@ -586,6 +588,12 @@ async fn registry_object_set(
         let object_id = match (modification, result) {
             (Modification::Update { id, object }, RegistryWriteResult::Success(_)) => {
                 cache_invalidator.process_update(id, &object, &new_object);
+                if let (ObjectInner::SystemSettings(old), ObjectInner::SystemSettings(new)) =
+                    (&object.inner, &new_object.inner)
+                    && old.mail_exchangers != new.mail_exchangers
+                {
+                    republish_mx = true;
+                }
                 if let ObjectInner::Account(updated) = &new_object.inner
                     && let Some(delegates) = ResourceDelegates::reconcile(id, updated)
                 {
@@ -737,6 +745,13 @@ async fn registry_object_set(
     // Finalize cache invalidation
     server.invalidate_caches(cache_invalidator).await?;
 
+    // MX hosts changed: republish MX and SPF for all automatically managed domains
+    if republish_mx
+        && let Err(err) = schedule_mx_republish(server).await
+    {
+        trc::error!(err.details("Failed to schedule MX DNS republish"));
+    }
+
     for delegates in &resource_delegates {
         if let Err(err) = apply_resource_delegates(server, access_token, delegates).await {
             trc::error!(
@@ -748,6 +763,52 @@ async fn registry_object_set(
     }
 
     Ok(set.into_response())
+}
+
+async fn schedule_mx_republish(server: &Server) -> trc::Result<()> {
+    let domain_ids = server
+        .registry()
+        .query::<Vec<Id>>(RegistryQuery::new(ObjectType::Domain))
+        .await
+        .caused_by(trc::location!())?;
+    // Delay slightly so every node has applied the new settings before the task runs
+    let due = UTCDateTime::now().timestamp() + 30;
+    let mut batch = BatchBuilder::new();
+    for domain_id in domain_ids {
+        let Some(domain) = server
+            .registry()
+            .object::<Domain>(domain_id)
+            .await
+            .caused_by(trc::location!())?
+        else {
+            continue;
+        };
+        let DnsManagement::Automatic(props) = &domain.dns_management else {
+            continue;
+        };
+        let update_records = [DnsRecordType::Mx, DnsRecordType::Spf]
+            .into_iter()
+            .filter(|r| props.publish_records.contains(r))
+            .collect::<Vec<_>>();
+        if update_records.is_empty() {
+            continue;
+        }
+        schedule_replacing(
+            server,
+            &mut batch,
+            Task::DnsManagement(TaskDnsManagement {
+                domain_id,
+                update_records: Map::new(update_records),
+                on_success_renew_certificate: false,
+                status: TaskStatus::at(due),
+            }),
+        )
+        .await?;
+    }
+    if !batch.is_empty() {
+        server.commit_batch(batch).await?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::large_enum_variant)]

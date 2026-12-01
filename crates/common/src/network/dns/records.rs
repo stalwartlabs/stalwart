@@ -21,7 +21,10 @@ use encodify::base64::STANDARD;
 use registry::schema::{
     enums::{AcmeChallengeType, DnsRecordType, ServiceProtocol},
     prelude::{ObjectType, Property},
-    structs::{AcmeProvider, CertificateManagement, DkimSignature, DnsManagement, Domain},
+    structs::{
+        AcmeProvider, CertificateManagement, DkimSignature, DnsManagement, Domain, MailExchanger,
+        SystemSettings,
+    },
 };
 use reqwest::Url;
 use sha2::{Digest, Sha256};
@@ -42,6 +45,20 @@ impl Server {
         let default_host = network.server_name.as_str();
         let domain_name = domain.name.as_str();
         let domain_name_suffix = format!(".{domain_name}");
+
+        // Read the MX list from the registry so that edits to SystemSettings are
+        // honoured even before the in-memory network settings are reloaded.
+        let mxs: Vec<MailExchanger> = match self
+            .registry()
+            .get(ObjectType::SystemSettings.singleton())
+            .await?
+        {
+            Some(object) => SystemSettings::from(object)
+                .mail_exchangers
+                .into_iter()
+                .collect(),
+            None => network.info.mxs.clone(),
+        };
 
         for record_type in record_types {
             match record_type {
@@ -65,7 +82,7 @@ impl Server {
                     }
                 }
                 DnsRecordType::Mx => {
-                    for mx in &network.info.mxs {
+                    for mx in &mxs {
                         records.push(NamedDnsRecord {
                             name: format!("{domain_name}."),
                             record: DnsRecord::MX(MXRecord {
@@ -79,9 +96,7 @@ impl Server {
                     }
                 }
                 DnsRecordType::Spf => {
-                    let mxs = network
-                        .info
-                        .mxs
+                    let mxs = mxs
                         .iter()
                         .map(|mx| mx.hostname.as_deref().unwrap_or(default_host))
                         .collect::<AHashSet<_>>();
@@ -311,7 +326,7 @@ impl Server {
                 DnsRecordType::Tlsa => {
                     let mut hostnames: AHashMap<String, AHashSet<u16>> = AHashMap::new();
 
-                    for mx in &network.info.mxs {
+                    for mx in &mxs {
                         let hostname = mx.hostname.as_deref().unwrap_or(default_host);
                         if hostname.ends_with(&domain_name_suffix) || hostname == domain_name {
                             hostnames

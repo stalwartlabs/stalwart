@@ -172,6 +172,24 @@ pub(crate) async fn validate_domain(
         {
             update_records.push(DnsRecordType::Dkim2Policy);
         }
+        // Publish record types that were just enabled, or everything if the
+        // DNS server or origin changed, for domains that were already automatic.
+        if let (DnsManagement::Automatic(new), Some(DnsManagement::Automatic(old))) =
+            (&domain.dns_management, old_domain.map(|d| &d.dns_management))
+        {
+            let target_changed =
+                new.dns_server_id != old.dns_server_id || new.origin != old.origin;
+            for record in new.publish_records.iter().copied() {
+                if matches!(record, DnsRecordType::Dkim | DnsRecordType::Dkim2Policy) {
+                    continue; // Handled above
+                }
+                if (target_changed || !old.publish_records.contains(&record))
+                    && !update_records.contains(&record)
+                {
+                    update_records.push(record);
+                }
+            }
+        }
         if !update_records.is_empty() {
             tasks.push(Task::DnsManagement(TaskDnsManagement {
                 domain_id: Id::default(),
