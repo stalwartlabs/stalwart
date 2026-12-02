@@ -172,6 +172,21 @@ pub(crate) async fn validate_domain(
         {
             update_records.push(DnsRecordType::Dkim2Policy);
         }
+        if let DnsManagement::Automatic(new) = &domain.dns_management
+            && let Some(previous) = old_domain
+            && let DnsManagement::Automatic(old) = &previous.dns_management
+        {
+            let target_changed = new.dns_server_id != old.dns_server_id
+                || new.origin.as_deref().unwrap_or(&domain.name)
+                    != old.origin.as_deref().unwrap_or(&previous.name);
+            for &record in new.publish_records.iter() {
+                if (target_changed || !old.publish_records.contains(&record))
+                    && !update_records.contains(&record)
+                {
+                    update_records.push(record);
+                }
+            }
+        }
         if !update_records.is_empty() {
             tasks.push(Task::DnsManagement(TaskDnsManagement {
                 domain_id: Id::default(),
