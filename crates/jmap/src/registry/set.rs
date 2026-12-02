@@ -65,14 +65,13 @@ use registry::{
             TaskDnsManagement, TaskExternalPublicKeyMaintenance, TaskStatus, UserAccount,
         },
     },
-    types::{datetime::UTCDateTime, id::ObjectId, map::Map},
+    types::{id::ObjectId, map::Map},
 };
 use services::task_manager::reconcile::schedule_replacing;
 use services::task_manager::tasks::rebuild_shares::RevokeAccountGrants;
 use std::borrow::Cow;
 use store::{
     registry::{
-        RegistryQuery,
         bootstrap::Bootstrap,
         write::{RegistryWrite, RegistryWriteResult},
     },
@@ -745,10 +744,7 @@ async fn registry_object_set(
     // Finalize cache invalidation
     server.invalidate_caches(cache_invalidator).await?;
 
-    // MX hosts changed: republish MX and SPF for all automatically managed domains
-    if republish_mx
-        && let Err(err) = schedule_mx_republish(server).await
-    {
+    if republish_mx && let Err(err) = schedule_mx_republish(server).await {
         trc::error!(err.details("Failed to schedule MX DNS republish"));
     }
 
@@ -766,29 +762,19 @@ async fn registry_object_set(
 }
 
 async fn schedule_mx_republish(server: &Server) -> trc::Result<()> {
-    let domain_ids = server
+    let domains = server
         .registry()
-        .query::<Vec<Id>>(RegistryQuery::new(ObjectType::Domain))
+        .list::<Domain>()
         .await
         .caused_by(trc::location!())?;
-    // Delay slightly so every node has applied the new settings before the task runs
-    let due = UTCDateTime::now().timestamp() + 30;
     let mut batch = BatchBuilder::new();
-    for domain_id in domain_ids {
-        let Some(domain) = server
-            .registry()
-            .object::<Domain>(domain_id)
-            .await
-            .caused_by(trc::location!())?
-        else {
+    for domain in domains {
+        let DnsManagement::Automatic(props) = &domain.object.dns_management else {
             continue;
         };
-        let DnsManagement::Automatic(props) = &domain.dns_management else {
-            continue;
-        };
-        let update_records = [DnsRecordType::Mx, DnsRecordType::Spf]
+        let update_records = [DnsRecordType::Mx, DnsRecordType::Spf, DnsRecordType::Tlsa]
             .into_iter()
-            .filter(|r| props.publish_records.contains(r))
+            .filter(|record| props.publish_records.contains(record))
             .collect::<Vec<_>>();
         if update_records.is_empty() {
             continue;
@@ -797,13 +783,14 @@ async fn schedule_mx_republish(server: &Server) -> trc::Result<()> {
             server,
             &mut batch,
             Task::DnsManagement(TaskDnsManagement {
-                domain_id,
+                domain_id: domain.id.id(),
                 update_records: Map::new(update_records),
                 on_success_renew_certificate: false,
-                status: TaskStatus::at(due),
+                status: TaskStatus::now(),
             }),
         )
         .await?;
+        batch.commit_point();
     }
     if !batch.is_empty() {
         server.commit_batch(batch).await?;

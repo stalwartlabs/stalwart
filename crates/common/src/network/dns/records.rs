@@ -28,6 +28,7 @@ use registry::schema::{
 };
 use reqwest::Url;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use store::registry::RegistryQuery;
 use trc::AddContext;
 use types::id::Id;
@@ -46,18 +47,24 @@ impl Server {
         let domain_name = domain.name.as_str();
         let domain_name_suffix = format!(".{domain_name}");
 
-        // Read the MX list from the registry so that edits to SystemSettings are
-        // honoured even before the in-memory network settings are reloaded.
-        let mxs: Vec<MailExchanger> = match self
+        let mxs: Cow<'_, [MailExchanger]> = if record_types.iter().any(|record_type| {
+            matches!(
+                record_type,
+                DnsRecordType::Mx | DnsRecordType::Spf | DnsRecordType::Tlsa
+            )
+        }) && let Some(settings) = self
             .registry()
             .get(ObjectType::SystemSettings.singleton())
             .await?
         {
-            Some(object) => SystemSettings::from(object)
-                .mail_exchangers
-                .into_iter()
-                .collect(),
-            None => network.info.mxs.clone(),
+            Cow::Owned(
+                SystemSettings::from(settings)
+                    .mail_exchangers
+                    .into_iter()
+                    .collect(),
+            )
+        } else {
+            Cow::Borrowed(network.info.mxs.as_slice())
         };
 
         for record_type in record_types {
@@ -82,7 +89,7 @@ impl Server {
                     }
                 }
                 DnsRecordType::Mx => {
-                    for mx in &mxs {
+                    for mx in mxs.iter() {
                         records.push(NamedDnsRecord {
                             name: format!("{domain_name}."),
                             record: DnsRecord::MX(MXRecord {
@@ -326,7 +333,7 @@ impl Server {
                 DnsRecordType::Tlsa => {
                     let mut hostnames: AHashMap<String, AHashSet<u16>> = AHashMap::new();
 
-                    for mx in &mxs {
+                    for mx in mxs.iter() {
                         let hostname = mx.hostname.as_deref().unwrap_or(default_host);
                         if hostname.ends_with(&domain_name_suffix) || hostname == domain_name {
                             hostnames
