@@ -1,0 +1,32 @@
+#!/bin/sh
+
+#
+# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+#
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+#
+
+set -e
+
+# Same as dh_installsystemd
+if [ "$1" = remove ] && [ -d /run/systemd/system ] ; then
+    systemctl --system daemon-reload > /dev/null || true
+fi
+
+if [ "$1" = "purge" ]; then
+    if [ -x "/usr/bin/deb-systemd-helper" ]; then
+        deb-systemd-helper purge 'stalwart.service' > /dev/null || true
+    fi
+
+    # Configuration written at runtime (config.json) and log files
+    rm -rf /etc/stalwart /var/log/stalwart
+
+    # Mail data may be the only copy of all mailboxes and is kept, like the
+    # service account
+    if [ -d /var/lib/stalwart ]; then
+        echo "Stalwart mail data in /var/lib/stalwart and the 'stalwart' account were"
+        echo "kept. Remove them manually if they are no longer needed."
+    fi
+fi
+
+exit 0

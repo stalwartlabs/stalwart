@@ -1,0 +1,17 @@
+#!/bin/sh
+
+#
+# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+#
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+#
+
+set -e
+
+# Stop the service on removal; upgrades restart it in postinst
+# (same as dh_installsystemd)
+if [ -z "${DPKG_ROOT:-}" ] && [ "$1" = remove ] && [ -d /run/systemd/system ] ; then
+    deb-systemd-invoke stop 'stalwart.service' > /dev/null || true
+fi
+
+exit 0
