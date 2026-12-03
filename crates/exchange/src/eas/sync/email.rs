@@ -19,6 +19,7 @@ use crate::eas::{
     folder_sync::MAX_STATE_ATTEMPTS,
 };
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     folders::{ContainerClass, shared::FolderOwner},
     mail::{AccountCategories, CategoryOutcome, CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
@@ -64,6 +65,7 @@ use types::{
     field::EmailField,
     keyword::{ANSWERED, FLAGGED, FORWARDED},
     special_use::SpecialUse,
+    type_state::DataType,
 };
 
 const FLAG_STATUS_CLEARED: u8 = 0;
@@ -230,6 +232,16 @@ pub async fn apply_mail_commands(
         _ => NoteResult::default(),
     };
 
+    let may_update = allows_write(&ctx.access_token, DataType::Email, WriteOp::Update);
+    let delete_op = if target
+        .trash_id
+        .is_some_and(|trash_id| target.deletes_as_moves && trash_id != target.mailbox_id)
+    {
+        WriteOp::Update
+    } else {
+        WriteOp::Destroy
+    };
+    let may_delete = allows_write(&ctx.access_token, DataType::Email, delete_op);
     let mut replies = Vec::with_capacity(commands.len());
     let mut planned = Vec::with_capacity(commands.len());
     let mut exchange: Option<Arc<ExchangeAccountCache>> = None;
@@ -243,6 +255,20 @@ pub async fn apply_mail_commands(
         for (slot, command) in commands.iter().enumerate() {
             match command {
                 ClientCommand::Add { .. } if class == Class::Notes => {}
+                ClientCommand::Change { server_id, .. } if !may_update => {
+                    replies.push(ItemReply::Change {
+                        server_id: server_id.to_string(),
+                        instance_id: None,
+                        status: SyncStatus::CONVERSION_ERROR,
+                    });
+                }
+                ClientCommand::Delete { server_id, .. } if !may_delete => {
+                    replies.push(ItemReply::Delete {
+                        server_id: server_id.to_string(),
+                        instance_id: None,
+                        status: SyncStatus::CONVERSION_ERROR,
+                    });
+                }
                 ClientCommand::Change {
                     server_id, data, ..
                 } if class == Class::Notes => {

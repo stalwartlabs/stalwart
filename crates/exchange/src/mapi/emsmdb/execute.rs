@@ -41,6 +41,7 @@ use exchange_proto::mapi::{
     },
     rpc_ext::decode_single_buffer,
 };
+use groupware::calendar::attendee_view::AttendeeViewResolver;
 use smallvec::SmallVec;
 use std::sync::Arc;
 use types::type_state::DataType;
@@ -153,6 +154,7 @@ pub struct RopContext<'x, 'o> {
     account_info: Option<AccountInfo>,
     pub(crate) representing: Representing,
     pub completed_searches: SmallVec<[(u32, MapiId); 1]>,
+    pub(super) attendee_views: AttendeeViewResolver,
 }
 
 #[derive(Clone)]
@@ -507,6 +509,7 @@ pub async fn run(
         account_info: None,
         representing: Representing::default(),
         completed_searches: SmallVec::new(),
+        attendee_views: AttendeeViewResolver::default(),
     };
     let mut logons = ctx.state.logon_kinds();
     let mut rops = buffer.rops();

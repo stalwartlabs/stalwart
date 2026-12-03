@@ -142,15 +142,25 @@ pub(super) fn render_event<'c>(
     let props = CalendarProps::new(content);
     let mut item = props.render(fields);
     props.render_attendance(&mut item.calendar, fields, owner);
-    if fields.has(CalendarFieldSet::START_TIME_ZONE) {
-        item.calendar.start_time_zone = props
-            .start_time_zone()
-            .map(|definition| Box::new(time_zone_definition(&definition)));
+    if fields.has(CalendarFieldSet::START_TIME_ZONE | CalendarFieldSet::START_TIME_ZONE_ID)
+        && let Some(definition) = props.start_time_zone()
+    {
+        if fields.has(CalendarFieldSet::START_TIME_ZONE) {
+            item.calendar.start_time_zone = Some(Box::new(time_zone_definition(&definition)));
+        }
+        if fields.has(CalendarFieldSet::START_TIME_ZONE_ID) {
+            item.calendar.start_time_zone_id = Some(Cow::Owned(definition.key_name.into_string()));
+        }
     }
-    if fields.has(CalendarFieldSet::END_TIME_ZONE) {
-        item.calendar.end_time_zone = props
-            .end_time_zone()
-            .map(|definition| Box::new(time_zone_definition(&definition)));
+    if fields.has(CalendarFieldSet::END_TIME_ZONE | CalendarFieldSet::END_TIME_ZONE_ID)
+        && let Some(definition) = props.end_time_zone()
+    {
+        if fields.has(CalendarFieldSet::END_TIME_ZONE) {
+            item.calendar.end_time_zone = Some(Box::new(time_zone_definition(&definition)));
+        }
+        if fields.has(CalendarFieldSet::END_TIME_ZONE_ID) {
+            item.calendar.end_time_zone_id = Some(Cow::Owned(definition.key_name.into_string()));
+        }
     }
     item
 }

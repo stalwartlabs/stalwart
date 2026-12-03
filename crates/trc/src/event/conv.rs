@@ -305,7 +305,8 @@ impl From<mail_auth::Error> for Error {
                 | DkimError::UnsupportedCanonicalization
                 | DkimError::AuidMismatch
                 | DkimError::SignatureExpired
-                | DkimError::BodyLengthTag => DkimEvent::SignatureInvalid,
+                | DkimError::BodyLengthTag
+                | DkimError::FromNotSigned => DkimEvent::SignatureInvalid,
                 DkimError::UnsupportedKeyType | DkimError::PublicKeyRevoked => {
                     DkimEvent::PublicKeyError
                 }

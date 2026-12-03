@@ -7,10 +7,11 @@
 //! Parsing of TLS reports from JSON documents and from report email
 //! messages.
 
-use super::TlsReport;
-use crate::{ReportError, read_capped};
+use super::{TlsReport, seed::TlsReportSeed};
+use crate::{DEFAULT_MAX_REPORT_ENTRIES, EntryBudget, ReportError, read_capped};
 use flate2::read::GzDecoder;
 use mail_parser::{MessageParser, PartKind};
+use serde::de::DeserializeSeed;
 use std::io::Cursor;
 use zip::ZipArchive;
 
@@ -24,9 +25,19 @@ impl TlsReport {
     ///
     /// Returns [`ReportError::Parse`] if the JSON is malformed or a required
     /// member is missing: `date-range`, or `policy`, `summary`, `policy-type`
-    /// or `result-type` inside a `policies` entry.
+    /// or `result-type` inside a `policies` entry, or the report holds more
+    /// than 100,000 `policies`, `failure-details`, `policy-string` and
+    /// `mx-host` entries in total.
     pub fn parse_json(report: &[u8]) -> Result<Self, ReportError> {
-        serde_json::from_slice(report).map_err(|err| ReportError::Parse(err.to_string()))
+        Self::parse_json_with_limit(report, DEFAULT_MAX_REPORT_ENTRIES)
+    }
+
+    pub fn parse_json_with_limit(report: &[u8], max_entries: usize) -> Result<Self, ReportError> {
+        let mut deserializer = serde_json::Deserializer::from_slice(report);
+        TlsReportSeed(&mut EntryBudget::new(max_entries))
+            .deserialize(&mut deserializer)
+            .and_then(|report| deserializer.end().map(|_| report))
+            .map_err(|err| ReportError::Parse(err.to_string()))
     }
 
     /// Extracts and parses the TLS report attached to an RFC 5322 message.

@@ -6,6 +6,7 @@
 
 use crate::{
     auth::{active_script::ActiveScriptSlot, oauth::scope::OAuthScopes},
+    cache::http_auth::RevocationEpoch,
     expr::if_block::IfBlock,
     network::limiter::AccountLimits,
     storage::{ObjectQuota, encryption::AccountEncryption},
@@ -180,6 +181,7 @@ pub struct AccessToken {
     scope_idx: usize,
     inner: Arc<AccessTokenInner>,
     token_scope: Option<TokenScope>,
+    revocation_epoch: RevocationEpoch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,6 +379,7 @@ impl BuildAccessToken for Arc<AccessTokenInner> {
             scope_idx: 0,
             inner: self,
             token_scope: None,
+            revocation_epoch: RevocationEpoch::default(),
         }
     }
 }

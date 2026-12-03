@@ -224,6 +224,7 @@ impl Server {
         remote_ip: StdIpAddr,
     ) -> trc::Result<AccessToken> {
         let account_id = access_token.account_id();
+        let epoch = self.inner.cache.grant_revocations.epoch();
         let inner = self.access_token(account_id).await?;
         let token_scope = match access_token.token_scope() {
             Some(TokenScope::Grant { grant_id, .. }) => {
@@ -231,7 +232,9 @@ impl Server {
             }
             token_scope => token_scope,
         };
-        access_token.renew_session(inner, token_scope, remote_ip)
+        access_token
+            .renew_session(inner, token_scope, remote_ip)
+            .map(|token| token.with_revocation_epoch(epoch))
     }
 
     pub async fn refresh_access_token(
@@ -239,8 +242,16 @@ impl Server {
         access_token: &AccessToken,
         remote_ip: StdIpAddr,
     ) -> trc::Result<Option<AccessToken>> {
+        if access_token.is_grant_revocation_pending(&self.inner.cache.grant_revocations) {
+            #[cfg(stalwart_tests)]
+            SESSION_TOKEN_RENEWALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return self
+                .renew_access_token(access_token, remote_ip)
+                .await
+                .map(Some);
+        }
         let inner = self.access_token(access_token.account_id()).await?;
-        if access_token.is_built_from(&inner) {
+        if access_token.is_built_from(&inner) && !access_token.has_expired() {
             Ok(None)
         } else {
             #[cfg(stalwart_tests)]

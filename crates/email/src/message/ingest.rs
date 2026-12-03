@@ -1390,6 +1390,10 @@ impl ThreadMerge {
         self.entries.iter()
     }
 
+    pub fn lowest_thread_id(&self) -> u32 {
+        self.entries.keys().copied().min().unwrap_or(u32::MAX)
+    }
+
     pub fn merge_thread_id(&self) -> u32 {
         let mut max_thread_id = u32::MAX;
         let mut max_count = 0;

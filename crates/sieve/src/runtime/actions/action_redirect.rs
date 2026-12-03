@@ -165,6 +165,10 @@ pub(crate) fn sanitize_address(addr: &str) -> Option<String> {
 
     for ch in addr.chars() {
         match ch {
+            _ if ch.is_ascii_control() && (in_quote || !ch.is_ascii_whitespace()) => {
+                return None;
+            }
+            '\"' if has_at => return None,
             '\"' => {
                 if !in_quote {
                     in_quote = true;
@@ -205,3 +209,8 @@ pub(crate) fn sanitize_address(addr: &str) -> Option<String> {
         None
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/sieve/src/runtime/actions/action_redirect/tests.rs"]
+mod tests;

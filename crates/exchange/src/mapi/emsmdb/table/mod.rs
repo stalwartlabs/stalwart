@@ -418,6 +418,7 @@ impl RopContext<'_, '_> {
         let mailbox = self.mailbox(mailbox_id).await?;
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
         let rights = self.view_rights(mailbox_id).await?;
+        let access_token = self.request.access_token;
         let counters = match content {
             RowContent::Props { counters: true } => {
                 let (mut lists_calendars, mut lists_address_books) = (false, false);
@@ -494,7 +495,9 @@ impl RopContext<'_, '_> {
                 return;
             }
             let mut bag = folder_bag(&tree, entry, &guids, &mailbox.exchange, counts, &rights);
-            entry_rights.push_props(&mut bag);
+            entry_rights
+                .restrict(access_token, entry)
+                .push_props(&mut bag);
             push_folder_state(&mut bag, &tree, entry);
             if let Some(activity) = &activity {
                 let base = subtree_change(&tree, entry);

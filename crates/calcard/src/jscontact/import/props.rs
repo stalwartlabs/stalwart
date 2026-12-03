@@ -19,7 +19,7 @@ use crate::{
         JSContactValue,
         import::{
             CardProperties, EntryState, ExtractedParams, Localization, Member, PropIdKey, PropIds,
-            State, VCardConvertedProperty, VCardParams,
+            State, TypeConversion, VCardConvertedProperty, VCardParams,
         },
     },
     vcard::{
@@ -277,11 +277,7 @@ where
         extra_properties: [Option<Member<I, B>>; 2],
     ) {
         let mut params = ExtractedParams::default();
-        params.extract(
-            &mut entry.entry.params,
-            extract,
-            self.default_language.as_deref(),
-        );
+        params.extract(&mut entry.entry, extract, self.default_language.as_deref());
         let prop_id = params.prop_id();
         let alt_id = params.alt_id();
         let sub_property = top_property_name.sub_property();
@@ -656,13 +652,15 @@ impl VCardValue {
 impl ExtractedParams {
     pub(super) fn extract(
         &mut self,
-        params: &mut Vec<VCardParameter>,
+        entry: &mut VCardEntry,
         extract: &[VCardParameterName],
         default_language: Option<&str>,
     ) {
         let p = self;
+        let property = &entry.name;
+        let is_related = matches!(property, VCardProperty::Related);
 
-        params.retain_mut(|param| match &param.name {
+        entry.params.retain_mut(|param| match &param.name {
             VCardParameterName::Language => {
                 let v = param.take_value().into_text().to_ascii_lowercase();
                 if p.language.is_none()
@@ -794,10 +792,32 @@ impl ExtractedParams {
                 true
             }
             VCardParameterName::Type if extract.contains(&VCardParameterName::Type) => {
-                if let Some(typ) = param.take_value().into_type() {
-                    p.types.push(typ);
+                match &param.value {
+                    _ if is_related => {
+                        if let Some(typ) = param.take_value().into_type() {
+                            p.types.push(typ);
+                        }
+                        false
+                    }
+                    VCardParameterValue::Type(typ) => {
+                        match TypeConversion::from_vcard_type(property, typ) {
+                            Some(conversion) => {
+                                p.type_conversions.push(conversion);
+                                false
+                            }
+                            None => true,
+                        }
+                    }
+                    VCardParameterValue::Text(text)
+                        if p.pref.is_none()
+                            && extract.contains(&VCardParameterName::Pref)
+                            && text.eq_ignore_ascii_case("pref") =>
+                    {
+                        p.pref = Some(1);
+                        false
+                    }
+                    _ => true,
                 }
-                false
             }
             VCardParameterName::Jscomps if extract.contains(&VCardParameterName::Jscomps) => {
                 if let Some(jscomps) = param.take_value().into_jscomps() {

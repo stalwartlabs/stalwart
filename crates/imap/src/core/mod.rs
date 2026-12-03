@@ -282,10 +282,25 @@ impl<T: SessionStream> State<T> {
 
 impl<T: SessionStream> SessionData<T> {
     pub async fn refresh_access_token(&self) -> trc::Result<AccessToken> {
-        self.server
+        match self
+            .server
             .renew_access_token(&self.access_token, self.remote_addr)
             .await
-            .caused_by(trc::location!())
+        {
+            Ok(access_token) => Ok(access_token),
+            Err(err)
+                if matches!(
+                    err.as_ref(),
+                    trc::EventType::Auth(_) | trc::EventType::Security(_)
+                ) =>
+            {
+                Err(trc::ImapEvent::Error
+                    .into_err()
+                    .details("Account access changed.")
+                    .caused_by(err))
+            }
+            Err(err) => Err(err.caused_by(trc::location!())),
+        }
     }
 
     pub async fn assert_session_access(

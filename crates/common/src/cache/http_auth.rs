@@ -34,7 +34,7 @@ pub struct HttpAuthKeyHasher(u64);
 #[derive(Debug, Default)]
 pub struct GrantRevocations(AtomicU64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RevocationEpoch(u64);
 
 impl HttpAuthEntries {

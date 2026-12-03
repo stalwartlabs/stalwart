@@ -28,7 +28,8 @@ use super::{
 use crate::SizeWriter;
 // SPDX-SnippetEnd
 use crate::{
-    DestroyArchive,
+    DestroyArchive, Disposal,
+    cache::GroupwareCache,
     scheduling::{
         ItipError, ItipMessages,
         event_create::{itip_create, itip_unscheduled_update},
@@ -44,6 +45,7 @@ use calcard::{
 use common::{
     ArchivedDavName, DavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
+    storage::{create_lock::CreateLock, metadata::ContainerCleanup},
 };
 use compact_str::ToCompactString;
 use registry::schema::enums::{Permission, StorageQuota};
@@ -242,6 +244,35 @@ impl EventWriter<'_> {
     pub async fn update_with(
         &self,
         stored: StoredEvent,
+        ical: ICalendar,
+        if_schedule_tag: Option<u32>,
+        itip: ItipMode,
+        uid_change: UidChange,
+    ) -> EventWriteResult<EventWrite> {
+        let lock = match (uid_change, validate_ical(&ical)) {
+            (UidChange::AllowUnscheduled, Ok((uid, _))) if stored.event()?.inner.uid != uid => {
+                CreateLock::uid(self.account_id, Collection::CalendarEvent, uid)
+            }
+            _ => {
+                return self
+                    .update_locked(stored, ical, if_schedule_tag, itip, uid_change)
+                    .await;
+            }
+        };
+        let locks = self
+            .server
+            .acquire_create_locks([lock].into_iter().collect())
+            .await?;
+        let result = self
+            .update_locked(stored, ical, if_schedule_tag, itip, uid_change)
+            .await;
+        self.server.release_create_locks(locks).await;
+        result
+    }
+
+    async fn update_locked(
+        &self,
+        stored: StoredEvent,
         mut ical: ICalendar,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
@@ -273,8 +304,15 @@ impl EventWriter<'_> {
                     resources.format_resource_path_by_parent(document_id, stored.calendar_id),
                 ));
             }
+            let current = server
+                .fetch_locked_groupware_resources(
+                    access_token.account_id(),
+                    account_id,
+                    SyncCollection::Calendar,
+                )
+                .await?;
             for calendar_id in event.inner.names.iter().map(ArchivedDavName::parent_id) {
-                assert_unique_uid(resources, access_token, account_id, calendar_id, Some(uid))?;
+                assert_unique_uid(&current, access_token, account_id, calendar_id, Some(uid))?;
             }
         }
         SupportedComponents::fetch(server, account_id, stored.calendar_id)
@@ -706,6 +744,23 @@ impl EventWriter<'_> {
         input: EventCreate,
         replaced: Option<(EventDeletion, Option<String>)>,
     ) -> EventWriteResult<WrittenEvent> {
+        let (uid, _) = validate_ical(&input.ical)?;
+        let lock = CreateLock::uid(self.account_id, Collection::CalendarEvent, uid);
+        let locks = self
+            .server
+            .acquire_create_locks([lock].into_iter().collect())
+            .await?;
+        let result = self.create_locked(new, input, replaced).await;
+        self.server.release_create_locks(locks).await;
+        result
+    }
+
+    async fn create_locked(
+        &self,
+        new: NewEvent,
+        input: EventCreate,
+        replaced: Option<(EventDeletion, Option<String>)>,
+    ) -> EventWriteResult<WrittenEvent> {
         let server = self.server;
         let access_token = self.access_token;
         let account_id = self.account_id;
@@ -722,8 +777,15 @@ impl EventWriter<'_> {
             .transpose()?;
 
         let (uid, component) = validate_ical(&ical)?;
+        let current = server
+            .fetch_locked_groupware_resources(
+                access_token.account_id(),
+                account_id,
+                SyncCollection::Calendar,
+            )
+            .await?;
         unique_uid_except(
-            resources,
+            &current,
             access_token,
             account_id,
             calendar_id,
@@ -911,8 +973,14 @@ impl EventWriter<'_> {
                 .caused_by(trc::location!())?;
         }
         if let Some(replaced) = replaced {
-            Box::pin(self.destroy_into(replaced.deletion, replaced.delete_path, false, &mut batch))
-                .await?;
+            Box::pin(self.destroy_into(
+                replaced.deletion,
+                replaced.delete_path,
+                false,
+                Disposal::Discard,
+                &mut batch,
+            ))
+            .await?;
         }
         let assigned_ids = server
             .commit_batch(batch)
@@ -1030,8 +1098,14 @@ impl EventWriter<'_> {
             return Err(EventWriteError::ScheduleTagMismatch);
         }
         let mut batch = BatchBuilder::new();
-        self.destroy_into(deletion, delete_path, self.sends_itip(itip), &mut batch)
-            .await?;
+        self.destroy_into(
+            deletion,
+            delete_path,
+            self.sends_itip(itip),
+            Disposal::Archive,
+            &mut batch,
+        )
+        .await?;
         self.server
             .commit_batch(batch)
             .await
@@ -1044,6 +1118,7 @@ impl EventWriter<'_> {
         deletion: EventDeletion,
         delete_path: Option<String>,
         send_itip: bool,
+        disposal: Disposal,
         batch: &mut BatchBuilder,
     ) -> EventWriteResult<()> {
         let server = self.server;
@@ -1077,15 +1152,19 @@ impl EventWriter<'_> {
                 .caused_by(trc::location!())?;
         }
         DestroyArchive(event)
-            .delete(
+            .delete_from_calendar(
                 server,
                 self.account_info,
                 account_id,
                 document_id,
                 calendar_id,
                 content,
+                &mut AlarmTasks::None,
                 delete_path,
                 send_itip,
+                &mut DefaultAlertsResolver::default(),
+                &ContainerCleanup::empty(Collection::CalendarEvent),
+                disposal,
                 batch,
             )
             .await

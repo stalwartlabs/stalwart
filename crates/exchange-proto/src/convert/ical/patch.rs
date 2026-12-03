@@ -64,6 +64,7 @@ enum Field {
     Keywords,
     BusyStatus,
     ConferencingType,
+    NotAllowPropose,
     Sequence,
     LastSequence,
     SequenceTime,
@@ -80,10 +81,11 @@ enum Field {
     Derived,
 }
 
-const LID_FIELDS: [(Lid, Field); 27] = [
+const LID_FIELDS: [(Lid, Field); 28] = [
     (LOCATION, Field::Location),
     (BUSY_STATUS, Field::BusyStatus),
     (CONFERENCING_TYPE, Field::ConferencingType),
+    (NOT_ALLOW_PROPOSE, Field::NotAllowPropose),
     (SEQUENCE, Field::Sequence),
     (LAST_SEQUENCE, Field::LastSequence),
     (SEQUENCE_TIME, Field::SequenceTime),
@@ -210,6 +212,7 @@ pub(super) fn event(
             | Field::LastSequence
             | Field::SequenceTime
             | Field::ConferencingType
+            | Field::NotAllowPropose
                 if !is_main =>
             {
                 Field::Derived
@@ -475,6 +478,9 @@ fn apply<'b>(
         ),
         (Field::ConferencingType, OwnedPropValue::Null) => {
             remove_other(component, CONFERENCING_TYPE_NAME)
+        }
+        (Field::NotAllowPropose, OwnedPropValue::Bool(disallow)) => {
+            set_disallow_counter(component, *disallow)
         }
         (Field::SequenceTime, OwnedPropValue::Null) => remove_other(component, SEQUENCE_TIME_NAME),
         (Field::Invited, OwnedPropValue::Bool(true)) => remove_other(component, DRAFT_NAME),

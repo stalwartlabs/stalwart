@@ -60,9 +60,9 @@ impl<'a> Document<'a> {
 
     fn recover(&self) -> Recovered<'a> {
         let data = self.source.data;
-        let scan = Scan::run(&self.source);
         let dense_cap = Builder::dense_cap(data.len(), self.max_objects);
         let limit = dense_cap.saturating_mul(CANDIDATES_PER_OBJECT);
+        let scan = Scan::run(&self.source, limit);
         let mut candidates: Vec<Candidate> = scan
             .objects
             .iter()
@@ -180,7 +180,9 @@ impl<'a> Document<'a> {
             let Some(cell) = table.slot(container.slot) else {
                 continue;
             };
-            let loaded = self.load_objstm(&table, container.position, container.num);
+            let loaded = self
+                .load_objstm(&table, container.position, container.num)
+                .map(Box::new);
             let Some(objstm) = cell.cell.get_or_init(|| loaded) else {
                 continue;
             };

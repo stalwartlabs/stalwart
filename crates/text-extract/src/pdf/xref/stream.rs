@@ -64,18 +64,18 @@ pub(crate) fn read_entries(
             .and_then(|size| u64::try_from(size).ok())
             .unwrap_or((data.len() / row) as u64)
     };
-    let pairs: Vec<(u64, u64)> = match dict.get(b"Index").and_then(|index| index.as_array()) {
-        Some(index) => {
-            let mut values = index.iter().map(|value| value.as_int());
-            std::iter::from_fn(|| Some((values.next()?, values.next()?)))
-                .filter_map(|(start, count)| {
-                    Some((u64::try_from(start?).ok()?, u64::try_from(count?).ok()?))
-                })
-                .take(rows.len())
-                .collect()
-        }
-        None => vec![(0, default_count())],
-    };
+    let index = dict.get(b"Index").and_then(|index| index.as_array());
+    let default = index.is_none().then(|| (0, default_count()));
+    let mut values = index
+        .into_iter()
+        .flat_map(|index| index.iter())
+        .map(|value| value.as_int());
+    let pairs = std::iter::from_fn(move || Some((values.next()?, values.next()?)))
+        .filter_map(|(start, count)| {
+            Some((u64::try_from(start?).ok()?, u64::try_from(count?).ok()?))
+        })
+        .take(rows.len())
+        .chain(default);
     for (start, count) in pairs {
         for num in (0..count).map_while(|offset| start.checked_add(offset)) {
             let Some(bytes) = rows.next() else {

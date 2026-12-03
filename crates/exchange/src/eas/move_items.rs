@@ -9,6 +9,7 @@ use super::{
     sync::estimate::mail_folder,
 };
 use crate::{
+    access::{WriteOp, allows_write},
     folders::shared::FolderOwner,
     mail::{CommitOutcome, CopyOutcome, MailEdits},
     mail_copy::{AcrossCopied, AcrossCopy, copy_across},
@@ -27,6 +28,7 @@ use exchange_proto::{
 };
 use smallvec::SmallVec;
 use store::roaring::RoaringBitmap;
+use types::type_state::DataType;
 
 pub trait EasMoveItems: Sync + Send {
     fn eas_move_items(
@@ -167,7 +169,17 @@ impl Route {
         let to = ctx
             .resolve_collection(&item.dst_fld_id)
             .map_or(from, |to| to.owner);
-        Ok(Route { from, to })
+        let permitted = |op| allows_write(&ctx.access_token, DataType::Email, op);
+        let allowed = if from == to {
+            permitted(WriteOp::Update)
+        } else {
+            permitted(WriteOp::Destroy) && permitted(WriteOp::Create)
+        };
+        if allowed {
+            Ok(Route { from, to })
+        } else {
+            Err(MoveItemsStatus::INVALID_SOURCE)
+        }
     }
 }
 

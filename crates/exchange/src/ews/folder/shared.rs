@@ -6,7 +6,7 @@
 
 use super::{
     FolderCounts, FolderEntryIds, FolderFieldSet, FolderRenderer, FolderSelector, folder_id,
-    folder_not_found, resolve_folder,
+    folder_not_found, permissions::FolderPermissions, resolve_folder,
 };
 use crate::{
     ews::{context::EwsContext, target::admitted},
@@ -200,10 +200,12 @@ impl<'t> ListingRenderers<'t> {
         let own = FolderRenderer {
             tree,
             access: &ctx.access,
+            caller: &ctx.caller,
             account_id: ctx.account.account_id,
             fields,
             counts: FolderCounts::default(),
             entry_ids: FolderEntryIds::load(server, ctx, fields).await?,
+            permissions: None,
             face: listing.map_or(Face::Plain, |listing| Face::Own {
                 groups: listing.groups.len(),
             }),
@@ -215,10 +217,12 @@ impl<'t> ListingRenderers<'t> {
                     groups.push(FolderRenderer {
                         tree: &group.shared.tree,
                         access: &group.ctx.access,
+                        caller: &group.ctx.caller,
                         account_id: group.ctx.account.account_id,
                         fields,
                         counts: FolderCounts::default(),
                         entry_ids: FolderEntryIds::load(server, &group.ctx, fields).await?,
+                        permissions: None,
                         face: Face::Group {
                             name: &group.shared.mailbox.name,
                             root: &listing.root_id,
@@ -240,16 +244,12 @@ impl<'t> ListingRenderers<'t> {
         fields: FolderFieldSet,
         entries: &[Listed<'t>],
     ) -> trc::Result<()> {
-        self.own.counts = FolderCounts::load(
-            server,
-            ctx,
-            fields,
-            entries
-                .iter()
-                .filter(|listed| listed.slot == Slot::Own)
-                .map(|listed| listed.entry),
-        )
-        .await?;
+        let own = entries
+            .iter()
+            .filter(|listed| listed.slot == Slot::Own)
+            .map(|listed| listed.entry);
+        self.own.counts = FolderCounts::load(server, ctx, fields, own.clone()).await?;
+        self.own.permissions = FolderPermissions::load(server, ctx, fields, own).await?;
         let Some(listing) = listing else {
             return Ok(());
         };
@@ -257,18 +257,17 @@ impl<'t> ListingRenderers<'t> {
             let slot = Slot::Group(index);
             if !entries.iter().any(|listed| listed.slot == slot) {
                 renderer.counts = FolderCounts::default();
+                renderer.permissions = None;
                 continue;
             }
-            renderer.counts = FolderCounts::load(
-                server,
-                listing.group_ctx(slot, ctx),
-                fields,
-                entries
-                    .iter()
-                    .filter(|listed| listed.slot == slot)
-                    .map(|listed| listed.entry),
-            )
-            .await?;
+            let group_ctx = listing.group_ctx(slot, ctx);
+            let listed = entries
+                .iter()
+                .filter(|listed| listed.slot == slot)
+                .map(|listed| listed.entry);
+            renderer.counts = FolderCounts::load(server, group_ctx, fields, listed.clone()).await?;
+            renderer.permissions =
+                FolderPermissions::load(server, group_ctx, fields, listed).await?;
         }
         Ok(())
     }

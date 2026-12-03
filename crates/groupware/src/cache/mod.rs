@@ -38,7 +38,7 @@ use file::{build_file_resources, build_nested_hierarchy, push_file};
 use registry::schema::enums::StorageQuota;
 use std::{collections::hash_map::Entry, sync::Arc, time::Instant};
 use store::{
-    IterateParams, U32_LEN, ValueKey,
+    InMemoryStore, IterateParams, U32_LEN, ValueKey,
     ahash::AHashMap,
     query::log::{Change, Query},
     write::{
@@ -114,6 +114,13 @@ pub trait GroupwareCache: Sync + Send {
         min_change_id: u64,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send;
 
+    fn fetch_locked_groupware_resources(
+        &self,
+        access_account_id: u32,
+        account_id: u32,
+        collection: SyncCollection,
+    ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send;
+
     fn create_default_addressbook(
         &self,
         account_info_access: &AccountCache,
@@ -132,9 +139,22 @@ pub trait GroupwareCache: Sync + Send {
         account_info_owner: &AccountCache,
     ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
 
+    fn get_or_create_default_addressbook(
+        &self,
+        account_info_access: &AccountCache,
+        account_info_owner: &AccountCache,
+    ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
+
     fn default_calendar_id(
         &self,
         account_id: u32,
+    ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
+
+    fn any_container_id(
+        &self,
+        account_id: u32,
+        collection: Collection,
+        default_field: PrincipalField,
     ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
 
     fn cached_groupware_resources(
@@ -159,6 +179,20 @@ impl GroupwareCache for Server {
         collection: SyncCollection,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send {
         self.fetch_groupware_resources_at(access_account_id, account_id, collection, 0)
+    }
+
+    fn fetch_locked_groupware_resources(
+        &self,
+        access_account_id: u32,
+        account_id: u32,
+        collection: SyncCollection,
+    ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send {
+        let min_change_id = if matches!(self.in_memory_store(), InMemoryStore::Local(_)) {
+            0
+        } else {
+            u64::MAX
+        };
+        self.fetch_groupware_resources_at(access_account_id, account_id, collection, min_change_id)
     }
 
     async fn fetch_groupware_resources_at(
@@ -435,7 +469,12 @@ impl GroupwareCache for Server {
     }
 
     async fn default_calendar_id(&self, account_id: u32) -> trc::Result<Option<u32>> {
-        any_calendar_id(self, account_id).await
+        self.any_container_id(
+            account_id,
+            Collection::Calendar,
+            PrincipalField::DefaultCalendarId,
+        )
+        .await
     }
 
     async fn get_or_create_default_calendar(
@@ -444,7 +483,7 @@ impl GroupwareCache for Server {
         account_info_owner: &AccountCache,
     ) -> trc::Result<Option<u32>> {
         let account_id = account_info_owner.account_id();
-        if let Some(calendar_id) = any_calendar_id(self, account_id).await? {
+        if let Some(calendar_id) = self.default_calendar_id(account_id).await? {
             return Ok(Some(calendar_id));
         }
 
@@ -452,7 +491,33 @@ impl GroupwareCache for Server {
             .create_default_calendar(account_info_access, account_info_owner)
             .await
         {
-            Err(err) if err.is_assertion_failure() => any_calendar_id(self, account_id).await,
+            Err(err) if err.is_assertion_failure() => self.default_calendar_id(account_id).await,
+            result => result,
+        }
+    }
+
+    async fn get_or_create_default_addressbook(
+        &self,
+        account_info_access: &AccountCache,
+        account_info_owner: &AccountCache,
+    ) -> trc::Result<Option<u32>> {
+        let account_id = account_info_owner.account_id();
+        let find = || {
+            self.any_container_id(
+                account_id,
+                Collection::AddressBook,
+                PrincipalField::DefaultAddressBookId,
+            )
+        };
+        if let Some(addressbook_id) = find().await? {
+            return Ok(Some(addressbook_id));
+        }
+
+        match self
+            .create_default_addressbook(account_info_access, account_info_owner)
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => find().await,
             result => result,
         }
     }
@@ -528,42 +593,46 @@ impl GroupwareCache for Server {
     ) -> Option<Arc<GroupwareResources>> {
         self.inner.cache.resident_resources(account_id, collection)
     }
-}
 
-async fn any_calendar_id(server: &Server, account_id: u32) -> trc::Result<Option<u32>> {
-    if let Some(calendar_id) = server
-        .store()
-        .get_value::<u32>(ValueKey {
-            account_id,
-            collection: Collection::Principal.into(),
-            document_id: 0,
-            class: ValueClass::Property(PrincipalField::DefaultCalendarId.into()),
-        })
-        .await
-        .caused_by(trc::location!())?
-    {
-        return Ok(Some(calendar_id));
-    }
+    async fn any_container_id(
+        &self,
+        account_id: u32,
+        collection: Collection,
+        default_field: PrincipalField,
+    ) -> trc::Result<Option<u32>> {
+        if let Some(container_id) = self
+            .store()
+            .get_value::<u32>(ValueKey {
+                account_id,
+                collection: Collection::Principal.into(),
+                document_id: 0,
+                class: ValueClass::Property(default_field.into()),
+            })
+            .await
+            .caused_by(trc::location!())?
+        {
+            return Ok(Some(container_id));
+        }
 
-    let mut calendar_id = None;
-    server
-        .store()
-        .iterate(
-            IterateParams::new(
-                ValueKey::archive(account_id, Collection::Calendar, 0),
-                ValueKey::archive(account_id, Collection::Calendar, u32::MAX),
+        let mut container_id = None;
+        self.store()
+            .iterate(
+                IterateParams::new(
+                    ValueKey::archive(account_id, collection, 0),
+                    ValueKey::archive(account_id, collection, u32::MAX),
+                )
+                .no_values()
+                .ascending()
+                .only_first(),
+                |key, _| {
+                    container_id = key.deserialize_be_u32(key.len() - U32_LEN).map(Some)?;
+                    Ok(false)
+                },
             )
-            .no_values()
-            .ascending()
-            .only_first(),
-            |key, _| {
-                calendar_id = key.deserialize_be_u32(key.len() - U32_LEN).map(Some)?;
-                Ok(false)
-            },
-        )
-        .await
-        .caused_by(trc::location!())
-        .map(|_| calendar_id)
+            .await
+            .caused_by(trc::location!())
+            .map(|_| container_id)
+    }
 }
 
 fn rebuild_cache(

@@ -9,9 +9,12 @@ use super::{
     owns_address,
     reply::{RESPONSE_CAPACITY, ews_response},
 };
-use crate::vacation::{
-    MAX_REPLY_LEN, ReplyFormat, ReplyOrigin, ReplyRead, VacationEdit, VacationReply, VacationState,
-    VacationView, VacationWrite, read_vacation, write_vacation,
+use crate::{
+    access::{WriteOp, allows_write},
+    vacation::{
+        MAX_REPLY_LEN, ReplyFormat, ReplyOrigin, ReplyRead, VacationEdit, VacationReply,
+        VacationState, VacationView, VacationWrite, read_vacation, write_vacation,
+    },
 };
 use common::Server;
 use exchange_proto::{
@@ -108,7 +111,12 @@ pub(crate) async fn set_user_oof_settings(
     if !owns_address(server, &request.mailbox.address, account_id).await? {
         return Ok(not_owner(ctx));
     }
-    let status = if !ctx.account.data_types.contains(DataType::VacationResponse) {
+    let status = if !ctx.account.data_types.contains(DataType::VacationResponse)
+        || !allows_write(
+            caller.access_token,
+            DataType::VacationResponse,
+            WriteOp::Update,
+        ) {
         scope_denied()
     } else {
         match vacation_edit(&request.user_oof_settings, now()) {

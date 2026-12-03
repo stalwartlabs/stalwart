@@ -98,6 +98,43 @@ impl Display for ReportError {
 impl std::error::Error for ReportError {}
 
 const MAX_SIZE_RESERVATION: u64 = 64 * 1024;
+const DEFAULT_MAX_REPORT_ENTRIES: usize = 100_000;
+
+pub(crate) struct EntryBudget {
+    remaining: usize,
+    limit: usize,
+}
+
+pub(crate) struct EntryLimitExceeded(usize);
+
+impl EntryBudget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            remaining: limit,
+            limit,
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Result<(), EntryLimitExceeded> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or(EntryLimitExceeded(self.limit))?;
+        Ok(())
+    }
+}
+
+impl Display for EntryLimitExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Report has more than {} entries.", self.0)
+    }
+}
+
+impl From<EntryLimitExceeded> for String {
+    fn from(err: EntryLimitExceeded) -> Self {
+        err.to_string()
+    }
+}
 
 pub(crate) fn read_capped(
     reader: impl Read,

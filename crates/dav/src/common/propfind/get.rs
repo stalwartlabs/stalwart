@@ -20,7 +20,7 @@ use groupware::calendar::EVENT_SECRET;
 use hyper::StatusCode;
 use std::{borrow::Cow, sync::Arc};
 use store::{
-    ahash::AHashMap,
+    ahash::{AHashMap, AHashSet},
     query::log::{Change, Changes, Query},
     roaring::RoaringBitmap,
 };
@@ -554,9 +554,14 @@ pub(super) async fn multiget(
     let mut paths = Vec::with_capacity(hrefs.len() * 2);
     let mut shared_folders_by_account: AHashMap<u32, Arc<RoaringBitmap>> =
         AHashMap::with_capacity(3);
+    let mut seen_hrefs = AHashSet::with_capacity(hrefs.len());
+    let mut seen_items = AHashSet::with_capacity(hrefs.len());
 
-    for item in hrefs {
-        let uri = canonical_dav_uri(&item).unwrap_or(Cow::Borrowed(item.as_str()));
+    for item in &hrefs {
+        if !seen_hrefs.insert(item.as_str()) {
+            continue;
+        }
+        let uri = canonical_dav_uri(item).unwrap_or(Cow::Borrowed(item.as_str()));
         let resource = match server
             .validate_uri(access_token, &uri)
             .await
@@ -564,7 +569,7 @@ pub(super) async fn multiget(
         {
             Ok(resource) => resource,
             Err(DavError::Code(code)) => {
-                response.add_response(Response::new_status([item], code));
+                response.add_response(Response::new_status([item.as_str()], code));
                 continue;
             }
             Err(err) => {
@@ -615,6 +620,9 @@ pub(super) async fn multiget(
                         .parent_id()
                         .is_some_and(|parent_id| docs.contains(parent_id))
                 }) {
+                    if !seen_items.insert((account_id, resource.document_id())) {
+                        continue;
+                    }
                     paths.push(PropFindItem::new(
                         resources.format_resource(resource),
                         account_id,
@@ -622,7 +630,7 @@ pub(super) async fn multiget(
                     ));
                 } else {
                     response.add_response(
-                        Response::new_status([item], StatusCode::FORBIDDEN)
+                        Response::new_status([item.as_str()], StatusCode::FORBIDDEN)
                             .with_response_description(
                                 "Not enough permissions to access this shared resource",
                             ),
@@ -630,12 +638,12 @@ pub(super) async fn multiget(
                 }
             } else {
                 response.add_response(
-                    Response::new_status([item], StatusCode::FORBIDDEN)
+                    Response::new_status([item.as_str()], StatusCode::FORBIDDEN)
                         .with_response_description("Multiget not allowed for collections"),
                 );
             }
         } else {
-            response.add_response(Response::new_status([item], StatusCode::NOT_FOUND));
+            response.add_response(Response::new_status([item.as_str()], StatusCode::NOT_FOUND));
         }
     }
 

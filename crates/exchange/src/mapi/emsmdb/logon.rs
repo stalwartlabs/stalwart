@@ -11,6 +11,7 @@ use super::{
     store::{ReceiveFolder, SpecialFolders, StoreGuids, visible_folder},
 };
 use crate::{
+    access::{WriteOp, allows_write},
     folders::{
         FolderNode, FolderTree, FolderWriteError, FolderWrites, FolderWritten, SYNC_ISSUES_FOLDERS,
         SpecialFolder,
@@ -229,7 +230,12 @@ impl RopContext<'_, '_> {
     ) -> RopResult {
         let mailbox_id = self.private_logon(rop)?;
         let may_set_oof = self.logon_access(mailbox_id) == Some(LogonAccess::Owner)
-            && self.types.contains(DataType::VacationResponse);
+            && self.types.contains(DataType::VacationResponse)
+            && allows_write(
+                self.request.access_token,
+                DataType::VacationResponse,
+                WriteOp::Update,
+            );
         let mut problems = SmallVec::<[PropertyProblem; 8]>::new();
         let mut out_of_office = None;
         for (position, (tag, value)) in request.property_values.iter().enumerate() {

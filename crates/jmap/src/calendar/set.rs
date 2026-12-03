@@ -20,7 +20,7 @@ use common::{
     storage::{batch::MAX_BATCH_DOCUMENTS, index::PresenceFlags, quota::ObjectQuotaUsage},
 };
 use groupware::{
-    DestroyArchive,
+    DestroyArchive, Disposal,
     cache::GroupwareCache,
     calendar::{
         ALERT_EMAIL, ALERT_RELATIVE_TO_END, ALERT_WITH_TIME, CALENDAR_AVAILABILITY_ALL,
@@ -640,14 +640,16 @@ impl CalendarSet for Server {
                 let mut destroy_children = destroy_children.into_iter().collect::<Vec<_>>();
                 destroy_children.sort_unstable();
                 destroy_children.dedup();
+                let content_for_all = Disposal::Archive
+                    .retention(self, Collection::CalendarEvent)
+                    .is_some();
                 let mut content_ids = Vec::new();
                 for chunk in destroy_children.chunks(MAX_BATCH_DOCUMENTS) {
                     content_ids.clear();
                     content_ids.extend(
-                        chunk
-                            .iter()
-                            .copied()
-                            .filter(|document_id| alarm_ids.contains(*document_id)),
+                        chunk.iter().copied().filter(|document_id| {
+                            content_for_all || alarm_ids.contains(*document_id)
+                        }),
                     );
                     let mut archives = self
                         .archive_chunk(
@@ -702,6 +704,7 @@ impl CalendarSet for Server {
                                         &mut tasks,
                                         false,
                                         &cleanup,
+                                        Disposal::Archive,
                                         &mut batch,
                                     )
                                     .await?;

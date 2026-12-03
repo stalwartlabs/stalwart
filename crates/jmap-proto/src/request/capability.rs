@@ -476,6 +476,10 @@ impl Capabilities {
         may_create: bool,
     ) -> Capabilities {
         match self {
+            Capabilities::Mail(mail_capabilities) => Capabilities::Mail(MailCapabilities {
+                may_create_top_level_mailbox: may_create,
+                ..mail_capabilities.clone()
+            }),
             Capabilities::Contacts(contacts_capabilities) => {
                 Capabilities::Contacts(ContactsCapabilities {
                     may_create_address_book: may_create,

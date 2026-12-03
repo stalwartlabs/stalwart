@@ -1,6 +1,6 @@
 [package]
 name = "common"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 build = "build.rs"
 
@@ -17,12 +17,12 @@ registry = { path = "../registry" }
 crypto = { path = "../crypto" }
 jmap_proto = { path = "../jmap-proto" }
 sieve-rs = { path = "../sieve", features = ["serde"] }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 mail-builder = { version = "2.0" }
-mail-auth = { version = "0.16.0", features = ["generate", "arc"] }
+mail-auth = { version = "0.17.0", features = ["generate", "arc"] }
 smtp-report = { path = "../smtp-report" }
 smtp-proto = { path = "../smtp-proto", features = ["rkyv"] }
-dns-update = { version = "0.6.3" }
+dns-update = { version = "0.6.5" }
 calcard = { path = "../calcard", features = ["rkyv"] }
 ahash = { version = "0.8.14", features = ["serde"] }
 parking_lot = "0.13.0"
@@ -93,7 +93,7 @@ libc = "0.2.191"
 sd-notify = "0.5"
 
 [target.'cfg(stalwart_tests)'.dependencies]
-dns-update = { version = "0.6.3", features = ["test_provider"] }
+dns-update = { version = "0.6.5", features = ["test_provider"] }
 
 [features]
 dev_mode = []

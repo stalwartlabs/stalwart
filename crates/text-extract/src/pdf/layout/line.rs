@@ -144,24 +144,43 @@ impl Line {
     }
 
     pub(crate) fn push(&mut self, out: &mut Output<'_>, text: &str, extent: Extent) {
-        let start = self.text.len();
+        let mut start = self.text.len();
         if text.bytes().all(|byte| (0x21..0x7F).contains(&byte)) {
-            self.text.push_str(text);
-        } else {
-            for ch in text.chars() {
-                if is_space(ch) {
-                    if !self.text.is_empty() && !self.text.ends_with(' ') {
-                        self.text.push(' ');
-                    }
-                } else if !is_dropped(ch) {
-                    self.rtl |= is_rtl(ch);
-                    match presentation_form(ch) {
-                        Some(form) => self.text.push_str(form),
-                        None => self.text.push(ch),
-                    }
+            let mut rest = text;
+            loop {
+                let room = MAX_LINE_BYTES.saturating_sub(self.text.len()).max(1);
+                let (head, tail) = rest.split_at_checked(room).unwrap_or((rest, ""));
+                self.text.push_str(head);
+                start = self.close_unit(out, start, extent);
+                if tail.is_empty() || out.is_full() {
+                    return;
+                }
+                rest = tail;
+            }
+        }
+        for ch in text.chars() {
+            if self.text.len() >= MAX_LINE_BYTES {
+                start = self.close_unit(out, start, extent);
+                if out.is_full() {
+                    return;
+                }
+            }
+            if is_space(ch) {
+                if !self.text.is_empty() && !self.text.ends_with(' ') {
+                    self.text.push(' ');
+                }
+            } else if !is_dropped(ch) {
+                self.rtl |= is_rtl(ch);
+                match presentation_form(ch) {
+                    Some(form) => self.text.push_str(form),
+                    None => self.text.push(ch),
                 }
             }
         }
+        self.close_unit(out, start, extent);
+    }
+
+    fn close_unit(&mut self, out: &mut Output<'_>, start: usize, extent: Extent) -> usize {
         if self.text.len() > start {
             self.units.push(Unit {
                 extent,
@@ -172,6 +191,7 @@ impl Line {
         if self.text.len() >= MAX_LINE_BYTES {
             self.flush(out);
         }
+        self.text.len()
     }
 
     pub(crate) fn append_mark(&mut self, mark: char) {
@@ -267,31 +287,22 @@ fn is_strong_ltr(ch: char) -> bool {
 }
 
 fn reverse_line(visual: &str, out: &mut String) {
-    let chars: Vec<(usize, char)> = visual.char_indices().collect();
+    let mut chars = visual.char_indices();
     let mut end = visual.len();
-    let mut cursor = chars.len();
-    while let Some(index) = cursor.checked_sub(1) {
-        cursor = index;
-        let Some(&(offset, ch)) = chars.get(index) else {
-            break;
-        };
+    while let Some((offset, ch)) = chars.next_back() {
         if is_combining(ch) {
             continue;
         }
         if is_strong_ltr(ch) {
             let mut start = offset;
-            let mut probe = index;
-            while let Some(previous) = probe.checked_sub(1) {
-                let Some(&(at, before)) = chars.get(previous) else {
-                    break;
-                };
+            let mut probe = chars.clone();
+            while let Some((at, before)) = probe.next_back() {
                 if is_rtl(before) && !is_combining(before) {
                     break;
                 }
-                probe = previous;
                 if is_strong_ltr(before) {
                     start = at;
-                    cursor = previous;
+                    chars = probe.clone();
                 }
             }
             out.push_str(visual.get(start..end).unwrap_or_default());

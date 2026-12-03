@@ -9,7 +9,7 @@ use super::{
     download::{BlobAccess, BlobDownload},
     embedded::EmbeddedBlobs,
 };
-use common::{Server, auth::AccessToken};
+use common::{Server, auth::AccessToken, config::mailstore::jmap::BLOB_MAX_DATA_SOURCES};
 use jmap_proto::{
     error::set::SetError,
     method::upload::{
@@ -60,6 +60,15 @@ impl BlobUpload for Server {
         }
 
         'outer: for (create_id, upload_object) in request.create {
+            if upload_object.data.len() > BLOB_MAX_DATA_SOURCES {
+                response.not_created.append(
+                    create_id,
+                    SetError::too_large().with_description(format!(
+                        "Too many data sources, maximum is {BLOB_MAX_DATA_SOURCES}."
+                    )),
+                );
+                continue;
+            }
             let mut data = Vec::new();
             let mut data_memory = Vec::new();
 
@@ -161,7 +170,7 @@ impl BlobUpload for Server {
                     }
                 };
 
-                if bytes.len() + data.len() < self.core.jmap.upload_max_size {
+                if bytes.len() + data.len() <= self.core.jmap.upload_max_size {
                     data.extend(bytes);
                 } else {
                     response.not_created.append(

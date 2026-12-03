@@ -2880,6 +2880,61 @@ impl<'de> serde::Deserialize<'de> for DkimRotationStage {
     }
 }
 
+impl EnumImpl for DkimRsaKeySize {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            DkimRsaKeySize,
+            b"rsa2048" => DkimRsaKeySize::Rsa2048,
+            b"rsa3072" => DkimRsaKeySize::Rsa3072,
+            b"rsa4096" => DkimRsaKeySize::Rsa4096,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            DkimRsaKeySize::Rsa2048 => "rsa2048",
+            DkimRsaKeySize::Rsa3072 => "rsa3072",
+            DkimRsaKeySize::Rsa4096 => "rsa4096",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(DkimRsaKeySize::Rsa2048),
+            1 => Some(DkimRsaKeySize::Rsa3072),
+            2 => Some(DkimRsaKeySize::Rsa4096),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 3;
+}
+
+impl serde::Serialize for DkimRsaKeySize {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DkimRsaKeySize {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
 impl EnumImpl for DkimSignatureType {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {

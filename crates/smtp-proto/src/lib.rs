@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::fmt::Display;
 
+pub mod address;
 pub mod request;
 pub mod response;
 mod tokens;

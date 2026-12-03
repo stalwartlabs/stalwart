@@ -21,8 +21,15 @@ use exchange_proto::mapi::{
     prop::tags,
     rop::{RopId, RopRequest},
 };
-use groupware::{cache::GroupwareCache, calendar::privacy::EventViewer};
+use groupware::{
+    cache::GroupwareCache,
+    calendar::{
+        ArchivedCalendarEvent, CalendarEventContent, EVENT_HIDE_ATTENDEES,
+        attendee_view::AttendeeViewTarget, privacy::EventViewer,
+    },
+};
 use std::sync::Arc;
+use trc::AddContext;
 use types::{collection::SyncCollection, type_state::DataType};
 
 const RESPONSE_FLAG_RESERVED: u8 = 0x01;
@@ -261,13 +268,11 @@ impl RopContext<'_, '_> {
         folder: u64,
         write: ItemWrite,
     ) -> Result<(), RopError> {
-        if self.request.access_token.is_account_id(mailbox_id) {
-            return Ok(());
+        match MapiId::from_counter(folder).and_then(MapiId::to_node) {
+            Some(node) => self.require_node_write(mailbox_id, node, write).await,
+            None if self.request.access_token.is_account_id(mailbox_id) => Ok(()),
+            None => Err(RopError::Code(ErrorCode::NOT_FOUND)),
         }
-        let node = MapiId::from_counter(folder)
-            .and_then(MapiId::to_node)
-            .ok_or(ErrorCode::NOT_FOUND)?;
-        self.require_node_write(mailbox_id, node, write).await
     }
 
     pub async fn require_node_write(
@@ -276,7 +281,10 @@ impl RopContext<'_, '_> {
         node: FolderNode,
         write: ItemWrite,
     ) -> Result<(), RopError> {
-        if self.request.access_token.is_account_id(mailbox_id)
+        let access_token = self.request.access_token;
+        if !write.permitted(access_token, node) {
+            Err(RopError::Code(ErrorCode::ACCESS_DENIED))
+        } else if access_token.is_account_id(mailbox_id)
             || self
                 .folder_rights(mailbox_id, node)
                 .await?
@@ -316,6 +324,33 @@ impl RopContext<'_, '_> {
                 Ok(ViewRights::Delegate(rights))
             }
         }
+    }
+
+    pub(super) async fn hide_attendees(
+        &mut self,
+        mailbox_id: u32,
+        event: Option<&ArchivedCalendarEvent>,
+        mut content: CalendarEventContent,
+    ) -> trc::Result<CalendarEventContent> {
+        let Some(event) = event.filter(|event| event.flags.to_native() & EVENT_HIDE_ATTENDEES != 0)
+        else {
+            return Ok(content);
+        };
+        self.attendee_views
+            .apply(
+                self.request.server,
+                self.request.access_token,
+                AttendeeViewTarget {
+                    resources: None,
+                    account_id: mailbox_id,
+                    flags: event.flags.to_native(),
+                    calendar_ids: event.names.iter().map(|name| name.parent_id.to_native()),
+                },
+                &mut content.data.event,
+            )
+            .await
+            .caused_by(trc::location!())?;
+        Ok(content)
     }
 
     pub(super) async fn container_resources(

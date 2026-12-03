@@ -118,10 +118,14 @@ pub(crate) async fn delete_item(
                     if **item_pass != Some(pass) {
                         return Ok(Ok(Edited::Done));
                     }
-                    let item = match ids
-                        .decode(ctx, id)
-                        .and_then(|item| writable_mail(ctx, round.cache, item, MailWrite::Delete))
-                    {
+                    let item = match ids.decode(ctx, id).and_then(|item| {
+                        let write = if to_trash {
+                            MailWrite::Trash
+                        } else {
+                            MailWrite::Delete
+                        };
+                        writable_mail(ctx, round.cache, item, write)
+                    }) {
                         Ok(item) => item,
                         Err(err) => return Ok(Err(err)),
                     };
@@ -133,9 +137,14 @@ pub(crate) async fn delete_item(
                                 .map(|mailbox| mailbox.document_id)
                                 .filter(|trash_id| *trash_id != item.mailbox_id),
                         };
-                    if trash_id.is_some_and(|trash_id| {
-                        !may_write_mailbox(ctx, trash_id, ItemWrite::Create)
-                    }) {
+                    let allowed = match trash_id {
+                        Some(trash_id) => may_write_mailbox(ctx, trash_id, ItemWrite::MoveIn),
+                        None => {
+                            !to_trash
+                                || writable_mail(ctx, round.cache, item, MailWrite::Delete).is_ok()
+                        }
+                    };
+                    if !allowed {
                         return Ok(Err(ItemError::CannotDelete));
                     }
                     place_or_remove(round, item, trash_id)
@@ -316,13 +325,13 @@ pub(super) async fn file_answered_request(
             let marks = writable_mail(ctx, round.cache, item, MailWrite::Edit).is_ok();
             let trash_id = match send {
                 MeetingSend::Suppress => None,
-                _ => writable_mail(ctx, round.cache, item, MailWrite::Delete)
+                _ => writable_mail(ctx, round.cache, item, MailWrite::Trash)
                     .ok()
                     .and(round.cache.mailbox_by_role(&SpecialUse::Trash))
                     .map(|mailbox| mailbox.document_id)
                     .filter(|trash_id| {
                         *trash_id != item.mailbox_id
-                            && may_write_mailbox(ctx, *trash_id, ItemWrite::Create)
+                            && may_write_mailbox(ctx, *trash_id, ItemWrite::MoveIn)
                     }),
             };
             let Some(data) = round
@@ -868,7 +877,7 @@ fn move_mail(
         Ok(item) => item,
         Err(err) => return Ok(Err(err)),
     };
-    if !may_write_mailbox(ctx, to, ItemWrite::Create) {
+    if !may_write_mailbox(ctx, to, ItemWrite::MoveIn) {
         return Ok(Err(ItemError::Forbidden));
     }
     let placed = MailItem {

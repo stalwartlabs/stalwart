@@ -38,7 +38,10 @@ use exchange_proto::{
 use groupware::{
     calendar::{
         CalendarEventContent,
+        attendee_view::AttendeeView,
+        identity::CalendarAddresses,
         privacy::{EventPrivacy, ICalendarPrivacy},
+        rights::EventAcl,
     },
     contact::ContactCardContent,
 };
@@ -226,12 +229,13 @@ pub(crate) fn contact_content(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EventView {
+pub(crate) enum EventView<'x> {
     Full,
     Private,
+    HiddenAttendees(EventAcl, &'x CalendarAddresses),
 }
 
-impl EventView {
+impl<'x> EventView<'x> {
     pub fn of(privacy: EventPrivacy) -> Self {
         match privacy {
             EventPrivacy::Public => EventView::Full,
@@ -239,10 +243,14 @@ impl EventView {
         }
     }
 
-    pub fn apply(self, event: ICalendar) -> ICalendar {
+    pub fn apply(self, mut event: ICalendar) -> ICalendar {
         match self {
             EventView::Full => event,
             EventView::Private => event.into_private_view(),
+            EventView::HiddenAttendees(acl, identities) => {
+                AttendeeView::apply_for(&acl, identities, &mut event);
+                event
+            }
         }
     }
 }

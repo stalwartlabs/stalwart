@@ -124,10 +124,14 @@ impl IdentitySet for Server {
 
             // Validate email address
             if !identity.email.is_empty() {
-                if !account_info
-                    .addresses()
-                    .iter()
-                    .any(|e| e == &identity.email)
+                let is_own_address =
+                    |address: &str| account_info.addresses().iter().any(|e| e == address);
+                if !is_own_address(&identity.email)
+                    && !self
+                        .sub_address_base(&identity.email, 0)
+                        .await
+                        .caused_by(trc::location!())?
+                        .is_some_and(|base| is_own_address(&base))
                 {
                     response.not_created.append(
                         id,

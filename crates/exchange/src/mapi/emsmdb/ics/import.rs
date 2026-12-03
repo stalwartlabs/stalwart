@@ -554,7 +554,7 @@ impl RopContext<'_, '_> {
         to: u32,
         alias: Option<u32>,
     ) -> Result<(u32, Option<u64>), RopError> {
-        for (folder, write) in [(from, ItemWrite::Delete), (to, ItemWrite::Create)] {
+        for (folder, write) in [(from, ItemWrite::MoveOut), (to, ItemWrite::MoveIn)] {
             self.require_node_write(
                 account_id,
                 FolderNode::Stored(FolderRef {
@@ -613,7 +613,7 @@ impl RopContext<'_, '_> {
                 kind: FolderKind::Mailbox,
                 id: alias.container,
             }),
-            ItemWrite::Create,
+            ItemWrite::MoveIn,
         )
         .await?;
         for _ in 0..MAX_STATE_ATTEMPTS {

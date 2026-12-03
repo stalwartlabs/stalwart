@@ -195,6 +195,9 @@ main() {
     if [ -n "$_upgrade" ]; then
         say "🎉 Upgrade complete! The service was restarted with the new binary."
         say ""
+        if [ "$_service_type" = "systemd" ]; then
+            say_systemd_paths
+        fi
         return 0
     fi
     say "🎉 Installation complete!"
@@ -223,6 +226,9 @@ main() {
     say ""
     say "   Finish setup at: http://${_host}:${_port:-8080}/admin"
     say ""
+    if [ "$_service_type" = "systemd" ]; then
+        say_systemd_paths
+    fi
 
     return 0
 }
@@ -326,15 +332,57 @@ create_account() {
     fi
 }
 
+config_store_dir() {
+    local _config="$1" _json _type _path
+    [ -r "$_config" ] || return 0
+    _json="$(tr -d '\n\r' < "$_config")"
+    _type="$(printf '%s' "$_json" | sed -n 's/.*"@type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    _path="$(printf '%s' "$_json" | sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    case "$_path" in
+        /) return 0 ;;
+        /*) ;;
+        *) return 0 ;;
+    esac
+    case "$_type" in
+        RocksDb) printf '%s' "$_path" ;;
+        Sqlite)
+            _path="$(dirname "$_path")"
+            [ "$_path" = "/" ] || printf '%s' "$_path"
+            ;;
+    esac
+}
+
+say_systemd_paths() {
+    say "The service can only write to the paths listed in ReadWritePaths"
+    say "of /etc/systemd/system/stalwart.service. If the data store, blob"
+    say "store or backups live elsewhere, add them with a drop-in:"
+    say "     sudo systemctl edit stalwart.service"
+    say "Other direct edits to the unit file are replaced on upgrade."
+    say ""
+}
+
 create_service_linux_systemd() {
     local _bin="$1" _config="$2" _env="$3" _user="$4" _conf_dir="$5" _data_dir="$6" _log_dir="$7"
-    local _protect_home="true" _path
-    for _path in "$_bin" "$_conf_dir" "$_data_dir" "$_log_dir"; do
+    local _unit="/etc/systemd/system/stalwart.service"
+    local _protect_home="true" _path _store_dir _default_rw _rw_paths _kept_rw=""
+    _store_dir="$(config_store_dir "$_config")"
+    _default_rw="\"${_conf_dir}\" \"${_data_dir}\" \"${_log_dir}\""
+    _rw_paths="$_default_rw"
+    if [ -n "$_store_dir" ]; then
+        _rw_paths="${_rw_paths} \"-${_store_dir}\""
+    fi
+    if [ -f "$_unit" ]; then
+        _kept_rw="$(grep '^ReadWritePaths=' "$_unit" | grep -vF "ReadWritePaths=${_default_rw}" || true)"
+    fi
+    for _path in "$_bin" "$_conf_dir" "$_data_dir" "$_log_dir" "$_store_dir"; do
         case "$_path" in
             /home/*|/root/*|/run/user/*) _protect_home="false" ;;
         esac
     done
-    cat > /etc/systemd/system/stalwart.service <<EOF
+    case "$_kept_rw" in
+        */home/*|*/root/*|*/run/user/*) _protect_home="false" ;;
+    esac
+    cat > "$_unit" <<EOF
 [Unit]
 Description=Stalwart
 Conflicts=postfix.service sendmail.service exim4.service
@@ -373,7 +421,8 @@ ProtectProc=invisible
 ProcSubset=pid
 ProtectHome=${_protect_home}
 ProtectSystem=strict
-ReadWritePaths="${_conf_dir}" "${_data_dir}" "${_log_dir}"
+ReadWritePaths=${_rw_paths}
+${_kept_rw}
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

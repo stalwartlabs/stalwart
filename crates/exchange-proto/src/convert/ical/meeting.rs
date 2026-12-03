@@ -231,6 +231,55 @@ pub fn set_event_attendees(
     Ok(())
 }
 
+pub fn set_event_response_requested(
+    ical: &mut ICalendar,
+    instance: Option<RecurrenceId>,
+    requested: bool,
+) -> Result<(), ConvertError> {
+    match instance {
+        Some(_) => {
+            let index = target(ical, instance)?;
+            let component = ical
+                .components
+                .get_mut(index)
+                .ok_or(ConvertError::Unsupported)?;
+            set_rsvp(component, requested);
+        }
+        None => {
+            for component in vevents_mut(ical) {
+                set_rsvp(component, requested);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_rsvp(component: &mut ICalendarComponent, requested: bool) {
+    let organizer = component
+        .property(&ICalendarProperty::Organizer)
+        .and_then(address)
+        .map(str::to_string);
+    for entry in component
+        .entries
+        .iter_mut()
+        .filter(|entry| entry.name == ICalendarProperty::Attendee)
+    {
+        if address(entry).is_some_and(|email| {
+            organizer
+                .as_deref()
+                .is_some_and(|organizer| organizer.eq_ignore_ascii_case(email))
+        }) {
+            continue;
+        }
+        entry
+            .params
+            .retain(|param| param.name != ICalendarParameterName::Rsvp);
+        if requested {
+            entry.params.push(ICalendarParameter::rsvp(true));
+        }
+    }
+}
+
 pub fn event_invitation(ical: &ICalendar) -> Option<Invitation<'_>> {
     let series = Series::new(ical)?;
     let uid = series.uid()?;

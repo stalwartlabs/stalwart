@@ -14,7 +14,7 @@ use jmap_proto::{
         lookup::{BlobInfo, BlobLookupRequest, BlobLookupResponse},
     },
     object::blob::{Blob, BlobProperty, BlobValue, DataProperty, DigestProperty},
-    request::{IntoValid, MaybeInvalid},
+    request::MaybeInvalid,
 };
 use jmap_tools::{Map, Value};
 use sha1::{Digest, Sha1};
@@ -149,6 +149,9 @@ impl BlobOperations for Server {
                 type_names.push(type_name);
             }
         }
+        if request.ids.len() > self.core.jmap.get_max_objects {
+            return Err(trc::JmapEvent::RequestTooLarge.into_err());
+        }
         let req_account_id = request.account_id.document_id();
         let mut response = BlobLookupResponse {
             account_id: request.account_id,
@@ -156,7 +159,14 @@ impl BlobOperations for Server {
             not_found: vec![],
         };
 
-        for id in request.ids.into_valid() {
+        for id in request.ids {
+            let id = match id {
+                MaybeInvalid::Value(id) => id,
+                invalid @ MaybeInvalid::Invalid(_) => {
+                    response.not_found.push(invalid);
+                    continue;
+                }
+            };
             let mut matched_ids = type_names
                 .iter()
                 .map(|type_name| (*type_name, Vec::new()))
@@ -228,7 +238,7 @@ impl BlobOperations for Server {
                 }
                 BlobClass::Reserved { account_id, .. } if *account_id == req_account_id => {}
                 _ => {
-                    response.not_found.push(id);
+                    response.not_found.push(MaybeInvalid::Value(id));
                     continue;
                 }
             }

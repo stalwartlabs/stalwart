@@ -12,6 +12,7 @@ use super::{
 use crate::{
     cache::ExchangeCacheFetch,
     eas::folder_sync::MAX_STATE_ATTEMPTS,
+    folders::{FolderNode, access::ItemWrite},
     mapi::{
         emsmdb::{
             execute::{RopContext, RopError},
@@ -20,6 +21,7 @@ use crate::{
         ids::{IdSpace, MapiId},
     },
     store::{
+        FolderRef,
         account::ExchangeAccountStore,
         alias::{GroupwareAlias, GroupwareKind, set_groupware_alias},
         object::{
@@ -91,10 +93,19 @@ impl RopContext<'_, '_> {
             item,
         };
         let space = IdSpace::of_groupware(kind);
-        let (saved, alias, row) = match self
+        let write = self
             .import_write(message, folder, placement, collector)
-            .await?
+            .await?;
+        let node = FolderNode::Stored(FolderRef {
+            kind: kind.folder_kind(),
+            id: folder.container(),
+        });
+        if matches!(write, ImportWrite::Adopt(_) | ImportWrite::Edit(_))
+            && !ItemWrite::Edit.permitted(self.request.access_token, node)
         {
+            return Err(RopError::Code(ErrorCode::ACCESS_DENIED));
+        }
+        let (saved, alias, row) = match write {
             ImportWrite::Create(uid) => (
                 self.save_groupware(message, folder, target, Some(uid))
                     .await?,

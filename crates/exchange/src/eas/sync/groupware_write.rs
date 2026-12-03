@@ -10,6 +10,7 @@ use super::{
     state::ClientView,
 };
 use crate::{
+    access::{WriteOp, allows_write},
     eas::{context::EasContext, convert::body::incoming_text, folder_sync::MAX_STATE_ATTEMPTS},
     groupware_write::{
         EventEdit, WriteFailure, assert_card_room, card_failure, card_name, card_size, ical_size,
@@ -181,6 +182,14 @@ impl<'x> GroupwareWriter<'x> {
         }
     }
 
+    fn permits(&self, op: WriteOp) -> bool {
+        allows_write(
+            &self.ctx.access_token,
+            self.target.kind.item_data_type(),
+            op,
+        )
+    }
+
     pub fn with_conflicts(mut self, conflicts: Option<&'x RoaringBitmap>) -> Self {
         self.conflicts = conflicts;
         self
@@ -280,6 +289,9 @@ impl<'x> GroupwareWriter<'x> {
                 document_id: known.server_id,
                 uid: None,
             },
+            None if !self.permits(WriteOp::Create) => {
+                return Ok(Err(SyncStatus::CONVERSION_ERROR));
+            }
             None => {
                 let outcome = match self.target.kind {
                     GroupwareKind::Contacts => self.add_contact(data).await?,
@@ -314,6 +326,9 @@ impl<'x> GroupwareWriter<'x> {
         edit: ItemEdit<'_, '_>,
         view: &ClientView,
     ) -> Outcome<()> {
+        if !self.permits(WriteOp::Update) {
+            return Ok(Err(SyncStatus::CONVERSION_ERROR));
+        }
         let Some(document_id) = self
             .item_id(server_id)
             .filter(|document_id| view.shows(*document_id))
@@ -360,6 +375,9 @@ impl<'x> GroupwareWriter<'x> {
     }
 
     async fn delete(&mut self, server_id: &str, view: &mut ClientView) -> Outcome<()> {
+        if !self.permits(WriteOp::Destroy) {
+            return Ok(Err(SyncStatus::CONVERSION_ERROR));
+        }
         let Some(document_id) = self
             .item_id(server_id)
             .filter(|document_id| view.shows(*document_id))
@@ -379,6 +397,9 @@ impl<'x> GroupwareWriter<'x> {
     }
 
     pub async fn empty(&mut self) -> trc::Result<bool> {
+        if !self.permits(WriteOp::Destroy) {
+            return Ok(false);
+        }
         let resources = self.resources;
         let mut complete = true;
         for document_id in resources

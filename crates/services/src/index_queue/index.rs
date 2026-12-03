@@ -877,24 +877,14 @@ fn delete_email_metadata(
             // Hold blob for undeletion
             #[cfg(feature = "enterprise")]
             {
-                if let Some(undelete_retention) = server
-                    .core
-                    .enterprise
-                    .as_ref()
-                    .and_then(|e| e.deleted_items_retention.as_ref())
+                if let Some(undelete_retention) = server.deleted_items_retention(Collection::Email)
                 {
                     use email::message::metadata::{AddressHeader, Mailbox, Occurrence};
                     use registry::{
-                        schema::{
-                            prelude::{ObjectType, Property},
-                            structs::{ArchivedEmail, ArchivedItem},
-                        },
-                        types::{EnumImpl, ObjectImpl, datetime::UTCDateTime, id::ObjectId},
+                        schema::structs::{ArchivedEmail, ArchivedItem},
+                        types::datetime::UTCDateTime,
                     };
-                    use store::{
-                        SerializeInfallible,
-                        write::{BlobLink, BlobOp, RegistryClass, blob::BlobLinkValue, now},
-                    };
+                    use store::write::now;
                     use types::blob::BlobId;
 
                     let envelope = metadata.root().envelope();
@@ -911,8 +901,7 @@ fn delete_email_metadata(
                     let subject = envelope.subject().map(Into::into);
                     let date = envelope.datetime().map(|date| date.to_timestamp());
 
-                    let now = now();
-                    let until = now + undelete_retention.as_secs();
+                    let until = now() + undelete_retention.as_secs();
                     let blob_hash = metadata.blob_hash();
                     let blob_size = metadata.blob_size() as u64;
 
@@ -927,35 +916,8 @@ fn delete_email_metadata(
                             .unwrap_or_else(UTCDateTime::now),
                         subject: subject.unwrap_or_default(),
                         size: blob_size,
-                    })
-                    .to_pickled_vec();
-                    let object_id = ObjectType::ArchivedItem.to_id();
-                    let item_id = server.inner.data.registry_id_gen.generate();
-
-                    batch
-                        .set(
-                            BlobOp::Link {
-                                hash: blob_hash,
-                                to: BlobLink::Temporary { until },
-                            },
-                            BlobLinkValue::new(blob_size).with_object_id(ObjectId::new(
-                                ObjectType::ArchivedItem,
-                                item_id.into(),
-                            )),
-                        )
-                        .set(
-                            ValueClass::Registry(RegistryClass::Index {
-                                index_id: Property::AccountId.to_id(),
-                                object_id,
-                                item_id,
-                                key: (account_id as u64).serialize(),
-                            }),
-                            vec![],
-                        )
-                        .set(
-                            ValueClass::Registry(RegistryClass::Item { object_id, item_id }),
-                            item,
-                        );
+                    });
+                    server.archive_item(batch, account_id, blob_hash, blob_size, until, &item);
                 }
             }
 

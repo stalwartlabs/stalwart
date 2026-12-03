@@ -7,7 +7,7 @@
 use sieve::Envelope;
 use smtp_proto::{
     MAIL_BY_NOTIFY, MAIL_BY_RETURN, MAIL_BY_TRACE, MAIL_RET_FULL, MAIL_RET_HDRS, RCPT_NOTIFY_DELAY,
-    RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS,
+    RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, address::EnvelopeAddress,
 };
 use std::mem;
 use utils::DomainPart;
@@ -17,6 +17,12 @@ use email::message::delivery::ORCPT_ADDR_TYPE;
 
 impl SessionData {
     pub fn apply_envelope_modification(&mut self, envelope: Envelope, mut value: String) {
+        if matches!(envelope, Envelope::From | Envelope::To)
+            && !value.is_empty()
+            && EnvelopeAddress::parse(&value).is_none()
+        {
+            return;
+        }
         match envelope {
             Envelope::From => {
                 let (address, address_lcase, domain) = if value.contains('@') {

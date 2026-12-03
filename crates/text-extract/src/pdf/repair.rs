@@ -82,7 +82,7 @@ impl Kind {
 }
 
 impl Scan {
-    pub(crate) fn run(source: &Source<'_>) -> Self {
+    pub(crate) fn run(source: &Source<'_>, max_found: usize) -> Self {
         let data = source.data;
         let mut headers = Headers::new(data);
         let mut scan = Scan::default();
@@ -103,7 +103,7 @@ impl Scan {
                     Some((id, lexer)) => {
                         let body = lexer.pos();
                         let limit = headers.next(body);
-                        let Some(end) = scan.object(source, pos, id, body, limit) else {
+                        let Some(end) = scan.object(source, pos, id, body, limit, max_found) else {
                             break;
                         };
                         end
@@ -111,7 +111,7 @@ impl Scan {
                     None => run_end(data, pos),
                 };
             } else if is_regular(byte) {
-                if keyword_at(data, pos, TRAILER) {
+                if keyword_at(data, pos, TRAILER) && scan.trailers.len() < max_found {
                     scan.trailer(pos, headers.next(pos + TRAILER.len()));
                 }
                 pos = run_end(data, pos);
@@ -130,13 +130,16 @@ impl Scan {
         id: ObjRef,
         body: usize,
         limit: usize,
+        max_found: usize,
     ) -> Option<usize> {
         let bounded = source.data.get(..limit.max(body)).unwrap_or(source.data);
         let (kind, end, lexed) = body_end(source, bounded, body);
         if !source.charge_scan(lexed.saturating_sub(body)) {
             return None;
         }
-        if let Ok(offset) = u32::try_from(start) {
+        if let Ok(offset) = u32::try_from(start)
+            && self.objects.len() < max_found
+        {
             self.objects.push(Found { id, offset, kind });
         }
         Some(end.max(body).max(start + 1))

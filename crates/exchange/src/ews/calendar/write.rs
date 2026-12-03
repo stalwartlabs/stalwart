@@ -67,6 +67,7 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         let max_attendees = self.server.core.groupware.max_ical_attendees_per_instance;
         let now = Timestamp::now();
         let edit = match CalendarEdit::from_item(item, max_attendees).and_then(|mut edit| {
+            edit.default_reminder();
             edit.default_times(UtcSeconds(now.as_second()))
                 .map(|()| edit)
         }) {

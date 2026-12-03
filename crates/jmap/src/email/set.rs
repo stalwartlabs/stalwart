@@ -1706,7 +1706,7 @@ impl EmailSet for Server {
                     .email_by_jmap_id(destroy_id)
                     .filter(|message| can_read.allows(*message))
                 {
-                    Some(message) if can_destroy.allows(message) => {
+                    Some(message) if can_destroy.allows_all(message) => {
                         destroy_ids.insert(document_id);
                         response.destroyed.push(destroy_id);
                     }

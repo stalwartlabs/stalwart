@@ -225,6 +225,9 @@ impl<'a> Source<'a> {
         decrypt: Option<(&Decryptor, ObjRef)>,
         out: &mut Vec<u8>,
     ) -> DecodeOutcome {
+        if !self.charge_scan(raw.len()) {
+            return DecodeOutcome::Truncated;
+        }
         let Codec {
             decoder,
             stages,

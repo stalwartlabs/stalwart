@@ -57,7 +57,8 @@ impl Authenticator for Server {
                         http_cache.credential_id,
                         http_cache.token_scope,
                         session.remote_ip,
-                    )?;
+                    )?
+                    .with_revocation_epoch(epoch);
 
                     if access_token.revision() == http_cache.revision {
                         // Enforce authenticated rate limit

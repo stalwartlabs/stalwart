@@ -99,6 +99,7 @@ pub(crate) struct Layout {
     line: Line,
     actual: Option<bool>,
     actual_text: String,
+    actual_blank: bool,
     accent: Option<PendingAccent>,
     run: Run,
     tentative: Option<SpaceMark>,
@@ -276,6 +277,7 @@ impl Layout {
         }
         self.actual_text.clear();
         self.actual_text.push_str(text);
+        self.actual_blank = text.chars().all(|ch| is_space(ch) || is_dropped(ch));
         self.actual = Some(false);
         true
     }
@@ -436,12 +438,7 @@ impl Layout {
                 self.line.push(out, text, extent);
             }
         }
-        if self.actual.is_some()
-            && self
-                .actual_text
-                .chars()
-                .all(|ch| is_space(ch) || is_dropped(ch))
-        {
+        if self.actual.is_some() && self.actual_blank {
             self.soft_hyphen = true;
         }
         self.remember(placement, last, rtl);

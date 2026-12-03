@@ -451,7 +451,6 @@ pub struct ArchivedSieveScript {
     pub name: String,
     #[serde(rename = "createdAt")]
     pub created_at: UTCDateTime,
-    pub contents: String,
     #[serde(rename = "accountId")]
     pub account_id: Id,
     #[serde(rename = "archivedAt")]
@@ -822,6 +821,8 @@ pub struct Bootstrap {
     pub tracer: Tracer,
     #[serde(rename = "dnsServer")]
     pub dns_server: DnsServerBootstrap,
+    #[serde(rename = "publishMx")]
+    pub publish_mx: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1171,8 +1172,20 @@ pub struct DataRetention {
     // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
-    #[serde(rename = "archiveDeletedItemsFor")]
-    pub archive_deleted_items_for: Option<Duration>,
+    #[serde(rename = "archiveDeletedEmailsFor")]
+    pub archive_deleted_emails_for: Option<Duration>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "archiveDeletedEventsFor")]
+    pub archive_deleted_events_for: Option<Duration>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "archiveDeletedContactsFor")]
+    pub archive_deleted_contacts_for: Option<Duration>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "archiveDeletedFilesFor")]
+    pub archive_deleted_files_for: Option<Duration>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "archiveDeletedScriptsFor")]
+    pub archive_deleted_scripts_for: Option<Duration>,
     #[cfg(feature = "enterprise")]
     #[serde(rename = "archiveDeletedAccountsFor")]
     pub archive_deleted_accounts_for: Option<Duration>,
@@ -1323,6 +1336,8 @@ pub struct DkimManagementProperties {
     pub algorithms: Map<DkimSignatureType>,
     #[serde(rename = "selectorTemplate")]
     pub selector_template: String,
+    #[serde(rename = "rsaKeySize")]
+    pub rsa_key_size: DkimRsaKeySize,
     #[serde(rename = "rotateAfter")]
     pub rotate_after: Duration,
     #[serde(rename = "retireAfter")]
@@ -5427,6 +5442,8 @@ pub struct ReportSettings {
     pub outbound_report_submitter: Expression,
     #[serde(rename = "maxInboundReportSize")]
     pub max_inbound_report_size: u64,
+    #[serde(rename = "maxInboundReportEntries")]
+    pub max_inbound_report_entries: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6790,6 +6807,7 @@ pub struct TaskRestoreArchivedItem {
     pub archived_until: UTCDateTime,
     #[serde(rename = "accountId")]
     pub account_id: Id,
+    pub name: Option<String>,
     pub status: TaskStatus,
 }
 

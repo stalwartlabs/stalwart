@@ -15,6 +15,7 @@ pub(crate) const MAX_CMAP_ENTRIES: usize = 1 << 17;
 pub(crate) const MAX_CODESPACE_RANGES: usize = 40;
 const MAX_CODE_BYTES: usize = 4;
 const MAX_TARGET_UNITS: usize = 256;
+const MAX_TOTAL_UNITS: usize = 1 << 20;
 const LENGTH_SHIFT: u32 = 32;
 const MAX_UNIT: u32 = 0xFFFF;
 
@@ -357,7 +358,7 @@ impl Cmap {
     }
 
     fn units_for_bytes(&mut self, bytes: &[u8]) -> Option<Target> {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.units.len() >= MAX_TOTAL_UNITS {
             return None;
         }
         let offset = u32::try_from(self.units.len()).ok()?;
@@ -378,6 +379,9 @@ impl Cmap {
     }
 
     fn units_for_str(&mut self, text: &str) -> Option<Target> {
+        if self.units.len() >= MAX_TOTAL_UNITS {
+            return None;
+        }
         let offset = u32::try_from(self.units.len()).ok()?;
         let before = self.units.len();
         self.units

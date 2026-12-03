@@ -200,11 +200,7 @@ pub async fn store_props(
     let guids = StoreGuids::new(mailbox.exchange.store_instance, account_id);
     let folders = SpecialFolders::new(messages);
     let dn = account_dn(account_id, &info);
-    let name = info
-        .account
-        .description
-        .as_deref()
-        .unwrap_or(info.account.name.as_ref());
+    let name = account_name(&info);
 
     let mut props = PropBag::with_capacity(512);
     props.push_i32(tags::OBJECT_TYPE, MAPI_STORE);
@@ -291,7 +287,14 @@ pub async fn push_user_entry_id(
     Ok(())
 }
 
-fn account_dn(account_id: u32, info: &AccountInfo) -> Option<LegacyDn> {
+pub(super) fn account_name(info: &AccountInfo) -> &str {
+    info.account
+        .description
+        .as_deref()
+        .unwrap_or(info.account.name.as_ref())
+}
+
+pub(super) fn account_dn(account_id: u32, info: &AccountInfo) -> Option<LegacyDn> {
     let primary = info
         .addresses
         .first()

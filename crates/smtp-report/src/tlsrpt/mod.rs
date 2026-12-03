@@ -22,9 +22,10 @@ use std::{fmt, net::IpAddr};
 
 mod generate;
 mod parse;
+mod seed;
 
 /// SMTP TLS report (RFC 8460 section 4).
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Clone)]
+#[derive(Debug, PartialEq, Eq, Serialize, Clone)]
 pub struct TlsReport {
     /// Name of the reporting organization (`organization-name`).
     #[serde(rename = "organization-name")]
@@ -53,7 +54,7 @@ pub struct TlsReport {
 
 /// Entry of the `policies` array: a policy with its session counts and
 /// failure details.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Clone)]
+#[derive(Debug, PartialEq, Eq, Serialize, Clone)]
 pub struct PolicyResult {
     /// The policy that was applied (`policy`).
     #[serde(rename = "policy")]
@@ -70,7 +71,7 @@ pub struct PolicyResult {
 }
 
 /// Description of an applied policy (`policy` object).
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Clone)]
 pub struct PolicyDetails {
     /// Kind of policy (`policy-type`).
     #[serde(rename = "policy-type")]

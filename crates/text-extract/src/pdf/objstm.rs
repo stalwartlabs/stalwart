@@ -12,6 +12,8 @@ use std::cell::OnceCell;
 
 const MAX_MEMBERS: usize = 1_000_000;
 const MIN_MEMBER_BYTES: usize = 3;
+const MEMBER_RETAINED_BYTES: usize =
+    size_of::<Member>() + size_of::<(u32, u32)>() + size_of::<u32>();
 
 #[derive(Debug, Clone, Copy)]
 struct Member {
@@ -55,6 +57,7 @@ impl ObjStm {
                 members.push(Member { num, offset });
             }
         }
+        members.shrink_to_fit();
         ObjStm {
             first: declared_first.unwrap_or(end),
             data,
@@ -62,6 +65,12 @@ impl ObjStm {
             by_number: OnceCell::new(),
             sequential: OnceCell::new(),
         }
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.data
+            .len()
+            .saturating_add(self.members.len().saturating_mul(MEMBER_RETAINED_BYTES))
     }
 
     pub(crate) fn members(&self) -> impl Iterator<Item = (u32, u32)> + '_ {

@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use calcard::jscontact::JSContactProperty;
-use common::{Server, auth::AccessToken};
+use common::{Server, auth::AccessToken, storage::create_lock::CreateLock};
 use groupware::{cache::GroupwareCache, contact::ContactCardContent};
 use http_proto::HttpSessionData;
 use jmap_proto::{
@@ -33,6 +33,7 @@ use jmap_proto::{
     },
     types::state::State,
 };
+use jmap_tools::{Key, Value};
 use registry::schema::enums::StorageQuota;
 use store::{
     ValueKey,
@@ -152,123 +153,168 @@ impl JmapContactCardCopy for Server {
         metadata_writer
             .preload(self, from_account_id, preload)
             .await?;
-        let mut created_uids = CreatedUids::default();
-
-        'create: for (create_id, mut create) in request.create {
-            if !quota.has_room(created_slots.len()) {
-                response.not_created.append(create_id, too_many_contacts());
-                continue;
-            }
-
-            let source_id = match create.take_source_id(JSContactProperty::Id) {
-                Ok(source_id) => source_id,
-                Err(err) => {
-                    response.not_created.append(create_id, err);
-                    continue;
-                }
-            };
-            let patches = match metadata_writer.extract(MetadataPatches::for_create(), &mut create)
-            {
-                Ok(patches) => patches,
-                Err(err) => {
-                    response.not_created.append(create_id, err);
-                    continue;
-                }
-            };
-            let from_contact_id = source_id.document_id();
-            if !is_readable_source(from_contact_id) {
-                response.not_created.append(
-                    create_id,
-                    SetError::not_found().with_description(format!(
-                        "Item {} not found in account {}.",
-                        source_id, response.from_account_id
-                    )),
-                );
-                continue;
-            }
-
-            let Some(_contact) = self
-                .store()
-                .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-                    from_account_id,
-                    Collection::ContactCard,
-                    from_contact_id,
-                    ContactField::Content,
-                ))
-                .await?
-            else {
-                response.not_created.append(
-                    create_id,
-                    SetError::not_found().with_description(format!(
-                        "Item {} not found in account {}.",
-                        source_id, response.from_account_id
-                    )),
-                );
-                continue;
-            };
-
-            let contact = _contact
-                .deserialize::<ContactCardContent>()
-                .caused_by(trc::location!())?;
-
-            match self
-                .create_contact_card(
-                    &cache,
-                    &mut batch,
-                    access_token,
-                    &mut disk_quota,
+        let locks = self
+            .acquire_create_locks(
+                request
+                    .create
+                    .values()
+                    .filter_map(|create| {
+                        match create.as_object_and_get(&Key::Property(JSContactProperty::Uid)) {
+                            Some(Value::Str(uid)) => {
+                                Some(CreateLock::uid(account_id, Collection::ContactCard, uid))
+                            }
+                            _ => create
+                                .source_id(JSContactProperty::Id)
+                                .and_then(|source_id| {
+                                    from_cache.resources.find(source_id.document_id(), false)
+                                })
+                                .and_then(|resource| resource.uid())
+                                .map(|uid| {
+                                    CreateLock::cached_uid(account_id, Collection::ContactCard, uid)
+                                }),
+                        }
+                    })
+                    .collect(),
+            )
+            .await?;
+        let result = async {
+            let cache = if locks.is_empty() {
+                cache
+            } else {
+                self.fetch_locked_groupware_resources(
+                    access_token.account_id(),
                     account_id,
-                    &can_add_address_books,
-                    &mut created_uids,
-                    contact.card.into_jscontact(),
-                    create,
-                    &mut metadata_writer,
-                    Some(NewMetadata::Copy {
-                        patches,
-                        source_id: from_contact_id,
-                    }),
+                    SyncCollection::AddressBook,
                 )
-                .await?
-            {
-                Ok(document_id) => {
-                    created_slots.push((create_id, document_id));
-
-                    // Add to destroy list
-                    if on_success_delete {
-                        destroy_ids.push(MaybeInvalid::Value(source_id));
-                    }
-                }
-                Err(err) => {
-                    response.not_created.append(create_id, err);
-                    continue 'create;
-                }
-            }
-        }
-
-        // Write changes
-        if !batch.is_empty() {
-            let assigned_ids = match metadata_writer.commit(self, batch).await {
-                Ok(assigned_ids) => assigned_ids,
-                Err(err) if err.is_assertion_failure() => {
-                    for (create_id, _) in created_slots {
-                        response.not_created.append(
-                            create_id,
-                            SetError::forbidden().with_description(
-                                "Another process modified this contact card, please try again.",
-                            ),
-                        );
-                    }
-                    return Ok(response);
-                }
-                Err(err) => return Err(err.caused_by(trc::location!())),
+                .await
+                .caused_by(trc::location!())?
             };
+            let mut created_uids = CreatedUids::default();
 
-            for (create_id, slot) in created_slots {
-                response.created(create_id, assigned_ids.slot(slot));
+            'create: for (create_id, mut create) in request.create {
+                if !quota.has_room(created_slots.len()) {
+                    response.not_created.append(create_id, too_many_contacts());
+                    continue;
+                }
+
+                let source_id = match create.take_source_id(JSContactProperty::Id) {
+                    Ok(source_id) => source_id,
+                    Err(err) => {
+                        response.not_created.append(create_id, err);
+                        continue;
+                    }
+                };
+                let patches =
+                    match metadata_writer.extract(MetadataPatches::for_create(), &mut create) {
+                        Ok(patches) => patches,
+                        Err(err) => {
+                            response.not_created.append(create_id, err);
+                            continue;
+                        }
+                    };
+                let from_contact_id = source_id.document_id();
+                if !is_readable_source(from_contact_id) {
+                    response.not_created.append(
+                        create_id,
+                        SetError::not_found().with_description(format!(
+                            "Item {} not found in account {}.",
+                            source_id, response.from_account_id
+                        )),
+                    );
+                    continue;
+                }
+
+                let Some(_contact) = self
+                    .store()
+                    .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
+                        from_account_id,
+                        Collection::ContactCard,
+                        from_contact_id,
+                        ContactField::Content,
+                    ))
+                    .await?
+                else {
+                    response.not_created.append(
+                        create_id,
+                        SetError::not_found().with_description(format!(
+                            "Item {} not found in account {}.",
+                            source_id, response.from_account_id
+                        )),
+                    );
+                    continue;
+                };
+
+                let contact = _contact
+                    .deserialize::<ContactCardContent>()
+                    .caused_by(trc::location!())?;
+
+                match self
+                    .create_contact_card(
+                        &cache,
+                        &mut batch,
+                        access_token,
+                        &mut disk_quota,
+                        account_id,
+                        &can_add_address_books,
+                        &mut created_uids,
+                        contact.card.into_jscontact(),
+                        create,
+                        &mut metadata_writer,
+                        Some(NewMetadata::Copy {
+                            patches,
+                            source_id: from_contact_id,
+                        }),
+                    )
+                    .await?
+                {
+                    Ok(document_id) => {
+                        created_slots.push((create_id, document_id));
+
+                        // Add to destroy list
+                        if on_success_delete {
+                            destroy_ids.push(MaybeInvalid::Value(source_id));
+                        }
+                    }
+                    Err(err) => {
+                        response.not_created.append(create_id, err);
+                        continue 'create;
+                    }
+                }
             }
 
-            response.new_state =
-                State::Exact(assigned_ids.last_change_id(account_id, SyncCollection::AddressBook));
+            // Write changes
+            if !batch.is_empty() {
+                let assigned_ids = match metadata_writer.commit(self, batch).await {
+                    Ok(assigned_ids) => assigned_ids,
+                    Err(err) if err.is_assertion_failure() => {
+                        for (create_id, _) in created_slots {
+                            response.not_created.append(
+                                create_id,
+                                SetError::forbidden().with_description(
+                                    "Another process modified this contact card, please try again.",
+                                ),
+                            );
+                        }
+                        return Ok(false);
+                    }
+                    Err(err) => return Err(err.caused_by(trc::location!())),
+                };
+
+                for (create_id, slot) in created_slots {
+                    response.created(create_id, assigned_ids.slot(slot));
+                }
+
+                response.new_state = State::Exact(
+                    assigned_ids.last_change_id(account_id, SyncCollection::AddressBook),
+                );
+            }
+
+            Ok(true)
+        }
+        .await;
+        self.release_create_locks(locks).await;
+        if !result? {
+            return Ok(response);
         }
 
         // Destroy ids

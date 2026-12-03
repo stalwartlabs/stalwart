@@ -410,17 +410,29 @@ pub(crate) async fn bootstrap_set(
         }
 
         // Create domain
-        let publish_records = Map::new(vec![
-            DnsRecordType::Dkim,
-            DnsRecordType::Spf,
-            DnsRecordType::Dmarc,
-            DnsRecordType::Srv,
-            DnsRecordType::MtaSts,
-            DnsRecordType::TlsRpt,
-            DnsRecordType::AutoConfig,
-            DnsRecordType::AutoConfigLegacy,
-            DnsRecordType::AutoDiscover,
-        ]);
+        let publish_records = Map::new(if bootstrap.publish_mx {
+            vec![
+                DnsRecordType::Dkim,
+                DnsRecordType::Mx,
+                DnsRecordType::Spf,
+                DnsRecordType::Dmarc,
+                DnsRecordType::Srv,
+                DnsRecordType::MtaSts,
+                DnsRecordType::TlsRpt,
+                DnsRecordType::AutoConfig,
+                DnsRecordType::AutoConfigLegacy,
+                DnsRecordType::AutoDiscover,
+            ]
+        } else {
+            vec![
+                DnsRecordType::Dkim,
+                DnsRecordType::Srv,
+                DnsRecordType::TlsRpt,
+                DnsRecordType::AutoConfig,
+                DnsRecordType::AutoConfigLegacy,
+                DnsRecordType::AutoDiscover,
+            ]
+        });
         let domain = Domain {
             name: domain_name.clone(),
             enable: true,
@@ -752,5 +764,6 @@ fn build_default_bootstrap(server: &Server) -> Bootstrap {
         request_tls_certificate: true,
         generate_dkim_keys: true,
         dns_server: DnsServerBootstrap::Manual,
+        publish_mx: false,
     }
 }

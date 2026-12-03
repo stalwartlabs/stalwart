@@ -5,13 +5,16 @@
  */
 
 use super::{Events, utc, write::EventScope};
-use crate::ews::{
-    context::EwsContext,
-    groupware::{items::GroupwareRef, write::CalendarWriter},
-    item::{
-        EmailIds, ItemError, MailItem,
-        fields::ItemFieldSet,
-        render::{LoadedMail, MailShape},
+use crate::{
+    access::may_import_invitation,
+    ews::{
+        context::EwsContext,
+        groupware::{items::GroupwareRef, write::CalendarWriter},
+        item::{
+            EmailIds, ItemError, MailItem,
+            fields::ItemFieldSet,
+            render::{LoadedMail, MailShape},
+        },
     },
 };
 use calcard::icalendar::ICalendar;
@@ -43,7 +46,6 @@ use groupware::{
     calendar::itip::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
     scheduling::ItipError,
 };
-use registry::schema::enums::Permission;
 use std::{borrow::Cow, iter};
 use trc::AddContext;
 use utils::sanitize_email;
@@ -545,10 +547,7 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         mail: &MailInvitation<'_>,
     ) -> trc::Result<Result<(), ItemError>> {
         let access_token = self.caller.access_token;
-        if !(self.server.core.groupware.itip_enabled
-            && access_token.is_member(self.items.account_id)
-            && access_token.has_permission(Permission::CalendarSchedulingReceive))
-        {
+        if !may_import_invitation(self.server, access_token, self.items.account_id) {
             return Ok(Err(ItemError::NotFound));
         }
         let Some(sender) = mail.sender()? else {

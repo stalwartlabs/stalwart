@@ -18,7 +18,8 @@ use directory::Credentials;
 use smtp_proto::{
     EXT_CHUNKING, EXT_DSN, EXT_PIPELINING, EXT_REQUIRE_TLS, EXT_SIZE, EXT_SMTP_UTF8, EhloResponse,
     MAIL_REQUIRETLS, MAIL_RET_FULL, MAIL_RET_HDRS, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY,
-    RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Severity, xtext::XText,
+    RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Severity,
+    address::EnvelopeAddress, xtext::XText,
 };
 use std::{fmt::Write, ops::Range, time::Instant};
 use tokio::{
@@ -463,7 +464,11 @@ impl MessageWrapper {
         blob: Option<&RecipientBlob>,
     ) -> String {
         let mut mail_from = String::with_capacity(self.message.return_path.len() + 60);
-        let _ = write!(mail_from, "MAIL FROM:<{}>", self.message.return_path);
+        let _ = write!(
+            mail_from,
+            "MAIL FROM:<{}>",
+            EnvelopeAddress::new(&self.message.return_path)
+        );
         if capabilities.has_capability(EXT_SIZE) {
             let size = blob.map_or(self.message.size, |blob| blob.size);
             let _ = write!(mail_from, " SIZE={size}");
@@ -515,7 +520,11 @@ impl MessageWrapper {
         rcpt_to: &mut String,
     ) {
         rcpt_to.reserve(rcpt.address().len() + 60);
-        let _ = write!(rcpt_to, "RCPT TO:<{}>", rcpt.address());
+        let _ = write!(
+            rcpt_to,
+            "RCPT TO:<{}>",
+            EnvelopeAddress::new(rcpt.address())
+        );
         if capabilities.has_capability(EXT_DSN) {
             if rcpt.has_flag(RCPT_NOTIFY_SUCCESS | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_DELAY) {
                 rcpt_to.push_str(" NOTIFY=");

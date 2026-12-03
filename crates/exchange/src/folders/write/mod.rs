@@ -13,6 +13,7 @@ pub use self::acl::{AclEdit, AclWriteError, AclWriteResult};
 use self::{groupware::CalendarContent, mailbox::MailboxContent};
 use super::{ContainerClass, ExchangeFolders, FolderNode, FolderTree, SpecialFolder};
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     store::{
         FolderKind, FolderRef,
@@ -133,6 +134,26 @@ impl WritableFolder {
             WritableFolder::AddressBook => SyncCollection::AddressBook,
             WritableFolder::Virtual => SyncCollection::None,
         }
+    }
+
+    fn container_data_type(self) -> Option<DataType> {
+        match self {
+            WritableFolder::Mailbox => Some(DataType::Mailbox),
+            WritableFolder::Calendar => Some(DataType::Calendar),
+            WritableFolder::AddressBook => Some(DataType::AddressBook),
+            WritableFolder::Virtual => None,
+        }
+    }
+
+    pub(crate) fn permitted(self, access_token: &AccessToken, op: WriteOp) -> bool {
+        self.container_data_type()
+            .is_none_or(|data_type| allows_write(access_token, data_type, op))
+    }
+
+    pub(crate) fn permits_node(access_token: &AccessToken, node: FolderNode, op: WriteOp) -> bool {
+        Self::of(node)
+            .ok()
+            .is_none_or(|(kind, _)| kind.permitted(access_token, op))
     }
 
     pub fn data_type(self) -> DataType {
@@ -292,6 +313,9 @@ impl FolderWrites for Server {
         account_id: u32,
         create: FolderCreate<'_>,
     ) -> FolderWriteResult {
+        if !create.kind.permitted(access_token, WriteOp::Create) {
+            return Ok(Err(FolderWriteError::Forbidden));
+        }
         let class = match create.kind {
             WritableFolder::Virtual => None,
             kind => match create.class.map(ContainerClass::parse) {
@@ -389,6 +413,9 @@ impl FolderWrites for Server {
             Ok(target) => target,
             Err(err) => return Ok(Err(err)),
         };
+        if !kind.permitted(access_token, WriteOp::Update) {
+            return Ok(Err(FolderWriteError::Forbidden));
+        }
         if kind == WritableFolder::Virtual {
             let result =
                 virtual_folder::update(self, access_token, account_id, document_id, update).await?;
@@ -473,6 +500,9 @@ impl FolderWrites for Server {
             Ok(target) => target,
             Err(err) => return Ok(Err(err)),
         };
+        if !kind.permitted(access_token, WriteOp::Destroy) {
+            return Ok(Err(FolderWriteError::Forbidden));
+        }
         if kind == WritableFolder::Virtual {
             let result =
                 virtual_folder::destroy(self, access_token, account_id, document_id, contents)
@@ -511,6 +541,12 @@ impl FolderWrites for Server {
         }
         if !containers.is_empty() && contents == FolderContents::Keep {
             return Ok(Err(FolderWriteError::HasChildren));
+        }
+        if containers
+            .iter()
+            .any(|(kind, _)| !kind.permitted(access_token, WriteOp::Destroy))
+        {
+            return Ok(Err(FolderWriteError::Forbidden));
         }
         for (kind, id) in containers.into_iter().rev() {
             let destroyed = match kind {
@@ -631,6 +667,9 @@ impl FolderWrites for Server {
             Ok(target) => target,
             Err(err) => return Ok(Err(err.into())),
         };
+        if !kind.permitted(access_token, WriteOp::Update) {
+            return Ok(Err(FolderWriteError::Forbidden.into()));
+        }
         let result = acl::set_acl(self, access_token, account_id, kind, document_id, edit).await?;
         if result.is_ok_and(|written| written.change_id.is_some()) {
             self.mark_exchange_stale(account_id);

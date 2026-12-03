@@ -1,12 +1,12 @@
 [package]
 name = "imap_proto"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
 types = { path = "../types" }
 utils = { path = "../utils" }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 ahash = { version = "0.8" }
 encodify = "1.0"
 jiff = "1.0.3"

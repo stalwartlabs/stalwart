@@ -189,7 +189,7 @@ pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "rocks", feature = "sqlite"))]
+#[cfg(feature = "sqlite")]
 pub(crate) fn sync_parent(path: &Path) -> std::io::Result<()> {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent),

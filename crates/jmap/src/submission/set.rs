@@ -39,7 +39,7 @@ use smtp::{
     inbound::data::MessageOrigin,
     queue::{Status, spool::SmtpSpool},
 };
-use smtp_proto::{MailFrom, RcptTo, request::parser::Rfc5321Parser};
+use smtp_proto::{MailFrom, RcptTo, address::EnvelopeAddress, request::parser::Rfc5321Parser};
 use std::{borrow::Cow, future::Future};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use store::{
@@ -688,6 +688,16 @@ impl EmailSubmissionSet for Server {
                 return Ok(Err(SetError::new(SetErrorType::NoRecipients)
                     .with_description("No recipients found in email.")));
             }
+        }
+
+        if EnvelopeAddress::parse(&mail_from.address).is_none()
+            || rcpt_to
+                .iter()
+                .any(|rcpt| EnvelopeAddress::parse(&rcpt.address).is_none())
+        {
+            return Ok(Err(SetError::invalid_properties()
+                .with_property(EmailSubmissionProperty::Envelope)
+                .with_description("Invalid envelope address.")));
         }
 
         // Update sendAt

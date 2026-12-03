@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::ews::calendar::invitation::{MeetingMethod, meeting_part, within_limit};
+use crate::{
+    access::may_import_invitation,
+    ews::calendar::invitation::{MeetingMethod, meeting_part, within_limit},
+};
 use ::email::{
     cache::MessageCacheFetch,
     mailbox::INBOX_ID,
@@ -24,7 +27,6 @@ use groupware::{
     calendar::itip::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
     scheduling::{ItipError, inbound::itip_method},
 };
-use registry::schema::enums::Permission;
 use std::{cmp::Reverse, collections::BinaryHeap};
 use store::{ValueKey, write::now};
 use trc::AddContext;
@@ -92,10 +94,7 @@ impl NewMeeting {
         uid: &str,
     ) {
         let account_id = account_info.account_id();
-        if !(server.core.groupware.itip_enabled
-            && access_token.is_member(account_id)
-            && access_token.has_permission(Permission::CalendarSchedulingReceive))
-        {
+        if !may_import_invitation(server, access_token, account_id) {
             return;
         }
         let candidates = match self.candidates(server, account_id).await {

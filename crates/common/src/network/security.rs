@@ -246,36 +246,13 @@ impl Security {
 }
 
 impl Server {
-    pub async fn is_rcpt_fail2banned(&self, ip: IpAddr, rcpt: &str) -> trc::Result<bool> {
-        if let Some(rate) = &self.core.network.security.rcpt_fail_rate
-            && !self.is_ip_allowed(ip)
-        {
-            let store = self.in_memory_store();
-            let ip_key = ip_rate_key(&ip);
-            let rcpt_key = blake3::hash(rcpt.as_bytes());
-            let is_allowed = store
-                .is_rate_allowed(KV_RATE_LIMIT_RCPT, &ip_key, rate)
-                .await?
-                .is_none()
-                && store
-                    .is_rate_allowed(KV_RATE_LIMIT_RCPT, rcpt_key.as_bytes(), rate)
-                    .await?
-                    .is_none();
-
-            if !is_allowed {
-                return self
-                    .ban_and_reset(
-                        ip,
-                        BlockReason::RcptToFailure,
-                        KV_RATE_LIMIT_RCPT,
-                        rate,
-                        &[ip_key.as_slice(), rcpt_key.as_bytes()],
-                    )
-                    .await;
-            }
+    pub async fn is_rcpt_fail2banned(&self, ip: IpAddr) -> trc::Result<bool> {
+        if let Some(rate) = &self.core.network.security.rcpt_fail_rate {
+            self.is_ip_fail2banned(ip, KV_RATE_LIMIT_RCPT, rate, BlockReason::RcptToFailure)
+                .await
+        } else {
+            Ok(false)
         }
-
-        Ok(false)
     }
 
     pub async fn is_scanner_fail2banned(&self, ip: IpAddr) -> trc::Result<bool> {

@@ -47,13 +47,14 @@ use common::{
     ArchivedDavName, DavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
     storage::{
+        create_lock::CreateLock,
         dav::CachedUid,
         quota::{DiskQuotaBudget, ObjectQuotaUsage},
     },
 };
 use compact_str::ToCompactString;
 use groupware::{
-    DestroyArchive, SizeWriter,
+    DestroyArchive, Disposal, SizeWriter,
     cache::GroupwareCache,
     calendar::{
         CalendarEvent, CalendarEventContent, CalendarEventData, EVENT_DRAFT, EVENT_HIDE_ATTENDEES,
@@ -114,6 +115,15 @@ pub trait CalendarEventSet: Sync + Send {
         access_token: &AccessToken,
         session: &HttpSessionData,
         using: CapabilityIds,
+    ) -> impl Future<Output = trc::Result<SetResponse<calendar_event::CalendarEvent>>> + Send;
+
+    fn apply_calendar_event_set(
+        &self,
+        request: SetRequest<'_, calendar_event::CalendarEvent>,
+        access_token: &AccessToken,
+        session: &HttpSessionData,
+        using: CapabilityIds,
+        uids_locked: bool,
     ) -> impl Future<Output = trc::Result<SetResponse<calendar_event::CalendarEvent>>> + Send;
 
     fn create_calendar_event(
@@ -183,21 +193,67 @@ const DEFAULTED_FLAGS: [JSCalendarProperty<Id>; 5] = [
 impl CalendarEventSet for Server {
     async fn calendar_event_set(
         &self,
+        request: SetRequest<'_, calendar_event::CalendarEvent>,
+        access_token: &AccessToken,
+        session: &HttpSessionData,
+        using: CapabilityIds,
+    ) -> trc::Result<SetResponse<calendar_event::CalendarEvent>> {
+        let account_id = request.account_id.document_id();
+        let locks = self
+            .acquire_create_locks(
+                request
+                    .create
+                    .iter()
+                    .flat_map(|create| create.values())
+                    .filter_map(|object| {
+                        match object.as_object_and_get(&Key::Property(JSCalendarProperty::Uid)) {
+                            Some(Value::Str(uid)) => {
+                                Some(CreateLock::uid(account_id, Collection::CalendarEvent, uid))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect(),
+            )
+            .await?;
+        if locks.is_empty() {
+            return self
+                .apply_calendar_event_set(request, access_token, session, using, false)
+                .await;
+        }
+        let result = self
+            .apply_calendar_event_set(request, access_token, session, using, true)
+            .await;
+        self.release_create_locks(locks).await;
+        result
+    }
+
+    async fn apply_calendar_event_set(
+        &self,
         mut request: SetRequest<'_, calendar_event::CalendarEvent>,
         access_token: &AccessToken,
         _session: &HttpSessionData,
         using: CapabilityIds,
+        uids_locked: bool,
     ) -> trc::Result<SetResponse<calendar_event::CalendarEvent>> {
         let account_id = request.account_id.document_id();
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::CalendarEvent);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
-        let cache = self
-            .fetch_groupware_resources(
+        let cache = if uids_locked {
+            self.fetch_locked_groupware_resources(
                 access_token.account_id(),
                 account_id,
                 SyncCollection::Calendar,
             )
-            .await?;
+            .await?
+        } else {
+            self.fetch_groupware_resources(
+                access_token.account_id(),
+                account_id,
+                SyncCollection::Calendar,
+            )
+            .await?
+        };
         let account_info = self
             .account_info(account_id)
             .await
@@ -1568,6 +1624,7 @@ impl CalendarEventSet for Server {
                     &mut AlarmTasks::None,
                     itip_status.is_send(),
                     &cleanup,
+                    Disposal::Archive,
                     &mut batch,
                 )
                 .await

@@ -15,6 +15,7 @@ use super::{
     },
 };
 use crate::{
+    access::{WriteOp, allows_write, may_import_invitation},
     folders::{ExchangeFolders, FolderTree, shared::FolderOwner},
     groupware_write::{
         MeetingError, MeetingOutcome, MeetingReply, MeetingResponse, UnchangedReply,
@@ -55,7 +56,6 @@ use groupware::{
     scheduling::ItipError,
 };
 use jiff::Timestamp;
-use registry::schema::enums::Permission;
 use smallvec::SmallVec;
 use std::sync::Arc;
 use store::{ValueKey, roaring::RoaringBitmap};
@@ -65,6 +65,7 @@ use types::{
     collection::{Collection, SyncCollection},
     field::EmailField,
     special_use::SpecialUse,
+    type_state::DataType,
 };
 use utils::sanitize_email;
 
@@ -295,7 +296,9 @@ impl Responder<'_> {
     }
 
     async fn retire(&self, requests: &[EasServerId]) -> trc::Result<()> {
-        if requests.is_empty() {
+        if requests.is_empty()
+            || !allows_write(&self.ctx.access_token, DataType::Email, WriteOp::Update)
+        {
             return Ok(());
         }
         let account_id = self.ctx.account_id;
@@ -460,10 +463,7 @@ impl Responder<'_> {
         const INVALID: MeetingResponseStatus = MeetingResponseStatus::INVALID_REQUEST;
         let account_id = self.ctx.account_id;
         let access_token = &self.ctx.access_token;
-        if !(self.server.core.groupware.itip_enabled
-            && access_token.is_member(account_id)
-            && access_token.has_permission(Permission::CalendarSchedulingReceive))
-        {
+        if !may_import_invitation(self.server, access_token, account_id) {
             return Ok(Err(INVALID));
         }
         let Some(sender) = meta

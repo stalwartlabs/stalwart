@@ -49,6 +49,16 @@ pub enum MessageSource {
     Notification,
 }
 
+impl MessageSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MessageSource::Redirect => "redirect",
+            MessageSource::Vacation => "vacation",
+            MessageSource::Notification => "notification",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action<'a> {
     Keep {

@@ -4829,10 +4829,6 @@ impl ArchivedSieveScript {
         if !value.is_valid() {
             errors.push(ValidationError::invalid(Property::CreatedAt, value));
         }
-        let value = &self.contents;
-        if value.is_empty() {
-            errors.push(ValidationError::required(Property::Contents));
-        }
         let value = &self.account_id;
         if !value.is_valid() {
             errors.push(ValidationError::required(Property::AccountId));
@@ -4861,10 +4857,9 @@ impl ArchivedSieveScript {
 #[cfg(feature = "enterprise")]
 impl Pickle for ArchivedSieveScript {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let block = crate::pickle::begin_block(out, 7, 0, 0);
+        let block = crate::pickle::begin_block(out, 6, 0, 0);
         self.name.pickle(out);
         self.created_at.pickle(out);
-        self.contents.pickle(out);
         self.account_id.pickle(out);
         self.archived_at.pickle(out);
         self.archived_until.pickle(out);
@@ -4884,12 +4879,12 @@ impl Pickle for ArchivedSieveScript {
         } else {
             Default::default()
         };
-        let field2: String = if block.has(2) {
+        let field2: Id = if block.has(2) {
             Pickle::unpickle(stream)?
         } else {
             Default::default()
         };
-        let field3: Id = if block.has(3) {
+        let field3: UTCDateTime = if block.has(3) {
             Pickle::unpickle(stream)?
         } else {
             Default::default()
@@ -4899,12 +4894,7 @@ impl Pickle for ArchivedSieveScript {
         } else {
             Default::default()
         };
-        let field5: UTCDateTime = if block.has(5) {
-            Pickle::unpickle(stream)?
-        } else {
-            Default::default()
-        };
-        let field6: BlobId = if block.has(6) {
+        let field5: BlobId = if block.has(5) {
             Pickle::unpickle(stream)?
         } else {
             Default::default()
@@ -4913,11 +4903,10 @@ impl Pickle for ArchivedSieveScript {
         Some(Self {
             name: field0,
             created_at: field1,
-            contents: field2,
-            account_id: field3,
-            archived_at: field4,
-            archived_until: field5,
-            blob_id: field6,
+            account_id: field2,
+            archived_at: field3,
+            archived_until: field4,
+            blob_id: field5,
         })
     }
 }
@@ -4928,7 +4917,6 @@ impl Default for ArchivedSieveScript {
         Self {
             name: Default::default(),
             created_at: Default::default(),
-            contents: Default::default(),
             account_id: Default::default(),
             archived_at: Default::default(),
             archived_until: Default::default(),
@@ -4944,10 +4932,9 @@ impl IntoValue for ArchivedSieveScript {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(9);
+        let mut map = jmap_tools::Map::with_capacity(8);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
-        map.insert_unchecked(Property::Contents, self.contents.into_value_with(opts));
         map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
         map.insert_unchecked(Property::ArchivedAt, self.archived_at.into_value_with(opts));
         map.insert_unchecked(
@@ -4969,7 +4956,6 @@ impl RegistryJsonPropertyPatch for ArchivedSieveScript {
         match pointer.next_property() {
             Some(Property::Name) => self.name.patch(pointer, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
-            Some(Property::Contents) => self.contents.patch(pointer, value),
             Some(Property::AccountId) => self
                 .account_id
                 .patch(pointer.assert_can_set_account()?, value),
@@ -8135,8 +8121,7 @@ impl IntoValue for BlobStore {
                     .unwrap()
                     .insert_unchecked(Property::Type, JmapValue::Str("Mirrored".into()));
                 obj
-            }
-            // SPDX-SnippetEnd
+            } // SPDX-SnippetEnd
         }
     }
 }
@@ -8988,6 +8973,7 @@ impl Default for Bootstrap {
                 ..Default::default()
             }),
             dns_server: DnsServerBootstrap::Manual,
+            publish_mx: false,
         }
     }
 }
@@ -8998,7 +8984,7 @@ impl IntoValue for Bootstrap {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(13);
+        let mut map = jmap_tools::Map::with_capacity(14);
         map.insert_unchecked(
             Property::DefaultHostname,
             self.default_hostname.into_value_with(opts),
@@ -9028,6 +9014,7 @@ impl IntoValue for Bootstrap {
         map.insert_unchecked(Property::Directory, self.directory.into_value_with(opts));
         map.insert_unchecked(Property::Tracer, self.tracer.into_value_with(opts));
         map.insert_unchecked(Property::DnsServer, self.dns_server.into_value_with(opts));
+        map.insert_unchecked(Property::PublishMx, self.publish_mx.into_value_with(opts));
         JmapValue::Object(map)
     }
 }
@@ -9052,6 +9039,7 @@ impl RegistryJsonPropertyPatch for Bootstrap {
             Some(Property::Directory) => self.directory.patch(pointer, value),
             Some(Property::Tracer) => self.tracer.patch(pointer, value),
             Some(Property::DnsServer) => self.dns_server.patch(pointer, value),
+            Some(Property::PublishMx) => self.publish_mx.patch(pointer, value),
             Some(Property::Username) => pointer.assert_server_set(),
             Some(Property::Secret) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
@@ -12792,7 +12780,7 @@ impl Pickle for DataRetention {
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        if self.archive_deleted_items_for.is_some() {
+        if self.archive_deleted_emails_for.is_some() {
             bitmap |= 1 << 5;
         }
         #[cfg(feature = "enterprise")]
@@ -12818,7 +12806,27 @@ impl Pickle for DataRetention {
         if self.backup_encryption_key.is_some() {
             bitmap |= 1 << 10;
         }
-        let block = crate::pickle::begin_block(out, 19, 11, bitmap);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.archive_deleted_events_for.is_some() {
+            bitmap |= 1 << 11;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.archive_deleted_contacts_for.is_some() {
+            bitmap |= 1 << 12;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.archive_deleted_files_for.is_some() {
+            bitmap |= 1 << 13;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.archive_deleted_scripts_for.is_some() {
+            bitmap |= 1 << 14;
+        }
+        // SPDX-SnippetEnd
+        let block = crate::pickle::begin_block(out, 23, 15, bitmap);
         if let Some(value) = &self.expunge_trash_after {
             value.pickle(out);
         }
@@ -12841,7 +12849,7 @@ impl Pickle for DataRetention {
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.archive_deleted_items_for {
+        if let Some(value) = &self.archive_deleted_emails_for {
             value.pickle(out);
         }
         #[cfg(feature = "enterprise")]
@@ -12878,6 +12886,26 @@ impl Pickle for DataRetention {
         }
         self.backup_schedule.pickle(out);
         self.backup_verify.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.archive_deleted_events_for {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.archive_deleted_contacts_for {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.archive_deleted_files_for {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.archive_deleted_scripts_for {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
         crate::pickle::end_block(out, block);
     }
 
@@ -13067,6 +13095,62 @@ impl Pickle for DataRetention {
         } else {
             BackupVerifyMode::Size
         };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field19: Option<Duration> = if block.has(19) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field20: Option<Duration> = if block.has(20) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field21: Option<Duration> = if block.has(21) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field22: Option<Duration> = if block.has(22) {
+            if block.flag(14) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
         stream.close_block(block);
         Some(Self {
             expunge_trash_after: field0,
@@ -13081,7 +13165,7 @@ impl Pickle for DataRetention {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            archive_deleted_items_for: field8,
+            archive_deleted_emails_for: field8,
             #[cfg(feature = "enterprise")]
             archive_deleted_accounts_for: field9,
             // SPDX-SnippetEnd
@@ -13101,6 +13185,18 @@ impl Pickle for DataRetention {
             backup_encryption_key: field16,
             backup_schedule: field17,
             backup_verify: field18,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            archive_deleted_events_for: field19,
+            #[cfg(feature = "enterprise")]
+            archive_deleted_contacts_for: field20,
+            #[cfg(feature = "enterprise")]
+            archive_deleted_files_for: field21,
+            #[cfg(feature = "enterprise")]
+            archive_deleted_scripts_for: field22,
+            // SPDX-SnippetEnd
         })
     }
 }
@@ -13129,7 +13225,15 @@ impl Default for DataRetention {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            archive_deleted_items_for: Default::default(),
+            archive_deleted_emails_for: Default::default(),
+            #[cfg(feature = "enterprise")]
+            archive_deleted_events_for: Default::default(),
+            #[cfg(feature = "enterprise")]
+            archive_deleted_contacts_for: Default::default(),
+            #[cfg(feature = "enterprise")]
+            archive_deleted_files_for: Default::default(),
+            #[cfg(feature = "enterprise")]
+            archive_deleted_scripts_for: Default::default(),
             #[cfg(feature = "enterprise")]
             archive_deleted_accounts_for: Default::default(),
             // SPDX-SnippetEnd
@@ -13166,7 +13270,7 @@ impl IntoValue for DataRetention {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(21);
+        let mut map = jmap_tools::Map::with_capacity(25);
         map.insert_unchecked(
             Property::ExpungeTrashAfter,
             self.expunge_trash_after.into_value_with(opts),
@@ -13204,8 +13308,28 @@ impl IntoValue for DataRetention {
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         map.insert_unchecked(
-            Property::ArchiveDeletedItemsFor,
-            self.archive_deleted_items_for.into_value_with(opts),
+            Property::ArchiveDeletedEmailsFor,
+            self.archive_deleted_emails_for.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ArchiveDeletedEventsFor,
+            self.archive_deleted_events_for.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ArchiveDeletedContactsFor,
+            self.archive_deleted_contacts_for.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ArchiveDeletedFilesFor,
+            self.archive_deleted_files_for.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ArchiveDeletedScriptsFor,
+            self.archive_deleted_scripts_for.into_value_with(opts),
         );
         #[cfg(feature = "enterprise")]
         map.insert_unchecked(
@@ -13289,8 +13413,24 @@ impl RegistryJsonPropertyPatch for DataRetention {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(Property::ArchiveDeletedItemsFor) => {
-                self.archive_deleted_items_for.patch(pointer, value)
+            Some(Property::ArchiveDeletedEmailsFor) => {
+                self.archive_deleted_emails_for.patch(pointer, value)
+            }
+            #[cfg(feature = "enterprise")]
+            Some(Property::ArchiveDeletedEventsFor) => {
+                self.archive_deleted_events_for.patch(pointer, value)
+            }
+            #[cfg(feature = "enterprise")]
+            Some(Property::ArchiveDeletedContactsFor) => {
+                self.archive_deleted_contacts_for.patch(pointer, value)
+            }
+            #[cfg(feature = "enterprise")]
+            Some(Property::ArchiveDeletedFilesFor) => {
+                self.archive_deleted_files_for.patch(pointer, value)
+            }
+            #[cfg(feature = "enterprise")]
+            Some(Property::ArchiveDeletedScriptsFor) => {
+                self.archive_deleted_scripts_for.patch(pointer, value)
             }
             #[cfg(feature = "enterprise")]
             Some(Property::ArchiveDeletedAccountsFor) => {
@@ -14575,12 +14715,13 @@ impl DkimManagementProperties {
 
 impl Pickle for DkimManagementProperties {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let block = crate::pickle::begin_block(out, 5, 0, 0);
+        let block = crate::pickle::begin_block(out, 6, 0, 0);
         self.algorithms.pickle(out);
         self.selector_template.pickle(out);
         self.rotate_after.pickle(out);
         self.retire_after.pickle(out);
         self.delete_after.pickle(out);
+        self.rsa_key_size.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -14614,6 +14755,11 @@ impl Pickle for DkimManagementProperties {
         } else {
             Duration::from_millis(2592000000)
         };
+        let field5: DkimRsaKeySize = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            DkimRsaKeySize::Rsa2048
+        };
         stream.close_block(block);
         Some(Self {
             algorithms: field0,
@@ -14621,6 +14767,7 @@ impl Pickle for DkimManagementProperties {
             rotate_after: field2,
             retire_after: field3,
             delete_after: field4,
+            rsa_key_size: field5,
         })
     }
 }
@@ -14633,6 +14780,7 @@ impl Default for DkimManagementProperties {
                 DkimSignatureType::Dkim1RsaSha256,
             ]),
             selector_template: "v{version}-{algorithm}-{date-%Y%m%d}".to_string(),
+            rsa_key_size: DkimRsaKeySize::Rsa2048,
             rotate_after: Duration::from_millis(7776000000),
             retire_after: Duration::from_millis(604800000),
             delete_after: Duration::from_millis(2592000000),
@@ -14646,11 +14794,15 @@ impl IntoValue for DkimManagementProperties {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(7);
+        let mut map = jmap_tools::Map::with_capacity(8);
         map.insert_unchecked(Property::Algorithms, self.algorithms.into_value_with(opts));
         map.insert_unchecked(
             Property::SelectorTemplate,
             self.selector_template.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::RsaKeySize,
+            self.rsa_key_size.into_value_with(opts),
         );
         map.insert_unchecked(
             Property::RotateAfter,
@@ -14679,6 +14831,7 @@ impl RegistryJsonPropertyPatch for DkimManagementProperties {
             Some(Property::SelectorTemplate) => self
                 .selector_template
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::RsaKeySize) => self.rsa_key_size.patch(pointer, value),
             Some(Property::RotateAfter) => self.rotate_after.patch(pointer, value),
             Some(Property::RetireAfter) => self.retire_after.patch(pointer, value),
             Some(Property::DeleteAfter) => self.delete_after.patch(pointer, value),
@@ -61129,6 +61282,19 @@ impl ObjectImpl for ReportSettings {
                 1024,
             ));
         }
+        let value = &self.max_inbound_report_entries;
+        if *value < 100 {
+            errors.push(ValidationError::min_value(
+                Property::MaxInboundReportEntries,
+                100,
+            ));
+        }
+        if *value > 10000000 {
+            errors.push(ValidationError::max_value(
+                Property::MaxInboundReportEntries,
+                10000000,
+            ));
+        }
         errors.len() == neb
     }
 
@@ -61163,13 +61329,14 @@ impl Pickle for ReportSettings {
         if self.outbound_report_domain.is_some() {
             bitmap |= 1 << 1;
         }
-        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        let block = crate::pickle::begin_block(out, 6, 2, bitmap);
         self.inbound_report_addresses.pickle(out);
         if let Some(value) = &self.outbound_report_domain {
             value.pickle(out);
         }
         self.outbound_report_submitter.pickle(out);
         self.max_inbound_report_size.pickle(out);
+        self.max_inbound_report_entries.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -61206,6 +61373,11 @@ impl Pickle for ReportSettings {
         } else {
             26214400u64
         };
+        let field5: u64 = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            100000u64
+        };
         stream.close_block(block);
         Some(Self {
             inbound_report_addresses: field0,
@@ -61213,6 +61385,7 @@ impl Pickle for ReportSettings {
             outbound_report_domain: field2,
             outbound_report_submitter: field3,
             max_inbound_report_size: field4,
+            max_inbound_report_entries: field5,
         })
     }
 }
@@ -61228,6 +61401,7 @@ impl Default for ReportSettings {
                 ..Default::default()
             },
             max_inbound_report_size: 26214400u64,
+            max_inbound_report_entries: 100000u64,
         }
     }
 }
@@ -61238,7 +61412,7 @@ impl IntoValue for ReportSettings {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(7);
+        let mut map = jmap_tools::Map::with_capacity(8);
         map.insert_unchecked(
             Property::InboundReportAddresses,
             self.inbound_report_addresses.into_value_with(opts),
@@ -61258,6 +61432,10 @@ impl IntoValue for ReportSettings {
         map.insert_unchecked(
             Property::MaxInboundReportSize,
             self.max_inbound_report_size.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxInboundReportEntries,
+            self.max_inbound_report_entries.into_value_with(opts),
         );
         JmapValue::Object(map)
     }
@@ -61284,6 +61462,9 @@ impl RegistryJsonPropertyPatch for ReportSettings {
             }
             Some(Property::MaxInboundReportSize) => {
                 self.max_inbound_report_size.patch(pointer, value)
+            }
+            Some(Property::MaxInboundReportEntries) => {
+                self.max_inbound_report_entries.patch(pointer, value)
             }
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -77346,6 +77527,11 @@ impl TaskRestoreArchivedItem {
         if !value.is_valid() {
             errors.push(ValidationError::required(Property::AccountId));
         }
+        if let Some(value) = &self.name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Name));
+            }
+        }
         let value = &self.status;
         value.validate(errors);
         errors.len() == neb
@@ -77359,13 +77545,20 @@ impl TaskRestoreArchivedItem {
 #[cfg(feature = "enterprise")]
 impl Pickle for TaskRestoreArchivedItem {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let block = crate::pickle::begin_block(out, 6, 0, 0);
+        let mut bitmap = 0u64;
+        if self.name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 7, 1, bitmap);
         self.blob_id.pickle(out);
         self.archived_item_type.pickle(out);
         self.created_at.pickle(out);
         self.archived_until.pickle(out);
         self.account_id.pickle(out);
         self.status.pickle(out);
+        if let Some(value) = &self.name {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -77401,6 +77594,15 @@ impl Pickle for TaskRestoreArchivedItem {
         } else {
             Default::default()
         };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
         stream.close_block(block);
         Some(Self {
             blob_id: field0,
@@ -77409,6 +77611,7 @@ impl Pickle for TaskRestoreArchivedItem {
             archived_until: field3,
             account_id: field4,
             status: field5,
+            name: field6,
         })
     }
 }
@@ -77422,6 +77625,7 @@ impl Default for TaskRestoreArchivedItem {
             created_at: Default::default(),
             archived_until: Default::default(),
             account_id: Default::default(),
+            name: Default::default(),
             status: Default::default(),
         }
     }
@@ -77434,7 +77638,7 @@ impl IntoValue for TaskRestoreArchivedItem {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(8);
+        let mut map = jmap_tools::Map::with_capacity(9);
         map.insert_unchecked(Property::BlobId, self.blob_id.into_value_with(opts));
         map.insert_unchecked(
             Property::ArchivedItemType,
@@ -77446,6 +77650,7 @@ impl IntoValue for TaskRestoreArchivedItem {
             self.archived_until.into_value_with(opts),
         );
         map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
         JmapValue::Object(map)
     }
@@ -77464,6 +77669,7 @@ impl RegistryJsonPropertyPatch for TaskRestoreArchivedItem {
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::ArchivedUntil) => pointer.assert_server_set(),
             Some(Property::AccountId) => pointer.assert_server_set(),
+            Some(Property::Name) => pointer.assert_server_set(),
             Some(Property::Status) => self.status.patch(pointer, value),
             Some(Property::Due) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {

@@ -16,6 +16,7 @@ use crate::{
         },
         permissions::{BuildPermissions, PermissionsListBuilder},
     },
+    cache::http_auth::{GrantRevocations, RevocationEpoch},
     network::limiter::{AccountLimit, AccountLimits, AccountRate, LimiterResult, RateCounter},
 };
 use ahash::AHasher;
@@ -322,11 +323,14 @@ impl Server {
     }
 
     pub fn is_access_token_current(&self, access_token: &AccessToken) -> bool {
-        self.inner
-            .cache
-            .access_tokens
-            .get(&access_token.account_id())
-            .is_some_and(|inner| access_token.is_built_from(&inner))
+        !access_token.is_grant_revocation_pending(&self.inner.cache.grant_revocations)
+            && !access_token.has_expired()
+            && self
+                .inner
+                .cache
+                .access_tokens
+                .get(&access_token.account_id())
+                .is_some_and(|inner| access_token.is_built_from(&inner))
     }
 
     pub async fn access_token(&self, account_id: u32) -> trc::Result<Arc<AccessTokenInner>> {
@@ -448,6 +452,7 @@ impl AccessToken {
             scope_idx: 0,
             inner,
             token_scope: None,
+            revocation_epoch: RevocationEpoch::default(),
         }
         .assert_is_valid(remote_ip)
     }
@@ -457,6 +462,7 @@ impl AccessToken {
             scope_idx: 0,
             inner,
             token_scope: None,
+            revocation_epoch: RevocationEpoch::default(),
         }
     }
 
@@ -480,6 +486,7 @@ impl AccessToken {
                 scope_idx,
                 inner,
                 token_scope: None,
+                revocation_epoch: RevocationEpoch::default(),
             })
             .and_then(|token| token.assert_is_valid(remote_ip))
     }
@@ -497,6 +504,7 @@ impl AccessToken {
                 scope_idx: 0,
                 inner,
                 token_scope,
+                revocation_epoch: RevocationEpoch::default(),
             }
             .assert_is_valid(remote_ip)
         }
@@ -513,15 +521,32 @@ impl AccessToken {
         }
         Self::renew(inner, self.credential_id(), token_scope, remote_ip)?
             .assert_has_permission(Permission::Authenticate)
+            .map(|token| token.with_revocation_epoch(self.revocation_epoch))
     }
 
     pub fn is_built_from(&self, inner: &Arc<AccessTokenInner>) -> bool {
         Arc::ptr_eq(&self.inner, inner)
     }
 
+    pub fn has_expired(&self) -> bool {
+        self.inner
+            .scopes
+            .get(self.scope_idx)
+            .is_some_and(|scope| scope.expires_at != u64::MAX && scope.expires_at <= now())
+    }
+
     pub fn with_token_scope(mut self, token_scope: Option<TokenScope>) -> Self {
         self.token_scope = token_scope;
         self
+    }
+
+    pub fn with_revocation_epoch(mut self, revocation_epoch: RevocationEpoch) -> Self {
+        self.revocation_epoch = revocation_epoch;
+        self
+    }
+
+    pub fn is_grant_revocation_pending(&self, revocations: &GrantRevocations) -> bool {
+        self.grant_id().is_some() && self.revocation_epoch != revocations.epoch()
     }
 
     #[inline(always)]
@@ -764,6 +789,7 @@ impl AccessToken {
                     scope_idx: access_token.scope_idx,
                     inner: Arc::new(inner),
                     token_scope: access_token.token_scope,
+                    revocation_epoch: access_token.revocation_epoch,
                 };
             }
 
@@ -937,6 +963,7 @@ impl AccessToken {
             scope_idx: 0,
             inner: Arc::new(AccessTokenInner::new_admin()),
             token_scope: None,
+            revocation_epoch: RevocationEpoch::default(),
         }
     }
 
@@ -951,6 +978,7 @@ impl AccessToken {
         AccessToken {
             scope_idx: 0,
             token_scope: None,
+            revocation_epoch: RevocationEpoch::default(),
             inner: Arc::new(AccessTokenInner {
                 account_id,
                 // SPDX-SnippetBegin

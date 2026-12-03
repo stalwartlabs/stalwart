@@ -1,6 +1,6 @@
 [package]
 name = "exchange"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -30,7 +30,7 @@ http-body-util = "0.1.5"
 async-stream = "0.3.6"
 bytes = "1"
 flate2 = "1.1"
-mail-parser = { version = "1.0", features = ["full_encoding"] }
+mail-parser = { version = "1.0.4", features = ["full_encoding"] }
 futures = "0.3"
 memchr = "2"
 calcard = { path = "../calcard" }

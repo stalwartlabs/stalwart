@@ -409,6 +409,10 @@ impl<'c> Writer<'_, 'c> {
         {
             bag.set(CONFERENCING_TYPE.key(), OwnedPropValue::I32(kind));
         }
+        let disallow = disallows_counter(main);
+        if meeting || disallow {
+            set_bool(bag, NOT_ALLOW_PROPOSE, disallow);
+        }
         if let Some(time) = other_text(main, SEQUENCE_TIME_NAME).and_then(|value| {
             DateTime::strptime(SEQUENCE_TIME_FORMAT, value.trim())
                 .ok()?
@@ -430,6 +434,13 @@ impl<'c> Writer<'_, 'c> {
                 (busy::TENTATIVE, intended_status(component), kind)
             }
             CLASS_CANCELED => (busy::FREE, busy::FREE, meeting_type::EMPTY),
+            CLASS_APPOINTMENT if component.property(&ICalendarProperty::Attendee).is_some() => {
+                bag.set(
+                    INTENDED_BUSY_STATUS.key(),
+                    OwnedPropValue::I32(intended_status(component)),
+                );
+                return;
+            }
             _ => return,
         };
         bag.set(BUSY_STATUS.key(), OwnedPropValue::I32(busy));
@@ -662,9 +673,12 @@ impl<'c> Writer<'_, 'c> {
     }
 
     fn recipients(&self, content: &mut MessageContent, component: &ICalendarComponent) {
-        let mut rsvp = self.class == CLASS_APPOINTMENT;
-        if let Some(organizer) = component.property(&ICalendarProperty::Organizer)
-            && let Some(smtp) = address(organizer)
+        let mut rsvp = false;
+        let mut invited = false;
+        let organizer = component.property(&ICalendarProperty::Organizer);
+        let organizer_smtp = organizer.and_then(address);
+        if let Some(organizer) = organizer
+            && let Some(smtp) = organizer_smtp
         {
             let name = self.display_name(organizer, smtp);
             content.recipients.push(smtp_recipient(SmtpRecipient {
@@ -690,6 +704,9 @@ impl<'c> Writer<'_, 'c> {
             let Some(smtp) = address(attendee) else {
                 continue;
             };
+            let invitee =
+                !organizer_smtp.is_some_and(|organizer| organizer.eq_ignore_ascii_case(smtp));
+            invited |= invitee;
             let mut kind = recipient_type::TO;
             let mut status = track_status::NONE;
             for param in &attendee.params {
@@ -713,7 +730,7 @@ impl<'c> Writer<'_, 'c> {
                         }
                     }
                     ICalendarParameterValue::Bool(true)
-                        if param.name == ICalendarParameterName::Rsvp =>
+                        if invitee && param.name == ICalendarParameterName::Rsvp =>
                     {
                         rsvp = true
                     }
@@ -733,6 +750,9 @@ impl<'c> Writer<'_, 'c> {
                 OwnedPropValue::I32(status),
             );
             content.recipients.push(row);
+        }
+        if !invited && self.class == CLASS_APPOINTMENT {
+            rsvp = true;
         }
         for id in [tags::RESPONSE_REQUESTED, REPLY_REQUESTED] {
             content

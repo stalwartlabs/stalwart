@@ -5,8 +5,8 @@
  */
 
 use calcard::icalendar::{
-    ArchivedICalendarComponent, ArchivedICalendarEntry, ArchivedICalendarParameterName,
-    ArchivedICalendarProperty, ICalendar, ICalendarComponentType,
+    ArchivedICalendarComponent, ArchivedICalendarParameterName, ArchivedICalendarProperty,
+    ICalendar, ICalendarComponentType,
 };
 use common::{
     ArchivedDavName, DEFAULT_LOGO_BASE64, GroupwareResources, Server,
@@ -19,14 +19,14 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         ArchivedCalendarEvent, ArchivedCalendarEventContent, CalendarEvent, CalendarEventContent,
-        EVENT_DRAFT, EVENT_HIDE_ATTENDEES,
+        EVENT_DRAFT,
         alarm::{AlarmId, AlarmTarget, TriggeredAlarm},
         alerts::{DefaultAlerts, DefaultAlertsResolver},
+        attendee_view::AttendeeView,
         expand::RecurrenceKey,
-        identity::{CalendarAddresses, EventOwnership, ParticipantIdentityAddresses},
+        identity::ParticipantIdentityAddresses,
         index::ICalendarObjectUid,
-        participants::ParticipantVisibility,
-        privacy::EventPrivacy,
+        privacy::{EventPrivacy, EventViewer},
         rights::EventAcl,
         schedule::{EventAlarmScheduler, EventAlarmUsers},
     },
@@ -628,21 +628,17 @@ impl<'x> AlarmContext<'x> {
         server: &Server,
         account_info: &AccountInfo,
         event: &ArchivedCalendarEventContent,
-    ) -> trc::Result<AttendeeList> {
-        let Some(resources) = self
-            .shared_resources
-            .as_ref()
-            .filter(|_| self.meta.flags.to_native() & EVENT_HIDE_ATTENDEES != 0)
-        else {
-            return Ok(AttendeeList::All);
+    ) -> trc::Result<AttendeeView> {
+        let Some(resources) = self.shared_resources.as_ref() else {
+            return Ok(AttendeeView::All);
         };
         let acl = EventAcl::for_calendars(
             resources,
             &self.access_token,
             self.calendar_ids.iter().copied(),
         );
-        if acl.may_write(EventOwnership::NotOwner) {
-            return Ok(AttendeeList::All);
+        if !AttendeeView::is_restricted(self.meta.flags.to_native(), EventViewer::Sharee, &acl) {
+            return Ok(AttendeeView::All);
         }
         let identities = server
             .identity_addresses(self.target_id, account_info)
@@ -650,11 +646,7 @@ impl<'x> AlarmContext<'x> {
             .caused_by(trc::location!())?;
         let ical =
             rkyv_deserialize::<_, ICalendar>(&event.data.event).caused_by(trc::location!())?;
-        Ok(if acl.may_write(identities.event_ownership(&ical)) {
-            AttendeeList::All
-        } else {
-            AttendeeList::OwnersAndSelf(identities)
-        })
+        Ok(AttendeeView::resolve(&acl, identities, &ical))
     }
 
     async fn build_next(
@@ -688,20 +680,6 @@ impl<'x> AlarmContext<'x> {
             }
             None => Outcome::done(),
         })
-    }
-}
-
-enum AttendeeList {
-    All,
-    OwnersAndSelf(CalendarAddresses),
-}
-
-impl AttendeeList {
-    fn includes(&self, entry: &ArchivedICalendarEntry) -> bool {
-        match self {
-            AttendeeList::All => true,
-            AttendeeList::OwnersAndSelf(identities) => entry.is_visible_participant(identities),
-        }
     }
 }
 
@@ -780,7 +758,7 @@ async fn build_template(
     meta: &ArchivedCalendarEvent,
     event: &ArchivedCalendarEventContent,
     alarm_component: Option<&ArchivedICalendarComponent>,
-    attendees: &AttendeeList,
+    attendees: &AttendeeView,
     logo_cid: &str,
 ) -> trc::Result<Option<Details>> {
     let account_id = alarm.account_id.document_id();

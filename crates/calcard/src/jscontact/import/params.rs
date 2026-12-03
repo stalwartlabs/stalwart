@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use jmap_tools::{Key, Map, Value};
-use std::{mem, str::FromStr};
+use std::mem;
 
 impl Feature {
     pub(crate) fn from_vcard_type(property: &VCardProperty, typ: &VCardType) -> Option<Self> {
@@ -35,45 +35,25 @@ impl Feature {
     }
 }
 
-impl<I: JSContactId> JSContactProperty<I> {
-    pub(crate) fn from_vcard_type(
-        property: &VCardProperty,
-        typ: IanaType<VCardType, String>,
-    ) -> (Self, Key<'static, Self>) {
-        let feature = match &typ {
-            IanaType::Iana(typ) => Feature::from_vcard_type(property, typ),
-            IanaType::Other(_) => None,
-        };
-        if let Some(feature) = feature {
-            return (
-                JSContactProperty::Features,
-                Key::Property(JSContactProperty::Feature(feature)),
-            );
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TypeConversion {
+    Context(Context),
+    Feature(Feature),
+}
 
-        let key = match typ {
-            IanaType::Iana(VCardType::Home) => {
-                Key::Property(JSContactProperty::Context(Context::Private))
-            }
-            IanaType::Iana(VCardType::Work) => {
-                Key::Property(JSContactProperty::Context(Context::Work))
-            }
-            IanaType::Iana(VCardType::Billing) => {
-                Key::Property(JSContactProperty::Context(Context::Billing))
-            }
-            IanaType::Iana(VCardType::Delivery) => {
-                Key::Property(JSContactProperty::Context(Context::Delivery))
-            }
-            IanaType::Iana(VCardType::Cell) => Key::Borrowed("mobile"),
-            typ => {
-                let key = typ.into_string().to_ascii_lowercase();
-                match Context::from_str(&key) {
-                    Ok(context) => Key::Property(JSContactProperty::Context(context)),
-                    Err(()) => Key::Owned(key),
-                }
-            }
+impl TypeConversion {
+    pub(super) fn from_vcard_type(property: &VCardProperty, typ: &VCardType) -> Option<Self> {
+        if let Some(feature) = Feature::from_vcard_type(property, typ) {
+            return Some(TypeConversion::Feature(feature));
+        }
+        let context = match typ {
+            VCardType::Home => Context::Private,
+            VCardType::Work => Context::Work,
+            VCardType::Billing if property == &VCardProperty::Adr => Context::Billing,
+            VCardType::Delivery if property == &VCardProperty::Adr => Context::Delivery,
+            _ => return None,
         };
-        (JSContactProperty::Contexts, key)
+        Some(TypeConversion::Context(context))
     }
 }
 
@@ -118,12 +98,16 @@ impl ExtractedParams {
         let mut contexts: Option<Vec<Member<I, B>>> = None;
         let mut features: Option<Vec<Member<I, B>>> = None;
 
-        for typ in std::mem::take(&mut self.types) {
-            let (bucket, key) = JSContactProperty::<I>::from_vcard_type(property, typ);
-            let keys = if bucket == JSContactProperty::Features {
-                features.get_or_insert_default()
-            } else {
-                contexts.get_or_insert_default()
+        for conversion in std::mem::take(&mut self.type_conversions) {
+            let (keys, key) = match conversion {
+                TypeConversion::Context(context) => (
+                    contexts.get_or_insert_default(),
+                    Key::Property(JSContactProperty::Context(context)),
+                ),
+                TypeConversion::Feature(feature) => (
+                    features.get_or_insert_default(),
+                    Key::Property(JSContactProperty::Feature(feature)),
+                ),
             };
             if keys.iter().all(|(existing, _)| existing != &key) {
                 keys.push((key, Value::Bool(true)));

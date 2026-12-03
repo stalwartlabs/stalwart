@@ -1,6 +1,6 @@
 [package]
 name = "coordinator"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -18,10 +18,10 @@ deadpool = { version = "0.13", default-features = false, features = ["managed"],
 hashify = { version = "0.3", optional = true }
 
 [features]
-nats = ["async-nats", "futures", "dep:utils"]
+nats = ["dep:async-nats", "dep:futures", "dep:utils"]
 zenoh = ["dep:zenoh"]
-kafka = ["rdkafka", "futures"]
-redis = ["dep:redis", "dep:deadpool", "futures", "store/redis"]
+kafka = ["dep:rdkafka", "dep:futures"]
+redis = ["dep:redis", "dep:deadpool", "dep:futures", "store/redis"]
 keep = ["dep:hashify", "store/keep"]
 enterprise = ["store/enterprise", "registry/enterprise", "utils?/enterprise", "trc/enterprise"]
 

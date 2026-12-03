@@ -1,6 +1,6 @@
 [package]
 name = "spam-filter"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -12,8 +12,8 @@ trc = { path = "../trc" }
 common = { path =  "../common" }
 registry = { path =  "../registry" }
 smtp-proto = { path = "../smtp-proto", features = ["rkyv"] }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
-mail-auth = { version = "0.16.0" }
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
+mail-auth = { version = "0.17.0" }
 tokio = { version = "1.54", features = ["net", "macros"] }
 psl = "2"
 hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }

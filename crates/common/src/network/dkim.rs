@@ -10,7 +10,7 @@ use encodify::{base64::STANDARD, pem};
 use jiff::{Timestamp, fmt::strtime, tz::TimeZone};
 use mail_auth::crypto::{Ed25519Key, MlDsa44Key};
 use mail_auth::dkim::generate::DkimKeyPair;
-use registry::schema::enums::DkimSignatureType;
+use registry::schema::enums::{DkimRsaKeySize, DkimSignatureType};
 use registry::schema::structs::DkimSignature;
 use rsa::{PublicKey as RsaPublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::EncodePublicKey};
 use store::rand::distr::Alphanumeric;
@@ -18,10 +18,16 @@ use store::rand::{self, RngExt};
 
 pub async fn generate_dkim_private_key(
     key_type: DkimSignatureType,
+    rsa_key_size: DkimRsaKeySize,
 ) -> trc::Result<Result<String, String>> {
+    let rsa_bits = match rsa_key_size {
+        DkimRsaKeySize::Rsa2048 => 2048,
+        DkimRsaKeySize::Rsa3072 => 3072,
+        DkimRsaKeySize::Rsa4096 => 4096,
+    };
     let private_key = tokio::task::spawn_blocking(move || match key_type {
         DkimSignatureType::Dkim1RsaSha256 | DkimSignatureType::Dkim2RsaSha256 => {
-            DkimKeyPair::generate_rsa(2048).map(|key| (key, "RSA PRIVATE KEY"))
+            DkimKeyPair::generate_rsa(rsa_bits).map(|key| (key, "RSA PRIVATE KEY"))
         }
         DkimSignatureType::Dkim1Ed25519Sha256 | DkimSignatureType::Dkim2Ed25519Sha256 => {
             DkimKeyPair::generate_ed25519().map(|key| (key, "PRIVATE KEY"))

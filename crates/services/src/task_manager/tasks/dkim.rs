@@ -193,17 +193,23 @@ async fn dkim_management(
                         test_support::TEST_RSA_KEY.to_string()
                     }
                     DkimSignatureType::Dkim2MlDsa44 => {
-                        generate_dkim_private_key(algorithm).await.unwrap().unwrap()
+                        generate_dkim_private_key(algorithm, dkim.rsa_key_size)
+                            .await
+                            .unwrap()
+                            .unwrap()
                     }
                 }
             } else {
-                generate_dkim_private_key(algorithm).await.unwrap().unwrap()
+                generate_dkim_private_key(algorithm, dkim.rsa_key_size)
+                    .await
+                    .unwrap()
+                    .unwrap()
             }
         };
 
         // Generate new key and selector
         #[cfg(not(stalwart_tests))]
-        let secret = match generate_dkim_private_key(algorithm).await? {
+        let secret = match generate_dkim_private_key(algorithm, dkim.rsa_key_size).await? {
             Ok(secret) => secret,
             Err(err) => {
                 return Ok(Outcome::fatal(err));

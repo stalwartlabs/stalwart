@@ -627,6 +627,7 @@ impl QueueSieveMessage for Server {
                 trc::event!(
                     Sieve(SieveEvent::UnexpectedError),
                     Details = "Failed to queue Sieve generated message.",
+                    Source = source.as_str(),
                     To = recipients
                         .into_iter()
                         .map(trc::Value::from)

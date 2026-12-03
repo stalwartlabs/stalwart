@@ -44,7 +44,7 @@ pub use task::{
 pub use meeting::{
     AttendeeLists, AttendeeRole, Invitation, InvitationSpan, Invitee, MeetingRole,
     event_invitation, event_invitation_span, event_meeting_role, event_response_requested,
-    set_event_attendees,
+    set_event_attendees, set_event_response_requested,
 };
 
 use crate::{

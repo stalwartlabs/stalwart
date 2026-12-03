@@ -2,6 +2,63 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [1.2.3] - 2026-12-03
+
+## Added
+- DKIM: configurable RSA key size for generated keys (`rsaKeySize`: 2048, 3072 or 4096 bits).
+- Archiving: deleted calendar events, contacts, files and Sieve scripts are archived and can be restored, each with its own retention setting.
+- Setup wizard: "Publish MX record and receive mail here" option, so a domain that receives mail elsewhere does not get MX, SPF, DMARC and MTA-STS records for this server.
+- MTA: users can send from sub-addresses of their own addresses (`jane+shop@example.com`) with `mustMatchSender` enabled.
+- Exchange: EWS folder permissions, so Outlook for Mac can view and change folder sharing.
+
+## Changed
+- Archiving: `archiveDeletedItemsFor` is renamed `archiveDeletedEmailsFor` and applies to email only. Stored settings are kept, but JSON using the old name must be updated.
+- Sieve: `sieve.unexpected-error` events include the `source` of the message that could not be queued.
+- DNS: automatic DNS management republishes the affected records when `mailExchangers`, `publishRecords`, `dnsServerId` or `origin` change (#3355).
+
+## Fixed
+- JMAP:
+  - Concurrent thread merges no longer swap messages between threads or leave some behind.
+  - `Blob/lookup` reports unparseable blob ids in `notFound`.
+  - `Quota/query` now applies filters, sorting and paging.
+  - `ShareNotification/query` handles `after` dates in the future and sorting by `created`.
+  - The Blob capability advertises the correct `maxDataSources` and `maxSizeBlobSet` limits.
+  - Destroying an email in a shared account requires `mayRemoveItems` on all its mailboxes (Reported by v380).
+  - `Mailbox/set` returns the stored name when it trims whitespace.
+  - WebSocket sessions answer a Close frame instead of dropping the connection.
+  - `ClassifySpam` and `TroubleshootDmarc` actions return an `id`, so `stalwart-cli` no longer fails with `created object missing id`.
+  - The session's `mayCreate*` flags are only `true` where the user has the matching create permission.
+  - Quotas are only listed for the capabilities named in `using`.
+- Exchange:
+  - EWS calendar items keep `AllowNewTimeProposal`, `IsResponseRequested` and their time zones, and get the default 15 minute reminder.
+  - MAPI: unsaved changes on one message handle are no longer visible through other handles.
+  - MAPI: the Microsoft Remote Connectivity Analyzer Mail Store test no longer fails with ecRpcFormat.
+  - MAPI: classic Outlook can accept meeting requests.
+  - EWS, ActiveSync and MAPI enforce the create, update and destroy permissions of app passwords, API keys and roles (Reported by v380).
+- Auth:
+  - Open sessions end when their OAuth grant is revoked or their app password or API key expires (Reported by v380).
+  - `auth.failed` events from OIDC, LDAP and SQL directories include the account name.
+- Calendar:
+  - `hideAttendees` is enforced over CalDAV, EWS and MAPI (Reported by v380).
+  - Concurrent creates with the same UID no longer store duplicate events or contacts.
+- WebDAV: `calendar-multiget` and `addressbook-multiget` return each resource once, so repeating an href can no longer inflate the response (Reported by Dmitry Shirokov).
+- Contacts: vCard `TYPE` values such as `INTERNET` are preserved, and vCard 3.0 `TYPE=PREF` converts to `pref`.
+- MTA:
+  - The failed-RCPT auto-ban counts only the connecting client's own failures (Reported by Dmitry Shirokov).
+  - Envelope addresses that need quoting are relayed quoted, and addresses with control characters are refused.
+  - Locally submitted messages with non-ASCII envelope addresses are relayed with `SMTPUTF8`.
+  - Oversized DMARC and TLS reports can no longer exhaust memory; reports above `maxInboundReportEntries` (100,000) are rejected (Reported by Dmitry Shirokov).
+- Registry: `#creation-id` references are accepted in `blobEncryptionKey`, `backupEncryptionKey` and `delegateIds`.
+- Storage: RocksDB backups and restores work when the database directory is a volume mount point, as in default Docker and script installs.
+- Search: crafted PDF attachments can no longer exhaust memory during indexing (Reported by Dmitry Shirokov).
+- Archiving: changing `archivedUntil` on an archived item no longer schedules a restore.
+- DKIM: signatures that do not cover `From` or that repeat a tag fail verification.
+- DNS: OVH no longer adds duplicate SPF records, and hosting.de, netcup and Route53 updates no longer fail.
+- Build:
+  - `--features foundationdb` at the workspace root no longer links `libfdb_c` (use `-p stalwart` or `stalwart/foundationdb`).
+  - The `directory` crate builds with a single SQL backend, and builds without `enterprise` skip SCIM.
+- IMAP: pipelined FETCH responses no longer corrupt large FETCH literals, which made Apple Mail drop the connection.
+
 ## [1.2.2] - 2026-11-30
 
 After upgrading, update the spam filter rules to version 3.0.5 or later by running a `SpamFilterMaintenance` task with `maintenanceType` set to `updateRules`, so the new QR code tags are scored. SMTP relay routes configured with `authUsername` and `authSecret` must have their credentials re-entered in the new `auth` setting after upgrading, as the old fields are not carried over.
@@ -78,8 +135,8 @@ After upgrading, update the spam filter rules to version 3.0.5 or later by runni
   - `EmailSubmission/set` refuses with `cannotUnsend` to cancel a submission already delivered to one of its recipients, and removes the queued message again when the submission record cannot be saved.
   - Identities created automatically for an account without a description get an empty name instead of the account login.
   - `Mailbox/get` returns `shareWith` when `properties` is null, `urn:ietf:params:jmap:mail:share` is listed in the session capabilities, and `shareWith` is `null` for a mailbox, calendar or address book that is not shared.
-  - Creating an `EmailSubmission` requires the `emailSend` permission (Reported by Vince Boekestijn).
-  - A push subscription's `emailPush` requires `jmapEmailGet` and stops when the account loses it, and a member removed from a group stops receiving the group's pushes (Reported by Vince Boekestijn).
+  - Creating an `EmailSubmission` requires the `emailSend` permission (Reported by v380).
+  - A push subscription's `emailPush` requires `jmapEmailGet` and stops when the account loses it, and a member removed from a group stops receiving the group's pushes (Reported by v380).
   - `Calendar/changes` and `AddressBook/changes` list both the old and the new default after `onSuccessSetIsDefault`, and `AddressBook/set` reports `isDefault` on both.
   - `CalendarEventNotification/set`, `ShareNotification/set`, `VacationResponse/set`, `ShareNotification/get` and the `x:` registry methods report ids in a format the server does not use as `notFound` instead of leaving them out.
   - The session state is the same on every cluster node and across restarts, so clients behind a load balancer no longer refetch the session on each node switch.
@@ -90,7 +147,7 @@ After upgrading, update the spam filter rules to version 3.0.5 or later by runni
   - MAPI: requests with `Content-Type: application/octet-stream` are accepted, so the Microsoft Remote Connectivity Analyzer address book test no longer fails with Invalid Header.
   - EWS: `FindItem`, `GetItem`, `SyncFolderItems`, `ExecuteSearch`, `FindConversation` and `GetConversationItems` read message headers in batches instead of one store read per message, making listings with the Default shape several times faster.
   - MAPI: Outlook in Cached Exchange Mode now removes calendar events and contacts deleted from another client without an Update Folder, and calendar and address book folders report their item count instead of 0.
-  - EWS, ActiveSync, MAPI, NSPI, OAB and Autodiscover hide the data types whose JMAP read permission the app password, API key or role lacks, as they already did for OAuth scopes (Reported by Vince Boekestijn).
+  - EWS, ActiveSync, MAPI, NSPI, OAB and Autodiscover hide the data types whose JMAP read permission the app password, API key or role lacks, as they already did for OAuth scopes (Reported by v380).
   - A renamed default calendar or address book keeps its name in Outlook, Apple Calendar and on ActiveSync devices instead of showing as Calendar or Contacts; an untouched default keeps the standard name.
   - EWS: an authenticated GET or HEAD on `/EWS/Exchange.asmx` now answers with a service page instead of 405, so Outlook for Mac can add the account.
   - EWS: `FindItem` with a `QueryString` (AQS) now searches the folder's full-text index instead of returning every item, and `/EWS/Services.wsdl` with its schemas is served again as Exchange does, for DavMail setups that point at the WSDL.
@@ -106,7 +163,7 @@ After upgrading, update the spam filter rules to version 3.0.5 or later by runni
   - MAPI: a draft resaved with a new rich text (RTF) body no longer keeps its previous plain text or HTML body.
   - MAPI: forward and delegate rule recipients read back with their reserved byte set to 0, as Exchange 2010 and later return them.
   - MAPI: `PidTagBodyContentLocation` and `PidTagBodyContentId` are sent as the `Content-Location` and `Content-ID` of the message body part and read back from it, so they survive submission and delivery as on Exchange.
-- WebDAV: `sync-collection`, `expand-property` and `principal-match` reports require the same per-collection permission as `PROPFIND` (Reported by Vince Boekestijn).
+- WebDAV: `sync-collection`, `expand-property` and `principal-match` reports require the same per-collection permission as `PROPFIND` (Reported by v380).
 - HTTP:
   - The permissive CORS policy allows the `Cache-Control` request header, in OPTIONS preflights as well as in regular responses, so browser JMAP clients that send it pass the preflight.
   - The management API reads a request body only for the login and calendar RSVP endpoints, limited to 64 KiB, instead of buffering up to 1 MiB for any POST under `/api` before authentication.
@@ -131,7 +188,7 @@ After upgrading, update the spam filter rules to version 3.0.5 or later by runni
 - MTA: in a cluster, an in-memory store error while locking a queued message now retries within seconds instead of parking the message for ten minutes.
 - IMAP:
   - IDLE no longer sends unsolicited `FETCH` responses for newly arrived messages, which made Thunderbird and Evolution skip messages announced by `EXISTS` while another command was running.
-  - Mailbox names and other strings containing CR or LF are sent as literals, so a shared mailbox name can no longer inject response lines into another user's session (Reported by Vince Boekestijn).
+  - Mailbox names and other strings containing CR or LF are sent as literals, so a shared mailbox name can no longer inject response lines into another user's session (Reported by v380).
 - JMAP:
   - `/get` methods list an id requested more than once only once in `list` or `notFound`.
   - `Mailbox/set` refuses two sibling mailboxes with the same name created or renamed in the same request.
@@ -149,7 +206,7 @@ After upgrading, update the spam filter rules to version 3.0.5 or later by runni
   - ActiveSync: a calendar Add with an empty `Recurrence` element is stored as a single event instead of failing with status 6, so iOS Calendar can create events again.
 - Auth: password logins on a domain served by an OpenID Connect directory now fail as invalid credentials (`535 5.7.8` over SMTP) and count toward the authentication auto-ban.
 - Security:
-  - `x:AppPassword/set` and `x:ApiKey/set` only update or delete credentials of their own type, so an app password or API key can no longer change the account password or remove its TOTP (Reported by Vince Boekestijn and Justin Middler).
+  - `x:AppPassword/set` and `x:ApiKey/set` only update or delete credentials of their own type, so an app password or API key can no longer change the account password or remove its TOTP (Reported by v380 and Justin Middler).
   - S/MIME key harvesting limits the nesting of the signed content, so a crafted signed message can no longer crash the server with a stack overflow (Reported by Justin Middler).
   - `Mailbox/set` requires the share right for pointer patches into `shareWith`, so a sharee without `mayShare` can no longer change a mailbox's permissions (Reported by Ajiz Ariyanto).
 - Store maintenance: a trace retention longer than the time since 2021-09-22 no longer fails the task with "Invalid id cutoff for global unindex".

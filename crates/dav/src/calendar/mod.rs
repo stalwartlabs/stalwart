@@ -32,9 +32,10 @@ use dav_proto::schema::{
 };
 use groupware::calendar::{
     Alarm, ArchivedCalendarEvent, ArchivedCalendarEventContent, CalendarEventContent,
-    EVENT_HAS_ALARMS, SupportedComponent,
+    EVENT_HAS_ALARMS, EVENT_HIDE_ATTENDEES, SupportedComponent,
     alarm::ExpandAlarm,
     alerts::{DefaultAlertsResolver, DefaultAlertsView, ICalendarDefaultAlerts},
+    attendee_view::{AttendeeViewResolver, AttendeeViewTarget},
     compare::RecurrenceComponents,
     privacy::{EventPrivacy, EventViewer},
     user::{ICalendarUserData, UserDataError, UserDataView},
@@ -231,6 +232,7 @@ pub(crate) trait CalendarEventView: Sync + Send {
         event: &ArchivedCalendarEvent,
         content: &ArchivedCalendarEventContent,
         default_alerts: &mut DefaultAlertsResolver,
+        attendees: &mut AttendeeViewResolver,
     ) -> impl Future<Output = crate::Result<Option<(CalendarEventContent, MergedOverrides)>>> + Send;
 }
 
@@ -242,15 +244,18 @@ impl CalendarEventView for Server {
         event: &ArchivedCalendarEvent,
         content: &ArchivedCalendarEventContent,
         default_alerts: &mut DefaultAlertsResolver,
+        attendees: &mut AttendeeViewResolver,
     ) -> crate::Result<Option<(CalendarEventContent, MergedOverrides)>> {
         let flags = event.flags.to_native();
         let is_owner = access_token.is_member(account_id);
         let personal_id = access_token.personal_id(account_id, Collection::Calendar);
         let is_private_view = !is_owner && EventPrivacy::from_flags(flags) != EventPrivacy::Public;
+        let may_hide_attendees = !is_owner && flags & EVENT_HIDE_ATTENDEES != 0;
         let preferences = content.preferences(personal_id);
         let use_default_alerts = preferences.is_some_and(|p| p.use_default_alerts());
         if !is_private_view
             && !use_default_alerts
+            && !may_hide_attendees
             && (is_owner
                 || (flags & EVENT_HAS_ALARMS == 0
                     && preferences.is_none()
@@ -272,18 +277,29 @@ impl CalendarEventView for Server {
             return Ok(Some((view, merged_overrides)));
         }
 
+        let calendar_ids = || event.names.iter().map(ArchivedDavName::parent_id);
         let resolved_default_alerts = default_alerts
-            .resolve_for_ical_view(
-                self,
-                account_id,
-                personal_id,
-                content,
-                event.names.iter().map(ArchivedDavName::parent_id),
-            )
+            .resolve_for_ical_view(self, account_id, personal_id, content, calendar_ids())
             .await
             .caused_by(trc::location!())?;
         let mut view =
             rkyv_deserialize::<_, CalendarEventContent>(content).caused_by(trc::location!())?;
+        if may_hide_attendees {
+            attendees
+                .apply(
+                    self,
+                    access_token,
+                    AttendeeViewTarget {
+                        resources: None,
+                        account_id,
+                        flags,
+                        calendar_ids: calendar_ids(),
+                    },
+                    &mut view.data.event,
+                )
+                .await
+                .caused_by(trc::location!())?;
+        }
         if !is_owner {
             let preferences = view
                 .preferences

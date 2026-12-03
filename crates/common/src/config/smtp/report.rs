@@ -38,6 +38,7 @@ pub struct ReportAnalysis {
     pub forward: bool,
     pub store: Option<Duration>,
     pub max_size: usize,
+    pub max_entries: usize,
 }
 
 #[derive(Clone)]
@@ -100,6 +101,8 @@ impl ReportConfig {
                 forward: report.inbound_report_forwarding,
                 store: dr.hold_mta_reports_for.map(|d| d.into_inner()),
                 max_size: std::cmp::max(report.max_inbound_report_size, 1024) as usize,
+                max_entries: usize::try_from(report.max_inbound_report_entries)
+                    .unwrap_or(usize::MAX),
             },
             dkim: Report {
                 name: bp.compile_expr(

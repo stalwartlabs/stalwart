@@ -5,6 +5,7 @@
  */
 
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     mail::{CommitOutcome, MailEdits, fetch_raw_message, keywords_fit},
     mail_copy::stored_email_object,
@@ -587,13 +588,32 @@ impl SubmitTask {
                     AfterSend::MoveTo { from, to, alias }
                 };
                 submitted.sent_copy = Some(sent_copy);
-                submitted.after_send = self.edit(document_id, data, after).await;
+                if allows_write(&self.access_token, DataType::Email, WriteOp::Update) {
+                    submitted.after_send = self.retry_edit(document_id, data, after).await;
+                }
             }
         }
         submitted
     }
 
     async fn edit(
+        &self,
+        document_id: u32,
+        data: MessageData,
+        after: AfterSend,
+    ) -> Option<trc::Result<CommitOutcome>> {
+        let permitted = |op| allows_write(&self.access_token, DataType::Email, op);
+        let after = match after {
+            AfterSend::Delete { .. } if !permitted(WriteOp::Destroy) => AfterSend::Keep,
+            after => after,
+        };
+        if !matches!(after, AfterSend::Delete { .. }) && !permitted(WriteOp::Update) {
+            return None;
+        }
+        self.retry_edit(document_id, data, after).await
+    }
+
+    async fn retry_edit(
         &self,
         document_id: u32,
         data: MessageData,

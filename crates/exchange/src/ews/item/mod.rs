@@ -26,6 +26,7 @@ pub mod write;
 
 use super::context::EwsContext;
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     folders::{
         FolderNode,
@@ -34,7 +35,7 @@ use crate::{
     groupware_write::MeetingReply,
     store::{FolderKind, FolderRef},
 };
-use common::{MessageStoreCache, Server, cache::exchange::ExchangeAccountCache};
+use common::{MessageStoreCache, Server, auth::AccessToken, cache::exchange::ExchangeAccountCache};
 use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     ews::{
@@ -597,6 +598,7 @@ pub(crate) enum MailWrite {
     Edit,
     ReadState,
     Delete,
+    Trash,
     Move,
 }
 
@@ -606,6 +608,15 @@ pub(crate) fn writable_mail(
     item: MailItem,
     write: MailWrite,
 ) -> Result<MailItem, ItemError> {
+    match write {
+        MailWrite::Read => {}
+        MailWrite::Edit | MailWrite::ReadState | MailWrite::Move => {
+            permitted(&ctx.caller, DataType::Email, WriteOp::Update)?
+        }
+        MailWrite::Trash => permitted(&ctx.caller, DataType::Email, WriteOp::Update)
+            .map_err(|_| ItemError::CannotDelete)?,
+        MailWrite::Delete => permitted(&ctx.caller, DataType::Email, WriteOp::Destroy)?,
+    }
     if !ctx.access.is_delegate() {
         return Ok(item);
     }
@@ -623,19 +634,34 @@ pub(crate) fn writable_mail(
         MailWrite::Edit if every(ItemWrite::Edit) => Ok(item),
         MailWrite::ReadState if every(ItemWrite::ReadState) => Ok(item),
         MailWrite::Edit | MailWrite::ReadState => Err(ItemError::Forbidden),
-        MailWrite::Delete | MailWrite::Move
-            if may_write_mailbox(ctx, item.mailbox_id, ItemWrite::Delete) =>
+        MailWrite::Delete if may_write_mailbox(ctx, item.mailbox_id, ItemWrite::Delete) => Ok(item),
+        MailWrite::Trash | MailWrite::Move
+            if may_write_mailbox(ctx, item.mailbox_id, ItemWrite::MoveOut) =>
         {
             Ok(item)
         }
-        MailWrite::Delete => Err(ItemError::CannotDelete),
+        MailWrite::Delete | MailWrite::Trash => Err(ItemError::CannotDelete),
         MailWrite::Move => Err(ItemError::Forbidden),
+    }
+}
+
+pub(crate) fn permitted(
+    access_token: &AccessToken,
+    data_type: DataType,
+    op: WriteOp,
+) -> Result<(), ItemError> {
+    if allows_write(access_token, data_type, op) {
+        return Ok(());
+    }
+    match op {
+        WriteOp::Destroy => Err(ItemError::CannotDelete),
+        WriteOp::Create | WriteOp::Update => Err(ItemError::AccessDenied),
     }
 }
 
 pub(crate) fn may_write_mailbox(ctx: &EwsContext, mailbox_id: u32, write: ItemWrite) -> bool {
     let node = mailbox_node(mailbox_id);
-    ctx.access.of(node).contains(write.needs(node))
+    write.permitted(&ctx.caller, node) && ctx.access.of(node).contains(write.needs(node))
 }
 
 pub(crate) fn readable_mailbox(

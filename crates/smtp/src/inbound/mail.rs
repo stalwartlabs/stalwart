@@ -223,12 +223,30 @@ impl<T: SessionStream> Session<T> {
                     .unwrap_or(true) =>
             {
                 let address_lcase = self.data.mail_from.as_ref().unwrap().address_lcase.as_str();
-                if authenticated_as != address_lcase
-                    && !self
-                        .authenticated_emails()
-                        .iter()
-                        .any(|e| e == address_lcase)
-                {
+                let is_own_address = |address: &str| {
+                    authenticated_as == address
+                        || self.authenticated_emails().iter().any(|e| e == address)
+                };
+                let is_allowed = is_own_address(address_lcase)
+                    || match self
+                        .server
+                        .sub_address_base(address_lcase, self.data.session_id)
+                        .await
+                    {
+                        Ok(base) => base.is_some_and(|base| is_own_address(&base)),
+                        Err(err) => {
+                            trc::error!(
+                                err.span_id(self.data.session_id)
+                                    .caused_by(trc::location!())
+                                    .details("Failed to resolve sender sub-address.")
+                            );
+                            self.data.mail_from = None;
+                            return self
+                                .write(b"451 4.4.3 Unable to verify address at this time.\r\n")
+                                .await;
+                        }
+                    };
+                if !is_allowed {
                     trc::event!(
                         Smtp(SmtpEvent::MailFromUnauthorized),
                         SpanId = self.data.session_id,

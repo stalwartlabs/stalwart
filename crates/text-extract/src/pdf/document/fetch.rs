@@ -123,7 +123,7 @@ impl<'a> Document<'a> {
                 }
                 slot.busy.set(true);
                 self.nesting.set(self.nesting.get() + 1);
-                let loaded = self.load_objstm(table, offset, stream);
+                let loaded = self.load_objstm(table, offset, stream).map(Box::new);
                 self.nesting.set(self.nesting.get() - 1);
                 slot.busy.set(false);
                 slot.cell.get_or_init(|| loaded)
@@ -152,9 +152,15 @@ impl<'a> Document<'a> {
             self.source.mark_truncated();
             return None;
         }
-        self.retained.set(retained + data.len());
         let count = self.resolve_in(table, stream.dict.get(b"N").unwrap_or_default());
         let first = self.resolve_in(table, stream.dict.get(b"First").unwrap_or_default());
-        Some(ObjStm::new(data, count.as_int(), first.as_int()))
+        let objstm = ObjStm::new(data, count.as_int(), first.as_int());
+        let retained = retained.saturating_add(objstm.retained_bytes());
+        if retained > cap {
+            self.source.mark_truncated();
+            return None;
+        }
+        self.retained.set(retained);
+        Some(objstm)
     }
 }

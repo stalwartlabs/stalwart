@@ -26,6 +26,7 @@ use super::{
     },
 };
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     folders::{
         ExchangeFolders, FolderContents, FolderNode, FolderTree, FolderWriteError, FolderWrites,
@@ -63,7 +64,9 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, sync::Arc};
 use store::{ValueKey, roaring::RoaringBitmap};
 use trc::AddContext;
-use types::{collection::Collection, field::EmailField, special_use::SpecialUse};
+use types::{
+    collection::Collection, field::EmailField, special_use::SpecialUse, type_state::DataType,
+};
 
 const MAILBOX_STORE: &str = "Mailbox";
 const EMPTY_BATCH: usize = 512;
@@ -791,6 +794,9 @@ async fn empty_mailbox(
     cache: &mut Arc<MessageStoreCache>,
     folder: FolderRef,
 ) -> trc::Result<ItemOperationsStatus> {
+    if !allows_write(&ctx.access_token, DataType::Email, WriteOp::Destroy) {
+        return Ok(ItemOperationsStatus::ACCESS_DENIED);
+    }
     let mut attempts = 0;
     let rounds = cache.in_mailbox(folder.id).count() / EMPTY_BATCH + MAX_STATE_ATTEMPTS + 1;
     for _ in 0..rounds {
@@ -839,6 +845,9 @@ async fn move_conversation(
             return Ok(CommonStatus::MOVE_COMMAND_DISALLOWED_FOR_NON_PERSISTENT_MOVE_ACTION.into());
         }
         MoveAlways::Malformed => return Ok(ItemOperationsStatus::PROTOCOL_ERROR),
+    }
+    if !allows_write(&ctx.access_token, DataType::Email, WriteOp::Update) {
+        return Ok(ItemOperationsStatus::ACCESS_DENIED);
     }
     let Some(node) = ctx.collection_node(dst_fld_id) else {
         return Ok(ItemOperationsStatus::NOT_FOUND);

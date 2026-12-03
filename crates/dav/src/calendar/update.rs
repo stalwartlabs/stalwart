@@ -24,6 +24,7 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         alerts::DefaultAlertsResolver,
+        attendee_view::AttendeeViewResolver,
         write::{EventCreate, EventWrite, EventWriter, ItipMode},
     },
 };
@@ -162,6 +163,7 @@ impl CalendarUpdateRequestHandler for Server {
                             event.inner,
                             content.inner,
                             &mut DefaultAlertsResolver::default(),
+                            &mut AttendeeViewResolver::default(),
                         )
                         .await?
                     {

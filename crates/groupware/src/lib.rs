@@ -7,15 +7,21 @@
 #![warn(clippy::large_futures)]
 
 use calcard::common::timezone::Tz;
-use common::GroupwareResources;
 pub use common::storage::dav::RFC_3986;
+use common::{GroupwareResources, Server};
 use percent_encoding::percent_decode_str;
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 use types::{
     collection::{Collection, SyncCollection},
     metadata::MetadataKinds,
 };
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+pub(crate) mod archive;
+// SPDX-SnippetEnd
 pub mod cache;
 pub mod calendar;
 pub mod contact;
@@ -32,6 +38,27 @@ pub enum DavResourceName {
     File,
     Principal,
     Scheduling,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposal {
+    Archive,
+    Discard,
+}
+
+impl Disposal {
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    pub fn retention(self, server: &Server, collection: Collection) -> Option<Duration> {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self == Disposal::Archive {
+            return server.deleted_items_retention(collection);
+        }
+        // SPDX-SnippetEnd
+        None
+    }
 }
 
 pub struct SizeWriter(usize);

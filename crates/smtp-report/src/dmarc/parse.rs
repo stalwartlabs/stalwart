@@ -8,7 +8,7 @@
 //! email messages.
 
 use crate::{
-    ReportError,
+    DEFAULT_MAX_REPORT_ENTRIES, EntryBudget, ReportError,
     dmarc::{
         AggregateReport, AuthResults, DateRange, Discovery, Disposition, DkimAuthResult,
         DkimStatus, DmarcStatus, Extension, Identifiers, PolicyEvaluated, PolicyOverride,
@@ -163,13 +163,18 @@ impl AggregateReport {
     /// # Errors
     ///
     /// Returns [`ReportError::Parse`] if the XML is malformed, the root
-    /// element is not `feedback`, or `report_metadata` or `policy_published`
-    /// is missing.
+    /// element is not `feedback`, `report_metadata` or `policy_published`
+    /// is missing, or the report holds more than 100,000 records,
+    /// extensions, errors, override reasons and DKIM or SPF results in total.
     pub fn parse_xml(report: &[u8]) -> Result<Self, ReportError> {
-        Self::parse_xml_document(report).map_err(ReportError::Parse)
+        Self::parse_xml_with_limit(report, DEFAULT_MAX_REPORT_ENTRIES)
     }
 
-    fn parse_xml_document(report: &[u8]) -> Result<Self, String> {
+    pub fn parse_xml_with_limit(report: &[u8], max_entries: usize) -> Result<Self, ReportError> {
+        Self::parse_xml_document(report, EntryBudget::new(max_entries)).map_err(ReportError::Parse)
+    }
+
+    fn parse_xml_document(report: &[u8], mut budget: EntryBudget) -> Result<Self, String> {
         let mut version = None;
         let mut report_metadata = None;
         let mut policy_published = None;
@@ -190,16 +195,17 @@ impl AggregateReport {
                         version = reader.next_value::<ReportVersion>(&mut buf)?;
                     },
                     b"report_metadata" => {
-                        report_metadata = ReportMetadata::parse(&mut reader, &mut buf)?.into();
+                        report_metadata = ReportMetadata::parse(&mut reader, &mut buf, &mut budget)?.into();
                     },
                     b"policy_published" => {
                         policy_published = PolicyPublished::parse(&mut reader, &mut buf)?.into();
                     },
                     b"record" => {
-                        records.push(Record::parse(&mut reader, &mut buf)?);
+                        budget.take()?;
+                        records.push(Record::parse(&mut reader, &mut buf, &mut budget)?);
                     },
                     b"extensions" => {
-                        Extension::parse(&mut reader, &mut buf, &mut extensions)?;
+                        Extension::parse(&mut reader, &mut buf, &mut budget, &mut extensions)?;
                     },
                     b"" => (),
                     _ => {
@@ -228,9 +234,10 @@ impl AggregateReport {
 }
 
 impl ReportMetadata {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
     ) -> Result<Self, String> {
         let mut rm = ReportMetadata::default();
 
@@ -254,6 +261,7 @@ impl ReportMetadata {
                 },
                 b"error" => {
                     if let Some(err) = reader.next_value::<String>(buf)? {
+                        budget.take()?;
                         rm.errors.push(err);
                     }
                 },
@@ -352,9 +360,10 @@ impl PolicyPublished {
 }
 
 impl Extension {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
         extensions: &mut Vec<Extension>,
     ) -> Result<(), String> {
         while let Some(tag) = reader.next_tag(buf)? {
@@ -372,6 +381,7 @@ impl Extension {
                     {
                         e.definition = attr.to_string();
                     }
+                    budget.take()?;
                     extensions.push(e);
                     reader.skip_tag(buf)?;
                 },
@@ -387,9 +397,10 @@ impl Extension {
 }
 
 impl Record {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
     ) -> Result<Self, String> {
         let mut r = Record::default();
 
@@ -397,16 +408,16 @@ impl Record {
             let name = tag.name();
             hashify::fnc_map!(name.as_ref().as_bytes(),
                 b"row" => {
-                    r.row = Row::parse(reader, buf)?;
+                    r.row = Row::parse(reader, buf, budget)?;
                 },
                 b"identifiers" => {
                     r.identifiers = Identifiers::parse(reader, buf)?;
                 },
                 b"auth_results" => {
-                    r.auth_results = AuthResults::parse(reader, buf)?;
+                    r.auth_results = AuthResults::parse(reader, buf, budget)?;
                 },
                 b"extensions" => {
-                    Extension::parse(reader, buf, &mut r.extensions)?;
+                    Extension::parse(reader, buf, budget, &mut r.extensions)?;
                 },
                 b"" => (),
                 _ => {
@@ -420,9 +431,10 @@ impl Record {
 }
 
 impl Row {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
     ) -> Result<Self, String> {
         let mut r = Row::default();
 
@@ -438,7 +450,7 @@ impl Row {
                     r.count = reader.next_value(buf)?.unwrap_or_default();
                 },
                 b"policy_evaluated" => {
-                    r.policy_evaluated = PolicyEvaluated::parse(reader, buf)?;
+                    r.policy_evaluated = PolicyEvaluated::parse(reader, buf, budget)?;
                 },
                 b"" => (),
                 _ => {
@@ -452,9 +464,10 @@ impl Row {
 }
 
 impl PolicyEvaluated {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
     ) -> Result<Self, String> {
         let mut pe = PolicyEvaluated::default();
 
@@ -471,6 +484,7 @@ impl PolicyEvaluated {
                     pe.spf = reader.next_value(buf)?.unwrap_or_default();
                 },
                 b"reason" => {
+                    budget.take()?;
                     pe.reason.push(PolicyOverrideReason::parse(reader, buf)?);
                 },
                 b"" => (),
@@ -542,9 +556,10 @@ impl Identifiers {
 }
 
 impl AuthResults {
-    pub(crate) fn parse<R: BufRead>(
+    fn parse<R: BufRead>(
         reader: &mut Reader<R>,
         buf: &mut Vec<u8>,
+        budget: &mut EntryBudget,
     ) -> Result<Self, String> {
         let mut ar = AuthResults::default();
 
@@ -552,9 +567,11 @@ impl AuthResults {
             let name = tag.name();
             hashify::fnc_map!(name.as_ref().as_bytes(),
                 b"dkim" => {
+                    budget.take()?;
                     ar.dkim.push(DkimAuthResult::parse(reader, buf)?);
                 },
                 b"spf" => {
+                    budget.take()?;
                     ar.spf.push(SpfAuthResult::parse(reader, buf)?);
                 },
                 b"" => (),

@@ -165,7 +165,7 @@ impl VCard {
                         // Extract language and value type
                         let mut params = ExtractedParams::default();
                         params.extract(
-                            &mut entry.entry.params,
+                            &mut entry.entry,
                             &[VCardParameterName::Language, VCardParameterName::PropId],
                             state.default_language.as_deref(),
                         );
@@ -317,7 +317,7 @@ impl VCard {
                     {
                         let mut params = ExtractedParams::default();
                         params.extract(
-                            &mut entry.entry.params,
+                            &mut entry.entry,
                             &[VCardParameterName::Language],
                             state.default_language.as_deref(),
                         );
@@ -366,7 +366,7 @@ impl VCard {
                     {
                         let mut params = ExtractedParams::default();
                         params.extract(
-                            &mut entry.entry.params,
+                            &mut entry.entry,
                             &[
                                 VCardParameterName::Language,
                                 VCardParameterName::Phonetic,
@@ -649,7 +649,7 @@ impl VCard {
                         && let Some(gram_gender) = entry.to_gram_gender()
                     {
                         ExtractedParams::default().extract(
-                            &mut entry.entry.params,
+                            &mut entry.entry,
                             &[],
                             state.default_language.as_deref(),
                         );
@@ -735,7 +735,7 @@ impl VCard {
                 VCardProperty::Adr => {
                     let mut params = ExtractedParams::default();
                     params.extract(
-                        &mut entry.entry.params,
+                        &mut entry.entry,
                         &[
                             VCardParameterName::Language,
                             VCardParameterName::Phonetic,
@@ -1344,7 +1344,7 @@ impl VCard {
                     if let Some(text) = entry.to_string() {
                         let mut params = ExtractedParams::default();
                         params.extract(
-                            &mut entry.entry.params,
+                            &mut entry.entry,
                             &[VCardParameterName::Type],
                             state.default_language.as_deref(),
                         );

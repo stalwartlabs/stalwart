@@ -6,20 +6,23 @@
 
 pub mod copy;
 pub mod get;
+pub mod permissions;
 pub mod props;
 pub mod shared;
 pub mod sync;
 pub mod write;
 
+use self::permissions::FolderPermissions;
 use self::props::{EXTENDED_PROPS, FolderProp, change_time};
 use self::shared::Face;
 use super::context::{EwsContext, MailboxOwner};
 use super::filter::PropValue;
 use crate::{
+    access::WriteOp,
     cache::ExchangeCacheFetch,
     folders::{
-        ContainerClass, FolderEntry, FolderNode, FolderTree, SpecialFolder,
-        access::ViewRights,
+        ContainerClass, FolderEntry, FolderNode, FolderTree, SpecialFolder, WritableFolder,
+        access::{ItemWrite, ViewRights},
         rights::FolderRights,
         shared::{group_root, is_listed, shared_root},
     },
@@ -27,7 +30,9 @@ use crate::{
     store::{FolderKind, FolderRef},
 };
 use ahash::AHashMap;
-use common::{GroupwareResources, Server, cache::exchange::ExchangeAccountCache};
+use common::{
+    GroupwareResources, Server, auth::AccessToken, cache::exchange::ExchangeAccountCache,
+};
 use email::cache::MessageCacheFetch;
 use exchange_proto::{
     common::base64::{base64_encode_into, base64_encoded_len},
@@ -329,7 +334,8 @@ impl FolderFieldSet {
     const UNREAD: u32 = 1 << 6;
     const RIGHTS: u32 = 1 << 7;
     const DISTINGUISHED: u32 = 1 << 8;
-    const EXTENDED_SHIFT: usize = 9;
+    const PERMISSIONS: u32 = 1 << 9;
+    const EXTENDED_SHIFT: usize = 10;
     const EXTENDED: u32 = ((1 << EXTENDED_PROPS.len()) - 1) << Self::EXTENDED_SHIFT;
     const EXTENDED_COUNTS: u32 = {
         let mut mask = 0;
@@ -365,7 +371,7 @@ impl FolderFieldSet {
         mask
     };
     const DEFAULT: u32 = Self::ID | Self::NAME | Self::TOTAL | Self::CHILDREN | Self::UNREAD;
-    const ALL: u32 = Self::DEFAULT | Self::PARENT | Self::CLASS | Self::RIGHTS;
+    const ALL: u32 = Self::DEFAULT | Self::PARENT | Self::CLASS | Self::RIGHTS | Self::PERMISSIONS;
 
     pub fn from_shape(shape: &FolderShape<'_>) -> Self {
         let mut fields = match shape.base {
@@ -398,6 +404,7 @@ impl FolderFieldSet {
             UnindexedField::FolderUnreadCount => Self::UNREAD,
             UnindexedField::FolderEffectiveRights => Self::RIGHTS,
             UnindexedField::FolderDistinguishedFolderId => Self::DISTINGUISHED,
+            UnindexedField::FolderPermissionSet => Self::PERMISSIONS,
             _ => 0,
         }
     }
@@ -615,10 +622,12 @@ impl FolderEntryIds {
 pub(crate) struct FolderRenderer<'t> {
     pub tree: &'t FolderTree,
     pub access: &'t ViewRights,
+    pub caller: &'t AccessToken,
     pub account_id: u32,
     pub fields: FolderFieldSet,
     pub counts: FolderCounts,
     pub entry_ids: Option<FolderEntryIds>,
+    pub permissions: Option<FolderPermissions>,
     pub face: Face<'t>,
 }
 
@@ -667,13 +676,17 @@ impl<'t> FolderRenderer<'t> {
             out.child_folder_count = Some(saturating_i32(self.child_count(entry)));
         }
         if fields.has(FolderFieldSet::RIGHTS) {
-            out.effective_rights = Some(match self.access {
+            let rights = match self.access {
                 ViewRights::Delegate(rights) => delegate_effective_rights(rights.of(entry.node)),
                 _ => owner_effective_rights(entry.node),
-            });
+            };
+            out.effective_rights = Some(restrict_effective_rights(rights, self.caller, entry));
         }
         if fields.has(FolderFieldSet::DISTINGUISHED) && !matches!(self.face, Face::Group { .. }) {
             out.distinguished_folder_id = entry.special.and_then(distinguished_of);
+        }
+        if let Some(permissions) = &self.permissions {
+            out.permission_set = permissions.render(entry.node, kind == FolderVariant::Calendar);
         }
         if fields.has(FolderFieldSet::EXTENDED) {
             out.extended_property = Some(Repeated(
@@ -800,6 +813,28 @@ pub(crate) fn delegate_effective_rights(rights: FolderRights) -> EffectiveRights
         modify: owner,
         read: Some(rights.reads_items()),
         view_private_items: Some(false),
+    }
+}
+
+fn restrict_effective_rights(
+    rights: EffectiveRights,
+    access_token: &AccessToken,
+    entry: &FolderEntry,
+) -> EffectiveRights {
+    let folder = |op| WritableFolder::permits_node(access_token, entry.node, op);
+    let gate = |right: Option<bool>, permitted: bool| right.map(|right| right && permitted);
+    EffectiveRights {
+        create_contents: gate(
+            rights.create_contents,
+            ItemWrite::Create.permitted(access_token, entry.node),
+        ),
+        create_hierarchy: gate(
+            rights.create_hierarchy,
+            WritableFolder::from_class(&entry.class).permitted(access_token, WriteOp::Create),
+        ),
+        delete: gate(rights.delete, folder(WriteOp::Destroy)),
+        modify: gate(rights.modify, folder(WriteOp::Update)),
+        ..rights
     }
 }
 

@@ -350,7 +350,14 @@ impl RopContext<'_, '_> {
         };
         let allowed = |tag: PropTag| filter.is_none_or(|filter| filter.allows(tag));
         let access = if matches!(filter, Some(TagFilter::Include(_))) && allowed(tags::ACCESS) {
-            Some(self.view_rights(mailbox_id).await?.of(node).access())
+            let access_token = self.request.access_token;
+            Some(
+                self.view_rights(mailbox_id)
+                    .await?
+                    .of(node)
+                    .restrict(access_token, entry)
+                    .access(),
+            )
         } else {
             None
         };

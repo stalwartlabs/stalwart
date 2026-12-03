@@ -145,7 +145,9 @@ impl RopContext<'_, '_> {
             }),
             &rights,
         );
-        folder_rights.push_props(&mut bag);
+        folder_rights
+            .restrict(self.request.access_token, entry)
+            .push_props(&mut bag);
         if rights.is_owner() && is_rules_folder(folder.counter) {
             let has_rules =
                 demand.wants_value(tags::HAS_RULES) && self.has_rules(mailbox_id).await?;

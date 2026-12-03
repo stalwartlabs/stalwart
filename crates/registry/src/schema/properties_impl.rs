@@ -752,7 +752,11 @@ impl EnumImpl for Property {
             b"arcResult" => Property::ArcResult,
             b"arcVerify" => Property::ArcVerify,
             b"archiveDeletedAccountsFor" => Property::ArchiveDeletedAccountsFor,
-            b"archiveDeletedItemsFor" => Property::ArchiveDeletedItemsFor,
+            b"archiveDeletedContactsFor" => Property::ArchiveDeletedContactsFor,
+            b"archiveDeletedEmailsFor" => Property::ArchiveDeletedEmailsFor,
+            b"archiveDeletedEventsFor" => Property::ArchiveDeletedEventsFor,
+            b"archiveDeletedFilesFor" => Property::ArchiveDeletedFilesFor,
+            b"archiveDeletedScriptsFor" => Property::ArchiveDeletedScriptsFor,
             b"archivedAt" => Property::ArchivedAt,
             b"archivedItemType" => Property::ArchivedItemType,
             b"archivedUntil" => Property::ArchivedUntil,
@@ -1320,6 +1324,7 @@ impl EnumImpl for Property {
             b"maxHeartbeat" => Property::MaxHeartbeat,
             b"maxICalendarSize" => Property::MaxICalendarSize,
             b"maxIdentities" => Property::MaxIdentities,
+            b"maxInboundReportEntries" => Property::MaxInboundReportEntries,
             b"maxInboundReportSize" => Property::MaxInboundReportSize,
             b"maxIncludes" => Property::MaxIncludes,
             b"maxInputChars" => Property::MaxInputChars,
@@ -1538,6 +1543,7 @@ impl EnumImpl for Property {
             b"providerInfo" => Property::ProviderInfo,
             b"proxyTrustedNetworks" => Property::ProxyTrustedNetworks,
             b"publicKey" => Property::PublicKey,
+            b"publishMx" => Property::PublishMx,
             b"publishRecords" => Property::PublishRecords,
             b"pushAttemptWait" => Property::PushAttemptWait,
             b"pushRequestTimeout" => Property::PushRequestTimeout,
@@ -1635,6 +1641,7 @@ impl EnumImpl for Property {
             b"rotate" => Property::Rotate,
             b"rotateAfter" => Property::RotateAfter,
             b"route" => Property::Route,
+            b"rsaKeySize" => Property::RsaKeySize,
             b"rua" => Property::Rua,
             b"sampleRate" => Property::SampleRate,
             b"sandbox" => Property::Sandbox,
@@ -2447,6 +2454,7 @@ impl EnumImpl for Property {
             b"maxHeartbeat" => Property::MaxHeartbeat,
             b"maxICalendarSize" => Property::MaxICalendarSize,
             b"maxIdentities" => Property::MaxIdentities,
+            b"maxInboundReportEntries" => Property::MaxInboundReportEntries,
             b"maxInboundReportSize" => Property::MaxInboundReportSize,
             b"maxIncludes" => Property::MaxIncludes,
             b"maxItipSize" => Property::MaxItipSize,
@@ -2656,6 +2664,7 @@ impl EnumImpl for Property {
             b"providerInfo" => Property::ProviderInfo,
             b"proxyTrustedNetworks" => Property::ProxyTrustedNetworks,
             b"publicKey" => Property::PublicKey,
+            b"publishMx" => Property::PublishMx,
             b"publishRecords" => Property::PublishRecords,
             b"pushAttemptWait" => Property::PushAttemptWait,
             b"pushRequestTimeout" => Property::PushRequestTimeout,
@@ -2748,6 +2757,7 @@ impl EnumImpl for Property {
             b"rotate" => Property::Rotate,
             b"rotateAfter" => Property::RotateAfter,
             b"route" => Property::Route,
+            b"rsaKeySize" => Property::RsaKeySize,
             b"rua" => Property::Rua,
             b"sandbox" => Property::Sandbox,
             b"sasToken" => Property::SasToken,
@@ -3033,7 +3043,15 @@ impl EnumImpl for Property {
             #[cfg(feature = "enterprise")]
             Property::ArchiveDeletedAccountsFor => "archiveDeletedAccountsFor",
             #[cfg(feature = "enterprise")]
-            Property::ArchiveDeletedItemsFor => "archiveDeletedItemsFor",
+            Property::ArchiveDeletedContactsFor => "archiveDeletedContactsFor",
+            #[cfg(feature = "enterprise")]
+            Property::ArchiveDeletedEmailsFor => "archiveDeletedEmailsFor",
+            #[cfg(feature = "enterprise")]
+            Property::ArchiveDeletedEventsFor => "archiveDeletedEventsFor",
+            #[cfg(feature = "enterprise")]
+            Property::ArchiveDeletedFilesFor => "archiveDeletedFilesFor",
+            #[cfg(feature = "enterprise")]
+            Property::ArchiveDeletedScriptsFor => "archiveDeletedScriptsFor",
             #[cfg(feature = "enterprise")]
             Property::ArchivedAt => "archivedAt",
             #[cfg(feature = "enterprise")]
@@ -3750,6 +3768,7 @@ impl EnumImpl for Property {
             Property::MaxHeartbeat => "maxHeartbeat",
             Property::MaxICalendarSize => "maxICalendarSize",
             Property::MaxIdentities => "maxIdentities",
+            Property::MaxInboundReportEntries => "maxInboundReportEntries",
             Property::MaxInboundReportSize => "maxInboundReportSize",
             Property::MaxIncludes => "maxIncludes",
             // SPDX-SnippetBegin
@@ -4013,6 +4032,7 @@ impl EnumImpl for Property {
             Property::ProviderInfo => "providerInfo",
             Property::ProxyTrustedNetworks => "proxyTrustedNetworks",
             Property::PublicKey => "publicKey",
+            Property::PublishMx => "publishMx",
             Property::PublishRecords => "publishRecords",
             Property::PushAttemptWait => "pushAttemptWait",
             Property::PushRequestTimeout => "pushRequestTimeout",
@@ -4131,6 +4151,7 @@ impl EnumImpl for Property {
             Property::Rotate => "rotate",
             Property::RotateAfter => "rotateAfter",
             Property::Route => "route",
+            Property::RsaKeySize => "rsaKeySize",
             Property::Rua => "rua",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -4527,7 +4548,15 @@ impl EnumImpl for Property {
             #[cfg(feature = "enterprise")]
             241 => Some(Property::ArchiveDeletedAccountsFor),
             #[cfg(feature = "enterprise")]
-            240 => Some(Property::ArchiveDeletedItemsFor),
+            1163 => Some(Property::ArchiveDeletedContactsFor),
+            #[cfg(feature = "enterprise")]
+            240 => Some(Property::ArchiveDeletedEmailsFor),
+            #[cfg(feature = "enterprise")]
+            1162 => Some(Property::ArchiveDeletedEventsFor),
+            #[cfg(feature = "enterprise")]
+            1164 => Some(Property::ArchiveDeletedFilesFor),
+            #[cfg(feature = "enterprise")]
+            1165 => Some(Property::ArchiveDeletedScriptsFor),
             #[cfg(feature = "enterprise")]
             72 => Some(Property::ArchivedAt),
             #[cfg(feature = "enterprise")]
@@ -5244,6 +5273,7 @@ impl EnumImpl for Property {
             1088 => Some(Property::MaxHeartbeat),
             193 => Some(Property::MaxICalendarSize),
             435 => Some(Property::MaxIdentities),
+            1161 => Some(Property::MaxInboundReportEntries),
             762 => Some(Property::MaxInboundReportSize),
             827 => Some(Property::MaxIncludes),
             // SPDX-SnippetBegin
@@ -5507,6 +5537,7 @@ impl EnumImpl for Property {
             934 => Some(Property::ProviderInfo),
             931 => Some(Property::ProxyTrustedNetworks),
             256 => Some(Property::PublicKey),
+            1166 => Some(Property::PublishMx),
             347 => Some(Property::PublishRecords),
             533 => Some(Property::PushAttemptWait),
             537 => Some(Property::PushRequestTimeout),
@@ -5625,6 +5656,7 @@ impl EnumImpl for Property {
             998 => Some(Property::Rotate),
             267 => Some(Property::RotateAfter),
             635 => Some(Property::Route),
+            1160 => Some(Property::RsaKeySize),
             276 => Some(Property::Rua),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -5921,7 +5953,7 @@ impl EnumImpl for Property {
         }
     }
 
-    const COUNT: usize = 1160;
+    const COUNT: usize = 1167;
 }
 
 impl serde::Serialize for Property {

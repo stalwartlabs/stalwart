@@ -528,6 +528,15 @@ pub enum DkimRotationStage {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u16)]
+pub enum DkimRsaKeySize {
+    #[default]
+    Rsa2048 = 0,
+    Rsa3072 = 1,
+    Rsa4096 = 2,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u16)]
 pub enum DkimSignatureType {
     #[default]
     Dkim1Ed25519Sha256 = 0,

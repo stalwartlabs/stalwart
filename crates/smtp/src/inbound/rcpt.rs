@@ -496,11 +496,7 @@ impl<T: SessionStream> Session<T> {
         self.data.rcpt_errors += 1;
         let has_too_many_errors = self.data.rcpt_errors >= self.params.rcpt_errors_max;
 
-        match self
-            .server
-            .is_rcpt_fail2banned(self.data.remote_ip, &rcpt)
-            .await
-        {
+        match self.server.is_rcpt_fail2banned(self.data.remote_ip).await {
             Ok(true) => {
                 trc::event!(
                     Security(SecurityEvent::AbuseBan),

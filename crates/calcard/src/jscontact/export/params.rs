@@ -17,7 +17,7 @@ use crate::{
 };
 use jmap_tools::{Element, JsonPointer, Key, Property, Value};
 use smallvec::{SmallVec, smallvec};
-use std::{borrow::Cow, mem};
+use std::{borrow::Cow, mem, str::FromStr};
 
 impl<'x, I, B> State<'x, I, B>
 where
@@ -163,12 +163,8 @@ where
                 .vcard_type(vcard_property, key.as_ref())
                 .filter(|_| item.as_bool() == Some(true))
             {
-                Some(IanaType::Iana(typ)) => {
+                Some(typ) => {
                     params.push(VCardParameter::typ(typ));
-                    has_mapped = true;
-                }
-                Some(IanaType::Other(typ)) => {
-                    params.push(VCardParameter::typ(typ.to_ascii_uppercase()));
                     has_mapped = true;
                 }
                 None => {
@@ -289,38 +285,23 @@ where
 }
 
 impl<I: JSContactId> JSContactProperty<I> {
-    fn vcard_type<'k>(
-        &self,
-        property: &VCardProperty,
-        key: &'k str,
-    ) -> Option<IanaType<VCardType, &'k str>> {
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')
-        {
-            return None;
-        }
-
-        match (self, VCardType::parse(key.as_bytes())) {
-            (JSContactProperty::Features, Some(typ)) => Feature::from_vcard_type(property, &typ)
-                .is_some_and(|feature| feature.as_str() == key)
-                .then_some(IanaType::Iana(typ)),
-            (JSContactProperty::Features, None) => {
-                Feature::from_vcard_type(property, &VCardType::Cell)
+    fn vcard_type(&self, property: &VCardProperty, key: &str) -> Option<VCardType> {
+        match self {
+            JSContactProperty::Features => match VCardType::parse(key.as_bytes()) {
+                Some(typ) => Feature::from_vcard_type(property, &typ)
                     .is_some_and(|feature| feature.as_str() == key)
-                    .then_some(IanaType::Iana(VCardType::Cell))
-            }
-            (JSContactProperty::Contexts, Some(typ)) => (Feature::from_vcard_type(property, &typ)
-                .is_none()
-                && !matches!(typ, VCardType::Home | VCardType::Cell)
-                && (!matches!(typ, VCardType::Billing | VCardType::Delivery)
-                    || property == &VCardProperty::Adr))
-                .then_some(IanaType::Iana(typ)),
-            (JSContactProperty::Contexts, None) if key == Context::Private.as_str() => {
-                Some(IanaType::Iana(VCardType::Home))
-            }
-            (JSContactProperty::Contexts, None) => Some(IanaType::Other(key)),
+                    .then_some(typ),
+                None => Feature::from_vcard_type(property, &VCardType::Cell)
+                    .is_some_and(|feature| feature.as_str() == key)
+                    .then_some(VCardType::Cell),
+            },
+            JSContactProperty::Contexts => match Context::from_str(key).ok()? {
+                Context::Private => Some(VCardType::Home),
+                Context::Work => Some(VCardType::Work),
+                Context::Billing if property == &VCardProperty::Adr => Some(VCardType::Billing),
+                Context::Delivery if property == &VCardProperty::Adr => Some(VCardType::Delivery),
+                Context::Billing | Context::Delivery => None,
+            },
             _ => None,
         }
     }

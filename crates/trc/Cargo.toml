@@ -1,12 +1,12 @@
 [package]
 name = "trc"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
 event_macro = { path = "./event-macro" }
-mail-auth = { version = "0.16.0", features = ["arc"] }
-mail-parser = { version = "1.0", features = ["full_encoding"] }
+mail-auth = { version = "0.17.0", features = ["arc"] }
+mail-parser = { version = "1.0.4", features = ["full_encoding"] }
 encodify = "1.0"
 serde = "1.0"
 serde_json = "1.0.154"

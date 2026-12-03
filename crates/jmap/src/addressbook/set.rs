@@ -18,7 +18,7 @@ use common::{
     storage::{batch::MAX_BATCH_DOCUMENTS, index::PresenceFlags, quota::ObjectQuotaUsage},
 };
 use groupware::{
-    DestroyArchive,
+    DestroyArchive, Disposal,
     cache::GroupwareCache,
     contact::{AddressBook, AddressBookPreferences, ContactCard},
 };
@@ -601,6 +601,7 @@ impl AddressBookSet for Server {
                                         document_id,
                                         archives.take_value(document_id),
                                         &cleanup,
+                                        Disposal::Archive,
                                         &mut batch,
                                     )
                                     .await?;

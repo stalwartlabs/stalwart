@@ -181,11 +181,9 @@ pub(crate) async fn action_set(
             Action::TroubleshootDmarc(troubleshoot) => {
                 if let Some(result) = dmarc_troubleshoot(set.server, troubleshoot).await {
                     let mut result = result.into_value();
-                    result
-                        .as_object_mut()
-                        .unwrap()
-                        .as_mut_vec()
-                        .retain(|(k, _)| {
+                    if let Some(object) = result.as_object_mut() {
+                        let fields = object.as_mut_vec();
+                        fields.retain(|(k, _)| {
                             !matches!(
                                 k,
                                 Key::Property(
@@ -197,6 +195,11 @@ pub(crate) async fn action_set(
                                 )
                             )
                         });
+                        fields.push((
+                            Key::Property(Property::Id),
+                            Value::Element(RegistryValue::Id(Id::from(now()))),
+                        ));
+                    }
                     set.response.created.insert(id, result);
                 } else {
                     let error = SetError::invalid_properties();
@@ -217,11 +220,9 @@ pub(crate) async fn action_set(
             Action::ClassifySpam(classify) => {
                 if let Some(result) = classify_spam(set.server, classify).await {
                     let mut result = result.into_value();
-                    result
-                        .as_object_mut()
-                        .unwrap()
-                        .as_mut_vec()
-                        .retain(|(k, _)| {
+                    if let Some(object) = result.as_object_mut() {
+                        let fields = object.as_mut_vec();
+                        fields.retain(|(k, _)| {
                             !matches!(
                                 k,
                                 Key::Property(
@@ -236,6 +237,11 @@ pub(crate) async fn action_set(
                                 )
                             )
                         });
+                        fields.push((
+                            Key::Property(Property::Id),
+                            Value::Element(RegistryValue::Id(Id::from(now()))),
+                        ));
+                    }
                     set.response.created.insert(id, result);
                 } else {
                     set.response.not_created.append(

@@ -467,7 +467,15 @@ pub enum Property {
     #[cfg(feature = "enterprise")]
     ArchiveDeletedAccountsFor = 241,
     #[cfg(feature = "enterprise")]
-    ArchiveDeletedItemsFor = 240,
+    ArchiveDeletedContactsFor = 1163,
+    #[cfg(feature = "enterprise")]
+    ArchiveDeletedEmailsFor = 240,
+    #[cfg(feature = "enterprise")]
+    ArchiveDeletedEventsFor = 1162,
+    #[cfg(feature = "enterprise")]
+    ArchiveDeletedFilesFor = 1164,
+    #[cfg(feature = "enterprise")]
+    ArchiveDeletedScriptsFor = 1165,
     #[cfg(feature = "enterprise")]
     ArchivedAt = 72,
     #[cfg(feature = "enterprise")]
@@ -1184,6 +1192,7 @@ pub enum Property {
     MaxHeartbeat = 1088,
     MaxICalendarSize = 193,
     MaxIdentities = 435,
+    MaxInboundReportEntries = 1161,
     MaxInboundReportSize = 762,
     MaxIncludes = 827,
     // SPDX-SnippetBegin
@@ -1447,6 +1456,7 @@ pub enum Property {
     ProviderInfo = 934,
     ProxyTrustedNetworks = 931,
     PublicKey = 256,
+    PublishMx = 1166,
     PublishRecords = 347,
     PushAttemptWait = 533,
     PushRequestTimeout = 537,
@@ -1565,6 +1575,7 @@ pub enum Property {
     Rotate = 998,
     RotateAfter = 267,
     Route = 635,
+    RsaKeySize = 1160,
     Rua = 276,
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>

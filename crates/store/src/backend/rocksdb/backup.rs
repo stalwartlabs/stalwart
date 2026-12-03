@@ -11,19 +11,23 @@ use crate::{
         BackupInfo, BackupParams, RestoreMode, RestoreParams,
         archive::{self, BackupBackend, LocalFile},
         backup_error, in_use_error, normalize_path, remove_dir_if_exists, run_restore, sync_dir,
-        sync_parent,
         target::Target,
-        with_suffix,
     },
 };
 use registry::schema::structs;
 use rocksdb::checkpoint::Checkpoint;
-use std::{io, path::Path};
+use std::{fs::DirEntry, io, path::Path};
 
-const CHECKPOINT_SUFFIX: &str = ".stalwart-backup-checkpoint";
-const BACKUP_STAGING_SUFFIX: &str = ".stalwart-backup-staging";
-const STAGING_SUFFIX: &str = ".stalwart-restore";
-const PREVIOUS_SUFFIX: &str = ".stalwart-previous";
+const CHECKPOINT_DIR: &str = ".stalwart-backup-checkpoint";
+const BACKUP_STAGING_DIR: &str = ".stalwart-backup-staging";
+const STAGING_DIR: &str = ".stalwart-restore";
+const PREVIOUS_DIR: &str = ".stalwart-previous";
+const RESERVED_DIRS: [&str; 4] = [
+    CHECKPOINT_DIR,
+    BACKUP_STAGING_DIR,
+    STAGING_DIR,
+    PREVIOUS_DIR,
+];
 const CURRENT_FILE: &str = "CURRENT";
 const MANIFEST_PREFIX: &str = "MANIFEST-";
 const LOCK_ERRORS: [&str; 2] = ["While lock file", "lock hold by current process"];
@@ -34,8 +38,8 @@ impl RocksDbStore {
         let target = Target::open(params.target.clone()).await?;
         let db = self.db.clone();
         let db_path = normalize_path(db.path());
-        let checkpoint = with_suffix(&db_path, CHECKPOINT_SUFFIX);
-        let staging = with_suffix(&db_path, BACKUP_STAGING_SUFFIX);
+        let checkpoint = db_path.join(CHECKPOINT_DIR);
+        let staging = db_path.join(BACKUP_STAGING_DIR);
 
         let checkpoint_dir = checkpoint.clone();
         let files = worker::spawn_long(move || {
@@ -67,11 +71,11 @@ impl RocksDbStore {
         params: RestoreParams,
     ) -> Result<BackupInfo, String> {
         let db_path = normalize_path(Path::new(&config.path));
-        let staging = with_suffix(&db_path, STAGING_SUFFIX);
-        let previous = with_suffix(&db_path, PREVIOUS_SUFFIX);
+        let staging = db_path.join(STAGING_DIR);
+        let previous = db_path.join(PREVIOUS_DIR);
         if previous.exists() {
             return Err(format!(
-                "{} exists because an earlier restore was interrupted while replacing {}; it holds the database that was being replaced, move it back or delete it, then run the restore again",
+                "{} exists because an earlier restore was interrupted while replacing the files in {}; it holds the database files that were being replaced, move them back or delete it, then run the restore again",
                 previous.display(),
                 db_path.display()
             ));
@@ -120,28 +124,48 @@ impl RocksDbStore {
             }
         };
 
-        let has_previous = db_path.exists();
-        if has_previous && let Err(err) = std::fs::rename(&db_path, &previous) {
-            remove_dir_if_exists(&staging).ok();
-            return Err(format!("Failed to move {} away: {err}", db_path.display()));
-        }
-        if let Err(err) = std::fs::rename(&staging, &db_path) {
+        if let Err(err) = move_entries(&db_path, &previous) {
             let mut message = format!(
-                "Failed to move the restored database into {}: {err}",
+                "Failed to move the database files in {} away: {err}",
                 db_path.display()
             );
-            if has_previous && let Err(rollback) = std::fs::rename(&previous, &db_path) {
+            if let Err(rollback) =
+                move_entries(&previous, &db_path).and_then(|_| remove_dir_if_exists(&previous))
+            {
                 message = format!(
-                    "{message}; the original database could not be moved back ({rollback}) and remains at {}",
+                    "{message}; the moved files could not be put back ({rollback}) and remain in {}",
                     previous.display()
                 );
             }
             remove_dir_if_exists(&staging).ok();
             return Err(message);
         }
-        sync_parent(&db_path)
-            .map_err(|err| format!("Failed to sync the parent of {}: {err}", db_path.display()))?;
-        if has_previous && let Err(err) = remove_dir_if_exists(&previous) {
+        if let Err(err) = move_entries(&staging, &db_path) {
+            let mut message = format!(
+                "Failed to move the restored database into {}: {err}",
+                db_path.display()
+            );
+            if let Err(rollback) = remove_entries(&db_path)
+                .and_then(|_| move_entries(&previous, &db_path))
+                .and_then(|_| remove_dir_if_exists(&previous))
+            {
+                message = format!(
+                    "{message}; the original database files could not be moved back ({rollback}) and remain in {}",
+                    previous.display()
+                );
+            }
+            remove_dir_if_exists(&staging).ok();
+            return Err(message);
+        }
+        remove_dir_if_exists(&staging)
+            .and_then(|_| sync_dir(&db_path))
+            .map_err(|err| {
+                format!(
+                    "Failed to finish the restore into {}: {err}",
+                    db_path.display()
+                )
+            })?;
+        if let Err(err) = remove_dir_if_exists(&previous) {
             return Err(format!(
                 "Backup {} was restored into {}, but {} could not be removed: {err}; delete it before the next restore",
                 info.name,
@@ -187,10 +211,45 @@ fn list_files(dir: &Path) -> io::Result<Vec<LocalFile>> {
     Ok(files)
 }
 
+fn database_entries(dir: &Path) -> io::Result<impl Iterator<Item = io::Result<DirEntry>>> {
+    Ok(std::fs::read_dir(dir)?.filter(|entry| {
+        entry.as_ref().map_or(true, |entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_none_or(|name| !RESERVED_DIRS.contains(&name))
+        })
+    }))
+}
+
+fn move_entries(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in database_entries(from)?.collect::<io::Result<Vec<_>>>()? {
+        std::fs::rename(entry.path(), to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+fn remove_entries(dir: &Path) -> io::Result<()> {
+    for entry in database_entries(dir)?.collect::<io::Result<Vec<_>>>()? {
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn is_empty_dir(path: &Path) -> Result<bool, String> {
-    match std::fs::read_dir(path) {
+    match database_entries(path) {
         Ok(mut entries) => Ok(entries.next().is_none()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(format!("Failed to read {}: {err}", path.display())),
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/store/src/backend/rocksdb/backup/tests.rs"]
+mod tests;

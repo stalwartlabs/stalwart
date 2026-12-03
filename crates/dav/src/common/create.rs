@@ -13,10 +13,7 @@ use common::{
 use dav_proto::{Condition, RequestHeaders};
 use groupware::cache::GroupwareCache;
 use hyper::StatusCode;
-use store::{
-    InMemoryStore,
-    write::{AssignedIds, BatchBuilder},
-};
+use store::write::{AssignedIds, BatchBuilder};
 use trc::AddContext;
 use types::collection::SyncCollection;
 
@@ -47,11 +44,6 @@ impl CreateLockHandler for Server {
         headers: &RequestHeaders<'_>,
     ) -> crate::Result<CreateLock> {
         let lock = CreateLock::new(account_id, collection.into(), path.as_bytes());
-        let min_change_id = if matches!(self.in_memory_store(), InMemoryStore::Local(_)) {
-            0
-        } else {
-            u64::MAX
-        };
         let mut attempts = 1;
         while !self.try_create_lock(&lock).await? {
             if attempts == CREATE_LOCK_ATTEMPTS {
@@ -59,30 +51,12 @@ impl CreateLockHandler for Server {
             }
             attempts += 1;
             self.create_lock_backoff().await;
-            if resource_exists(
-                self,
-                access_token,
-                account_id,
-                collection,
-                path,
-                min_change_id,
-            )
-            .await?
-            {
+            if resource_exists(self, access_token, account_id, collection, path).await? {
                 return Err(created_concurrently(headers));
             }
         }
 
-        match resource_exists(
-            self,
-            access_token,
-            account_id,
-            collection,
-            path,
-            min_change_id,
-        )
-        .await
-        {
+        match resource_exists(self, access_token, account_id, collection, path).await {
             Ok(false) => Ok(lock),
             Ok(true) => {
                 self.release_create_lock(&lock).await;
@@ -112,15 +86,9 @@ async fn resource_exists(
     account_id: u32,
     collection: SyncCollection,
     path: &str,
-    min_change_id: u64,
 ) -> trc::Result<bool> {
     server
-        .fetch_groupware_resources_at(
-            access_token.account_id(),
-            account_id,
-            collection,
-            min_change_id,
-        )
+        .fetch_locked_groupware_resources(access_token.account_id(), account_id, collection)
         .await
         .caused_by(trc::location!())
         .map(|resources| resources.by_path(path).is_some())

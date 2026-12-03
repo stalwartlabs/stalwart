@@ -297,6 +297,28 @@ impl OwnerRoleJsprop for ArchivedICalendarEntry {
     }
 }
 
+pub(crate) trait OwnerRoleEntry {
+    fn owner_participant_id(&self) -> Option<&str>;
+
+    fn sets_participant_owner_role(&self) -> bool;
+}
+
+impl OwnerRoleEntry for ICalendarEntry {
+    fn owner_participant_id(&self) -> Option<&str> {
+        if !self.sets_owner_role(EVENT_OWNER_PATH) {
+            return None;
+        }
+        self.parameter(&ICalendarParameterName::Jsptr)
+            .and_then(|pointer| pointer.as_text())
+            .map(|pointer| pointer.strip_prefix('/').unwrap_or(pointer))
+            .and_then(|pointer| pointer.split('/').nth(1))
+    }
+
+    fn sets_participant_owner_role(&self) -> bool {
+        self.sets_owner_role(PARTICIPANT_OWNER_PATH)
+    }
+}
+
 fn jsprop_sets_owner_role(pointer: &str, value: &str, path: &[OwnerPathItem]) -> bool {
     let Some(OwnerPathItem::Key(first)) = path.first() else {
         return false;

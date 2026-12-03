@@ -9,6 +9,7 @@ use super::{
     FolderWrites, FolderWritten, WritableFolder, access::ViewRights,
 };
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     mail::{CommitOutcome, CopyOutcome, MailEdits},
     store::{
@@ -25,6 +26,7 @@ use email::{
 };
 use store::write::{BatchBuilder, serialize::rkyv_deserialize};
 use trc::AddContext;
+use types::type_state::DataType;
 
 const MAX_FAI_ATTEMPTS: usize = 3;
 const MAX_EDIT_ATTEMPTS: usize = 5;
@@ -91,6 +93,9 @@ impl FolderCopy<'_> {
         name: &str,
         depth: CopyDepth,
     ) -> trc::Result<Result<(FolderWritten, CopyCompletion), FolderCopyError>> {
+        if !allows_write(self.access_token, DataType::Email, WriteOp::Update) {
+            return Ok(Err(FolderCopyError::Folder(FolderWriteError::Forbidden)));
+        }
         let root = match self.create(entry, name, to).await? {
             Ok(root) => root,
             Err(err) => return Ok(Err(FolderCopyError::Folder(err))),

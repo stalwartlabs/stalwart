@@ -4,17 +4,23 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use std::borrow::Cow;
+
 use bytes::Bytes;
 
 use crate::{
     convert::{model::PropBag, tags},
+    ids::entryid::{AddressBookEntryId, EntryId},
     mapi::{
+        nspi::tags::DT_MAILUSER,
         prop::{OwnedPropValue, PropId, PropKey, PropKeyRef},
         recipient::{one_off, smtp_search_key, write_one_off},
     },
 };
 
 const SMTP: &str = "SMTP";
+const EX: &str = "EX";
+const EX_KEY_PREFIX: &[u8] = b"EX:";
 const FLAT_SIZE_LEN: usize = 4;
 const FLAT_LIST_HEADER: usize = 2 * FLAT_SIZE_LEN;
 const FLAT_ENTRY_ALIGN: usize = 4;
@@ -174,6 +180,97 @@ pub fn clear_received_representing(bag: &mut PropBag) {
     }
 }
 
+pub struct Receiver<'a> {
+    pub name: &'a str,
+    pub dn: &'a str,
+    pub smtp: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiverScope {
+    ReceivedBy,
+    ReceivedByAndRepresenting,
+}
+
+struct ReceiverTags {
+    address: AddressTags,
+    search_key: PropId,
+    smtp: PropId,
+}
+
+const RECEIVED_BY_TAGS: ReceiverTags = ReceiverTags {
+    address: AddressTags {
+        entry_id: tags::RECEIVED_BY_ENTRY_ID,
+        name: tags::RECEIVED_BY_NAME,
+        address_type: tags::RECEIVED_BY_ADDRESS_TYPE,
+        email: tags::RECEIVED_BY_EMAIL_ADDRESS,
+    },
+    search_key: tags::RECEIVED_BY_SEARCH_KEY,
+    smtp: tags::RECEIVED_BY_SMTP_ADDRESS,
+};
+const RECEIVED_REPRESENTING_TAGS: ReceiverTags = ReceiverTags {
+    address: RECEIVED_REPRESENTING,
+    search_key: tags::RECEIVED_REPRESENTING_SEARCH_KEY,
+    smtp: tags::RECEIVED_REPRESENTING_SMTP_ADDRESS,
+};
+
+pub fn set_receiver(bag: &mut PropBag, receiver: &Receiver<'_>, scope: ReceiverScope) {
+    let groups: &[ReceiverTags] = match scope {
+        ReceiverScope::ReceivedBy => &[RECEIVED_BY_TAGS],
+        ReceiverScope::ReceivedByAndRepresenting => &[RECEIVED_BY_TAGS, RECEIVED_REPRESENTING_TAGS],
+    };
+    let mut entry_id = Vec::new();
+    let entry_id = EntryId::AddressBook(AddressBookEntryId {
+        flags: 0,
+        display_type: DT_MAILUSER,
+        dn: Cow::Borrowed(receiver.dn.as_bytes()),
+    })
+    .encode(&mut entry_id)
+    .is_ok()
+    .then(|| Bytes::from(entry_id));
+    let email = receiver.dn.to_ascii_uppercase();
+    let mut search_key = Vec::with_capacity(
+        EX_KEY_PREFIX
+            .len()
+            .saturating_add(email.len())
+            .saturating_add(1),
+    );
+    search_key.extend_from_slice(EX_KEY_PREFIX);
+    search_key.extend_from_slice(email.as_bytes());
+    search_key.push(0);
+    let search_key = Bytes::from(search_key);
+    for group in groups {
+        if let Some(entry_id) = &entry_id {
+            bag.set(
+                PropKey::tag(group.address.entry_id),
+                OwnedPropValue::Binary(entry_id.clone()),
+            );
+        }
+        bag.set(
+            PropKey::tag(group.address.name),
+            OwnedPropValue::Unicode(receiver.name.into()),
+        );
+        bag.set(
+            PropKey::tag(group.address.address_type),
+            OwnedPropValue::Unicode(EX.into()),
+        );
+        bag.set(
+            PropKey::tag(group.address.email),
+            OwnedPropValue::Unicode(email.as_str().into()),
+        );
+        bag.set(
+            PropKey::tag(group.search_key),
+            OwnedPropValue::Binary(search_key.clone()),
+        );
+        if let Some(smtp) = receiver.smtp {
+            bag.set(
+                PropKey::tag(group.smtp),
+                OwnedPropValue::Unicode(smtp.into()),
+            );
+        }
+    }
+}
+
 pub fn set_received_representing(bag: &mut PropBag, name: &str, email: &str) {
     bag.set(
         PropKey::tag(tags::RECEIVED_REPRESENTING_SEARCH_KEY),
@@ -232,3 +329,8 @@ pub(crate) fn smtp_recipient(recipient: SmtpRecipient<'_>) -> PropBag {
     set(tags::RECIPIENT_FLAGS, OwnedPropValue::I32(flags));
     row
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/exchange-proto/src/convert/address/tests.rs"]
+mod tests;

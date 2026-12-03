@@ -50,6 +50,7 @@ pub struct Username {
 
 impl Server {
     pub async fn authenticate(&self, req: &AuthRequest) -> trc::Result<Authenticated> {
+        let epoch = self.inner.cache.grant_revocations.epoch();
         let result = match &req.credentials {
             Credentials::Basic {
                 username,
@@ -73,7 +74,7 @@ impl Server {
                 .access_token
                 .assert_has_permission(Permission::Authenticate)
                 .map(|access_token| Authenticated {
-                    access_token,
+                    access_token: access_token.with_revocation_epoch(epoch),
                     expires_in: authenticated.expires_in,
                 })
         }) {
@@ -248,12 +249,16 @@ impl Server {
                         },
                         &self.inner.data.password_verifier,
                     )
-                    .await?
+                    .await
             } else {
                 directory
                     .authenticate(&req.credentials, &self.inner.data.password_verifier)
-                    .await?
-            };
+                    .await
+            }
+            .map_err(|err| {
+                err.ctx_unique(trc::Key::AccountName, CompactString::from(auth_as_address))
+                    .ctx_unique(trc::Key::SpanId, req.session_id)
+            })?;
 
             self.assert_account_directory(&directory_account.email, directory)
                 .await?;

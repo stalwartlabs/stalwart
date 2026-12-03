@@ -1,6 +1,6 @@
 [package]
 name = "store"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -68,21 +68,21 @@ tokio = { version = "1.54", features = ["full"] }
 
 [features]
 # Data Stores
-rocks = ["rocksdb", "rayon", "num_cpus"]
-sqlite = ["rusqlite", "rayon", "r2d2", "num_cpus", "lru-cache"]
-postgres = ["tokio-postgres", "deadpool", "deadpool-postgres", "hashbrown", "tokio-rustls", "rustls", "rustls-pki-types", "x509-parser", "futures", "bytes"]
-mysql = ["mysql_async", "futures"]
-foundation = ["futures"]
-foundation-native = ["foundation", "fdb"]
-foundation-c = ["foundation", "foundationdb", "foundationdb-sys", "libc"]
+rocks = ["dep:rocksdb", "dep:rayon", "dep:num_cpus"]
+sqlite = ["dep:rusqlite", "dep:rayon", "dep:r2d2", "dep:num_cpus", "dep:lru-cache"]
+postgres = ["dep:tokio-postgres", "dep:deadpool", "dep:deadpool-postgres", "dep:hashbrown", "dep:tokio-rustls", "dep:rustls", "dep:rustls-pki-types", "dep:x509-parser", "dep:futures", "dep:bytes"]
+mysql = ["dep:mysql_async", "dep:futures"]
+foundation = ["dep:futures"]
+foundation-native = ["foundation", "dep:fdb"]
+foundation-c = ["foundation", "dep:foundationdb", "dep:foundationdb-sys", "dep:libc"]
 fdb-chunked-bm = []
 
 # Blob stores
-s3 = ["dep:s3", "bytes"]
-azure = ["azure_core", "azure_storage_blob", "azure_identity", "futures"]
+s3 = ["dep:s3", "dep:bytes"]
+azure = ["dep:azure_core", "dep:azure_storage_blob", "dep:azure_identity", "dep:futures"]
 
 # In-memory stores
-redis = ["dep:redis", "deadpool", "deadpool/rt_tokio_1", "futures"]
+redis = ["dep:redis", "dep:deadpool", "deadpool/rt_tokio_1", "dep:futures"]
 keep = ["dep:keep-client", "dep:keep-proto"]
 
 enterprise = ["utils/enterprise", "trc/enterprise", "registry/enterprise"]

@@ -417,7 +417,9 @@ impl RopContext<'_, '_> {
                     } else {
                         self.folder_rights(message.mailbox_id, node).await?
                     };
-                    rights.push_message_props(node, associated, &mut bag);
+                    rights
+                        .restrict_items(self.request.access_token, node)
+                        .push_message_props(node, associated, &mut bag);
                 }
                 Ok(bag)
             }
@@ -432,21 +434,26 @@ impl RopContext<'_, '_> {
                         .is_some_and(|staged| staged.unsaved.contains(&attachment.number)),
                     None => false,
                 };
+                let access_token = self.request.access_token;
+                let owner = access_token.is_account_id(message.mailbox_id);
                 let writable = if created {
                     false
-                } else if self.request.access_token.is_account_id(message.mailbox_id) {
-                    true
                 } else if let Some(node) =
                     MapiId::from_counter(message.folder).and_then(MapiId::to_node)
                 {
                     let associated = message.id().is_some_and(|id| id.space == IdSpace::Fai);
-                    self.folder_rights(message.mailbox_id, node)
-                        .await?
+                    let rights = if owner {
+                        FolderRights::OWNER
+                    } else {
+                        self.folder_rights(message.mailbox_id, node).await?
+                    };
+                    rights
+                        .restrict_items(access_token, node)
                         .message_access(node, associated)
                         & FolderRights::ACCESS_MODIFY
                         != 0
                 } else {
-                    false
+                    owner
                 };
                 bag.push_i32(tags::ACCESS_LEVEL, i32::from(writable));
                 Ok(bag)

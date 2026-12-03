@@ -12,7 +12,10 @@ use crate::{
     store::FolderRef,
 };
 use bytes::Bytes;
-use common::{GroupwareResources, Server, auth::AccountInfo};
+use common::{
+    GroupwareResources, Server,
+    auth::{AccessToken, AccountInfo},
+};
 use exchange_proto::{
     convert::{
         context::{BodyPreference, ConvertOptions, TnefPolicy},
@@ -28,7 +31,16 @@ use exchange_proto::{
         ews::{EwsChangeKey, EwsObjectId},
     },
 };
-use groupware::{cache::GroupwareCache, calendar::CalendarEventContent};
+use groupware::{
+    cache::GroupwareCache,
+    calendar::{
+        CalendarEventContent, EVENT_HIDE_ATTENDEES,
+        attendee_view::AttendeeView,
+        identity::{CalendarAddresses, ParticipantIdentityAddresses},
+        privacy::EventViewer,
+        rights::EventAcl,
+    },
+};
 use std::{marker::PhantomData, sync::Arc};
 use store::{
     roaring::RoaringBitmap,
@@ -53,10 +65,16 @@ pub(crate) struct LoadedItem {
     pub mime: Option<Bytes>,
 }
 
+struct HiddenAttendees {
+    access_token: AccessToken,
+    identities: CalendarAddresses,
+}
+
 pub(crate) struct GroupwareItems<F> {
     pub account_id: u32,
     pub resources: Arc<GroupwareResources>,
     view: ViewRights,
+    hidden_attendees: Option<HiddenAttendees>,
     account_info: OnceCell<AccountInfo>,
     org: OrgDn,
     fields: PhantomData<F>,
@@ -78,11 +96,29 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 .details("Exchange organization DN is invalid.")
                 .caused_by(trc::location!())
         })?;
+        let resources = server
+            .fetch_groupware_resources(account_id, account_id, F::KIND.sync_collection())
+            .await?;
+        let hidden_attendees = if ctx.access.is_delegate()
+            && !matches!(F::KIND, GroupwareKind::Contact)
+            && resources.resources.iter().any(|item| {
+                item.event_flags()
+                    .is_some_and(|flags| flags & EVENT_HIDE_ATTENDEES != 0)
+            }) {
+            Some(HiddenAttendees {
+                access_token: ctx.caller.clone(),
+                identities: server
+                    .account_identity_addresses(ctx.caller.account_id())
+                    .await
+                    .caused_by(trc::location!())?,
+            })
+        } else {
+            None
+        };
         Ok(Ok(GroupwareItems {
             account_id,
-            resources: server
-                .fetch_groupware_resources(account_id, account_id, F::KIND.sync_collection())
-                .await?,
+            resources,
+            hidden_attendees,
             view: ctx.access.clone(),
             account_info: OnceCell::new(),
             org,
@@ -136,12 +172,38 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         !matches!(F::KIND, GroupwareKind::Contact) && self.view.hides(&self.resources, document_id)
     }
 
-    pub fn event_view(&self, document_id: u32) -> EventView {
+    pub fn event_view(&self, document_id: u32) -> EventView<'_> {
         match F::KIND {
             GroupwareKind::Contact => EventView::Full,
             GroupwareKind::Task | GroupwareKind::Event => {
-                EventView::of(self.view.privacy(&self.resources, document_id))
+                match EventView::of(self.view.privacy(&self.resources, document_id)) {
+                    EventView::Full => self.hidden_attendees_view(document_id),
+                    view => view,
+                }
             }
+        }
+    }
+
+    fn hidden_attendees_view(&self, document_id: u32) -> EventView<'_> {
+        let Some(hidden) = &self.hidden_attendees else {
+            return EventView::Full;
+        };
+        let Some(item) = self.resources.item_by_id(document_id) else {
+            return EventView::Full;
+        };
+        let acl = EventAcl::for_calendars(
+            &self.resources,
+            &hidden.access_token,
+            item.child_names().iter().map(|name| name.parent_id),
+        );
+        if AttendeeView::is_restricted(
+            item.event_flags().unwrap_or_default(),
+            EventViewer::Sharee,
+            &acl,
+        ) {
+            EventView::HiddenAttendees(acl, &hidden.identities)
+        } else {
+            EventView::Full
         }
     }
 

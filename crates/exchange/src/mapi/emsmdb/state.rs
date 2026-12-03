@@ -68,6 +68,23 @@ pub enum ServerObject {
 }
 
 impl ServerObject {
+    fn message_object_mut(&mut self) -> Option<&mut MessageObject> {
+        match self {
+            ServerObject::Message(target) => Some(target.as_mut()),
+            ServerObject::Attachment(attachment) => Some(&mut attachment.message),
+            ServerObject::Stream(stream) => match &mut stream.owner {
+                StreamOwner::Folder(_) => None,
+                StreamOwner::Message(target) => Some(target),
+                StreamOwner::Attachment(attachment) => Some(&mut attachment.message),
+            },
+            ServerObject::Table(table) => table.message.as_mut(),
+            ServerObject::Logon(_)
+            | ServerObject::Folder(_)
+            | ServerObject::Subscription(_)
+            | ServerObject::Transfer(_) => None,
+        }
+    }
+
     pub fn staged_ids(&self) -> impl Iterator<Item = u32> {
         let (own, message) = match self {
             ServerObject::Message(message) => (None, Some(&**message)),
@@ -658,24 +675,20 @@ impl EmsmdbState {
     fn message_objects_mut(&mut self) -> impl Iterator<Item = &mut MessageObject> {
         self.objects
             .iter_mut()
-            .filter_map(|slot| match slot.object.as_mut()? {
-                ServerObject::Message(target) => Some(target.as_mut()),
-                ServerObject::Attachment(attachment) => Some(&mut attachment.message),
-                ServerObject::Stream(stream) => match &mut stream.owner {
-                    StreamOwner::Folder(_) => None,
-                    StreamOwner::Message(target) => Some(target),
-                    StreamOwner::Attachment(attachment) => Some(&mut attachment.message),
-                },
-                ServerObject::Table(table) => table.message.as_mut(),
-                ServerObject::Logon(_)
-                | ServerObject::Folder(_)
-                | ServerObject::Subscription(_)
-                | ServerObject::Transfer(_) => None,
-            })
+            .filter_map(|slot| slot.object.as_mut()?.message_object_mut())
     }
 
-    pub fn attach_staged(&mut self, mailbox_id: u32, message: u64, id: u32) {
-        for target in self.message_objects_mut() {
+    pub fn attach_staged(&mut self, from: Handle, mailbox_id: u32, message: u64, id: u32) {
+        let own = matches!(self.get(from), Some(ServerObject::Message(_))).then_some(from.index());
+        let targets = self
+            .objects
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, slot)| match slot.object.as_mut()? {
+                ServerObject::Message(_) if own.is_some_and(|own| own != index) => None,
+                object => object.message_object_mut(),
+            });
+        for target in targets {
             if target.staged.is_none()
                 && target.mailbox_id == mailbox_id
                 && target.message == message

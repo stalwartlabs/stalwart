@@ -18,6 +18,7 @@ use super::{
     window_size, write_folder,
 };
 use crate::{
+    access::{WriteOp, allows_write},
     eas::{
         context::{EasContext, EasDataKind},
         convert::{body::BodyChoice, email::NATIVE_PLAIN},
@@ -163,6 +164,13 @@ impl GroupwareKind {
         match self {
             GroupwareKind::Calendar | GroupwareKind::Tasks => EasDataKind::Calendar,
             GroupwareKind::Contacts => EasDataKind::Contacts,
+        }
+    }
+
+    pub fn item_data_type(self) -> DataType {
+        match self {
+            GroupwareKind::Calendar | GroupwareKind::Tasks => DataType::CalendarEvent,
+            GroupwareKind::Contacts => DataType::ContactCard,
         }
     }
 
@@ -1212,6 +1220,7 @@ pub(super) async fn sync_virtual_list(
         || !commands
             .iter()
             .any(|command| matches!(command, ClientCommand::Add { .. }))
+        || !allows_write(&ctx.access_token, kind.item_data_type(), WriteOp::Create)
     {
         return Ok(empty_collection(job, result));
     }

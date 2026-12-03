@@ -16,6 +16,7 @@ use crate::{
     },
 };
 use jmap_tools::{Element, JsonPointer, Key, Map, Property, Value};
+use params::TypeConversion;
 
 pub mod convert;
 pub mod entry;
@@ -113,6 +114,7 @@ struct ExtractedParams {
     prop_id: Option<String>,
     alt_id: Option<String>,
     types: Vec<IanaType<VCardType, String>>,
+    type_conversions: Vec<TypeConversion>,
     geo: Option<String>,
     tz: Option<String>,
     index: Option<u32>,

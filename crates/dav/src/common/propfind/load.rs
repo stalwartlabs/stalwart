@@ -9,7 +9,7 @@ use crate::common::{ArchivedResource, CacheFit};
 use common::{Server, auth::AccessToken};
 use dav_proto::schema::property::{CalDavProperty, CardDavProperty, DavProperty, WebDavProperty};
 use groupware::calendar::{
-    EVENT_HAS_ALARMS, EVENT_PRIVATE, EVENT_SECRET, EVENT_USES_DEFAULT_ALERTS,
+    EVENT_HAS_ALARMS, EVENT_HIDE_ATTENDEES, EVENT_PRIVATE, EVENT_SECRET, EVENT_USES_DEFAULT_ALERTS,
 };
 use store::{
     ahash::AHashMap,
@@ -244,7 +244,7 @@ impl ContentDemand {
         if self.is_owner {
             EVENT_USES_DEFAULT_ALERTS
         } else {
-            EVENT_HAS_ALARMS | EVENT_PRIVATE | EVENT_SECRET
+            EVENT_HAS_ALARMS | EVENT_PRIVATE | EVENT_SECRET | EVENT_HIDE_ATTENDEES
         }
     }
 

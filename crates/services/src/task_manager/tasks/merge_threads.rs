@@ -96,7 +96,7 @@ async fn merge_threads(
     let key_len = prefix.len();
     let document_id_pos = key_len - U32_LEN;
     prefix.truncate(document_id_pos);
-    let mut merged_away: Vec<u32> = Vec::new();
+    let mut touched: Vec<u32> = Vec::new();
     let mut passes = 0;
 
     'retry: loop {
@@ -116,8 +116,7 @@ async fn merge_threads(
                         let thread_id = value.deserialize_be_u32(0)?;
                         let document_id = !key.deserialize_be_u32(document_id_pos)?;
 
-                        if has_message_id(&message_ids, references)
-                            || merged_away.contains(&thread_id)
+                        if has_message_id(&message_ids, references) || touched.contains(&thread_id)
                         {
                             thread_merge.add(thread_id, document_id);
                         } else {
@@ -140,6 +139,13 @@ async fn merge_threads(
             return Ok(Outcome::done());
         }
 
+        if passes == MAX_PASSES {
+            return Ok(Outcome::Retry(Failure::new(
+                RetryClass::Contention,
+                "Threads keep forking while merging",
+            )));
+        }
+
         // Add other messages with the same subject to the merge if they share a
         // thread id with a message that has a matching message id
         for thread_id in thread_merge.thread_ids().copied().collect::<Vec<_>>() {
@@ -150,9 +156,12 @@ async fn merge_threads(
             }
         }
 
-        let thread_id = thread_merge.merge_thread_id();
+        let thread_id = if passes == 0 {
+            thread_merge.merge_thread_id()
+        } else {
+            thread_merge.lowest_thread_id()
+        };
 
-        // Delete all but the most common threadId
         let mut batch = BatchBuilder::new();
         batch
             .with_account_id(account_id)
@@ -169,6 +178,7 @@ async fn merge_threads(
         // Move messages to the new threadId
         batch.with_collection(Collection::Email);
 
+        let mut moved = false;
         for (&group_thread_id, document_ids) in thread_merge.thread_groups() {
             if thread_id != group_thread_id {
                 for &document_id in document_ids {
@@ -237,20 +247,22 @@ async fn merge_threads(
                                 Ok(MergeResult::Update(thread_index))
                             },
                         );
+                        moved = true;
                     }
                 }
             }
         }
 
+        if !moved {
+            return Ok(Outcome::done());
+        }
+
         match server.commit_batch(batch).await {
             Ok(_) => {
                 passes += 1;
-                if passes == MAX_PASSES {
-                    return Ok(Outcome::done());
-                }
                 for &merged in thread_merge.thread_ids() {
-                    if merged != thread_id && !merged_away.contains(&merged) {
-                        merged_away.push(merged);
+                    if !touched.contains(&merged) {
+                        touched.push(merged);
                     }
                 }
             }

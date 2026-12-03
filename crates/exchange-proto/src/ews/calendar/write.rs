@@ -14,10 +14,12 @@ use crate::{
             clear_event_recurrence, event_duration, event_series_start, event_series_times,
             event_times, patch_event_from_message,
             props::{
-                BUSY_STATUS, CONFERENCING_TYPE, END_WHOLE, LOCATION, REMINDER_DELTA, REMINDER_SET,
-                REMINDER_SIGNAL_TIME, START_WHOLE, SUB_TYPE, TZDEF_START, busy,
+                BUSY_STATUS, CONFERENCING_TYPE, END_WHOLE, LOCATION, NOT_ALLOW_PROPOSE,
+                REMINDER_DELTA, REMINDER_SET, REMINDER_SIGNAL_TIME, START_WHOLE, SUB_TYPE,
+                TZDEF_START, busy,
             },
-            set_event_attendees, set_event_recurrence, zone_definition_blob,
+            set_event_attendees, set_event_recurrence, set_event_response_requested,
+            zone_definition_blob,
         },
         model::PropBag,
     },
@@ -42,7 +44,7 @@ use calcard::icalendar::{
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
-const CREATE_FIELDS: [UnindexedField; 14] = [
+const CREATE_FIELDS: [UnindexedField; 16] = [
     UnindexedField::ItemSubject,
     UnindexedField::ItemBody,
     UnindexedField::ItemSensitivity,
@@ -57,6 +59,8 @@ const CREATE_FIELDS: [UnindexedField; 14] = [
     UnindexedField::CalendarLocation,
     UnindexedField::CalendarStartTimeZone,
     UnindexedField::CalendarConferenceType,
+    UnindexedField::CalendarAllowNewTimeProposal,
+    UnindexedField::CalendarIsResponseRequested,
 ];
 
 const BUSY: i32 = LegacyFreeBusy::Busy as i32;
@@ -84,6 +88,7 @@ pub struct CalendarEdit {
     start_zone: Option<Box<str>>,
     recurrence: Option<RecurrenceEdit>,
     attendees: AttendeeLists,
+    response_requested: Option<bool>,
     max_attendees: usize,
 }
 
@@ -118,6 +123,7 @@ impl CalendarEdit {
             start_zone: None,
             recurrence: None,
             attendees: AttendeeLists::default(),
+            response_requested: None,
             max_attendees,
         }
     }
@@ -206,6 +212,17 @@ impl CalendarEdit {
                 Ok(())
             }
             _ => Err(CalendarEditError::InvalidPropertySet),
+        }
+    }
+
+    pub fn default_reminder(&mut self) {
+        if self
+            .props
+            .get(REMINDER_SET.prop(), PropType::Bool)
+            .is_none()
+        {
+            self.props
+                .set(REMINDER_SET.key(), OwnedPropValue::Bool(true));
         }
     }
 
@@ -398,11 +415,14 @@ impl CalendarEdit {
         {
             return Err(CalendarEditError::DurationTooLong);
         }
-        if self.attendees.is_empty() {
-            Ok(())
-        } else {
+        if !self.attendees.is_empty() {
             set_event_attendees(ical, instance, &self.attendees)
-                .map_err(|_| CalendarEditError::Conversion)
+                .map_err(|_| CalendarEditError::Conversion)?;
+        }
+        match self.response_requested {
+            Some(requested) => set_event_response_requested(ical, instance, requested)
+                .map_err(|_| CalendarEditError::Conversion),
+            None => Ok(()),
         }
     }
 
@@ -495,6 +515,21 @@ impl CalendarEdit {
                     None => (CONFERENCING_TYPE.prop(), OwnedPropValue::Null),
                 }
             }
+            UnindexedField::CalendarAllowNewTimeProposal => {
+                match item.map(|item| item.calendar.allow_new_time_proposal) {
+                    Some(None) => return Ok(false),
+                    Some(Some(allow)) => (NOT_ALLOW_PROPOSE.prop(), OwnedPropValue::Bool(!allow)),
+                    None => (NOT_ALLOW_PROPOSE.prop(), OwnedPropValue::Bool(false)),
+                }
+            }
+            UnindexedField::CalendarIsResponseRequested => {
+                match item.map(|item| item.calendar.is_response_requested) {
+                    Some(None) => return Ok(false),
+                    Some(Some(requested)) => self.response_requested = Some(requested),
+                    None => self.response_requested = Some(false),
+                }
+                return Ok(true);
+            }
             UnindexedField::CalendarStartTimeZone => {
                 match item.map(|item| item.calendar.start_time_zone.as_ref()) {
                     Some(None) => return Ok(false),
@@ -532,8 +567,6 @@ fn is_unstored(field: UnindexedField) -> bool {
                 | UnindexedField::CalendarEndTimeZone
                 | UnindexedField::CalendarMeetingTimeZone
                 | UnindexedField::CalendarTimeZone
-                | UnindexedField::CalendarIsResponseRequested
-                | UnindexedField::CalendarAllowNewTimeProposal
                 | UnindexedField::CalendarMeetingWorkspaceUrl
                 | UnindexedField::CalendarNetShowUrl
         )

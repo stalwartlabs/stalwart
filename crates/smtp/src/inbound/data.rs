@@ -48,7 +48,8 @@ use mail_parser::{AddressList, MessageParser, PartKind, thread_name};
 use registry::schema::structs::Rate;
 use sieve::{Envelope, runtime::Variable};
 use smtp_proto::{
-    MAIL_BY_RETURN, RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS,
+    MAIL_BY_RETURN, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER,
+    RCPT_NOTIFY_SUCCESS,
 };
 use std::{
     borrow::Cow,
@@ -965,6 +966,13 @@ impl<T: SessionStream> Session<T> {
         let created = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let smtputf8 = if !mail_from.address.is_ascii()
+            || rcpt_to.iter().any(|rcpt| !rcpt.address.is_ascii())
+        {
+            MAIL_SMTPUTF8
+        } else {
+            0
+        };
         let mut message = Message {
             created,
             return_path: mail_from
@@ -972,7 +980,7 @@ impl<T: SessionStream> Session<T> {
                 .to_lowercase_address(false)
                 .into_boxed_str(),
             recipients: Vec::with_capacity(rcpt_to.len()),
-            flags: mail_from.flags | source.flags(),
+            flags: mail_from.flags | source.flags() | smtputf8,
             priority: self.data.priority,
             size: 0,
             env_id: mail_from.dsn_info.as_deref().map(Box::from),

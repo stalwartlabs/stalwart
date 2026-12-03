@@ -17,7 +17,7 @@ use crate::{
             execute::{MailboxView, RopContext, RopError},
             staged::RowBaseline,
             state::MessageObject,
-            store::StoreGuids,
+            store::{StoreGuids, account_dn, account_name},
         },
         ids::{IdSpace, MapiId},
     },
@@ -31,16 +31,16 @@ use crate::{
 };
 use calcard::icalendar::{ICalendarComponentType, ICalendarProperty};
 use common::Server;
-use email::cache::email::MessageCacheAccess;
+use email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use exchange_proto::{
     common::time::{FileTime, UtcSeconds},
     convert::{
-        ConvertError, clear_received_representing,
+        ConvertError, Receiver, ReceiverScope, clear_received_representing,
         context::{BodyPreference, ConvertOptions, NoDirectory, StoreIds, TnefPolicy},
         ical::{event_to_message, set_meeting_state, task_to_message},
         mime::mime_to_message,
         model::{AttachData, MessageContent},
-        set_received_representing,
+        set_received_representing, set_receiver,
         vcard::{contact_to_message, is_contact_group},
     },
     ids::essdn::OrgDn,
@@ -64,6 +64,8 @@ use trc::AddContext;
 use types::{
     collection::{Collection, SyncCollection},
     field::{CalendarEventField, ContactField},
+    keyword::DRAFT,
+    special_use::SpecialUse,
     type_state::DataType,
 };
 
@@ -367,13 +369,43 @@ impl RopContext<'_, '_> {
                 if let Ok(message) = &mut converted {
                     fill_conversation_index(&mut message.props, item);
                     clear_received_representing(&mut message.props);
+                    let marker = parsed
+                        .headers()
+                        .all(FORWARDED_BY_HEADER)
+                        .last()
+                        .and_then(|header| str::from_utf8(header.raw_value()).ok());
+                    let sent = mailbox
+                        .messages
+                        .as_ref()
+                        .and_then(|messages| messages.mailboxes.mailbox_by_role(&SpecialUse::Sent))
+                        .map(|mailbox| mailbox.document_id);
+                    if item.keywords() & (1 << DRAFT) == 0
+                        && !sent.is_some_and(|sent| item.has_mailbox_id(sent))
+                    {
+                        let scope = if marker.is_some() {
+                            ReceiverScope::ReceivedBy
+                        } else {
+                            ReceiverScope::ReceivedByAndRepresenting
+                        };
+                        let info = self
+                            .cached_account_info(mailbox_id)
+                            .await
+                            .caused_by(trc::location!())?;
+                        if let Some(dn) = account_dn(mailbox_id, info) {
+                            set_receiver(
+                                &mut message.props,
+                                &Receiver {
+                                    name: account_name(info),
+                                    dn: dn.as_str(),
+                                    smtp: info.addresses.first().map(String::as_str),
+                                },
+                                scope,
+                            );
+                        }
+                    }
                     if let LoadDepth::Full = depth
                         && meeting_message(message).is_some()
-                        && let Some(marker) = parsed
-                            .headers()
-                            .all(FORWARDED_BY_HEADER)
-                            .last()
-                            .and_then(|header| str::from_utf8(header.raw_value()).ok())
+                        && let Some(marker) = marker
                         && let Some(delegator) = self
                             .representing
                             .principal(
@@ -416,20 +448,19 @@ impl RopContext<'_, '_> {
                     CalendarEventField::Content.into(),
                 )
                 .await?;
-                let modified = archive
+                let event = archive
                     .as_ref()
-                    .map(|archive| {
-                        archive
-                            .unarchive::<CalendarEvent>()
-                            .map(|event| event.modified.to_native())
-                    })
+                    .map(|archive| archive.unarchive::<CalendarEvent>())
                     .transpose()
                     .caused_by(trc::location!())?;
+                let modified = event.map(|event| event.modified.to_native());
                 let content = if self.event_viewer(mailbox_id).is_owner() {
                     content
                 } else {
                     match content.data.event.privacy() {
-                        EventPrivacy::Public => content,
+                        EventPrivacy::Public => {
+                            self.hide_attendees(mailbox_id, event, content).await?
+                        }
                         EventPrivacy::Private => content.into_private_view(),
                         EventPrivacy::Secret => return Err(RopError::Code(ErrorCode::NOT_FOUND)),
                     }

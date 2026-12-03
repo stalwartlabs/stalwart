@@ -22,10 +22,11 @@ use crate::{
             EventParts, event_recurrence,
             props::{
                 BUSY_STATUS, CLASS_APPOINTMENT, CLEAN_GLOBAL_OBJECT_ID, CONFERENCING_TYPE,
-                DURATION, END_WHOLE, F_INVITED, IS_EXCEPTION, LOCATION, OWNER_CRITICAL_CHANGE,
-                RECIPIENT_FLAG_ORGANIZER, RECIPIENT_TRACK_STATUS, RECUR, RECURRING, REMINDER_DELTA,
-                REMINDER_SET, REMINDER_SIGNAL_TIME, REMINDER_TIME, SEQUENCE, START_WHOLE,
-                STATE_FLAGS, SUB_TYPE, TZDEF_END, TZDEF_START, busy, state_flags, track_status,
+                DURATION, END_WHOLE, F_INVITED, INTENDED_BUSY_STATUS, IS_EXCEPTION, LOCATION,
+                NOT_ALLOW_PROPOSE, OWNER_CRITICAL_CHANGE, RECIPIENT_FLAG_ORGANIZER,
+                RECIPIENT_TRACK_STATUS, RECUR, RECURRING, REMINDER_DELTA, REMINDER_SET,
+                REMINDER_SIGNAL_TIME, REMINDER_TIME, SEQUENCE, START_WHOLE, STATE_FLAGS, SUB_TYPE,
+                TZDEF_END, TZDEF_START, busy, state_flags, track_status,
             },
         },
         model::{MessageContent, PropBag},
@@ -150,6 +151,11 @@ impl CalendarFieldSet {
     pub const MEETING_REQUEST_WAS_SENT: u64 = 1 << 43;
     pub const REMINDER_NEXT_TIME: u64 = 1 << 44;
     pub const CONFERENCE_TYPE: u64 = 1 << 45;
+    pub const ALLOW_NEW_TIME_PROPOSAL: u64 = 1 << 46;
+    pub const START_TIME_ZONE_ID: u64 = 1 << 47;
+    pub const END_TIME_ZONE_ID: u64 = 1 << 48;
+    pub const INTENDED_FREE_BUSY: u64 = 1 << 49;
+    pub const ORIGINAL_START: u64 = 1 << 50;
     pub const OCCURRENCES: u64 = Self::FIRST_OCCURRENCE
         | Self::LAST_OCCURRENCE
         | Self::MODIFIED_OCCURRENCES
@@ -162,7 +168,12 @@ impl CalendarFieldSet {
         | Self::APPOINTMENT_STATE
         | Self::MEETING_REQUEST_WAS_SENT
         | Self::REMINDER_NEXT_TIME
-        | Self::CONFERENCE_TYPE;
+        | Self::CONFERENCE_TYPE
+        | Self::ALLOW_NEW_TIME_PROPOSAL
+        | Self::START_TIME_ZONE_ID
+        | Self::END_TIME_ZONE_ID
+        | Self::INTENDED_FREE_BUSY
+        | Self::ORIGINAL_START;
     const DEFAULT: u64 = Self::ALL
         & !(Self::BODY
             | Self::START_TIME_ZONE
@@ -172,7 +183,12 @@ impl CalendarFieldSet {
             | Self::APPOINTMENT_STATE
             | Self::MEETING_REQUEST_WAS_SENT
             | Self::REMINDER_NEXT_TIME
-            | Self::CONFERENCE_TYPE);
+            | Self::CONFERENCE_TYPE
+            | Self::ALLOW_NEW_TIME_PROPOSAL
+            | Self::START_TIME_ZONE_ID
+            | Self::END_TIME_ZONE_ID
+            | Self::INTENDED_FREE_BUSY
+            | Self::ORIGINAL_START);
     const GET_ONLY: u64 = Self::BODY
         | Self::REQUIRED
         | Self::OPTIONAL
@@ -225,7 +241,12 @@ impl CalendarFieldSet {
         if self.has(Self::RECURRENCE) {
             parts |= EventParts::RECURRENCE;
         }
-        if self.has(Self::START_TIME_ZONE | Self::END_TIME_ZONE) {
+        if self.has(
+            Self::START_TIME_ZONE
+                | Self::END_TIME_ZONE
+                | Self::START_TIME_ZONE_ID
+                | Self::END_TIME_ZONE_ID,
+        ) {
             parts |= EventParts::TIME_ZONES;
         }
         if self.has(Self::OCCURRENCES) {
@@ -258,7 +279,8 @@ impl CalendarFieldSet {
             Self::MY_RESPONSE
                 | Self::IS_ORGANIZER
                 | Self::APPOINTMENT_STATE
-                | Self::MEETING_REQUEST_WAS_SENT,
+                | Self::MEETING_REQUEST_WAS_SENT
+                | Self::INTENDED_FREE_BUSY,
         )
     }
 
@@ -295,6 +317,7 @@ impl CalendarFieldSet {
             UnindexedField::CalendarIsRecurring => Self::IS_RECURRING,
             UnindexedField::CalendarMeetingRequestWasSent => Self::MEETING_REQUEST_WAS_SENT,
             UnindexedField::CalendarConferenceType => Self::CONFERENCE_TYPE,
+            UnindexedField::CalendarAllowNewTimeProposal => Self::ALLOW_NEW_TIME_PROPOSAL,
             UnindexedField::CalendarIsResponseRequested => Self::IS_RESPONSE_REQUESTED,
             UnindexedField::CalendarCalendarItemType => Self::ITEM_TYPE,
             UnindexedField::CalendarMyResponseType => Self::MY_RESPONSE,
@@ -309,6 +332,9 @@ impl CalendarFieldSet {
             UnindexedField::CalendarRecurrence => Self::RECURRENCE,
             UnindexedField::CalendarStartTimeZone => Self::START_TIME_ZONE,
             UnindexedField::CalendarEndTimeZone => Self::END_TIME_ZONE,
+            UnindexedField::CalendarStartTimeZoneId => Self::START_TIME_ZONE_ID,
+            UnindexedField::CalendarOriginalStart => Self::ORIGINAL_START,
+            UnindexedField::CalendarEndTimeZoneId => Self::END_TIME_ZONE_ID,
             UnindexedField::CalendarFirstOccurrence => Self::FIRST_OCCURRENCE,
             UnindexedField::CalendarLastOccurrence => Self::LAST_OCCURRENCE,
             UnindexedField::CalendarModifiedOccurrences => Self::MODIFIED_OCCURRENCES,
@@ -543,6 +569,16 @@ impl<'p> CalendarProps<'p> {
         if fields.has(CalendarFieldSet::CONFERENCE_TYPE) {
             calendar.conference_type = self.int(CONFERENCING_TYPE.prop());
         }
+        if fields.has(CalendarFieldSet::INTENDED_FREE_BUSY) {
+            calendar.intended_free_busy_status = Some(LegacyFreeBusy::NoData);
+        }
+        if fields.has(CalendarFieldSet::ALLOW_NEW_TIME_PROPOSAL) {
+            calendar.allow_new_time_proposal =
+                match self.props.get(NOT_ALLOW_PROPOSE.prop(), PropType::Bool) {
+                    Some(OwnedPropValue::Bool(disallow)) => Some(!disallow),
+                    _ => None,
+                };
+        }
         CalendarItem { item, calendar }
     }
 
@@ -720,6 +756,11 @@ impl<'p> CalendarProps<'p> {
             calendar.is_organizer = Some(organizer);
         }
         if !organizer {
+            if fields.has(CalendarFieldSet::INTENDED_FREE_BUSY)
+                && let Some(status) = self.int(INTENDED_BUSY_STATUS.prop())
+            {
+                calendar.intended_free_busy_status = Some(legacy_free_busy(Some(status)));
+            }
             if let Some(state) = &mut calendar.appointment_state {
                 *state |= state_flags::RECEIVED;
             }

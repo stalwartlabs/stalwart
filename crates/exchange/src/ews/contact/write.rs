@@ -9,11 +9,12 @@ use super::{
     list::{ListEdit, contact_change},
 };
 use crate::{
+    access::WriteOp,
     ews::{
         context::{EwsCaller, EwsContext},
         folder::{FolderSelector, folder_not_found, resolve_folder, saved_folder_status},
         groupware::{change_id_of, items::GroupwareRef, write::failure_error},
-        item::ItemError,
+        item::{ItemError, permitted},
     },
     folders::SpecialFolder,
     groupware_write::{
@@ -40,6 +41,7 @@ use groupware::contact::{
     write::{CardCreate, CardWriter},
 };
 use std::slice;
+use types::type_state::DataType;
 
 const MAX_ATTEMPTS: usize = 2;
 
@@ -102,6 +104,9 @@ impl<'x> ContactWriter<'x> {
         name: String,
         card: VCard,
     ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Create) {
+            return Ok(Err(err));
+        }
         let Some(size) = card_size(self.server, &card) else {
             return Ok(Err(ItemError::ItemSave));
         };
@@ -179,6 +184,9 @@ impl<'x> ContactWriter<'x> {
         expected_change: Option<u64>,
         mut apply: impl FnMut(&mut VCard) -> Result<(), ItemError>,
     ) -> trc::Result<Result<Item<'static>, ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Update) {
+            return Ok(Err(err));
+        }
         let writer = self.card_writer();
         for _ in 0..MAX_ATTEMPTS {
             let stored = match writer
@@ -225,6 +233,9 @@ impl<'x> ContactWriter<'x> {
     }
 
     pub async fn delete(&self, contact: GroupwareRef) -> trc::Result<Result<(), ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Destroy) {
+            return Ok(Err(err));
+        }
         let Some(path) = self
             .contacts
             .resources
@@ -250,6 +261,10 @@ impl<'x> ContactWriter<'x> {
             }
         }
         Ok(Err(ItemError::Stale))
+    }
+
+    fn permitted(&self, op: WriteOp) -> Result<(), ItemError> {
+        permitted(self.caller.access_token, DataType::ContactCard, op)
     }
 
     async fn current_id(&self, contact: GroupwareRef) -> trc::Result<ItemId<'static>> {

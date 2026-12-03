@@ -336,21 +336,44 @@ fn error_response(err: &trc::Error) -> Vec<u8> {
 pub const OUTPUT_FLUSH_THRESHOLD: usize = 64 * 1024;
 const OUTPUT_RETAIN_CAPACITY: usize = 4 * OUTPUT_FLUSH_THRESHOLD;
 
+fn reset_output(output: &mut Vec<u8>) {
+    output.clear();
+    if output.capacity() > OUTPUT_RETAIN_CAPACITY {
+        output.shrink_to(OUTPUT_FLUSH_THRESHOLD);
+    }
+}
+
 impl<T: SessionStream> super::SessionData<T> {
     pub async fn flush_output(&self, output: &mut Vec<u8>, force: bool) -> trc::Result<()> {
         if !output.is_empty() && (force || output.len() >= OUTPUT_FLUSH_THRESHOLD) {
             self.write_bytes(&output).await?;
-            output.clear();
-            if output.capacity() > OUTPUT_RETAIN_CAPACITY {
-                output.shrink_to(OUTPUT_FLUSH_THRESHOLD);
-            }
+            reset_output(output);
+        }
+        Ok(())
+    }
+
+    pub async fn flush_output_to(
+        &self,
+        stream_tx: &mut DeflateWriter<WriteHalf<T>>,
+        output: &mut Vec<u8>,
+    ) -> trc::Result<()> {
+        if !output.is_empty() {
+            self.write_bytes_to(stream_tx, output).await?;
+            reset_output(output);
         }
         Ok(())
     }
 
     pub async fn write_bytes(&self, bytes: impl AsRef<[u8]>) -> trc::Result<()> {
-        let bytes = bytes.as_ref();
+        self.write_bytes_to(&mut *self.stream_tx.lock().await, bytes.as_ref())
+            .await
+    }
 
+    pub async fn write_bytes_to(
+        &self,
+        stream_tx: &mut DeflateWriter<WriteHalf<T>>,
+        bytes: &[u8],
+    ) -> trc::Result<()> {
         trc::event!(
             Imap(trc::ImapEvent::RawOutput),
             SpanId = self.session_id,
@@ -358,12 +381,7 @@ impl<T: SessionStream> super::SessionData<T> {
             Contents = trc::Value::from_maybe_string(bytes),
         );
 
-        write_stream(
-            &mut *self.stream_tx.lock().await,
-            bytes,
-            self.server.core.imap.timeout_auth,
-        )
-        .await
+        write_stream(stream_tx, bytes, self.server.core.imap.timeout_auth).await
     }
 
     pub async fn write_error(&self, err: trc::Error) -> trc::Result<()> {

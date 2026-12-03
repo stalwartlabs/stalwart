@@ -12,6 +12,7 @@ use super::{
     write::{Placed, Placement, destination, place_or_remove},
 };
 use crate::{
+    access::{WriteOp, allows_write},
     ews::{
         context::{EwsCaller, EwsContext},
         folder::{cross_mailbox_status, crosses_mailbox},
@@ -31,7 +32,7 @@ use std::mem;
 #[cfg(stalwart_tests)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use store::roaring::RoaringBitmap;
-use types::keyword::Keyword;
+use types::{keyword::Keyword, type_state::DataType};
 
 #[cfg(stalwart_tests)]
 pub static FAIL_REMOVAL: AtomicBool = AtomicBool::new(false);
@@ -123,6 +124,12 @@ pub(super) async fn transfer_mail(
     };
     let to = match destination(server, destination_ctx, to_folder_id).await? {
         Ok(to) if !may_write_mailbox(destination_ctx, to, ItemWrite::Create) => {
+            Err(ItemError::Forbidden.status())
+        }
+        Ok(_)
+            if placement == Placement::Move
+                && !allows_write(&ctx.caller, DataType::Email, WriteOp::Destroy) =>
+        {
             Err(ItemError::Forbidden.status())
         }
         Ok(_) if mail > usize::try_from(cap).unwrap_or(usize::MAX) => {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{Events, event_mime, render_event};
+use super::{Events, event_mime, render_event, utc};
 use crate::ews::{
     groupware::{
         GroupwareKind, change_id_of,
@@ -252,6 +252,9 @@ impl Events {
         }
         if fields.has(CalendarFieldSet::IS_RECURRING) {
             item.calendar.is_recurring = Some(true);
+        }
+        if fields.has(CalendarFieldSet::ORIGINAL_START) {
+            item.calendar.original_start = Some(utc(loaded.instance));
         }
         if fields.has(CalendarFieldSet::ID) {
             item.item.item_id = Some(self.occurrence_id(

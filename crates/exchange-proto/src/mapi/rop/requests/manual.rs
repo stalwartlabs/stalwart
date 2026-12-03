@@ -35,6 +35,8 @@ pub struct Logon<'a> {
 
 impl<'a> Logon<'a> {
     pub const FLAG_PRIVATE: u8 = 0x01;
+    pub const FLAG_EXTENDED: u8 = 0x40;
+    pub const EXTENDED_APPLICATION_ID: u32 = 0x08;
 
     pub(crate) fn decode(
         header: &RopHeader,
@@ -45,7 +47,24 @@ impl<'a> Logon<'a> {
         let open_flags = r.u32()?;
         let store_state = r.u32()?;
         let size = usize::from(r.u16()?);
+        let extended = if logon_flags & Self::FLAG_EXTENDED != 0 {
+            let offset = r.offset();
+            let extended = r.u32()?;
+            if extended & !Self::EXTENDED_APPLICATION_ID != 0 {
+                return Err(RopDecodeError::BadValue {
+                    offset: RopDecodeError::at(offset),
+                });
+            }
+            extended
+        } else {
+            0
+        };
         let essdn = r.bytes(size)?;
+        if extended & Self::EXTENDED_APPLICATION_ID != 0 {
+            let len = usize::from(r.u16()?);
+            r.skip(len)?;
+        }
+        let logon_flags = logon_flags & !Self::FLAG_EXTENDED;
         let essdn = essdn
             .get(..memchr::memchr(0, essdn).unwrap_or(essdn.len()))
             .unwrap_or_default();

@@ -6,6 +6,7 @@
 
 pub mod alarm;
 pub mod alerts;
+pub mod attendee_view;
 pub mod availability;
 pub mod booking;
 pub mod color;

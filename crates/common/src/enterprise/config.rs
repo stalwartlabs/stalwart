@@ -16,6 +16,7 @@ use super::{
         AiCategory, AiClassifier, AiModel, AiSignal, BreakerPolicy, PreparedClassifier,
         VerbalConfidence,
     },
+    archive::DeletedItemsRetention,
     license::LicenseKey,
 };
 use crate::expr::if_block::{BootstrapExprExt, IfBlock};
@@ -182,9 +183,13 @@ impl Enterprise {
         // Build the enterprise configuration
         let mut enterprise = Enterprise {
             license,
-            deleted_items_retention: dr
-                .archive_deleted_items_for
-                .map(|retention| retention.into_inner()),
+            deleted_items_retention: DeletedItemsRetention {
+                email: dr.archive_deleted_emails_for.map(|r| r.into_inner()),
+                calendar_event: dr.archive_deleted_events_for.map(|r| r.into_inner()),
+                contact_card: dr.archive_deleted_contacts_for.map(|r| r.into_inner()),
+                file_node: dr.archive_deleted_files_for.map(|r| r.into_inner()),
+                sieve_script: dr.archive_deleted_scripts_for.map(|r| r.into_inner()),
+            },
             deleted_accounts_retention: dr
                 .archive_deleted_accounts_for
                 .map(|retention| retention.into_inner()),

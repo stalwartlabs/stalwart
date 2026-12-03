@@ -70,6 +70,23 @@ impl Server {
         }
     }
 
+    pub async fn sub_address_base(
+        &self,
+        address: &str,
+        session_id: u64,
+    ) -> trc::Result<Option<String>> {
+        let Some((local_part, domain_part)) = address.rsplit_once('@') else {
+            return Ok(None);
+        };
+        let Some(domain) = self.domain(domain_part).await? else {
+            return Ok(None);
+        };
+        let base = self
+            .resolve_sub_address(&domain, local_part, session_id)
+            .await;
+        Ok((base != local_part).then(|| format!("{base}@{domain_part}")))
+    }
+
     pub async fn rcpt_resolve(
         &self,
         rcpt: &str,

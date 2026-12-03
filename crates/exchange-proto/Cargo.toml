@@ -1,7 +1,7 @@
 [package]
 name = "exchange-proto"
 description = "EWS, Autodiscover, Exchange ActiveSync and MAPI over HTTP protocol codecs"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 license = "AGPL-3.0-only OR LicenseRef-SEL"
 publish = false
@@ -12,7 +12,7 @@ ammonia = "4.2.5"
 arrayvec = "0.7"
 bytes = "1"
 calcard = { path = "../calcard", optional = true }
-compact_str = "0.10.0"
+compact_str = { version = "0.10.0", optional = true }
 crc32fast = "1.5"
 encodify = "1.0"
 hashbrown = "0.17.2"
@@ -20,7 +20,7 @@ hashify = "0.3"
 html5ever = "0.40"
 jiff = { version = "1.0.3", optional = true }
 mail-builder = { version = "2.0", optional = true }
-mail-parser = { version = "1.0", features = ["full_encoding"], optional = true }
+mail-parser = { version = "1.0.4", features = ["full_encoding"], optional = true }
 memchr = "2.8.3"
 quick-xml = "0.42"
 roaring = "0.12"
@@ -35,7 +35,7 @@ zstd = { version = "0.14", default-features = false }
 
 [features]
 default = ["convert"]
-convert = ["dep:mail-parser", "dep:mail-builder", "dep:calcard", "dep:jiff"]
+convert = ["dep:compact_str", "dep:mail-parser", "dep:mail-builder", "dep:calcard", "dep:jiff"]
 
 [lints]
 workspace = true

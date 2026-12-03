@@ -53,7 +53,10 @@ impl jmap_tools::Element for RegistryValue {
                 | Property::ListenerIds
                 | Property::PublicKey
                 | Property::QueueId
-                | Property::AcmeProviderId => {
+                | Property::AcmeProviderId
+                | Property::BlobEncryptionKey
+                | Property::BackupEncryptionKey
+                | Property::DelegateIds => {
                     if let Some(reference) = value.strip_prefix('#') {
                         Some(RegistryValue::IdReference(reference.to_string()))
                     } else {
@@ -116,3 +119,8 @@ impl From<BlobId> for RegistryValue {
         RegistryValue::BlobId(id)
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/registry/src/jmap/properties/tests.rs"]
+mod tests;

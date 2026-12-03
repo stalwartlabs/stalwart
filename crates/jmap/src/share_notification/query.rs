@@ -8,7 +8,7 @@ use crate::api::query::QueryResponseBuilder;
 use common::{Server, sharing::notification::ShareNotification};
 use jmap_proto::{
     method::query::{Filter, QueryRequest, QueryResponse},
-    object::share_notification::{self, ShareNotificationFilter},
+    object::share_notification::{self, ShareNotificationComparator, ShareNotificationFilter},
     types::state::State,
 };
 use std::time::Duration;
@@ -48,14 +48,16 @@ impl ShareNotificationQuery for Server {
             match cond {
                 Filter::Property(cond) => match cond {
                     ShareNotificationFilter::After(utcdate) => {
-                        from_change_id =
-                            SnowflakeIdGenerator::from_timestamp(utcdate.timestamp() as u64)
-                                .unwrap_or(0);
+                        let after = u64::try_from(utcdate.timestamp()).map_or(0, |timestamp| {
+                            SnowflakeIdGenerator::from_timestamp(timestamp).unwrap_or(u64::MAX)
+                        });
+                        from_change_id = from_change_id.max(after);
                     }
                     ShareNotificationFilter::Before(utcdate) => {
-                        to_change_id =
-                            SnowflakeIdGenerator::from_timestamp(utcdate.timestamp() as u64)
-                                .unwrap_or(u64::MAX);
+                        let before = u64::try_from(utcdate.timestamp()).map_or(0, |timestamp| {
+                            SnowflakeIdGenerator::from_timestamp(timestamp).unwrap_or(u64::MAX)
+                        });
+                        to_change_id = to_change_id.min(before);
                     }
                     ShareNotificationFilter::ObjectType(typ) => {
                         collection = Collection::try_from(typ).ok();
@@ -75,6 +77,30 @@ impl ShareNotificationQuery for Server {
             }
         }
 
+        let mut is_ascending = false;
+        for comparator in request.sort.take().unwrap_or_default() {
+            match comparator.property {
+                ShareNotificationComparator::Created => {
+                    is_ascending = comparator.is_ascending;
+                }
+                ShareNotificationComparator::_T(unsupported) => {
+                    return Err(trc::JmapEvent::UnsupportedSort
+                        .into_err()
+                        .details(unsupported));
+                }
+            }
+        }
+
+        if from_change_id >= to_change_id {
+            return QueryResponseBuilder::new(
+                0,
+                self.core.jmap.query_max_results,
+                State::Initial,
+                &request,
+            )
+            .build();
+        }
+
         let mut results = Vec::new();
         self.store()
             .iterate(
@@ -90,7 +116,7 @@ impl ShareNotificationQuery for Server {
                         change_id: to_change_id,
                     },
                 )
-                .descending(),
+                .set_ascending(is_ascending),
                 |key, value| {
                     let change_id = key.deserialize_be_u64(key.len() - U64_LEN)?;
 

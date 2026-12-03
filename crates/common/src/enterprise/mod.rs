@@ -10,6 +10,7 @@
 
 pub mod ai;
 pub mod alerts;
+pub mod archive;
 pub mod config;
 pub mod license;
 pub mod logo;
@@ -21,6 +22,7 @@ use crate::{
     manager::application::Resource,
 };
 use ai::{AiClassifier, AiModel, AiVerdict, BreakerPolicy, PreparedClassifier};
+use archive::DeletedItemsRetention;
 use bytes::Bytes;
 use compact_str::CompactString;
 use license::LicenseKey;
@@ -52,7 +54,7 @@ pub struct TenantQuotaReached {
 pub struct Enterprise {
     pub license: LicenseKey,
     pub logo: Option<String>,
-    pub deleted_items_retention: Option<Duration>,
+    pub deleted_items_retention: DeletedItemsRetention,
     pub deleted_accounts_retention: Option<Duration>,
     pub trace_retention: Option<Duration>,
     pub metrics_retention: Option<Duration>,

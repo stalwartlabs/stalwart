@@ -20,6 +20,8 @@ const MAX_ANNOTATIONS: usize = 100_000;
 const PASSWORD_FLAG: i64 = 1 << 13;
 const SKIPPED_ANNOTATIONS: &[&[u8]] = &[b"Popup", b"Link", b"Widget"];
 const MAX_RETAINED: usize = 1 << 16;
+const MAX_FIELD_TEXT_BYTES: usize = 1 << 20;
+const MAX_ENTITY_BYTES: usize = 8;
 
 #[derive(Debug, Default)]
 pub(crate) struct FormScratch {
@@ -50,6 +52,11 @@ impl FormScratch {
         self.text.shrink_to(MAX_RETAINED);
         self.bytes.clear();
         self.bytes.shrink_to(MAX_RETAINED);
+    }
+
+    fn decode(&mut self, bytes: &[u8]) {
+        let room = MAX_FIELD_TEXT_BYTES.saturating_sub(self.text.len());
+        decode_text_string(bytes.get(..room).unwrap_or(bytes), &mut self.text);
     }
 
     fn emit(&mut self, layout: &mut Layout, out: &mut Output<'_>) {
@@ -209,18 +216,20 @@ fn choice(
         })
     });
     match display {
-        Some(display) => decode_text_string(&doc.string(display), &mut scratch.text),
-        None => decode_text_string(&selected, &mut scratch.text),
+        Some(display) => scratch.decode(&doc.string(display)),
+        None => scratch.decode(&selected),
     }
 }
 
 fn text_value(doc: &Document<'_>, value: Object<'_>, scratch: &mut FormScratch) {
     match value {
-        Object::Str(text) => decode_text_string(&doc.string(text), &mut scratch.text),
+        Object::Str(text) => scratch.decode(&doc.string(text)),
         Object::Stream(stream) => {
             scratch.bytes.clear();
             if !doc.decode_stream(stream, &mut scratch.bytes).is_failure() {
-                decode_text_string(&scratch.bytes, &mut scratch.text);
+                let bytes = std::mem::take(&mut scratch.bytes);
+                scratch.decode(&bytes);
+                scratch.bytes = bytes;
             }
         }
         _ => {}
@@ -240,10 +249,11 @@ fn strip_markup(text: &mut String) {
                 rest = rest.split_once('>').map_or("", |(_, after)| after);
             }
             '&' => {
-                let (entity, after) = rest
-                    .get(1..)
-                    .and_then(|body| body.split_once(';'))
-                    .filter(|(entity, _)| entity.len() <= 8)
+                let body = rest.get(1..).unwrap_or_default();
+                let (entity, after) = body
+                    .get(..body.floor_char_boundary(MAX_ENTITY_BYTES + 1))
+                    .and_then(|window| window.split_once(';'))
+                    .and_then(|(entity, _)| Some((entity, body.get(entity.len() + 1..)?)))
                     .unwrap_or(("", ""));
                 match decode_entity(entity) {
                     Some(decoded) => {

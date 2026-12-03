@@ -5,10 +5,13 @@
  */
 
 use super::{
-    FolderEntry, FolderNode, FolderTree, SpecialFolder,
+    FolderEntry, FolderNode, FolderTree, SpecialFolder, WritableFolder,
     rights::{CONTAINER_VISIBLE, FolderRights, MAILBOX_VISIBLE},
 };
-use crate::store::{FolderKind, FolderRef};
+use crate::{
+    access::{WriteOp, allows_write},
+    store::{FolderKind, FolderRef},
+};
 use common::{GroupwareResources, MessageStoreCache, auth::AccessToken, sharing::EffectiveAcl};
 use email::cache::mailbox::MailboxCacheAccess;
 use groupware::calendar::privacy::EventPrivacy;
@@ -78,6 +81,37 @@ impl FolderRights {
         .into_iter()
         .filter(|(right, _)| self.contains(*right))
         .fold(0, |access, (_, bit)| access | bit)
+    }
+
+    pub fn restrict_items(self, access_token: &AccessToken, node: FolderNode) -> Self {
+        [
+            (Self::CREATE, ItemWrite::Create),
+            (Self::EDIT_OWNED.with(Self::EDIT_ANY), ItemWrite::Edit),
+            (Self::DELETE_OWNED.with(Self::DELETE_ANY), ItemWrite::Delete),
+        ]
+        .into_iter()
+        .filter(|(_, write)| !write.permitted(access_token, node))
+        .fold(self, |rights, (right, _)| rights.without(right))
+    }
+
+    pub fn restrict(self, access_token: &AccessToken, entry: &FolderEntry) -> Self {
+        let folder = |op| WritableFolder::permits_node(access_token, entry.node, op);
+        [
+            (
+                Self::CREATE_SUBFOLDER,
+                WritableFolder::from_class(&entry.class).permitted(access_token, WriteOp::Create),
+            ),
+            (
+                Self::FOLDER_OWNER,
+                folder(WriteOp::Update) && folder(WriteOp::Destroy),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, permitted)| !permitted)
+        .fold(
+            self.restrict_items(access_token, entry.node),
+            |rights, (right, _)| rights.without(right),
+        )
     }
 
     pub fn message_access(self, node: FolderNode, associated: bool) -> i32 {
@@ -276,6 +310,8 @@ pub enum ItemWrite {
     Delete,
     ReadState,
     Associated,
+    MoveIn,
+    MoveOut,
 }
 
 impl ItemWrite {
@@ -298,9 +334,22 @@ impl ItemWrite {
                     ..
                 }),
             ) => FolderRights::FOLDER_VISIBLE,
-            (ItemWrite::Create, _) => FolderRights::CREATE,
+            (ItemWrite::Create | ItemWrite::MoveIn, _) => FolderRights::CREATE,
             (ItemWrite::Edit, _) => FolderRights::EDIT_ANY,
-            (ItemWrite::Delete, _) => FolderRights::DELETE_ANY,
+            (ItemWrite::Delete | ItemWrite::MoveOut, _) => FolderRights::DELETE_ANY,
         }
+    }
+
+    pub fn permitted(self, access_token: &AccessToken, node: FolderNode) -> bool {
+        let op = match self {
+            ItemWrite::Create => WriteOp::Create,
+            ItemWrite::Edit | ItemWrite::ReadState | ItemWrite::MoveIn | ItemWrite::MoveOut => {
+                WriteOp::Update
+            }
+            ItemWrite::Delete => WriteOp::Destroy,
+            ItemWrite::Associated => return true,
+        };
+        node.item_data_type()
+            .is_none_or(|data_type| allows_write(access_token, data_type, op))
     }
 }

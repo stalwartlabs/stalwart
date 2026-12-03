@@ -5,6 +5,7 @@
  */
 
 use crate::{
+    access::{WriteOp, allows_write},
     eas::folder_sync::MAX_STATE_ATTEMPTS,
     groupware_write::{
         WriteFailure, assert_card_room, assert_event_room, card_failure, card_name, card_size,
@@ -18,12 +19,14 @@ use calcard::{
 use common::{
     DavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
+    storage::create_lock::CreateLock,
 };
 use groupware::{
     cache::GroupwareCache,
     calendar::{
         CalendarEvent, CalendarEventContent, SupportedComponent,
         alerts::DefaultAlertsResolver,
+        attendee_view::{AttendeeViewResolver, AttendeeViewTarget},
         privacy::EventViewer,
         schedule::{AlarmTasks, EventAlarmScheduler},
         storage::{DirectChangeNotification, NotificationQuota},
@@ -112,6 +115,13 @@ impl Transfer {
             Transfer::Copy => Acl::ReadItems,
         }
     }
+
+    fn write_op(self) -> WriteOp {
+        match self {
+            Transfer::Move => WriteOp::Update,
+            Transfer::Copy => WriteOp::Create,
+        }
+    }
 }
 
 pub struct GroupwareMover<'x> {
@@ -135,6 +145,9 @@ impl<'x> GroupwareMover<'x> {
         route: GroupwareRoute,
         transfer: Transfer,
     ) -> trc::Result<Option<Self>> {
+        if !allows_write(access_token, route.data_type(), transfer.write_op()) {
+            return Ok(None);
+        }
         let resources = server
             .fetch_groupware_resources(account_id, account_id, route.sync_collection())
             .await
@@ -168,11 +181,60 @@ impl<'x> GroupwareMover<'x> {
     }
 
     pub async fn move_item(&self, document_id: u32) -> trc::Result<GroupwareMove> {
+        let collection = match self.route {
+            GroupwareRoute::Cards { .. } => Collection::ContactCard,
+            GroupwareRoute::Events { .. } => Collection::CalendarEvent,
+        };
+        let locks = self
+            .server
+            .acquire_create_locks(
+                self.resources
+                    .item_by_id(document_id)
+                    .filter(|item| {
+                        !item
+                            .child_names()
+                            .iter()
+                            .any(|name| name.parent_id == self.to)
+                    })
+                    .and_then(|item| item.uid())
+                    .filter(|uid| !uid.is_empty())
+                    .map(|uid| CreateLock::cached_uid(self.account_id, collection, uid))
+                    .into_iter()
+                    .collect(),
+            )
+            .await?;
+        let result = self.move_item_locked(document_id, !locks.is_empty()).await;
+        self.server.release_create_locks(locks).await;
+        result
+    }
+
+    async fn move_item_locked(
+        &self,
+        document_id: u32,
+        uid_locked: bool,
+    ) -> trc::Result<GroupwareMove> {
+        let current = if uid_locked {
+            Some(
+                self.server
+                    .fetch_locked_groupware_resources(
+                        self.account_id,
+                        self.account_id,
+                        self.route.sync_collection(),
+                    )
+                    .await
+                    .caused_by(trc::location!())?,
+            )
+        } else {
+            None
+        };
+        let uid_resources = current.as_deref().unwrap_or(&self.resources);
         let mut outcome = GroupwareMove::Refused(WriteFailure::Conflict);
         for _ in 0..MAX_STATE_ATTEMPTS {
             outcome = match self.route {
-                GroupwareRoute::Cards { .. } => self.move_card(document_id).await?,
-                GroupwareRoute::Events { .. } => self.move_event(document_id).await?,
+                GroupwareRoute::Cards { .. } => self.move_card(document_id, uid_resources).await?,
+                GroupwareRoute::Events { .. } => {
+                    self.move_event(document_id, uid_resources).await?
+                }
             };
             if !matches!(outcome, GroupwareMove::Refused(WriteFailure::Conflict)) {
                 break;
@@ -233,7 +295,11 @@ impl<'x> GroupwareMover<'x> {
         }
     }
 
-    async fn move_card(&self, document_id: u32) -> trc::Result<GroupwareMove> {
+    async fn move_card(
+        &self,
+        document_id: u32,
+        uid_resources: &GroupwareResources,
+    ) -> trc::Result<GroupwareMove> {
         let (Some(archive), Some(path)) = (
             self.archive(Collection::ContactCard, document_id).await?,
             self.resources
@@ -259,7 +325,7 @@ impl<'x> GroupwareMover<'x> {
             .any(|name| name.parent_id == self.to);
         if !filed
             && let Err(err) = assert_unique_card_uid(
-                &self.resources,
+                uid_resources,
                 self.to,
                 Some(card.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
             )
@@ -291,7 +357,11 @@ impl<'x> GroupwareMover<'x> {
         self.commit(batch, SyncCollection::AddressBook).await
     }
 
-    async fn move_event(&self, document_id: u32) -> trc::Result<GroupwareMove> {
+    async fn move_event(
+        &self,
+        document_id: u32,
+        uid_resources: &GroupwareResources,
+    ) -> trc::Result<GroupwareMove> {
         let (Some(archive), Some(path)) = (
             self.archive(Collection::CalendarEvent, document_id).await?,
             self.resources
@@ -322,7 +392,7 @@ impl<'x> GroupwareMover<'x> {
             .any(|name| name.parent_id == self.to);
         if !filed
             && let Err(err) = assert_unique_event_uid(
-                &self.resources,
+                uid_resources,
                 self.access_token,
                 self.account_id,
                 self.to,
@@ -540,6 +610,20 @@ impl<'x> GroupwareMover<'x> {
                 .event,
         )
         .caused_by(trc::location!())?;
+        AttendeeViewResolver::default()
+            .apply(
+                self.server,
+                self.access_token,
+                AttendeeViewTarget {
+                    resources: Some(&self.resources),
+                    account_id: self.account_id,
+                    flags: event.flags.to_native(),
+                    calendar_ids: event.names.iter().map(|name| name.parent_id.to_native()),
+                },
+                &mut ical,
+            )
+            .await
+            .caused_by(trc::location!())?;
         let uid = new_uid();
         set_event_uid(&mut ical, &uid);
         let Some(size) = ical_size(self.server, &ical) else {

@@ -10,6 +10,7 @@ pub(super) const MEMCHR_MIN_LEN: usize = 16;
 const SWAR_LOW: u64 = 0x0101_0101_0101_0101;
 const SWAR_HIGH: u64 = 0x8080_8080_8080_8080;
 const ATEXT: [bool; 256] = build_atext();
+const QUOTED_STOP: [bool; 256] = build_quoted_stop();
 
 pub(super) const TOKEN_UPPER: [u8; 256] = {
     let mut table = [0u8; 256];
@@ -31,6 +32,16 @@ const fn build_atext() -> [bool; 256] {
     let mut index = 0;
     while index < 256 {
         table[index] = is_atext(index as u8);
+        index += 1;
+    }
+    table
+}
+
+const fn build_quoted_stop() -> [bool; 256] {
+    let mut table = [false; 256];
+    let mut index = 0;
+    while index < 256 {
+        table[index] = matches!(index as u8, 0..=0x1f | b'"' | b'\\' | 0x7f);
         index += 1;
     }
     table
@@ -62,7 +73,7 @@ const fn is_atext(ch: u8) -> bool {
             | b'|'
             | b'}'
             | b'~'
-            | 0x7f..=u8::MAX
+            | 0x80..=u8::MAX
     )
 }
 
@@ -112,6 +123,16 @@ pub(super) fn find_any4(slice: &[u8], a: u8, b: u8, c: u8, d: u8) -> Option<usiz
 #[inline(always)]
 pub(super) fn find_non_atext(slice: &[u8]) -> Option<usize> {
     slice.iter().position(|&ch| !ATEXT[ch as usize])
+}
+
+#[inline(always)]
+pub(super) fn find_quoted_stop(slice: &[u8]) -> Option<usize> {
+    slice.iter().position(|&ch| QUOTED_STOP[ch as usize])
+}
+
+#[inline(always)]
+pub(crate) fn is_atext_byte(ch: u8) -> bool {
+    ATEXT[usize::from(ch)]
 }
 
 #[inline(always)]

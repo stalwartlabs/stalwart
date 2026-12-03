@@ -9,7 +9,11 @@ use super::{
     items::{GroupwareItems, GroupwareRef},
 };
 use crate::{
-    ews::{context::EwsCaller, item::ItemError},
+    access::WriteOp,
+    ews::{
+        context::EwsCaller,
+        item::{ItemError, permitted},
+    },
     groupware_write::{
         EventEdit, WriteFailure, assert_event_room, event_failure, event_name, ical_size,
         store_failure,
@@ -25,7 +29,7 @@ use groupware::calendar::{
     write::{EventCreate, EventWrite, EventWriter, ItipMode},
 };
 use store::{roaring::RoaringBitmap, write::now};
-use types::acl::Acl;
+use types::{acl::Acl, type_state::DataType};
 
 const MAX_ATTEMPTS: usize = 2;
 
@@ -78,6 +82,9 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         ical: ICalendar,
         itip: ItipMode,
     ) -> trc::Result<Result<(ItemId<'static>, Option<u32>), ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Create) {
+            return Ok(Err(err));
+        }
         let Some(size) = ical_size(self.server, &ical) else {
             return Ok(Err(ItemError::ItemSave));
         };
@@ -145,6 +152,9 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         itip: ItipMode,
         mut apply: impl FnMut(&mut ICalendar) -> Result<(), ItemError>,
     ) -> trc::Result<Result<Committed, ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Update) {
+            return Ok(Err(err));
+        }
         let writer = self.event_writer().await?;
         for _ in 0..MAX_ATTEMPTS {
             let edit = match EventEdit::open(&writer, item.container, item.document_id).await {
@@ -195,6 +205,9 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         item: GroupwareRef,
         itip: ItipMode,
     ) -> trc::Result<Result<(), ItemError>> {
+        if let Err(err) = self.permitted(WriteOp::Destroy) {
+            return Ok(Err(err));
+        }
         let Some(path) = self
             .items
             .resources
@@ -226,6 +239,10 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         Ok(Err(ItemError::Stale))
     }
 
+    fn permitted(&self, op: WriteOp) -> Result<(), ItemError> {
+        permitted(self.caller.access_token, DataType::CalendarEvent, op)
+    }
+
     pub fn may_create(&self, container: u32, ical: &ICalendar) -> bool {
         let access_token = self.caller.access_token;
         let resources = &self.items.resources;
@@ -234,6 +251,7 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
             || resources.has_access_to_container(access_token, container, Acl::AddItems)
             || EventAcl::for_calendar(resources, access_token, container).may_manage_own_items())
             && ical.privacy().may_be_set_by(EventViewer::new(is_owner))
+            && self.permitted(WriteOp::Create).is_ok()
     }
 
     async fn current_id(&self, item: GroupwareRef) -> trc::Result<ItemId<'static>> {

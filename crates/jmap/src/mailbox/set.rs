@@ -86,6 +86,7 @@ pub struct PreparedMailbox {
     builder: ObjectIndexBuilder<Archive<Mailbox>, Mailbox>,
     parent: ParentRef,
     name_claim: Option<NameClaim>,
+    adjusted_name: Option<CreatedValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -340,6 +341,7 @@ impl MailboxSet for Server {
                     mut builder,
                     parent,
                     name_claim,
+                    adjusted_name,
                 }) => {
                     let my_rights = if ctx.is_shared {
                         JmapRights::rights::<mailbox::Mailbox>(
@@ -409,7 +411,7 @@ impl MailboxSet for Server {
                     if let Some(name_claim) = name_claim {
                         ctx.claimed_names.insert(name_claim, None);
                     }
-                    created.push((id, slot, omitted, my_rights));
+                    created.push((id, slot, omitted, my_rights, adjusted_name));
                 }
                 Err(err) => {
                     ctx.response.not_created.append(id, err);
@@ -427,13 +429,15 @@ impl MailboxSet for Server {
                 .last_change_id(account_id, SyncCollection::Email)
                 .into();
 
-            for (id, slot, omitted, my_rights) in created {
+            for (id, slot, omitted, my_rights, adjusted_name) in created {
                 let document_id = assigned_ids.slot(slot);
                 ctx.mailbox_ids.insert(document_id);
                 ctx.response.created_with_properties(
                     id,
                     document_id,
-                    omitted.server_set(my_rights),
+                    omitted
+                        .server_set(my_rights)
+                        .chain(adjusted_name.map(|name| (MailboxProperty::Name, name))),
                 );
             }
         }
@@ -590,7 +594,7 @@ impl MailboxSet for Server {
                                 .caused_by(trc::location!())?;
                             }
                             batch.commit_point();
-                            will_update.push(id);
+                            will_update.push((id, None));
                         }
                         None => {
                             ctx.response.updated.append(id, None);
@@ -607,6 +611,7 @@ impl MailboxSet for Server {
                         mut builder,
                         parent,
                         name_claim,
+                        adjusted_name,
                     }) => {
                         batch
                             .with_account_id(account_id)
@@ -676,7 +681,7 @@ impl MailboxSet for Server {
                         if let Some(name_claim) = name_claim {
                             ctx.claimed_names.insert(name_claim, Some(document_id));
                         }
-                        will_update.push(id);
+                        will_update.push((id, adjusted_name));
                     }
                     Err(err) => {
                         ctx.response.not_updated.append(id, err);
@@ -693,12 +698,20 @@ impl MailboxSet for Server {
                 Ok(assigned_ids) => {
                     change_id =
                         Some(assigned_ids.last_change_id(account_id, SyncCollection::Email));
-                    for id in will_update {
-                        ctx.response.updated.append(id, None);
+                    for (id, adjusted_name) in will_update {
+                        ctx.response.updated.append(
+                            id,
+                            adjusted_name.map(|name| {
+                                Value::Object(Map::from(vec![(
+                                    Key::Property(MailboxProperty::Name),
+                                    name,
+                                )]))
+                            }),
+                        );
                     }
                 }
                 Err(err) if err.is_assertion_failure() => {
-                    for id in will_update {
+                    for (id, _) in will_update {
                         ctx.response.not_updated.append(
                             id,
                             SetError::forbidden().with_description(
@@ -805,6 +818,7 @@ impl MailboxSet for Server {
             .unwrap_or_else(|| Mailbox::new(String::new()));
         let mut parent = ParentRef::from_stored(changes.parent_id);
         let mut has_acl_changes = false;
+        let mut adjusted_name = None;
         for (property, mut value) in changes_.into_vec() {
             if let Err(err) = match resolver {
                 Some(resolver) => resolver.resolve_self_references(&mut value, 0, false),
@@ -814,17 +828,22 @@ impl MailboxSet for Server {
             };
             match (&property, value) {
                 (Key::Property(MailboxProperty::Name), Value::Str(value)) => {
-                    let value = value.trim();
-                    let result = if value.is_empty() {
+                    let name = value.trim();
+                    let result = if name.is_empty() {
                         Err("Mailbox name cannot be empty.")
                     } else {
                         self.core
                             .email
-                            .validate_mailbox_name(value)
+                            .validate_mailbox_name(name)
                             .map_err(|err| err.description())
                     };
                     match result {
-                        Ok(()) => changes.name = value.into(),
+                        Ok(()) => {
+                            if name.len() != value.len() {
+                                adjusted_name = Some(Value::Str(name.to_string().into()));
+                            }
+                            changes.name = name.into();
+                        }
                         Err(description) => {
                             return Ok(Err(SetError::invalid_properties()
                                 .with_property(MailboxProperty::Name)
@@ -1140,6 +1159,7 @@ impl MailboxSet for Server {
                 .with_current_opt(current),
             parent,
             name_claim,
+            adjusted_name,
         }))
     }
 }

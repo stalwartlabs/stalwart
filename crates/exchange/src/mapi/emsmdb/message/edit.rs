@@ -271,13 +271,16 @@ impl RopContext<'_, '_> {
                 let source_allowed = if request.want_copy {
                     self.items_readable(source).await?
                 } else {
-                    self.write_allowed(source.mailbox_id, source.counter, ItemWrite::Delete)
+                    self.write_allowed(source.mailbox_id, source.counter, ItemWrite::MoveOut)
                         .await?
                 };
-                let allowed = source_allowed
-                    && self
-                        .write_allowed(source.mailbox_id, dest, ItemWrite::Create)
-                        .await?;
+                let target = if request.want_copy {
+                    ItemWrite::Create
+                } else {
+                    ItemWrite::MoveIn
+                };
+                let allowed =
+                    source_allowed && self.write_allowed(source.mailbox_id, dest, target).await?;
                 if allowed && request.want_copy {
                     partial |= self
                         .copy_mail(source.mailbox_id, &mut selection.emails, from, to)
@@ -744,6 +747,12 @@ impl RopContext<'_, '_> {
         let Some(container) = GroupwareContainer::of(source.counter) else {
             return Ok(true);
         };
+        let permitted = MapiId::from_counter(source.counter)
+            .and_then(MapiId::to_node)
+            .is_some_and(|node| ItemWrite::Delete.permitted(self.request.access_token, node));
+        if !permitted {
+            return Ok(true);
+        }
         documents.sort_unstable();
         documents.dedup();
         let before = documents.len();

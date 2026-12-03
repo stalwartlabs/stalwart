@@ -28,6 +28,7 @@ use exchange_proto::{
 };
 use std::sync::Arc;
 use store::write::metadata::ExchangeFolder;
+use types::type_state::DataType;
 
 macro_rules! special_folders {
     ($($variant:ident = $code:literal, $name:literal, $class:ident;)+) => {
@@ -241,6 +242,22 @@ const PARENT_VALUE_LEN: usize = 14;
 const CLASS_PREFIX: &str = "IPF.";
 
 impl FolderNode {
+    pub const fn item_data_type(self) -> Option<DataType> {
+        match self {
+            FolderNode::Stored(FolderRef { kind, .. }) => match kind {
+                FolderKind::Mailbox => Some(DataType::Email),
+                FolderKind::Calendar => Some(DataType::CalendarEvent),
+                FolderKind::AddressBook => Some(DataType::ContactCard),
+                FolderKind::FileNode | FolderKind::Virtual => None,
+            },
+            FolderNode::Special(SpecialFolder::Calendar | SpecialFolder::Tasks) => {
+                Some(DataType::CalendarEvent)
+            }
+            FolderNode::Special(SpecialFolder::Contacts) => Some(DataType::ContactCard),
+            FolderNode::Special(_) => Some(DataType::Email),
+        }
+    }
+
     pub fn object_id(self) -> Option<(ObjectKind, u32)> {
         match self {
             FolderNode::Stored(FolderRef { kind, id }) => match kind {

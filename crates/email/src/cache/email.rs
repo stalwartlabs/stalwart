@@ -389,6 +389,17 @@ impl MessageAccess {
     }
 
     #[inline]
+    pub fn allows_all(&self, message: MessageRef<'_>) -> bool {
+        match self {
+            MessageAccess::All => true,
+            MessageAccess::Mailboxes(mailboxes) => message
+                .mailboxes()
+                .iter()
+                .all(|uid| mailboxes.contains(uid.mailbox_id)),
+        }
+    }
+
+    #[inline]
     pub fn allows_mailbox(&self, mailbox_id: u32) -> bool {
         match self {
             MessageAccess::All => true,

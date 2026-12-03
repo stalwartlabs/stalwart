@@ -1,6 +1,6 @@
 [package]
 name = "imap"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 
 [dependencies]
@@ -15,7 +15,7 @@ email = { path = "../email" }
 nlp = { path = "../nlp" }
 utils = { path = "../utils" }
 registry = { path = "../registry" }
-mail-parser = { version = "1.0", features = ["full_encoding"] } 
+mail-parser = { version = "1.0.4", features = ["full_encoding"] } 
 encodify = "1.0"
 tokio = { version = "1.54", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

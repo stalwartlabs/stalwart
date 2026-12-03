@@ -400,7 +400,7 @@ fn parse_mailto(uri: &str) -> Option<MailtoMessage> {
                     let ch = (hex1 << 4) | hex2;
 
                     match &state {
-                        State::Address(_) if matches!(ch, b'\r' | b'\n') => {
+                        State::Address(_) if ch.is_ascii_control() => {
                             return None;
                         }
                         State::Address((header, has_at)) => match ch {
@@ -530,6 +530,9 @@ fn parse_mailto(uri: &str) -> Option<MailtoMessage> {
                         return None;
                     }
                 }
+                State::Address(_) if ch.is_ascii_control() && !ch.is_ascii_whitespace() => {
+                    return None;
+                }
                 _ => {
                     if !ch.is_ascii_whitespace() {
                         buf.push(ch);
@@ -615,3 +618,8 @@ fn hex_value(ch: u8) -> Option<u8> {
         _ => None,
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/sieve/src/runtime/actions/action_notify/tests.rs"]
+mod tests;

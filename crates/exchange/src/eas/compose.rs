@@ -20,6 +20,7 @@ use super::{
     sync::groupware::{GroupwareKind, load_item},
 };
 use crate::{
+    access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
     folders::{FolderNode, access::LogonAccess, shared::FolderOwner},
     mail::{CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
@@ -57,6 +58,7 @@ use types::{
     collection::{Collection, SyncCollection},
     field::EmailField,
     special_use::SpecialUse,
+    type_state::DataType,
 };
 use utils::sanitize_email;
 
@@ -268,6 +270,9 @@ impl EasCompose for Server {
 }
 
 async fn mark_source(server: &Server, ctx: &EasContext<'_>, document_id: u32, mode: SmartMode) {
+    if !allows_write(&ctx.access_token, DataType::Email, WriteOp::Update) {
+        return;
+    }
     let (edit, verb) = match mode {
         SmartMode::Reply => (
             FlagEdit {

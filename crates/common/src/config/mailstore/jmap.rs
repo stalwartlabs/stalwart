@@ -13,6 +13,8 @@ use registry::schema::{prelude::ObjectType, structs::Jmap};
 use std::time::Duration;
 use store::registry::bootstrap::Bootstrap;
 
+pub const BLOB_MAX_DATA_SOURCES: usize = 64;
+
 #[derive(Default, Clone)]
 pub struct JmapConfig {
     pub query_max_results: usize,

@@ -12,6 +12,7 @@ const VERSION_2: u32 = 0x0002_0000;
 const VERSION_2_5: u32 = 0x0002_5000;
 const HEADER_LEN: usize = 32;
 const MAC_GLYPH_COUNT: usize = 258;
+const MAX_PASCAL_STRINGS: usize = u16::MAX as usize + 1 - MAC_GLYPH_COUNT;
 
 const MAC_GLYPHS: NameTable = NameTable {
     names: MAC_GLYPH_NAMES,
@@ -95,7 +96,9 @@ impl<'x> Post<'x> {
 fn pascal_string_offsets(strings: &[u8]) -> Box<[u32]> {
     let mut offsets = Vec::new();
     let mut at = 0usize;
-    while let Some(&len) = strings.get(at) {
+    while offsets.len() < MAX_PASCAL_STRINGS
+        && let Some(&len) = strings.get(at)
+    {
         let Ok(offset) = u32::try_from(at) else {
             break;
         };

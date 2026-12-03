@@ -6,7 +6,9 @@
 
 use super::{
     ACCESS_DENIED, FolderSelector, FolderVariant, cross_mailbox_status, crosses_mailbox, folder_id,
-    folder_not_found, parent_folder_status, resolve_folder,
+    folder_not_found, parent_folder_status,
+    permissions::{member_changes, set_permissions},
+    resolve_folder,
 };
 use crate::{
     ews::{
@@ -35,7 +37,7 @@ use exchange_proto::ews::{
     schema::{DisposalType, ResponseCode, UnindexedField},
     types::{
         change::FolderChange,
-        folder::{Folder, FolderFields},
+        folder::{Folder, FolderFields, PermissionSet},
         path::Path,
     },
 };
@@ -54,7 +56,7 @@ const QUOTA: &str = "The folder quota is exceeded.";
 const NOT_EMPTY: &str = "The folder still has items or subfolders.";
 const INVALID_SEARCH: &str = "The search folder definition is invalid.";
 const CONFLICT: &str = "The folder changed while it was being saved; retry the request.";
-const PROPERTY_SET: &str = "Only the display name of a folder can be changed.";
+const PROPERTY_SET: &str = "Only the display name and permissions of a folder can be changed.";
 const UPDATE_PROPERTY_COUNT: &str =
     "An object within a change description must contain one and only one property to modify.";
 const SET_ACTION: &str = "Set action is invalid for property.";
@@ -148,6 +150,16 @@ pub(crate) async fn create_folder(
             WritableFolder::AddressBook => FolderVariant::Contacts,
             WritableFolder::Mailbox | WritableFolder::Virtual => FolderVariant::Folder,
         };
+        let changes = match &fields.permission_set {
+            Some(set) => match member_changes(server, Some(set), account_id).await? {
+                Ok(changes) => Some(changes),
+                Err(status) => {
+                    results.push(Err(status));
+                    continue;
+                }
+            },
+            None => None,
+        };
         let result = server
             .folder_create(
                 caller.access_token,
@@ -163,11 +175,20 @@ pub(crate) async fn create_folder(
             )
             .await?;
         ctx.folders_changed();
-        results.push(
-            result
-                .map(|written| written_folder(account_id, written, variant))
-                .map_err(|err| write_status(err, FolderOp::Place)),
-        );
+        let result = match (result, changes) {
+            (Ok(written), Some(changes)) => {
+                set_permissions(
+                    server,
+                    caller.access_token,
+                    account_id,
+                    FolderNode::Stored(written.folder),
+                    &changes,
+                )
+                .await?
+            }
+            (result, _) => result.map_err(|err| write_status(err, FolderOp::Place)),
+        };
+        results.push(result.map(|written| written_folder(account_id, written, variant)));
     }
     Ok(folder_info_response(ctx, Operation::CreateFolder, results))
 }
@@ -190,29 +211,67 @@ pub(crate) async fn update_folder(
                     continue;
                 }
             };
-        let name = match new_name(&change.changes, &entry.class) {
-            Ok(name) => name,
+        let edit = match folder_edit(&change.changes, &entry.class) {
+            Ok(edit) => edit,
             Err(error) => {
                 results.push(Err(error.status()));
                 continue;
             }
         };
-        let result = server
-            .folder_update(
+        let changes = match edit.permissions {
+            Some(set) => match member_changes(server, set, account_id).await? {
+                Ok(changes) => Some(changes),
+                Err(status) => {
+                    results.push(Err(status));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let mut written = None;
+        if let Some(name) = edit.name {
+            let result = server
+                .folder_update(
+                    caller.access_token,
+                    account_id,
+                    entry.node,
+                    FolderUpdate {
+                        name: Some(name),
+                        parent: None,
+                    },
+                )
+                .await?;
+            ctx.folders_changed();
+            match result {
+                Ok(result) => written = Some(result),
+                Err(err) => {
+                    results.push(Err(write_status(err, FolderOp::Update)));
+                    continue;
+                }
+            }
+        }
+        if let Some(changes) = changes {
+            let result = set_permissions(
+                server,
                 caller.access_token,
                 account_id,
                 entry.node,
-                FolderUpdate {
-                    name: Some(name),
-                    parent: None,
-                },
+                &changes,
             )
             .await?;
-        ctx.folders_changed();
+            ctx.folders_changed();
+            match result {
+                Ok(result) => written = Some(result),
+                Err(status) => {
+                    results.push(Err(status));
+                    continue;
+                }
+            }
+        }
         results.push(
-            result
+            written
                 .map(|written| written_folder(account_id, written, FolderVariant::of(entry)))
-                .map_err(|err| write_status(err, FolderOp::Update)),
+                .ok_or_else(|| EditError::PropertySet.status()),
         );
     }
     Ok(folder_info_response(ctx, Operation::UpdateFolder, results))
@@ -368,9 +427,14 @@ pub(crate) async fn empty_folder(
                 .flatten()
                 .filter(|trash_id| *trash_id != mailbox_id),
         };
-        if !may_write_mailbox(ctx, mailbox_id, ItemWrite::Delete)
-            || trash_id.is_some_and(|trash_id| !may_write_mailbox(ctx, trash_id, ItemWrite::Create))
-        {
+        let allowed = match trash_id {
+            Some(trash_id) => {
+                may_write_mailbox(ctx, mailbox_id, ItemWrite::MoveOut)
+                    && may_write_mailbox(ctx, trash_id, ItemWrite::MoveIn)
+            }
+            None => may_write_mailbox(ctx, mailbox_id, ItemWrite::Delete),
+        };
+        if !allowed {
             statuses.push(ItemError::CannotDelete.status());
             continue;
         }
@@ -510,18 +574,18 @@ fn outside(tree: &FolderTree, trash: Option<FolderNode>, node: FolderNode) -> Op
 }
 
 #[derive(Debug, Clone, Copy)]
-enum NameError {
+enum EditError {
     PropertySet,
     PropertyCount,
 }
 
-impl NameError {
+impl EditError {
     fn status(self) -> Status<'static> {
         match self {
-            NameError::PropertySet => {
+            EditError::PropertySet => {
                 Status::error(ResponseCode::ErrorInvalidPropertySet, PROPERTY_SET)
             }
-            NameError::PropertyCount => Status::error(
+            EditError::PropertyCount => Status::error(
                 ResponseCode::ErrorIncorrectUpdatePropertyCount,
                 UPDATE_PROPERTY_COUNT,
             ),
@@ -529,37 +593,63 @@ impl NameError {
     }
 }
 
-fn new_name<'x>(
+struct FolderEdit<'x> {
+    name: Option<&'x str>,
+    permissions: Option<Option<&'x PermissionSet<'x>>>,
+}
+
+fn folder_edit<'x>(
     changes: &'x [FolderChange<'x>],
     class: &ContainerClass,
-) -> Result<&'x str, NameError> {
-    let mut name = None;
+) -> Result<FolderEdit<'x>, EditError> {
+    let mut edit = FolderEdit {
+        name: None,
+        permissions: None,
+    };
     for change in changes {
-        let FolderChange::Set { path, value } = change else {
-            return Err(NameError::PropertySet);
+        let (path, value) = match change {
+            FolderChange::Set { path, value } => (path, value),
+            FolderChange::Delete(Path::Field(UnindexedField::FolderPermissionSet)) => {
+                edit.permissions = Some(None);
+                continue;
+            }
+            FolderChange::Append { .. } | FolderChange::Delete(_) => {
+                return Err(EditError::PropertySet);
+            }
         };
         let fields = value.fields();
         if fields.field_count() > 1 {
-            return Err(NameError::PropertyCount);
+            return Err(EditError::PropertyCount);
         }
         match path {
             Path::Field(UnindexedField::FolderDisplayName) => {
-                name = Some(
+                edit.name = Some(
                     fields
                         .display_name
                         .as_deref()
-                        .ok_or(NameError::PropertySet)?,
+                        .ok_or(EditError::PropertySet)?,
                 );
+            }
+            Path::Field(UnindexedField::FolderPermissionSet) => {
+                edit.permissions = Some(Some(
+                    fields
+                        .permission_set
+                        .as_ref()
+                        .ok_or(EditError::PropertySet)?,
+                ));
             }
             Path::Field(UnindexedField::FolderFolderClass)
                 if fields
                     .folder_class
                     .as_deref()
                     .is_some_and(|value| ContainerClass::parse(value) == *class) => {}
-            _ => return Err(NameError::PropertySet),
+            _ => return Err(EditError::PropertySet),
         }
     }
-    name.ok_or(NameError::PropertySet)
+    if edit.name.is_none() && edit.permissions.is_none() {
+        return Err(EditError::PropertySet);
+    }
+    Ok(edit)
 }
 
 pub(super) fn written_folder(

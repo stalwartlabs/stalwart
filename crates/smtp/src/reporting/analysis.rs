@@ -12,7 +12,7 @@ use ahash::AHashSet;
 #[cfg(feature = "enterprise")]
 use common::psl;
 // SPDX-SnippetEnd
-use common::Server;
+use common::{Server, network::memory::MemoryClass};
 use compact_str::{CompactString, ToCompactString, format_compact};
 use mail_parser::{Message, MessagePart, PartKind};
 use registry::{
@@ -36,6 +36,9 @@ use types::id::Id;
 // SPDX-SnippetEnd
 
 use crate::reporting::{inbound::LogReport, index::ExternalReportIndex};
+
+const PARSE_AMPLIFICATION: u64 = 32;
+const PARSED_ENTRY_SIZE: u64 = 640;
 
 enum Compression {
     None,
@@ -147,6 +150,11 @@ impl AnalyzeReport for Server {
     fn analyze_report(&self, message: Message<'static>, session_id: u64) {
         let core = self.clone();
         tokio::spawn(async move {
+            let mut memory = core.memory_reservation(MemoryClass::SmtpInbound);
+            if let Err(err) = memory.try_reserve_to(message.raw().len() as u64) {
+                trc::error!(err.span_id(session_id).caused_by(trc::location!()));
+                return;
+            }
             let from: String = message
                 .from()
                 .and_then(|a| a.last())
@@ -162,8 +170,18 @@ impl AnalyzeReport for Server {
             let subject: String = message.subject().unwrap_or_default().into();
             let reports = ReportData::extract(&message);
             let max_size = core.core.smtp.report.analysis.max_size;
+            let max_entries = core.core.smtp.report.analysis.max_entries;
 
             for report in reports {
+                let mut memory = memory.scope();
+                if !matches!(report.compression, Compression::None)
+                    && let Err(err) = memory.try_reserve_extra(
+                        (report.data.len() as u64).saturating_add(max_size as u64),
+                    )
+                {
+                    trc::error!(err.span_id(session_id).caused_by(trc::location!()));
+                    continue;
+                }
                 let data = match report.compression {
                     Compression::None => report.data,
                     Compression::Gzip => {
@@ -224,26 +242,38 @@ impl AnalyzeReport for Server {
                     }
                 };
 
-                let report = match report.format {
-                    Format::Dmarc(_) => match AggregateReport::parse_xml(&data) {
-                        Ok(report) => {
-                            // Log
-                            report.log();
-                            Format::Dmarc(report)
-                        }
-                        Err(err) => {
-                            trc::event!(
-                                IncomingReport(IncomingReportEvent::DmarcParseFailed),
-                                SpanId = session_id,
-                                From = CompactString::from(&from),
-                                Reason = err.to_compact_string(),
-                                CausedBy = trc::location!()
-                            );
+                let parsed_size = (data.len() as u64)
+                    .saturating_mul(PARSE_AMPLIFICATION)
+                    .min((max_entries as u64).saturating_mul(PARSED_ENTRY_SIZE));
+                if let Err(err) =
+                    memory.try_reserve_extra((data.len() as u64).saturating_add(parsed_size))
+                {
+                    trc::error!(err.span_id(session_id).caused_by(trc::location!()));
+                    continue;
+                }
 
-                            continue;
+                let report = match report.format {
+                    Format::Dmarc(_) => {
+                        match AggregateReport::parse_xml_with_limit(&data, max_entries) {
+                            Ok(report) => {
+                                // Log
+                                report.log();
+                                Format::Dmarc(report)
+                            }
+                            Err(err) => {
+                                trc::event!(
+                                    IncomingReport(IncomingReportEvent::DmarcParseFailed),
+                                    SpanId = session_id,
+                                    From = CompactString::from(&from),
+                                    Reason = err.to_compact_string(),
+                                    CausedBy = trc::location!()
+                                );
+
+                                continue;
+                            }
                         }
-                    },
-                    Format::Tls(_) => match TlsReport::parse_json(&data) {
+                    }
+                    Format::Tls(_) => match TlsReport::parse_json_with_limit(&data, max_entries) {
                         Ok(report) => {
                             // Log
                             report.log();

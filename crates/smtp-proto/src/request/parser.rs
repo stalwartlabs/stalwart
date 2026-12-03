@@ -12,8 +12,8 @@ use std::str::from_utf8;
 use crate::{xtext::XText, *};
 
 use super::scan::{
-    MEMCHR_MIN_LEN, TOKEN_UPPER, find_any3, find_any4, find_lf, find_non_atext, preceding_byte,
-    split_at_index,
+    MEMCHR_MIN_LEN, TOKEN_UPPER, find_any3, find_any4, find_lf, find_non_atext, find_quoted_stop,
+    preceding_byte, split_at_index,
 };
 use super::*;
 
@@ -391,7 +391,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
         loop {
             let slice = self.bytes.as_slice();
             let pos = if in_quote {
-                find_any4(slice, LF, b'"', b'\\', b'\r')
+                find_quoted_stop(slice)
             } else {
                 find_non_atext(slice)
             };
@@ -430,7 +430,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 | b'|'
                 | b'}'
                 | b'~'
-                | 0x7f..=u8::MAX => {}
+                | 0x80..=u8::MAX => {}
+                0..=0x1f | 0x7f if in_quote => {
+                    self.stop_char = ch;
+                    return Ok(None);
+                }
                 b'.' if !in_quote => {
                     if last_ch == b'.' || last_ch == b'@' || self.len_excluding_current(&value) == 0
                     {
@@ -439,6 +443,10 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     }
                 }
                 b'@' if !in_quote => {
+                    if last_ch == b'.' {
+                        self.stop_char = ch;
+                        return Ok(None);
+                    }
                     at_count += 1;
                     lp_len = self.len_excluding_current(&value);
                 }
@@ -448,7 +456,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     let value = value.data;
 
                     return Ok(match value.len() {
-                        1..=MAX_ADDRESS_LEN if at_count == 1 && lp_len > 0 => Some(value),
+                        len @ 1..=MAX_ADDRESS_LEN
+                            if at_count == 1 && lp_len > 0 && len > lp_len + 1 =>
+                        {
+                            Some(value)
+                        }
                         POSTMASTER_LEN
                             if at_count == 0 && value.eq_ignore_ascii_case(POSTMASTER) =>
                         {
@@ -476,7 +488,10 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                         let value = value.data;
 
                         let is_valid = value.is_empty()
-                            || value.len() <= MAX_ADDRESS_LEN && at_count == 1 && lp_len > 0;
+                            || value.len() <= MAX_ADDRESS_LEN
+                                && at_count == 1
+                                && lp_len > 0
+                                && value.len() > lp_len + 1;
 
                         return Ok(is_valid.then_some(value));
                     }
@@ -487,9 +502,16 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     let value = value.data;
 
                     let is_valid = value.is_empty()
-                        || value.len() <= MAX_ADDRESS_LEN && at_count == 1 && lp_len > 0;
+                        || value.len() <= MAX_ADDRESS_LEN
+                            && at_count == 1
+                            && lp_len > 0
+                            && value.len() > lp_len + 1;
 
                     return Ok(is_valid.then_some(value));
+                }
+                b'"' if !in_quote && at_count > 0 => {
+                    self.stop_char = ch;
+                    return Ok(None);
                 }
                 b'\"' if !in_quote || last_ch != b'\\' => {
                     in_quote = !in_quote;

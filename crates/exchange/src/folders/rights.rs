@@ -12,7 +12,7 @@ use utils::map::bitmap::Bitmap;
 pub const MAILBOX_VISIBLE: &[Acl] = &[Acl::Read];
 pub const CONTAINER_VISIBLE: &[Acl] = &[Acl::Read, Acl::ReadItems];
 
-const FOLDER_CONTACT: i32 = 0x0200;
+pub(crate) const FOLDER_CONTACT: i32 = 0x0200;
 const FREE_BUSY: i32 =
     FolderRights::FREE_BUSY_SIMPLE.bits() | FolderRights::FREE_BUSY_DETAILED.bits();
 
@@ -57,6 +57,10 @@ impl FolderRights {
 
     pub const fn with(self, other: FolderRights) -> Self {
         FolderRights(self.0 | other.0)
+    }
+
+    pub const fn without(self, other: FolderRights) -> Self {
+        FolderRights(self.0 & !other.0)
     }
 
     pub const fn contains(self, other: FolderRights) -> bool {
