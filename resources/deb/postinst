@@ -1,0 +1,92 @@
+#!/bin/sh
+
+#
+# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+#
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+#
+
+set -e
+
+_fresh=""
+
+if [ "$1" = "configure" ]; then
+    # Service account
+    if ! getent group stalwart > /dev/null; then
+        groupadd --system stalwart
+    fi
+    if ! getent passwd stalwart > /dev/null; then
+        useradd --system --gid stalwart --no-create-home --home-dir /var/lib/stalwart \
+            --shell /usr/sbin/nologin --comment "Stalwart service" stalwart
+    fi
+
+    # Directories and permissions, as set up by install.sh
+    for _dir in /etc/stalwart /var/lib/stalwart /var/log/stalwart; do
+        mkdir -p "$_dir"
+        chown stalwart:stalwart "$_dir"
+        chmod 0750 "$_dir"
+    done
+    chown root:stalwart /etc/stalwart/stalwart.env
+    chmod 0640 /etc/stalwart/stalwart.env
+
+    if [ ! -e /etc/stalwart/config.json ]; then
+        _fresh="1"
+    fi
+
+    # A unit written by install.sh takes precedence over the packaged one
+    if [ -e /etc/systemd/system/stalwart.service ]; then
+        echo "WARNING: /etc/systemd/system/stalwart.service (e.g. from install.sh) overrides" >&2
+        echo "         the packaged unit. Remove it and run 'systemctl daemon-reload' to use" >&2
+        echo "         /usr/lib/systemd/system/stalwart.service." >&2
+    fi
+fi
+
+# Enable the service (same as dh_installsystemd)
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ] ; then
+    # was-enabled defaults to true, so new installations run enable.
+    if deb-systemd-helper --quiet was-enabled 'stalwart.service'; then
+        # Enables the unit on first installation, creates new
+        # symlinks on upgrades if the unit file has changed.
+        deb-systemd-helper enable 'stalwart.service' > /dev/null || true
+    else
+        # Update the statefile to add new symlinks (if any), which need to be
+        # cleaned up on purge. Also remove old symlinks.
+        deb-systemd-helper update-state 'stalwart.service' > /dev/null || true
+    fi
+fi
+
+# Start on install, restart on upgrade (same as dh_installsystemd)
+if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ] ; then
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload > /dev/null || true
+        if [ -n "${2:-}" ]; then
+            _action=restart
+        else
+            _action=start
+        fi
+        deb-systemd-invoke $_action 'stalwart.service' > /dev/null || true
+    else
+        _fresh=""
+    fi
+fi
+
+if [ -n "$_fresh" ] && systemctl --quiet is-active stalwart.service; then
+    _host="$(hostname -f 2>/dev/null || hostname)"
+    _port="$(sed -n 's/^STALWART_RECOVERY_MODE_PORT=\([0-9][0-9]*\).*/\1/p' /etc/stalwart/stalwart.env 2>/dev/null | tail -n 1)"
+    cat <<EOF
+
+Stalwart is running in bootstrap mode. A temporary administrator
+password was generated at startup and printed to the service logs.
+
+To find the password, inspect the service logs:
+    journalctl -u stalwart -n 200 | grep -A8 'bootstrap mode'
+
+Or set STALWART_RECOVERY_ADMIN=admin:<password> in
+/etc/stalwart/stalwart.env and restart the service to pin a credential.
+
+Finish setup at: http://${_host}:${_port:-8080}/admin
+
+EOF
+fi
+
+exit 0

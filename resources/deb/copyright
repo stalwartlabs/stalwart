@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Stalwart
+Upstream-Contact: Stalwart Labs LLC <hello@stalw.art>
+Source: https://github.com/stalwartlabs/stalwart
+
+Files: *
+Copyright: 2020 Stalwart Labs LLC <hello@stalw.art>
+License: AGPL-3.0-only OR LicenseRef-SEL
+ The full license texts are available in /usr/share/doc/stalwart/licenses/.
