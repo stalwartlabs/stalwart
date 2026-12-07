@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
@@ -18,7 +18,11 @@ use super::{
     write::{file_answered_request, saved_destination},
 };
 use crate::{
-    eas::convert::flag::{FLAG_STATUS_ACTIVE, FlagKeys, LastVerb},
+    eas::convert::{
+        compose::{IMPORTANCE_HIGH, IMPORTANCE_LOW},
+        email::MESSAGE_CLASS_NOTE,
+        flag::{FLAG_STATUS_ACTIVE, FlagKeys, LastVerb},
+    },
     ews::{
         calendar::{
             Events,
@@ -72,7 +76,7 @@ use exchange_proto::{
             xprop::{ExtendedProperty, XPropTarget, XPropValue},
         },
     },
-    mapi::prop::OwnedPropValue,
+    mapi::prop::{OwnedPropValue, PropKeyRef, tags},
 };
 use http_proto::HttpResponse;
 use jiff::Timestamp;
@@ -175,6 +179,17 @@ fn response_reference<'v, 'x>(item: &'v Item<'x>) -> Option<&'v ItemId<'x>> {
 pub(super) enum MessageKind {
     Message,
     Post,
+    Note,
+}
+
+impl MessageKind {
+    fn default_keywords(self) -> (bool, bool) {
+        match self {
+            MessageKind::Message => (true, true),
+            MessageKind::Note => (true, false),
+            MessageKind::Post => (false, false),
+        }
+    }
 }
 
 pub(super) struct MessageView<'v> {
@@ -185,21 +200,22 @@ pub(super) struct MessageView<'v> {
 
 impl<'v> MessageView<'v> {
     pub(super) fn of(item: &'v Item<'v>) -> Option<Result<Self, ItemError>> {
-        let (view, base) = match item {
-            Item::Message(message) => {
-                return Some(Ok(MessageView {
+        let (mut view, base) = match item {
+            Item::Message(message) => (
+                MessageView {
                     item: &message.item,
                     message: Cow::Borrowed(&message.message),
                     kind: MessageKind::Message,
-                }));
-            }
+                },
+                None,
+            ),
             Item::Item(fields) => (
                 MessageView {
                     item: fields,
                     message: Cow::Owned(MessageFields::default()),
                     kind: MessageKind::Message,
                 },
-                CLASS_NOTE,
+                Some(CLASS_NOTE),
             ),
             Item::PostItem(post) => (
                 MessageView {
@@ -212,14 +228,27 @@ impl<'v> MessageView<'v> {
                     }),
                     kind: MessageKind::Post,
                 },
-                CLASS_POST,
+                Some(CLASS_POST),
             ),
             _ => return None,
         };
-        Some(match view.item.item_class.as_deref() {
-            Some(class) if !is_class_of(class, base) => Err(ItemError::ObjectTypeChanged),
+        Some(match (view.item.item_class.as_deref(), base) {
+            (Some(class), Some(CLASS_NOTE) | None) if is_class_of(class, MESSAGE_CLASS_NOTE) => {
+                view.kind = MessageKind::Note;
+                Ok(view)
+            }
+            (Some(class), Some(base)) if !is_class_of(class, base) => {
+                Err(ItemError::ObjectTypeChanged)
+            }
             _ => Ok(view),
         })
+    }
+
+    fn note_class(&self) -> Option<&'v str> {
+        self.item
+            .item_class
+            .as_deref()
+            .filter(|_| self.kind == MessageKind::Note)
     }
 }
 
@@ -959,8 +988,8 @@ fn compose(
         builder = builder.subject(subject.as_ref());
     }
     match item.importance {
-        Some(Importance::High) => builder = builder.header("Importance", Raw::new("high")),
-        Some(Importance::Low) => builder = builder.header("Importance", Raw::new("low")),
+        Some(Importance::High) => builder = builder.header("Importance", Raw::new(IMPORTANCE_HIGH)),
+        Some(Importance::Low) => builder = builder.header("Importance", Raw::new(IMPORTANCE_LOW)),
         Some(Importance::Normal) | None => {}
     }
     if let Some(in_reply_to) = item.in_reply_to.as_deref().and_then(header_value) {
@@ -1111,16 +1140,22 @@ impl<'x> Stored<'x> {
             keys.get_or_insert_with(FlagKeys::new)
                 .ews_edits(&flag, stored_edit(&mut carried));
         }
+        if let Some(class) = message.note_class() {
+            carried.push(encode_property(
+                PropKeyRef::Tag(tags::MESSAGE_CLASS.id()),
+                &OwnedPropValue::Unicode(class.into()),
+            ));
+        }
         carried.sort_by(|a, b| a.key.cmp(&b.key));
         carried.dedup_by(|a, b| a.key == b.key);
         if let Some(is_read) = message.message.is_read {
             seen = Some(is_read);
         }
-        let unset_default = message.kind == MessageKind::Message;
+        let (seen_default, draft_default) = message.kind.default_keywords();
         let mut keywords = Vec::with_capacity(6);
         for (set, keyword) in [
-            (seen.unwrap_or(unset_default), Keyword::Seen),
-            (draft.unwrap_or(unset_default), Keyword::Draft),
+            (seen.unwrap_or(seen_default), Keyword::Seen),
+            (draft.unwrap_or(draft_default), Keyword::Draft),
             (flagged, Keyword::Flagged),
             (answered, Keyword::Answered),
             (forwarded, Keyword::Forwarded),

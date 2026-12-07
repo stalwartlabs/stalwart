@@ -213,7 +213,7 @@ fn allowed_media_type(media_type: &str) -> Option<&'static str> {
     .copied()
 }
 
-fn sniff_media_type(contents: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_media_type(contents: &[u8]) -> Option<&'static str> {
     if contents.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if contents.starts_with(&[0xFF, 0xD8, 0xFF]) {

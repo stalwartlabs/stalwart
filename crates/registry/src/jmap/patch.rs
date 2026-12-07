@@ -135,6 +135,22 @@ impl<'x> JsonPointerPatch<'x> {
         self.ptr.to_string()
     }
 
+    fn invalid_key(&self, key: Option<&Key<'_, Property>>) -> PatchError {
+        let mut items = self
+            .ptr
+            .as_slice()
+            .get(..self.pos)
+            .unwrap_or_default()
+            .to_vec();
+        if let Some(key) = key {
+            items.push(JsonPointerItem::Key(Key::Owned(key.to_string().into_owned())));
+        }
+        PatchError {
+            path: JsonPointer::new(items).to_string(),
+            message: "Invalid key for object property".into(),
+        }
+    }
+
     pub fn has_next(&self) -> bool {
         self.ptr.as_slice().len() > self.pos
     }
@@ -326,64 +342,94 @@ impl<T: EnumImpl> RegistryJsonEnumPatch for T {
             *self = new_value;
             pointer.assert_eof()
         } else {
+            let type_name = std::any::type_name::<T>();
+            let type_name = type_name
+                .rsplit_once("::")
+                .map_or(type_name, |(_, name)| name);
             Err(PatchError::new(
                 pointer,
-                format!("Invalid value {:?} for enum type {:?}.", value, self),
+                format!("Invalid value {value:?} for enum type {type_name}."),
             ))
         }
     }
 }
 
-impl<K: MapItem, V: RegistryJsonPatch> RegistryJsonPatch for VecMap<K, V> {
+impl<K: MapItem, V: RegistryJsonPatch + PartialEq> RegistryJsonPatch for VecMap<K, V> {
     fn patch<'x>(
         &mut self,
-        mut pointer: JsonPointerPatch<'_>,
+        pointer: JsonPointerPatch<'_>,
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
-        match (pointer.next(), value) {
-            (Some(JsonPointerItem::Number(idx)), value) => {
-                if let Some(key) = K::try_from_integer(*idx) {
-                    return if matches!(value, Value::Null) && !pointer.has_next() {
-                        self.remove(&key);
-                        Ok(MaybeUnpatched::Patched)
-                    } else {
-                        self.get_mut_or_insert(key).patch(pointer, value)
-                    };
-                }
-            }
-            (Some(JsonPointerItem::Key(key)), value) => {
-                if let Some(key) = K::try_from_string(key.to_string().as_ref()) {
-                    return if matches!(value, Value::Null) && !pointer.has_next() {
-                        self.remove(&key);
-                        Ok(MaybeUnpatched::Patched)
-                    } else {
-                        self.get_mut_or_insert(key).patch(pointer, value)
-                    };
-                }
-            }
-            (None, Value::Object(items)) => {
-                self.clear();
-                for (key, value) in items.into_vec() {
-                    if let Some(key) = K::try_from_string(key.to_string().as_ref()) {
-                        let mut inner = V::default();
-                        inner.patch(pointer.clone(), value)?;
-                        self.set(key, inner);
-                    } else {
-                        return Err(PatchError::new(
-                            pointer.clone(),
-                            "Invalid key for object property",
-                        ));
-                    }
-                }
-                return Ok(MaybeUnpatched::Patched);
-            }
-            _ => {}
-        }
+        patch_vec_map(self, pointer, value, <V as RegistryJsonPatch>::patch)
+    }
+}
 
-        Err(PatchError::new(
-            pointer,
-            "Invalid value for object property",
-        ))
+impl<K: MapItem, V: EnumImpl + Default> RegistryJsonEnumPatch for VecMap<K, V> {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        patch_vec_map(self, pointer, value, <V as RegistryJsonEnumPatch>::patch)
+    }
+}
+
+fn patch_vec_map<'x, K: MapItem, V: Default + PartialEq>(
+    map: &mut VecMap<K, V>,
+    mut pointer: JsonPointerPatch<'_>,
+    value: JmapValue<'x>,
+    patch_value: impl Fn(&mut V, JsonPointerPatch<'_>, JmapValue<'x>) -> PatchResult<'x>,
+) -> PatchResult<'x> {
+    let key = match (pointer.next(), &value) {
+        (Some(JsonPointerItem::Number(idx)), _) => K::try_from_integer(*idx),
+        (Some(JsonPointerItem::Key(key)), _) => K::try_from_string(key.to_string().as_ref()),
+        (None, Value::Object(_)) => {
+            let Value::Object(items) = value else {
+                return Err(PatchError::new(
+                    pointer,
+                    "Invalid value for object property",
+                ));
+            };
+            map.clear();
+            for (key, value) in items.into_vec() {
+                let Some(map_key) = K::try_from_string(key.to_string().as_ref()) else {
+                    return Err(pointer.invalid_key(Some(&key)));
+                };
+                let mut inner = V::default();
+                patch_value(&mut inner, pointer.clone(), value)?;
+                map.set(map_key, inner);
+            }
+            return Ok(MaybeUnpatched::Patched);
+        }
+        _ => {
+            return Err(PatchError::new(
+                pointer,
+                "Invalid value for object property",
+            ));
+        }
+    };
+    let Some(key) = key else {
+        return Err(pointer.invalid_key(None));
+    };
+    let is_removal = matches!(value, Value::Null) && !pointer.has_next();
+
+    if let Some(entry) = map.get_mut(&key) {
+        if is_removal {
+            map.remove(&key);
+            Ok(MaybeUnpatched::Patched)
+        } else {
+            patch_value(entry, pointer, value)
+        }
+    } else if is_removal {
+        Ok(MaybeUnpatched::Patched)
+    } else {
+        let is_nested = pointer.has_next();
+        let mut entry = V::default();
+        let result = patch_value(&mut entry, pointer, value)?;
+        if !is_nested || entry != V::default() {
+            map.set(key, entry);
+        }
+        Ok(result)
     }
 }
 

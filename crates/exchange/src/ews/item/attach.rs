@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
     content::DraftEdit,
     create::{MessageView, decoded, ingest_error, message_raw},
     edit::apply_carried,
-    writable_mail,
+    mailbox_node, writable_mail,
 };
 use crate::{
     cache::ExchangeCacheFetch,
@@ -19,6 +19,7 @@ use crate::{
         context::{EwsCaller, EwsContext},
         reply::{RESPONSE_CAPACITY, ews_response},
     },
+    folders::ContainerClass,
     mail::{fetch_raw_message, keywords_fit},
     store::{
         account::ExchangeAccountStore,
@@ -299,7 +300,13 @@ pub(super) async fn rewrite_draft(
             Ok(item) => item,
             Err(err) => return Ok(Err(err)),
         };
-        if data.keywords & (1 << DRAFT) == 0 {
+        if data.keywords & (1 << DRAFT) == 0
+            && ctx
+                .folder_tree(server)
+                .await?
+                .get(mailbox_node(item.mailbox_id))
+                .is_none_or(|entry| entry.class != ContainerClass::StickyNote)
+        {
             return Ok(Err(ItemError::NotADraft));
         }
         if edit

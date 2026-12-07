@@ -97,16 +97,21 @@ impl UidPrivacyConflicts {
         if touched.is_empty() {
             return conflicts;
         }
-        for resource in cache.resources.iter_run(false) {
-            if let Some(events) = resource.uid().and_then(|uid| touched.get_mut(uid)) {
-                events.documents.push((
-                    resource.document_id(),
-                    resource
-                        .event_flags()
-                        .map(EventPrivacy::from_flags)
-                        .unwrap_or_default(),
-                ));
-            }
+        for (uid, events) in &mut touched {
+            events.documents.extend(
+                cache
+                    .resources
+                    .find_by_uid(Cow::Borrowed(uid.as_ref()))
+                    .map(|resource| {
+                        (
+                            resource.document_id(),
+                            resource
+                                .event_flags()
+                                .map(EventPrivacy::from_flags)
+                                .unwrap_or_default(),
+                        )
+                    }),
+            );
         }
 
         for events in touched.into_values() {

@@ -21,18 +21,13 @@ use crate::{
 use common::{
     DavName, GroupwareResources, Server,
     auth::AccessToken,
-    storage::{
-        batch::MAX_BATCH_DOCUMENTS, create_lock::CreateLock, index::PresenceFlags,
-        metadata::StoredEntry,
-    },
+    storage::{batch::MAX_BATCH_DOCUMENTS, index::PresenceFlags, metadata::StoredEntry},
 };
 use dav_proto::{Depth, RequestHeaders, schema::response::CardCondition};
 use groupware::{
     DestroyArchive, Disposal,
     cache::GroupwareCache,
-    contact::{
-        AddressBook, AddressBookPreferences, ArchivedContactCard, ContactCard, ContactCardContent,
-    },
+    contact::{AddressBook, AddressBookPreferences, ContactCard, ContactCardContent},
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
@@ -477,60 +472,14 @@ async fn copy_card(
     let card = card_
         .to_unarchived::<ContactCard>()
         .caused_by(trc::location!())?;
-    let uid = Some(card.inner.uid.as_str()).filter(|uid| !uid.is_empty());
-    let locks = server
-        .acquire_create_locks(
-            uid.map(|uid| CreateLock::uid(to_account_id, Collection::ContactCard, uid))
-                .into_iter()
-                .collect(),
-        )
-        .await?;
-    let result = copy_card_locked(
-        server,
-        access_token,
-        to_resources,
-        card,
-        uid,
-        from_account_id,
-        from_document_id,
-        to_account_id,
-        to_document_id,
-        to_addressbook_id,
-        new_name,
-    )
-    .await;
-    server.release_create_locks(locks).await;
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn copy_card_locked(
-    server: &Server,
-    access_token: &AccessToken,
-    to_resources: &GroupwareResources,
-    card: Archive<&ArchivedContactCard>,
-    uid: Option<&str>,
-    from_account_id: u32,
-    from_document_id: u32,
-    to_account_id: u32,
-    to_document_id: Option<u32>,
-    to_addressbook_id: u32,
-    new_name: &str,
-) -> crate::Result<HttpResponse> {
     let mut batch = BatchBuilder::new();
 
     // Validate UID
-    if uid.is_some() {
-        let current = server
-            .fetch_locked_groupware_resources(
-                access_token.account_id(),
-                to_account_id,
-                SyncCollection::AddressBook,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        assert_is_unique_uid(&current, to_addressbook_id, uid)?;
-    }
+    assert_is_unique_uid(
+        to_resources,
+        to_addressbook_id,
+        Some(card.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
+    )?;
     if from_account_id == to_account_id
         && card
             .inner
@@ -549,6 +498,15 @@ async fn copy_card_locked(
         )));
     }
 
+    delete_overwritten_card(
+        server,
+        access_token,
+        to_account_id,
+        to_document_id,
+        to_addressbook_id,
+        &mut batch,
+    )
+    .await?;
     if from_account_id == to_account_id {
         let mut new_card = card
             .deserialize::<ContactCard>()
@@ -644,47 +602,12 @@ async fn copy_card_locked(
             .caused_by(trc::location!())?;
     }
 
-    let response = if let Some(to_document_id) = to_document_id {
-        // Overwrite card on destination
-        let card_ = server
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                to_account_id,
-                Collection::ContactCard,
-                to_document_id,
-            ))
-            .await
-            .caused_by(trc::location!())?;
-        if let Some(card_) = card_ {
-            let card = card_
-                .to_unarchived::<ContactCard>()
-                .caused_by(trc::location!())?;
-
-            DestroyArchive(card)
-                .delete(
-                    server,
-                    access_token.changed_by(),
-                    to_account_id,
-                    to_document_id,
-                    to_addressbook_id,
-                    None,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-        }
-
-        Ok(HttpResponse::new(StatusCode::NO_CONTENT))
-    } else {
-        Ok(HttpResponse::new(StatusCode::CREATED))
-    };
-
     server
         .commit_batch(batch)
         .await
         .caused_by(trc::location!())?;
 
-    response
+    Ok(HttpResponse::new(overwrite_status(to_document_id)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -717,68 +640,27 @@ async fn move_card(
         .caused_by(trc::location!())?;
 
     // Validate UID
-    let uid = Some(card.inner.uid.as_str()).filter(|uid| {
-        !uid.is_empty()
-            && (from_account_id != to_account_id
-                || from_addressbook_id != to_addressbook_id
-                || to_document_id.is_none())
-    });
-    let locks = server
-        .acquire_create_locks(
-            uid.map(|uid| CreateLock::uid(to_account_id, Collection::ContactCard, uid))
-                .into_iter()
-                .collect(),
-        )
-        .await?;
-    let result = move_card_locked(
-        server,
-        access_token,
-        to_resources,
-        card,
-        uid,
-        from_account_id,
-        from_document_id,
-        from_addressbook_id,
-        from_resource_path,
-        to_account_id,
-        to_document_id,
-        to_addressbook_id,
-        new_name,
-    )
-    .await;
-    server.release_create_locks(locks).await;
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn move_card_locked(
-    server: &Server,
-    access_token: &AccessToken,
-    to_resources: &GroupwareResources,
-    card: Archive<&ArchivedContactCard>,
-    uid: Option<&str>,
-    from_account_id: u32,
-    from_document_id: u32,
-    from_addressbook_id: u32,
-    from_resource_path: String,
-    to_account_id: u32,
-    to_document_id: Option<u32>,
-    to_addressbook_id: u32,
-    new_name: &str,
-) -> crate::Result<HttpResponse> {
-    if uid.is_some() {
-        let current = server
-            .fetch_locked_groupware_resources(
-                access_token.account_id(),
-                to_account_id,
-                SyncCollection::AddressBook,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        assert_is_unique_uid(&current, to_addressbook_id, uid)?;
+    if from_account_id != to_account_id
+        || from_addressbook_id != to_addressbook_id
+        || to_document_id.is_none()
+    {
+        assert_is_unique_uid(
+            to_resources,
+            to_addressbook_id,
+            Some(card.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
+        )?;
     }
 
     let mut batch = BatchBuilder::new();
+    delete_overwritten_card(
+        server,
+        access_token,
+        to_account_id,
+        to_document_id,
+        to_addressbook_id,
+        &mut batch,
+    )
+    .await?;
     if from_account_id == to_account_id {
         let mut name_idx = None;
         for (idx, name) in card.inner.names.iter().enumerate() {
@@ -915,47 +797,61 @@ async fn move_card_locked(
             .caused_by(trc::location!())?;
     }
 
-    let response = if let Some(to_document_id) = to_document_id {
-        // Overwrite card on destination
-        let card_ = server
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                to_account_id,
-                Collection::ContactCard,
-                to_document_id,
-            ))
-            .await
-            .caused_by(trc::location!())?;
-        if let Some(card_) = card_ {
-            let card = card_
-                .to_unarchived::<ContactCard>()
-                .caused_by(trc::location!())?;
-
-            DestroyArchive(card)
-                .delete(
-                    server,
-                    access_token.changed_by(),
-                    to_account_id,
-                    to_document_id,
-                    to_addressbook_id,
-                    None,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-        }
-
-        Ok(HttpResponse::new(StatusCode::NO_CONTENT))
-    } else {
-        Ok(HttpResponse::new(StatusCode::CREATED))
-    };
-
     server
         .commit_batch(batch)
         .await
         .caused_by(trc::location!())?;
 
-    response
+    Ok(HttpResponse::new(overwrite_status(to_document_id)))
+}
+
+async fn delete_overwritten_card(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    document_id: Option<u32>,
+    addressbook_id: u32,
+    batch: &mut BatchBuilder,
+) -> crate::Result<()> {
+    let Some(document_id) = document_id else {
+        return Ok(());
+    };
+    if let Some(card_) = server
+        .store()
+        .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
+            account_id,
+            Collection::ContactCard,
+            document_id,
+        ))
+        .await
+        .caused_by(trc::location!())?
+    {
+        DestroyArchive(
+            card_
+                .to_unarchived::<ContactCard>()
+                .caused_by(trc::location!())?,
+        )
+        .delete(
+            server,
+            access_token.changed_by(),
+            account_id,
+            document_id,
+            addressbook_id,
+            None,
+            batch,
+        )
+        .await
+        .caused_by(trc::location!())?;
+    }
+    Ok(())
+}
+
+fn overwrite_status(to_document_id: Option<u32>) -> StatusCode {
+    if to_document_id.is_some() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CREATED
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

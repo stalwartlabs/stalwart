@@ -22,7 +22,32 @@ use jiff::{
     Timestamp,
     civil::{Date, DateTime, ISOWeekDate, Weekday},
 };
-use std::fmt::Write;
+use std::{fmt::Write, iter};
+
+const HOURS_PER_DAY: u8 = 24;
+const MINUTES_PER_HOUR: u8 = 60;
+const MONTHS: OrdinalRange = OrdinalRange(12);
+const WEEKDAY_ORDINALS: OrdinalRange = OrdinalRange(53);
+const MONTH_DAYS: OrdinalRange = OrdinalRange(31);
+const YEAR_DAYS: OrdinalRange = OrdinalRange(366);
+const WEEK_NUMBERS: OrdinalRange = OrdinalRange(53);
+const SET_POSITIONS: OrdinalRange = OrdinalRange(366);
+const WEEKDAYS: [ICalendarWeekday; 7] = [
+    ICalendarWeekday::Sunday,
+    ICalendarWeekday::Monday,
+    ICalendarWeekday::Tuesday,
+    ICalendarWeekday::Wednesday,
+    ICalendarWeekday::Thursday,
+    ICalendarWeekday::Friday,
+    ICalendarWeekday::Saturday,
+];
+const WEEKDAY_SLOTS: u32 = WEEKDAY_ORDINALS.len() + 1;
+const DAY_WORDS: usize = words_for(WEEKDAY_SLOTS * WEEKDAYS.len() as u32);
+const MONTH_WORDS: usize = MONTHS.words();
+const MONTH_DAY_WORDS: usize = MONTH_DAYS.words();
+const YEAR_DAY_WORDS: usize = YEAR_DAYS.words();
+const WEEK_NO_WORDS: usize = WEEK_NUMBERS.words();
+const SET_POS_WORDS: usize = SET_POSITIONS.words();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateStyle {
@@ -142,69 +167,118 @@ impl TextFormatter {
         self.write_frequency(out, &rule.freq, rule.interval.unwrap_or(1));
 
         if !rule.byday.is_empty() {
+            let mut days = BitSet::<DAY_WORDS>::default();
+            for day in &rule.byday {
+                let slot = match day.ordwk {
+                    None | Some(0) => Some(0),
+                    Some(ordwk) => WEEKDAY_ORDINALS.index(ordwk.into()).map(|index| index + 1),
+                };
+                if let Some(slot) = slot {
+                    days.insert(slot * WEEKDAYS.len() + day.weekday as usize);
+                }
+            }
+            let mut items = days.iter().filter_map(|bit| {
+                let slot = bit / WEEKDAYS.len();
+                Some(ICalendarDay {
+                    ordwk: slot
+                        .checked_sub(1)
+                        .map(|index| WEEKDAY_ORDINALS.value(index) as i16),
+                    weekday: *WEEKDAYS.get(bit % WEEKDAYS.len())?,
+                })
+            });
             self.write_clause(out, start, self.locale.calendar_rrule_on, |out| {
-                self.write_list(out, rule.byday.len(), |out, index| {
-                    self.write_day(out, &rule.byday[index])
+                self.write_list(out, days.len(), |out, _| {
+                    if let Some(day) = items.next() {
+                        self.write_day(out, &day);
+                    }
                 })
             });
         }
 
         if !rule.byhour.is_empty() || !rule.byminute.is_empty() {
-            let hours = rule.byhour.len().max(1);
-            let minutes = rule.byminute.len().max(1);
+            let hours = distinct_values(&rule.byhour, HOURS_PER_DAY);
+            let minutes = distinct_values(&rule.byminute, MINUTES_PER_HOUR);
+            let len = hours.count_ones() as usize * minutes.count_ones() as usize;
+            let mut times = set_bits(hours)
+                .flat_map(|hour| set_bits(minutes).map(move |minute| (hour, minute)));
             self.write_clause(out, start, self.locale.calendar_rrule_at, |out| {
-                self.write_list(out, hours * minutes, |out, index| {
-                    let hour = rule.byhour.get(index / minutes).copied().unwrap_or(0);
-                    let minute = rule.byminute.get(index % minutes).copied().unwrap_or(0);
-                    let _ = write!(out, "{hour:02}:{minute:02}");
+                self.write_list(out, len, |out, _| {
+                    if let Some((hour, minute)) = times.next() {
+                        let _ = write!(out, "{hour:02}:{minute:02}");
+                    }
                 })
             });
         }
 
         if !rule.bymonthday.is_empty() {
+            let month_days = OrdinalSet::<MONTH_DAY_WORDS>::new(
+                rule.bymonthday.iter().map(|day| i32::from(*day)),
+                MONTH_DAYS,
+            );
+            let mut items = month_days.iter();
             self.write_clause(out, start, self.locale.calendar_rrule_on_the, |out| {
-                self.write_list(out, rule.bymonthday.len(), |out, index| {
-                    self.write_signed_ordinal(out, rule.bymonthday[index] as i32)
+                self.write_list(out, month_days.len(), |out, _| {
+                    if let Some(day) = items.next() {
+                        self.write_signed_ordinal(out, day);
+                    }
                 })
             });
         }
 
         if !rule.bymonth.is_empty() {
+            let months = OrdinalSet::<MONTH_WORDS>::new(
+                rule.bymonth.iter().map(|month| i32::from(month.month())),
+                MONTHS,
+            );
+            let mut items = months.iter();
             self.write_clause(out, start, self.locale.calendar_rrule_in, |out| {
-                self.write_list(out, rule.bymonth.len(), |out, index| {
-                    self.write_month(out, rule.bymonth[index].month())
+                self.write_list(out, months.len(), |out, _| {
+                    if let Some(month) = items.next() {
+                        self.write_month(out, month.unsigned_abs() as u8);
+                    }
                 })
             });
         }
 
         if !rule.byyearday.is_empty() {
+            let year_days = OrdinalSet::<YEAR_DAY_WORDS>::new(
+                rule.byyearday.iter().map(|day| i32::from(*day)),
+                YEAR_DAYS,
+            );
+            let mut items = year_days.iter();
             self.write_clause(out, start, self.locale.calendar_rrule_on, |out| {
-                self.write_list(out, rule.byyearday.len(), |out, index| {
-                    self.write_counted(
-                        out,
-                        rule.byyearday[index] as i32,
-                        self.locale.calendar_rrule_year_day,
-                    )
+                self.write_list(out, year_days.len(), |out, _| {
+                    if let Some(day) = items.next() {
+                        self.write_counted(out, day, self.locale.calendar_rrule_year_day);
+                    }
                 })
             });
         }
 
         if !rule.byweekno.is_empty() {
+            let week_numbers = OrdinalSet::<WEEK_NO_WORDS>::new(
+                rule.byweekno.iter().map(|week| i32::from(*week)),
+                WEEK_NUMBERS,
+            );
+            let mut items = week_numbers.iter();
             self.write_clause(out, start, self.locale.calendar_rrule_in, |out| {
-                self.write_list(out, rule.byweekno.len(), |out, index| {
-                    self.write_counted(
-                        out,
-                        rule.byweekno[index] as i32,
-                        self.locale.calendar_rrule_week_no,
-                    )
+                self.write_list(out, week_numbers.len(), |out, _| {
+                    if let Some(week) = items.next() {
+                        self.write_counted(out, week, self.locale.calendar_rrule_week_no);
+                    }
                 })
             });
         }
 
         if !rule.bysetpos.is_empty() {
+            let set_positions =
+                OrdinalSet::<SET_POS_WORDS>::new(rule.bysetpos.iter().copied(), SET_POSITIONS);
+            let mut items = set_positions.iter();
             self.write_clause(out, start, self.locale.calendar_rrule_setpos, |out| {
-                self.write_list(out, rule.bysetpos.len(), |out, index| {
-                    self.write_signed_ordinal(out, rule.bysetpos[index])
+                self.write_list(out, set_positions.len(), |out, _| {
+                    if let Some(position) = items.next() {
+                        self.write_signed_ordinal(out, position);
+                    }
                 })
             });
         }
@@ -424,6 +498,126 @@ fn write_number(out: &mut String, template: &str, placeholder: &str, value: u64)
     }
 
     out.push_str(rest);
+}
+
+fn distinct_values(values: &[u8], end: u8) -> u64 {
+    values
+        .iter()
+        .filter(|value| **value < end)
+        .fold(0u64, |mask, value| mask | (1 << value))
+        .max(1)
+}
+
+#[derive(Clone, Copy)]
+struct BitSet<const WORDS: usize> {
+    words: [u64; WORDS],
+    len: usize,
+}
+
+impl<const WORDS: usize> Default for BitSet<WORDS> {
+    fn default() -> Self {
+        Self {
+            words: [0; WORDS],
+            len: 0,
+        }
+    }
+}
+
+impl<const WORDS: usize> BitSet<WORDS> {
+    fn insert(&mut self, index: usize) {
+        let bits = u64::BITS as usize;
+        if let Some(word) = self.words.get_mut(index / bits) {
+            let mask = 1 << (index % bits);
+            if *word & mask == 0 {
+                *word |= mask;
+                self.len += 1;
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn iter(self) -> impl Iterator<Item = usize> {
+        let mut words = self.words;
+        let mut word_index = 0;
+        iter::from_fn(move || {
+            loop {
+                let word = words.get_mut(word_index)?;
+                if *word != 0 {
+                    let bit = word.trailing_zeros() as usize;
+                    *word &= *word - 1;
+                    return Some(word_index * u64::BITS as usize + bit);
+                }
+                word_index += 1;
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OrdinalRange(u32);
+
+impl OrdinalRange {
+    const fn len(self) -> u32 {
+        2 * self.0
+    }
+
+    const fn words(self) -> usize {
+        words_for(self.len())
+    }
+
+    fn index(self, value: i32) -> Option<usize> {
+        let magnitude = value.unsigned_abs();
+        if magnitude == 0 || magnitude > self.0 {
+            return None;
+        }
+        let offset = if value < 0 { self.0 } else { 0 };
+        usize::try_from(offset + magnitude - 1).ok()
+    }
+
+    fn value(self, index: usize) -> i32 {
+        let index = index as i32;
+        let max = self.0 as i32;
+        if index < max {
+            index + 1
+        } else {
+            max - index - 1
+        }
+    }
+}
+
+struct OrdinalSet<const WORDS: usize> {
+    bits: BitSet<WORDS>,
+    range: OrdinalRange,
+}
+
+impl<const WORDS: usize> OrdinalSet<WORDS> {
+    fn new(values: impl Iterator<Item = i32>, range: OrdinalRange) -> Self {
+        let mut bits = BitSet::default();
+        for index in values.filter_map(|value| range.index(value)) {
+            bits.insert(index);
+        }
+        Self { bits, range }
+    }
+
+    fn len(&self) -> usize {
+        self.bits.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = i32> {
+        let range = self.range;
+        self.bits.iter().map(move |index| range.value(index))
+    }
+}
+
+const fn words_for(bits: u32) -> usize {
+    bits.div_ceil(u64::BITS) as usize
+}
+
+fn set_bits(mask: u64) -> impl Iterator<Item = u8> {
+    (0..u64::BITS as u8).filter(move |bit| mask & (1 << bit) != 0)
 }
 
 pub fn hyperlink(value: &str) -> Option<&str> {

@@ -7,7 +7,6 @@
 use crate::{
     DavError, DavErrorCondition, DavMethod,
     common::{
-        create::CreateLockHandler,
         lock::{LockRequestHandler, ResourceState},
         uri::DavUriResource,
     },
@@ -193,15 +192,6 @@ impl CardUpdateRequestHandler for Server {
             )
             .await?;
 
-            let lock = self
-                .lock_create(
-                    access_token,
-                    account_id,
-                    SyncCollection::AddressBook,
-                    resource_name,
-                    headers,
-                )
-                .await?;
             let written = writer
                 .create(
                     new,
@@ -211,9 +201,7 @@ impl CardUpdateRequestHandler for Server {
                         size: Some(bytes.len()),
                     },
                 )
-                .await;
-            self.release_create_lock(&lock).await;
-            let written = written?;
+                .await?;
 
             Ok(HttpResponse::new(StatusCode::CREATED).with_etag(written.etag))
         } else {

@@ -12,7 +12,10 @@ use calcard::{
     },
     jscalendar::{JSCalendar, JSCalendarProperty, JSCalendarType, JSCalendarValue},
 };
-use common::{DavName, GroupwareResources, Server, storage::dav::CachedUid};
+use common::{
+    DavName, GroupwareResources, Server,
+    storage::{dav::CachedUid, index::UniqueClaim},
+};
 use groupware::calendar::{
     CalendarEventContent,
     expand::{ComponentRecurrenceId, RecurrenceKey},
@@ -23,8 +26,8 @@ use jmap_tools::{Key, Map, Value};
 use std::borrow::Cow;
 use store::{
     ValueKey,
-    ahash::{AHashMap, AHashSet},
-    write::{Archive, ArchiveBytes},
+    ahash::AHashMap,
+    write::{Archive, ArchiveBytes, BatchBuilder},
 };
 use trc::AddContext;
 use types::{blob::BlobId, collection::Collection, field::CalendarEventField, id::Id};
@@ -76,6 +79,27 @@ enum UidEntry {
     },
 }
 
+pub struct UidRelease {
+    calendar_id: u32,
+    document_id: u32,
+}
+
+impl UidRelease {
+    pub fn write(&self, batch: &mut BatchBuilder, account_id: u32, uid: &str) {
+        UniqueClaim::new(
+            CalendarEventField::UidClaim.into(),
+            uid.as_bytes(),
+            [self.calendar_id],
+        )
+        .release_by(
+            batch
+                .with_account_id(account_id)
+                .with_collection(Collection::CalendarEvent),
+            self.document_id,
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct UidIndex<'x>(AHashMap<Cow<'x, str>, Vec<UidEntry>>);
 
@@ -84,23 +108,29 @@ impl<'x> UidIndex<'x> {
         resources: &'x GroupwareResources,
         cached_uids: impl IntoIterator<Item = Cow<'y, str>>,
     ) -> Self {
-        let uids = cached_uids.into_iter().collect::<AHashSet<_>>();
-        let mut index = AHashMap::with_capacity(uids.len());
-        if !uids.is_empty() {
-            for resource in resources.resources.iter_run(false) {
-                if let Some(uid) = resource.uid().filter(|uid| uids.contains(*uid)) {
-                    index
-                        .entry(Cow::Borrowed(uid))
-                        .or_insert_with(Vec::new)
-                        .push(UidEntry::Stored {
-                            document_id: resource.document_id(),
-                            calendar_ids: resource
-                                .child_names()
-                                .iter()
-                                .map(|name| name.parent_id)
-                                .collect(),
-                        });
-                }
+        let mut index = AHashMap::new();
+        for uid in cached_uids {
+            if index.contains_key(uid.as_ref()) {
+                continue;
+            }
+            let mut key = None;
+            let entries = resources
+                .resources
+                .find_by_uid(Cow::Borrowed(uid.as_ref()))
+                .map(|resource| {
+                    key = resource.uid();
+                    UidEntry::Stored {
+                        document_id: resource.document_id(),
+                        calendar_ids: resource
+                            .child_names()
+                            .iter()
+                            .map(|name| name.parent_id)
+                            .collect(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            if let Some(key) = key {
+                index.insert(Cow::Borrowed(key), entries);
             }
         }
         UidIndex(index)
@@ -136,10 +166,11 @@ impl<'x> UidIndex<'x> {
         names: &[DavName],
         document_id: Option<u32>,
         will_destroy: &[Id],
-    ) -> trc::Result<Result<(), SetError<JSCalendarProperty<Id>>>> {
+    ) -> trc::Result<Result<Vec<UidRelease>, SetError<JSCalendarProperty<Id>>>> {
         let Some(uid) = ical.object_uid() else {
-            return Ok(Ok(()));
+            return Ok(Ok(Vec::new()));
         };
+        let mut releases = Vec::new();
         let instances = ical.instance_recurrence_ids();
         let is_distinct_instance = |recurrence_ids: &[i64]| {
             !instances.is_empty()
@@ -159,11 +190,23 @@ impl<'x> UidIndex<'x> {
                     document_id: stored_id,
                     calendar_ids,
                 } => {
-                    if document_id == Some(*stored_id)
-                        || will_destroy
-                            .iter()
-                            .any(|id| !id.is_synthetic() && id.document_id() == *stored_id)
+                    if document_id == Some(*stored_id) {
+                        continue;
+                    }
+                    if will_destroy
+                        .iter()
+                        .any(|id| !id.is_synthetic() && id.document_id() == *stored_id)
                     {
+                        releases.extend(
+                            names
+                                .iter()
+                                .map(DavName::parent_id)
+                                .filter(|calendar_id| calendar_ids.contains(calendar_id))
+                                .map(|calendar_id| UidRelease {
+                                    calendar_id,
+                                    document_id: *stored_id,
+                                }),
+                        );
                         continue;
                     }
                     let stored_content = server
@@ -199,7 +242,7 @@ impl<'x> UidIndex<'x> {
             }
         }
 
-        Ok(Ok(()))
+        Ok(Ok(releases))
     }
 }
 

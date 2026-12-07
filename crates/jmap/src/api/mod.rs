@@ -21,6 +21,7 @@ use types::{id::Id, type_state::DataType};
 use utils::map::vec_map::VecMap;
 
 pub mod acl;
+pub mod attempt;
 pub mod auth;
 pub mod budget;
 pub mod event_source;
@@ -102,6 +103,14 @@ impl ToRequestError for trc::Error {
                 trc::JmapEvent::UnknownCapability => RequestError::unknown_capability(details),
                 trc::JmapEvent::NotJson => RequestError::not_json(details),
                 trc::JmapEvent::NotRequest => RequestError::not_request(details),
+                trc::JmapEvent::AccountNotFound => RequestError::blank(
+                    StatusCode::NOT_FOUND.as_u16(),
+                    "Account Not Found",
+                    details,
+                ),
+                trc::JmapEvent::AccountNotSupportedByMethod => {
+                    RequestError::blank(StatusCode::FORBIDDEN.as_u16(), "Forbidden", details)
+                }
                 _ => RequestError::invalid_parameters(),
             },
             trc::EventType::Limit(cause) => {
@@ -291,3 +300,8 @@ impl IntoPushObject for CalendarAlert {
         }
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/jmap/src/api/tests.rs"]
+mod tests;

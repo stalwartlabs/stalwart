@@ -13,9 +13,7 @@ use crate::SizeWriter;
 // SPDX-SnippetEnd
 use crate::{DestroyArchive, cache::GroupwareCache};
 use calcard::vcard::{VCard, VCardProperty, VCardValue};
-use common::{
-    DavName, GroupwareResources, Server, auth::AccessToken, storage::create_lock::CreateLock,
-};
+use common::{DavName, GroupwareResources, Server, auth::AccessToken};
 use registry::schema::enums::StorageQuota;
 use store::{
     ValueKey,
@@ -116,23 +114,7 @@ impl CardWriter<'_> {
         })
     }
 
-    pub async fn update(&self, stored: StoredCard, vcard: VCard) -> CardWriteResult<WrittenCard> {
-        let lock = match vcard.uid().filter(|uid| !uid.is_empty()) {
-            Some(uid) if stored.content()?.inner.card.uid().is_none_or(str::is_empty) => {
-                CreateLock::uid(self.account_id, Collection::ContactCard, uid)
-            }
-            _ => return self.update_locked(stored, vcard).await,
-        };
-        let locks = self
-            .server
-            .acquire_create_locks([lock].into_iter().collect())
-            .await?;
-        let result = self.update_locked(stored, vcard).await;
-        self.server.release_create_locks(locks).await;
-        result
-    }
-
-    async fn update_locked(
+    pub async fn update(
         &self,
         stored: StoredCard,
         mut vcard: VCard,
@@ -143,6 +125,7 @@ impl CardWriter<'_> {
         let card = stored.card()?;
         let content = stored.content()?;
 
+        let mut added_uid = None;
         let restored_uid = match (
             content.inner.card.uid().filter(|uid| !uid.is_empty()),
             vcard.uid().filter(|uid| !uid.is_empty()),
@@ -150,18 +133,20 @@ impl CardWriter<'_> {
             (Some(stored_uid), Some(uid)) if is_same_uid(stored_uid, uid) => {
                 (stored_uid != uid).then_some(stored_uid)
             }
-            (None, None) => None,
-            (None, uid) => {
-                let current = server
-                    .fetch_locked_groupware_resources(
-                        self.access_token.account_id(),
-                        account_id,
-                        SyncCollection::AddressBook,
-                    )
-                    .await?;
-                assert_unique_uid(&current, stored.addressbook_id, uid)?;
+            (None, Some(uid)) => {
+                let addressbook_ids = card
+                    .inner
+                    .names
+                    .iter()
+                    .map(|name| name.parent_id.to_native())
+                    .collect::<Vec<_>>();
+                for &addressbook_id in &addressbook_ids {
+                    assert_unique_uid(self.resources, addressbook_id, Some(uid))?;
+                }
+                added_uid = Some((uid.to_string(), addressbook_ids));
                 None
             }
+            (None, None) => None,
             _ => {
                 return Err(CardWriteError::UidChanged(
                     self.resources
@@ -216,11 +201,18 @@ impl CardWriter<'_> {
                 &mut batch,
             )
             .caused_by(trc::location!())?;
-        let change_id = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?
-            .change_id(account_id, SyncCollection::AddressBook);
+        let change_id = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids.change_id(account_id, SyncCollection::AddressBook),
+            Err(err) => {
+                return Err(match &added_uid {
+                    Some((uid, addressbook_ids)) => {
+                        self.current_uid_conflict(err, addressbook_ids, Some(uid), None)
+                            .await
+                    }
+                    None => CardWriteError::Store(err.caused_by(trc::location!())),
+                });
+            }
+        };
 
         Ok(WrittenCard {
             document_id,
@@ -236,34 +228,13 @@ impl CardWriter<'_> {
     }
 
     pub async fn create(&self, new: NewCard, input: CardCreate) -> CardWriteResult<WrittenCard> {
-        let Some(uid) = input.vcard.uid() else {
-            return self.create_locked(new, input).await;
-        };
-        let lock = CreateLock::uid(self.account_id, Collection::ContactCard, uid);
-        let locks = self
-            .server
-            .acquire_create_locks([lock].into_iter().collect())
-            .await?;
-        let result = self.create_locked(new, input).await;
-        self.server.release_create_locks(locks).await;
-        result
-    }
-
-    async fn create_locked(&self, new: NewCard, input: CardCreate) -> CardWriteResult<WrittenCard> {
         let server = self.server;
         let account_id = self.account_id;
         let resources = self.resources;
 
-        if let Some(uid) = input.vcard.uid() {
-            let current = server
-                .fetch_locked_groupware_resources(
-                    self.access_token.account_id(),
-                    account_id,
-                    SyncCollection::AddressBook,
-                )
-                .await?;
-            assert_unique_uid(&current, new.addressbook_id, Some(uid))?;
-        }
+        let uid = input.vcard.uid();
+        assert_unique_uid(resources, new.addressbook_id, uid)?;
+        let uid = uid.filter(|uid| !uid.is_empty()).map(str::to_string);
 
         let account = server.account(account_id).await?;
         server.assert_object_quota(&account, StorageQuota::MaxContactCards, 1, || {
@@ -286,6 +257,7 @@ impl CardWriter<'_> {
         }
         // SPDX-SnippetEnd
 
+        let created_name = input.name.clone();
         let card = ContactCard {
             names: vec![DavName {
                 name: input.name,
@@ -310,10 +282,19 @@ impl CardWriter<'_> {
                 &mut batch,
             )
             .caused_by(trc::location!())?;
-        let assigned_ids = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?;
+        let assigned_ids = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids,
+            Err(err) => {
+                return Err(self
+                    .current_uid_conflict(
+                        err,
+                        &[new.addressbook_id],
+                        uid.as_deref(),
+                        Some(&created_name),
+                    )
+                    .await);
+            }
+        };
 
         Ok(WrittenCard {
             document_id: assigned_ids.slot(slot),
@@ -321,6 +302,37 @@ impl CardWriter<'_> {
             change_id: assigned_ids.change_id(account_id, SyncCollection::AddressBook),
             serves_submitted: true,
         })
+    }
+
+    async fn current_uid_conflict(
+        &self,
+        err: trc::Error,
+        addressbook_ids: &[u32],
+        uid: Option<&str>,
+        created_name: Option<&str>,
+    ) -> CardWriteError {
+        if let Some(uid) = uid.filter(|_| err.is_assertion_failure())
+            && let Ok(current) = self
+                .server
+                .fetch_current_groupware_resources(
+                    self.access_token.account_id(),
+                    self.account_id,
+                    SyncCollection::AddressBook,
+                )
+                .await
+            && !created_name.is_some_and(|name| {
+                addressbook_ids
+                    .iter()
+                    .any(|&addressbook_id| current.child_named(addressbook_id, name).is_some())
+            })
+            && let Some(conflict) = addressbook_ids.iter().find_map(|&addressbook_id| {
+                assert_unique_uid(&current, addressbook_id, Some(uid)).err()
+            })
+        {
+            conflict
+        } else {
+            CardWriteError::Store(err.caused_by(trc::location!()))
+        }
     }
 
     pub async fn prepare_delete(

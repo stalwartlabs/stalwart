@@ -11,28 +11,26 @@
 pub mod ai;
 pub mod alerts;
 pub mod archive;
+pub mod brand;
 pub mod config;
 pub mod license;
 pub mod logo;
 
 pub use crate::config::mailstore::spamfilter::AI_TAG_PREFIX;
 
-use crate::{
-    Core, LogoCache, Server, config::groupware::CalendarTemplateVariable, expr::if_block::IfBlock,
-    manager::application::Resource,
-};
+use crate::{Core, Server, expr::if_block::IfBlock};
 use ai::{AiClassifier, AiModel, AiVerdict, BreakerPolicy, PreparedClassifier};
+use alerts::channel::{
+    GatewayChannel, GotifyChannel, NtfyChannel, PagerDutyChannel, WebhookChannel,
+};
 use archive::DeletedItemsRetention;
-use bytes::Bytes;
 use compact_str::CompactString;
 use license::LicenseKey;
-use logo::{LogoLoadError, LogoSource};
 use mail_parser::DateTime;
 use registry::{
     schema::{
         enums::{AccountType, TenantStorageQuota},
         prelude::{ObjectType, Property},
-        structs::{Domain, Tenant},
     },
     types::{EnumImpl, id::ObjectId},
 };
@@ -42,7 +40,7 @@ use store::{
     roaring::RoaringBitmap,
 };
 use trc::{AddContext, MetricType};
-use utils::{cron::SimpleCron, outbound::OutboundPolicy, template::Template};
+use utils::cron::SimpleCron;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TenantQuotaReached {
@@ -53,7 +51,6 @@ pub struct TenantQuotaReached {
 #[derive(Clone)]
 pub struct Enterprise {
     pub license: LicenseKey,
-    pub logo: Option<String>,
     pub deleted_items_retention: DeletedItemsRetention,
     pub deleted_accounts_retention: Option<Duration>,
     pub trace_retention: Option<Duration>,
@@ -62,9 +59,6 @@ pub struct Enterprise {
     pub metrics_alerts: Vec<MetricAlert>,
     pub ai_models: Vec<Arc<AiModel>>,
     pub spam_ai: Option<Arc<SpamAiConfig>>,
-    pub template_calendar_alarm: Option<Template<CalendarTemplateVariable>>,
-    pub template_scheduling_email: Option<Template<CalendarTemplateVariable>>,
-    pub template_scheduling_web: Option<Arc<str>>,
 }
 
 pub struct SpamAiConfig {
@@ -223,6 +217,11 @@ pub enum AlertMethod {
     Event {
         message: Option<AlertContent>,
     },
+    Gateway(Box<GatewayChannel>),
+    Webhook(Box<WebhookChannel>),
+    Ntfy(Box<NtfyChannel>),
+    Gotify(Box<GotifyChannel>),
+    PagerDuty(Box<PagerDutyChannel>),
 }
 
 #[derive(Clone, Debug)]
@@ -379,107 +378,5 @@ impl Server {
         };
 
         Ok((count >= u64::from(limit)).then_some(TenantQuotaReached { limit, objects }))
-    }
-
-    pub async fn logo_resource(&self, domain: &str) -> trc::Result<Option<Resource<Bytes>>> {
-        if !self.is_enterprise_edition() {
-            return Ok(None);
-        }
-
-        let mut domain = psl::domain_str(domain).unwrap_or(domain);
-        let logo_cache = { self.inner.data.logos.lock().get(domain).cloned() };
-        if let Some(logo) = logo_cache {
-            return Ok(logo.data);
-        }
-
-        let mut logo_source = None;
-        let mut logo_policy = OutboundPolicy::Trusted;
-        let mut domain_id = u32::MAX;
-        let mut tenant_id = None;
-        if let Some((d_id, t_id)) = self.domain(domain).await?.map(|d| (d.id, d.id_tenant))
-            && let Some(domain_record) = self.registry().object::<Domain>(d_id.into()).await?
-        {
-            if domain_record.logo.is_some() {
-                logo_policy = OutboundPolicy::for_tenant(domain_record.member_tenant_id);
-            }
-            logo_source = domain_record.logo;
-            domain_id = d_id;
-            tenant_id = t_id;
-
-            if logo_source.is_none()
-                && let Some(tenant_id) = tenant_id
-                && let Some(tenant_logo) = self
-                    .registry()
-                    .object::<Tenant>(tenant_id.into())
-                    .await?
-                    .and_then(|t| t.logo)
-            {
-                logo_policy = OutboundPolicy::PublicOnly;
-                logo_source = Some(tenant_logo);
-            }
-        } else {
-            domain = "*";
-        }
-
-        if logo_source.is_none()
-            && let Some(default_logo) = self.default_logo()
-        {
-            let logo = {
-                self.inner
-                    .data
-                    .logos
-                    .lock()
-                    .get("*")
-                    .map(|logo| logo.data.clone())
-            };
-            if let Some(logo) = logo {
-                if domain != "*" {
-                    self.inner.data.logos.lock().insert(
-                        domain.into(),
-                        LogoCache {
-                            domain_id,
-                            tenant_id,
-                            data: logo.clone(),
-                        },
-                    );
-                }
-                return Ok(logo);
-            }
-            logo_source = Some(default_logo);
-        }
-
-        let logo = match logo_source {
-            Some(logo_source) => match LogoSource::parse(&logo_source, logo_policy) {
-                Ok(source) => source.load(logo_policy).await.map(Some),
-                Err(err) => Err(LogoLoadError::Rejected(err)),
-            },
-            None => Ok(None),
-        };
-        let logo = match logo {
-            Ok(logo) => logo,
-            Err(err) => {
-                let is_transient = err.is_transient();
-                trc::error!(trc::Error::from(err).ctx(trc::Key::Domain, domain.to_string()));
-                if is_transient {
-                    return Ok(None);
-                }
-                None
-            }
-        };
-
-        self.inner.data.logos.lock().insert(
-            domain.into(),
-            LogoCache {
-                domain_id,
-                tenant_id,
-                data: logo.clone(),
-            },
-        );
-
-        Ok(logo)
-    }
-
-    fn default_logo(&self) -> Option<String> {
-        self.core.enterprise.as_ref().and_then(|e| e.logo.clone())
     }
 }

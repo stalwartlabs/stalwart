@@ -25,6 +25,11 @@ pub mod restore_item;
 // SPDX-SnippetEnd
 pub mod spam_classifier;
 
+use common::{DEFAULT_LOGO_BASE64, brand::email::EmailLogo};
+use mail_builder::{
+    headers::content_type::ContentType,
+    mime::{BodyPart, MimePart},
+};
 use std::fmt::Write;
 
 pub(crate) struct SmtpRejection {
@@ -47,4 +52,22 @@ pub(crate) fn append_error(errors: &mut String, error: std::fmt::Arguments<'_>) 
         errors.push_str("; ");
     }
     let _ = errors.write_fmt(error);
+}
+
+pub(crate) fn logo_part<'x>(logo: &'x EmailLogo, cid: &'x str) -> Option<MimePart<'x>> {
+    match logo {
+        EmailLogo::Square(resource) | EmailLogo::Wide(resource) => Some(MimePart::new(
+            ContentType::new(resource.content_type.as_ref()),
+            BodyPart::Binary(resource.contents[..].into()),
+        )),
+        EmailLogo::BuiltIn => Some(
+            MimePart::new(
+                ContentType::new("image/png"),
+                BodyPart::Binary(DEFAULT_LOGO_BASE64.as_bytes().into()),
+            )
+            .transfer_encoding("base64"),
+        ),
+        EmailLogo::Text => None,
+    }
+    .map(|part| part.inline().cid(cid))
 }

@@ -31,7 +31,7 @@ pub struct PluginContext<'x> {
     pub arguments: Vec<Variable<'x>>,
 }
 
-const PLUGINS_REGISTER: [RegisterPluginFnc; 13] = [
+const PLUGINS_REGISTER: [RegisterPluginFnc; 16] = [
     query::register,
     exec::register,
     lookup::register,
@@ -45,6 +45,9 @@ const PLUGINS_REGISTER: [RegisterPluginFnc; 13] = [
     text::register_tokenize,
     text::register_domain_part,
     llm_prompt::register,
+    lookup::register_local_account,
+    lookup::register_account_id,
+    lookup::register_has_permission,
 ];
 
 pub trait RegisterSievePlugins {
@@ -93,6 +96,9 @@ impl Core {
             10 => text::exec_tokenize(ctx),
             11 => text::exec_domain_part(ctx),
             12 => llm_prompt::exec(ctx).await,
+            13 => lookup::exec_local_account(ctx).await,
+            14 => lookup::exec_account_id(ctx).await,
+            15 => lookup::exec_has_permission(ctx).await,
             _ => unreachable!(),
         };
 

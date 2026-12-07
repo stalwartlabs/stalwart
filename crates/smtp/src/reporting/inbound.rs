@@ -18,6 +18,17 @@ use store::write::now;
 use tokio::io::{AsyncRead, AsyncWrite};
 use trc::IncomingReportEvent;
 
+const MAX_LOGGED_ENTRIES: usize = 5;
+const MAX_LOGGED_LEN: usize = 255;
+
+fn truncated(value: &str) -> CompactString {
+    CompactString::from(
+        value
+            .get(..value.floor_char_boundary(MAX_LOGGED_LEN))
+            .unwrap_or_default(),
+    )
+}
+
 impl<T: AsyncWrite + AsyncRead + Unpin> Session<T> {
     pub fn new_auth_failure(&self, ft: AuthFailureType, rejected: bool) -> FeedbackReport<'_> {
         FeedbackReport {
@@ -118,9 +129,9 @@ impl LogReport for AggregateReport {
             ),
             RangeFrom = trc::Value::Timestamp(self.report_metadata.date_range.begin),
             RangeTo = trc::Value::Timestamp(self.report_metadata.date_range.end),
-            Domain = CompactString::from(&self.policy_published.domain),
-            From = CompactString::from(&self.report_metadata.email),
-            Id = CompactString::from(&self.report_metadata.report_id),
+            Domain = truncated(&self.policy_published.domain),
+            From = truncated(&self.report_metadata.email),
+            Id = truncated(&self.report_metadata.report_id),
             DmarcPass = dmarc_pass,
             DmarcQuarantine = dmarc_quarantine,
             DmarcReject = dmarc_reject,
@@ -137,7 +148,7 @@ impl LogReport for AggregateReport {
 
 impl LogReport for TlsReport {
     fn log(&self) {
-        for policy in self.policies.iter().take(5) {
+        for policy in self.policies.iter().take(MAX_LOGGED_ENTRIES) {
             let mut details = AHashMap::with_capacity(policy.failure_details.len());
             for failure in &policy.failure_details {
                 let num_failures = std::cmp::min(1, failure.failed_session_count);
@@ -160,9 +171,9 @@ impl LogReport for TlsReport {
                 RangeFrom =
                     trc::Value::Timestamp(self.date_range.start_datetime.to_timestamp() as u64),
                 RangeTo = trc::Value::Timestamp(self.date_range.end_datetime.to_timestamp() as u64),
-                Domain = policy.policy.policy_domain.clone(),
-                From = CompactString::from(self.contact_info.as_deref().unwrap_or_default()),
-                Id = self.report_id.clone(),
+                Domain = truncated(&policy.policy.policy_domain),
+                From = truncated(self.contact_info.as_deref().unwrap_or_default()),
+                Id = truncated(&self.report_id),
                 Policy = format_compact!("{:?}", policy.policy.policy_type),
                 TotalSuccesses = policy.summary.successful_sessions,
                 TotalFailures = policy.summary.failed_sessions,
@@ -191,16 +202,18 @@ impl LogReport for FeedbackReport<'_> {
             Domain = self
                 .reported_domains
                 .iter()
-                .map(|d| trc::Value::String(d.as_ref().into()))
+                .take(MAX_LOGGED_ENTRIES)
+                .map(|d| trc::Value::String(truncated(d)))
                 .collect::<Vec<_>>(),
             Hostname = self
                 .reporting_mta
                 .as_deref()
-                .map(|d| trc::Value::String(d.into())),
+                .map(|d| trc::Value::String(truncated(d))),
             Url = self
                 .reported_uris
                 .iter()
-                .map(|d| trc::Value::String(d.as_ref().into()))
+                .take(MAX_LOGGED_ENTRIES)
+                .map(|d| trc::Value::String(truncated(d)))
                 .collect::<Vec<_>>(),
             RemoteIp = self.source_ip,
             Total = self.incidents,
@@ -208,7 +221,8 @@ impl LogReport for FeedbackReport<'_> {
             Details = self
                 .authentication_results
                 .iter()
-                .map(|d| trc::Value::String(d.as_ref().into()))
+                .take(MAX_LOGGED_ENTRIES)
+                .map(|d| trc::Value::String(truncated(d)))
                 .collect::<Vec<_>>(),
         );
     }

@@ -8,7 +8,7 @@
 //! report email messages.
 
 use crate::{
-    ReportError,
+    DEFAULT_MAX_REPORT_ENTRIES, EntryBudget, ReportError,
     arf::{AuthFailureType, DeliveryResult, FeedbackReport, FeedbackType, IdentityAlignment},
     headers::HeaderIterator,
     utf8::{into_string_lossy, to_str_lossy},
@@ -112,8 +112,15 @@ impl<'x> FeedbackReport<'x> {
     /// # Errors
     ///
     /// Returns [`ReportError::Parse`] if there is no `Feedback-Type` field
-    /// with a recognized value.
+    /// with a recognized value, or the report holds more than 100,000
+    /// `Authentication-Results`, `Reported-Domain` and `Reported-URI` fields
+    /// in total.
     pub fn parse_arf(arf: &'x [u8]) -> Result<Self, ReportError> {
+        Self::parse_arf_with_limit(arf, DEFAULT_MAX_REPORT_ENTRIES)
+    }
+
+    pub fn parse_arf_with_limit(arf: &'x [u8], max_entries: usize) -> Result<Self, ReportError> {
+        let mut budget = EntryBudget::new(max_entries);
         let mut f = FeedbackReport {
             incidents: 1,
             ..Default::default()
@@ -146,6 +153,7 @@ impl<'x> FeedbackReport<'x> {
                     };
                 },
                 b"Authentication-Results" => {
+                    budget.take()?;
                     f.authentication_results.push(txt_value.into());
                 },
                 b"DKIM-ADSP-DNS" => {
@@ -236,9 +244,11 @@ impl<'x> FeedbackReport<'x> {
                     f.original_rcpt_to = Some(txt_value.into());
                 },
                 b"Reported-Domain" => {
+                    budget.take()?;
                     f.reported_domains.push(txt_value.into());
                 },
                 b"Reported-URI" => {
+                    budget.take()?;
                     f.reported_uris.push(txt_value.into());
                 },
                 b"Reporting-MTA" => {

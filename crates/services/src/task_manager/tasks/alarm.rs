@@ -9,8 +9,9 @@ use calcard::icalendar::{
     ICalendar, ICalendarComponentType,
 };
 use common::{
-    ArchivedDavName, DEFAULT_LOGO_BASE64, GroupwareResources, Server,
+    ArchivedDavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo, BuildAccessToken},
+    brand::{BrandScope, ResolvedBrand, email::EmailLogo},
     config::groupware::CalendarTemplateVariable,
     ipc::{CalendarAlert, PushNotification},
     network::{ServerInstance, stream::NullIo},
@@ -67,10 +68,14 @@ use types::{
 };
 use utils::{sanitize_email, template::Variables};
 
-use crate::task_manager::{outcome::Outcome, tasks::SmtpRejection};
+use crate::task_manager::{
+    outcome::Outcome,
+    tasks::{SmtpRejection, logo_part},
+};
 
 const ALARM_GRACE: i64 = 86400;
 const ALARM_EXPIRED: &str = "Alarm expired before it could be delivered";
+const DEFAULT_ALARM_SENDER_NAME: &str = "Stalwart Calendar";
 
 pub(crate) trait SendAlarmTask: Sync + Send {
     fn send_display_alarm(
@@ -201,6 +206,10 @@ async fn send_email_alarm(
     let account_main_email = account_info.name();
     let account_main_domain = account_main_email.rsplit('@').next().unwrap_or("localhost");
     let logo_cid = format!("logo.{}@{account_main_domain}", now());
+    let brand = server
+        .brand(BrandScope::Account(account_info.account().account_id()))
+        .await
+        .caused_by(trc::location!())?;
     let Some(tpl) = build_template(
         server,
         &account_info,
@@ -211,6 +220,7 @@ async fn send_email_alarm(
         triggered.component(),
         &attendees,
         &logo_cid,
+        &brand,
     )
     .await?
     else {
@@ -218,31 +228,7 @@ async fn send_email_alarm(
     };
     let txt_body = html_to_text(&tpl.body);
 
-    // Obtain logo image
-    let logo = match server.logo_resource(account_main_domain).await {
-        Ok(logo) => logo,
-        Err(err) => {
-            trc::error!(
-                err.caused_by(trc::location!())
-                    .details("Failed to fetch logo image")
-            );
-            None
-        }
-    };
-    let logo = if let Some(logo) = &logo {
-        MimePart::new(
-            ContentType::new(logo.content_type.as_ref()),
-            BodyPart::Binary(logo.contents[..].into()),
-        )
-    } else {
-        MimePart::new(
-            ContentType::new("image/png"),
-            BodyPart::Binary(DEFAULT_LOGO_BASE64.as_bytes().into()),
-        )
-        .transfer_encoding("base64")
-    }
-    .inline()
-    .cid(&logo_cid);
+    let logo = logo_part(&tpl.logo, &logo_cid);
 
     // Build message
     let mail_from = if let Some(from_email) = &server.core.groupware.alarms_from_email {
@@ -252,7 +238,10 @@ async fn send_email_alarm(
     };
     let message = MessageBuilder::new()
         .from((
-            server.core.groupware.alarms_from_name.as_str(),
+            alarm_sender_name(
+                server,
+                brand.texts(account_info.locale().as_str()).display_name,
+            ),
             mail_from.as_str(),
         ))
         .header("To", HeaderType::Text(tpl.to.as_str().into()))
@@ -262,8 +251,8 @@ async fn send_email_alarm(
         .subject(tpl.subject)
         .body(MimePart::new(
             ContentType::new("multipart/related"),
-            BodyPart::Multipart(vec![
-                MimePart::new(
+            BodyPart::Multipart(
+                [MimePart::new(
                     ContentType::new("multipart/alternative"),
                     BodyPart::Multipart(vec![
                         MimePart::new(
@@ -275,9 +264,11 @@ async fn send_email_alarm(
                             BodyPart::Text(tpl.body.into()),
                         ),
                     ]),
-                ),
-                logo,
-            ]),
+                )]
+                .into_iter()
+                .chain(logo)
+                .collect(),
+            ),
         ))
         .write_to_vec()
         .unwrap_or_default();
@@ -747,6 +738,7 @@ struct Details {
     to: String,
     subject: String,
     body: String,
+    logo: EmailLogo,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -760,6 +752,7 @@ async fn build_template(
     alarm_component: Option<&ArchivedICalendarComponent>,
     attendees: &AttendeeView,
     logo_cid: &str,
+    brand: &ResolvedBrand,
 ) -> trc::Result<Option<Details>> {
     let account_id = alarm.account_id.document_id();
     let document_id = alarm.document_id.document_id();
@@ -881,19 +874,6 @@ async fn build_template(
         account_info.name().to_string()
     };
 
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    let template = server
-        .core
-        .enterprise
-        .as_ref()
-        .and_then(|e| e.template_calendar_alarm.as_ref())
-        .unwrap_or(&server.core.groupware.alarms_template);
-    // SPDX-SnippetEnd
-
-    #[cfg(not(feature = "enterprise"))]
     let template = &server.core.groupware.alarms_template;
     let formatter = TextFormatter::new(account_info.locale().as_str())?;
     let locale = formatter.locale;
@@ -929,7 +909,9 @@ async fn build_template(
         })
         .unwrap_or_else(|| account_info.name().to_string());
     let logo_cid = format!("cid:{logo_cid}");
+    let email = brand.email(account_info.locale().as_str()).await;
     let mut variables = Variables::new();
+    email.insert_variables(&mut variables);
     variables.insert_single(CalendarTemplateVariable::PageTitle, subject.as_str());
     variables.insert_single(CalendarTemplateVariable::Lang, locale.name);
     variables.insert_single(CalendarTemplateVariable::Dir, locale.direction);
@@ -1003,9 +985,21 @@ async fn build_template(
             }),
         );
     }
+    let body = template.eval(&variables);
+    drop(variables);
     Ok(Some(Details {
         to: rcpt_to,
-        body: template.eval(&variables),
+        body,
         subject,
+        logo: email.logo,
     }))
+}
+
+fn alarm_sender_name<'x>(server: &'x Server, brand_name: Option<&'x str>) -> &'x str {
+    let configured = server.core.groupware.alarms_from_name.as_str();
+    if configured.is_empty() || configured == DEFAULT_ALARM_SENDER_NAME {
+        brand_name.unwrap_or(configured)
+    } else {
+        configured
+    }
 }

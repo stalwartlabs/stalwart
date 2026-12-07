@@ -41,8 +41,14 @@ pub enum ShareNotificationValue {
 }
 
 impl Property for ShareNotificationProperty {
-    fn try_parse(_: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        ShareNotificationProperty::parse(value)
+    fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
+        match (key, ShareNotificationProperty::parse(value)?) {
+            (
+                Some(Key::Property(ShareNotificationProperty::ChangedBy)),
+                ShareNotificationProperty::Name,
+            ) => Some(ShareNotificationProperty::ChangedByName),
+            (_, property) => Some(property),
+        }
     }
 
     fn to_cow(&self) -> Cow<'static, str> {
@@ -125,7 +131,7 @@ impl ShareNotificationProperty {
             b"id" => Some(ShareNotificationProperty::Id),
             b"created" => Some(ShareNotificationProperty::Created),
             b"changedBy" => Some(ShareNotificationProperty::ChangedBy),
-            b"name" => Some(ShareNotificationProperty::ChangedByName),
+            b"name" => Some(ShareNotificationProperty::Name),
             b"email" => Some(ShareNotificationProperty::ChangedByEmail),
             b"principalId" => Some(ShareNotificationProperty::ChangedByPrincipalId),
             b"objectType" => Some(ShareNotificationProperty::ObjectType),

@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use exchange_proto::{
@@ -30,6 +30,9 @@ const ENCODING_7BIT: &str = "7bit";
 const ENCODING_8BIT: &str = "8bit";
 const ENCODING_BINARY: &str = "binary";
 const PARAGRAPH: &str = "\r\n\r\n";
+const IMPORTANCE: &str = "Importance";
+pub(crate) const IMPORTANCE_HIGH: &str = "high";
+pub(crate) const IMPORTANCE_LOW: &str = "low";
 const MESSAGE_TYPE_PREFIX: &str = "message/";
 const MESSAGE_RFC822: &str = "message/rfc822";
 
@@ -94,6 +97,7 @@ pub(crate) struct Overrides<'x> {
     pub(crate) to: HeaderEdit<Address<'x>>,
     pub(crate) cc: HeaderEdit<Address<'x>>,
     pub(crate) bcc: HeaderEdit<Address<'x>>,
+    pub(crate) importance: HeaderEdit<&'static str>,
     pub(crate) body: Option<NewBody<'x>>,
 }
 
@@ -275,6 +279,9 @@ pub(crate) fn rebuild_message<'x>(
     if let HeaderEdit::Set(bcc) = &overrides.bcc {
         builder = builder.bcc(bcc.clone());
     }
+    if let HeaderEdit::Set(importance) = overrides.importance {
+        builder = builder.header(IMPORTANCE, Raw::new(importance));
+    }
     let (text, html) = match overrides.body {
         Some(NewBody::Text(text)) => (Cow::Borrowed(text), None),
         Some(NewBody::Html(html)) => (Cow::Owned(html_to_text(html)), Some(Cow::Borrowed(html))),
@@ -383,6 +390,8 @@ fn copy_headers<'x>(message: MessageRef<'x>, overrides: &Overrides<'_>) -> Messa
             "To" => { overrides.to.is_edit() },
             "Cc" => { overrides.cc.is_edit() },
             "Bcc" => { overrides.bcc.is_edit() },
+            "Importance" => { overrides.importance.is_edit() },
+            "X-Priority" => { overrides.importance.is_edit() },
             _ => false
         );
         if skipped {

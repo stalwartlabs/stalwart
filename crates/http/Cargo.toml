@@ -1,6 +1,6 @@
 [package]
 name = "http"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2024"
 
 [dependencies]
@@ -40,6 +40,7 @@ mime = "0.3.18"
 percent-encoding = "2.3.2"
 hashify = { version = "0.3" }
 compact_str = "0.10.0"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [dev-dependencies]
 flate2 = "1.1"

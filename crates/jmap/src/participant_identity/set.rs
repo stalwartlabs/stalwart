@@ -54,17 +54,23 @@ impl ParticipantIdentitySet for Server {
             return reject_identity_changes(self, request, response, will_destroy, access_token)
                 .await;
         }
-        let (identity_archive, mut identities) =
-            match self.participant_identity_get_or_create(account_id).await? {
-                Some(archive) => {
-                    let identities = archive
-                        .deserialize::<ParticipantIdentities>()
-                        .caused_by(trc::location!())?;
+        let account_info = self
+            .account_info(account_id)
+            .await
+            .caused_by(trc::location!())?;
+        let (identity_archive, mut identities) = match self
+            .participant_identity_get_or_create(account_id, &account_info)
+            .await?
+        {
+            Some(archive) => {
+                let identities = archive
+                    .deserialize::<ParticipantIdentities>()
+                    .caused_by(trc::location!())?;
 
-                    (Some(archive), identities)
-                }
-                None => (None, ParticipantIdentities::default()),
-            };
+                (Some(archive), identities)
+            }
+            None => (None, ParticipantIdentities::default()),
+        };
 
         let old_state = identity_state(identities.change_id);
         if request
@@ -75,11 +81,6 @@ impl ParticipantIdentitySet for Server {
             return Err(trc::JmapEvent::StateMismatch.into_err());
         }
         response = response.with_state(old_state);
-
-        let account_info = self
-            .account_info(account_id)
-            .await
-            .caused_by(trc::location!())?;
 
         // Obtain allowed emails
         let allowed_emails = account_info

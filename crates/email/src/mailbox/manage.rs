@@ -6,15 +6,9 @@
 
 use super::*;
 use crate::cache::{MessageCacheFetch, mailbox::MailboxCacheAccess};
-use common::{
-    Server,
-    storage::{
-        create_lock::{CREATE_LOCK_ATTEMPTS, CreateLock},
-        index::ObjectIndexBuilder,
-    },
-};
+use common::{MessageStoreCache, Server, storage::index::ObjectIndexBuilder};
 use registry::schema::enums::StorageQuota;
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 use store::write::BatchBuilder;
 use trc::AddContext;
 use types::collection::Collection;
@@ -31,42 +25,15 @@ pub trait MailboxFnc: Sync + Send {
         path: &str,
     ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
 
-    fn lock_mailbox_names(
-        &self,
-        account_id: u32,
-    ) -> impl Future<Output = trc::Result<CreateLock>> + Send;
-
-    fn unlock_mailbox_names(&self, lock: CreateLock) -> impl Future<Output = ()> + Send;
-
     fn create_mailbox_path(
         &self,
         account_id: u32,
         path: &str,
+        cache: Arc<MessageStoreCache>,
     ) -> impl Future<Output = trc::Result<Option<u32>>> + Send;
 }
 
 impl MailboxFnc for Server {
-    async fn lock_mailbox_names(&self, account_id: u32) -> trc::Result<CreateLock> {
-        let lock = CreateLock::new(account_id, Collection::Mailbox.into(), &[]);
-        for _ in 1..CREATE_LOCK_ATTEMPTS {
-            if self.try_create_lock(&lock).await? {
-                return Ok(lock);
-            }
-            self.create_lock_backoff().await;
-        }
-        if self.try_create_lock(&lock).await? {
-            Ok(lock)
-        } else {
-            Err(trc::LimitEvent::ConcurrentRequest
-                .into_err()
-                .details("Mailboxes are being changed by another session"))
-        }
-    }
-
-    async fn unlock_mailbox_names(&self, lock: CreateLock) {
-        self.release_create_lock(&lock).await;
-    }
-
     async fn create_system_folders(&self, account_id: u32) -> trc::Result<()> {
         #[cfg(stalwart_tests)]
         if account_id == 0 {
@@ -120,18 +87,28 @@ impl MailboxFnc for Server {
     }
 
     async fn mailbox_create_path(&self, account_id: u32, path: &str) -> trc::Result<Option<u32>> {
-        let lock = self.lock_mailbox_names(account_id).await?;
-        let result = self.create_mailbox_path(account_id, path).await;
-        self.unlock_mailbox_names(lock).await;
-        result
-    }
-
-    async fn create_mailbox_path(&self, account_id: u32, path: &str) -> trc::Result<Option<u32>> {
         let cache = self
-            .get_current_messages(account_id)
+            .get_cached_messages(account_id)
             .await
             .caused_by(trc::location!())?;
+        match self.create_mailbox_path(account_id, path, cache).await {
+            Err(err) if err.is_assertion_failure() => {
+                let cache = self
+                    .get_current_messages(account_id)
+                    .await
+                    .caused_by(trc::location!())?;
+                self.create_mailbox_path(account_id, path, cache).await
+            }
+            result => result,
+        }
+    }
 
+    async fn create_mailbox_path(
+        &self,
+        account_id: u32,
+        path: &str,
+        cache: Arc<MessageStoreCache>,
+    ) -> trc::Result<Option<u32>> {
         let mut next_parent_id = 0;
         let mut create_paths = Vec::with_capacity(2);
 

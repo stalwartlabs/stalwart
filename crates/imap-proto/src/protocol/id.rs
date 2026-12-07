@@ -16,10 +16,15 @@ pub enum ClientId {
     #[default]
     Unknown,
     MicrosoftOffice365,
+    AppleMail,
 }
 
 impl ClientId {
     pub fn allows_uid_only(self) -> bool {
         !matches!(self, ClientId::MicrosoftOffice365)
+    }
+
+    pub fn requires_ordered_fetch(self) -> bool {
+        matches!(self, ClientId::AppleMail)
     }
 }

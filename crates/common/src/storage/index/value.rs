@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use super::UniqueClaim;
 use registry::schema::enums::StorageQuota;
 use rkyv::{
     option::ArchivedOption,
@@ -55,7 +56,9 @@ pub enum IndexValue<'x> {
     },
     Acl {
         value: Cow<'x, [AclGrant]>,
+        name: &'x str,
     },
+    Claim(UniqueClaim),
 }
 
 #[derive(Debug, Clone)]

@@ -7,6 +7,7 @@
 use crate::{
     Inner, Server,
     auth::{EmailAddressRef, EmailCache},
+    brand::BrandKey,
     gateway::resolver::KeyCacheKey,
     ipc::{BroadcastEvent, CacheInvalidation, PushEvent, PushNotification},
 };
@@ -266,14 +267,9 @@ impl CacheInvalidationBuilder {
                     self.invalidate(CacheInvalidation::DomainNegative);
                 }
 
-                // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-                // SPDX-License-Identifier: LicenseRef-SEL
-                #[cfg(feature = "enterprise")]
-                if current.logo != new.logo {
-                    self.invalidate(CacheInvalidation::DomainLogo(id));
+                if enterprise_changed || current.branding != new.branding {
+                    self.invalidate(CacheInvalidation::DomainBrand(id));
                 }
-                // SPDX-SnippetEnd
             }
 
             (ObjectInner::DkimSignature(current), ObjectInner::DkimSignature(new)) => {
@@ -316,11 +312,14 @@ impl CacheInvalidationBuilder {
                     self.tenant_members.push(id);
                 }
 
-                if current.logo != new.logo {
-                    self.invalidate(CacheInvalidation::TenantLogo(id));
+                if current.branding != new.branding {
+                    self.invalidate(CacheInvalidation::TenantBrand(id));
                 }
             }
             // SPDX-SnippetEnd
+            (ObjectInner::Branding(current), ObjectInner::Branding(new)) if current != new => {
+                self.invalidate(CacheInvalidation::Branding);
+            }
             (ObjectInner::Role(current), ObjectInner::Role(new))
                 if (current.enabled_permissions != new.enabled_permissions)
                     || (current.disabled_permissions != new.disabled_permissions)
@@ -379,7 +378,7 @@ impl CacheInvalidationBuilder {
             }
             ObjectInner::Domain(_) => {
                 self.invalidate(CacheInvalidation::Domain(id));
-                self.invalidate(CacheInvalidation::DomainLogo(id));
+                self.invalidate(CacheInvalidation::DomainBrand(id));
             }
             ObjectInner::DkimSignature(object) => {
                 self.invalidate(CacheInvalidation::DkimSignature(
@@ -392,7 +391,7 @@ impl CacheInvalidationBuilder {
             #[cfg(feature = "enterprise")]
             ObjectInner::Tenant(_) => {
                 self.invalidate(CacheInvalidation::Tenant(id));
-                self.invalidate(CacheInvalidation::TenantLogo(id));
+                self.invalidate(CacheInvalidation::TenantBrand(id));
             }
             // SPDX-SnippetEnd
             ObjectInner::Role(_) => {
@@ -419,6 +418,9 @@ impl CacheInvalidationBuilder {
                 self.invalidate(CacheInvalidation::DkimSignature(
                     object.domain_id().document_id(),
                 ));
+            }
+            ObjectInner::Branding(_) => {
+                self.invalidate(CacheInvalidation::Branding);
             }
             _ => {}
         }
@@ -638,7 +640,7 @@ impl Server {
         self.inner.cache.roles.clear();
         self.inner.cache.lists.clear();
         self.inner.cache.directory_recipients.clear();
-        self.inner.data.logos.lock().clear();
+        self.inner.data.brands.lock().clear();
         if self.core.network.roles.push_notifications {
             let push_tx = self.inner.ipc.push_tx.clone();
             tokio::spawn(async move {
@@ -679,12 +681,13 @@ impl Server {
         let mut domain_names = IdFilter::default();
         let mut email_accounts = IdFilter::default();
         let mut email_lists = IdFilter::default();
-        let mut domain_logos = IdFilter::default();
+        let mut domain_brands = IdFilter::default();
+        let mut all_brands = false;
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        let mut tenant_logos = IdFilter::default();
+        let mut tenant_brands = IdFilter::default();
         // SPDX-SnippetEnd
         let mut default_role_changed = false;
 
@@ -734,15 +737,18 @@ impl Server {
                     cache.lists.remove(id);
                     email_lists.insert(*id);
                 }
-                CacheInvalidation::DomainLogo(id) => {
-                    domain_logos.insert(*id);
+                CacheInvalidation::DomainBrand(id) => {
+                    domain_brands.insert(*id);
+                }
+                CacheInvalidation::Branding => {
+                    all_brands = true;
                 }
                 // SPDX-SnippetBegin
                 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
-                CacheInvalidation::TenantLogo(id) => {
-                    tenant_logos.insert(*id);
+                CacheInvalidation::TenantBrand(id) => {
+                    tenant_brands.insert(*id);
                 }
                 // SPDX-SnippetEnd
                 CacheInvalidation::EmailNegative {
@@ -778,7 +784,7 @@ impl Server {
             &mut domain_names,
             &mut email_accounts,
             &mut email_lists,
-            &mut domain_logos,
+            &mut domain_brands,
         ] {
             filter.seal();
         }
@@ -786,7 +792,7 @@ impl Server {
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        tenant_logos.seal();
+        tenant_brands.seal();
         // SPDX-SnippetEnd
 
         if default_role_changed {
@@ -830,24 +836,36 @@ impl Server {
             });
         }
 
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if !domain_logos.is_empty() || !tenant_logos.is_empty() {
-            self.inner.data.logos.lock().retain(|_, v| {
-                !domain_logos.contains(v.domain_id)
-                    && v.tenant_id.is_none_or(|id| !tenant_logos.contains(id))
-            });
-        }
-        // SPDX-SnippetEnd
-        #[cfg(not(feature = "enterprise"))]
-        if !domain_logos.is_empty() {
-            self.inner
-                .data
-                .logos
-                .lock()
-                .retain(|_, v| !domain_logos.contains(v.domain_id));
+        if all_brands {
+            self.inner.data.brands.lock().clear();
+        } else {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            if !domain_brands.is_empty() || !tenant_brands.is_empty() {
+                self.inner
+                    .data
+                    .brands
+                    .lock()
+                    .retain(|key, brand| match key {
+                        BrandKey::Global => true,
+                        BrandKey::Tenant(id) => !tenant_brands.contains(*id),
+                        BrandKey::Domain(id) => {
+                            !domain_brands.contains(*id)
+                                && brand
+                                    .tenant_id()
+                                    .is_none_or(|id| !tenant_brands.contains(id))
+                        }
+                    });
+            }
+            // SPDX-SnippetEnd
+            #[cfg(not(feature = "enterprise"))]
+            if !domain_brands.is_empty() {
+                self.inner.data.brands.lock().retain(
+                    |key, _| !matches!(key, BrandKey::Domain(id) if domain_brands.contains(*id)),
+                );
+            }
         }
 
         if !negative_emails.is_empty() {

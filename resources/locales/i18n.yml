@@ -2769,3 +2769,393 @@ calendar.rsvp_reply_as:
   ar-SA: الرد باسم $name
   he-IL: משיב בשם $name
   fa-IR: در حال پاسخ با نام $name
+
+brand.link_privacy:
+  en-US: Privacy notice
+  es-ES: Aviso de privacidad
+  fr-FR: Politique de confidentialité
+  de-DE: Datenschutzerklärung
+  it-IT: Informativa sulla privacy
+  pt-PT: Aviso de privacidade
+  nl-NL: Privacyverklaring
+  da-DK: Privatlivspolitik
+  ca-ES: Avís de privadesa
+  el-GR: Δήλωση απορρήτου
+  sv-SE: Integritetspolicy
+  pl-PL: Polityka prywatności
+  pt-BR: Aviso de privacidade
+  ru-RU: Политика конфиденциальности
+  uk-UA: Політика конфіденційності
+  bg-BG: Декларация за поверителност
+  cs-CZ: Zásady ochrany osobních údajů
+  sk-SK: Zásady ochrany osobných údajov
+  sl-SI: Izjava o zasebnosti
+  hr-HR: Izjava o privatnosti
+  lt-LT: Privatumo pranešimas
+  hu-HU: Adatvédelmi tájékoztató
+  ro-RO: Notificare privind confidențialitatea
+  fi-FI: Tietosuojaseloste
+  nb-NO: Personvernerklæring
+  tr-TR: Gizlilik bildirimi
+  zh-CN: 隐私声明
+  zh-TW: 隱私權聲明
+  ja-JP: プライバシーに関する通知
+  ko-KR: 개인정보 처리방침
+  th-TH: ประกาศความเป็นส่วนตัว
+  vi-VN: Thông báo quyền riêng tư
+  id-ID: Pemberitahuan privasi
+  hi-IN: गोपनीयता सूचना
+  ar-SA: إشعار الخصوصية
+  he-IL: הצהרת פרטיות
+  fa-IR: اطلاعیه حریم خصوصی
+
+brand.link_imprint:
+  en-US: Imprint
+  es-ES: Aviso legal
+  fr-FR: Mentions légales
+  de-DE: Impressum
+  it-IT: Note legali
+  pt-PT: Informação legal
+  nl-NL: Colofon
+  da-DK: Kolofon
+  ca-ES: Avís legal
+  el-GR: Νομική σημείωση
+  sv-SE: Juridisk information
+  pl-PL: Nota prawna
+  pt-BR: Informações legais
+  ru-RU: Выходные данные
+  uk-UA: Вихідні дані
+  bg-BG: Правна информация
+  cs-CZ: Tiráž
+  sk-SK: Tiráž
+  sl-SI: Impresum
+  hr-HR: Impresum
+  lt-LT: Rekvizitai
+  hu-HU: Impresszum
+  ro-RO: Informații legale
+  fi-FI: Julkaisutiedot
+  nb-NO: Kolofon
+  tr-TR: Künye
+  zh-CN: 法律声明
+  zh-TW: 法律聲明
+  ja-JP: 運営者情報
+  ko-KR: 법적 고지
+  th-TH: ข้อมูลทางกฎหมาย
+  vi-VN: Thông tin pháp lý
+  id-ID: Informasi hukum
+  hi-IN: कानूनी सूचना
+  ar-SA: البيانات القانونية
+  he-IL: מידע משפטי
+  fa-IR: اطلاعات حقوقی
+
+brand.link_terms:
+  en-US: Terms of service
+  es-ES: Términos del servicio
+  fr-FR: Conditions d'utilisation
+  de-DE: Nutzungsbedingungen
+  it-IT: Termini di servizio
+  pt-PT: Termos de serviço
+  nl-NL: Servicevoorwaarden
+  da-DK: Servicevilkår
+  ca-ES: Condicions del servei
+  el-GR: Όροι παροχής υπηρεσιών
+  sv-SE: Användarvillkor
+  pl-PL: Warunki korzystania z usługi
+  pt-BR: Termos de serviço
+  ru-RU: Условия обслуживания
+  uk-UA: Умови надання послуг
+  bg-BG: Условия за ползване
+  cs-CZ: Podmínky služby
+  sk-SK: Podmienky služby
+  sl-SI: Pogoji storitve
+  hr-HR: Uvjeti korištenja
+  lt-LT: Paslaugų teikimo sąlygos
+  hu-HU: Szolgáltatási feltételek
+  ro-RO: Termenii serviciului
+  fi-FI: Käyttöehdot
+  nb-NO: Tjenestevilkår
+  tr-TR: Hizmet şartları
+  zh-CN: 服务条款
+  zh-TW: 服務條款
+  ja-JP: 利用規約
+  ko-KR: 서비스 약관
+  th-TH: ข้อกำหนดในการให้บริการ
+  vi-VN: Điều khoản dịch vụ
+  id-ID: Ketentuan layanan
+  hi-IN: सेवा की शर्तें
+  ar-SA: شروط الخدمة
+  he-IL: תנאי השירות
+  fa-IR: شرایط خدمات
+
+brand.link_accessibility:
+  en-US: Accessibility statement
+  es-ES: Declaración de accesibilidad
+  fr-FR: Déclaration d'accessibilité
+  de-DE: Erklärung zur Barrierefreiheit
+  it-IT: Dichiarazione di accessibilità
+  pt-PT: Declaração de acessibilidade
+  nl-NL: Toegankelijkheidsverklaring
+  da-DK: Tilgængelighedserklæring
+  ca-ES: Declaració d'accessibilitat
+  el-GR: Δήλωση προσβασιμότητας
+  sv-SE: Tillgänglighetsredogörelse
+  pl-PL: Deklaracja dostępności
+  pt-BR: Declaração de acessibilidade
+  ru-RU: Заявление о доступности
+  uk-UA: Заява про доступність
+  bg-BG: Декларация за достъпност
+  cs-CZ: Prohlášení o přístupnosti
+  sk-SK: Vyhlásenie o prístupnosti
+  sl-SI: Izjava o dostopnosti
+  hr-HR: Izjava o pristupačnosti
+  lt-LT: Pareiškimas dėl prieinamumo
+  hu-HU: Akadálymentességi nyilatkozat
+  ro-RO: Declarație de accesibilitate
+  fi-FI: Saavutettavuusseloste
+  nb-NO: Tilgjengelighetserklæring
+  tr-TR: Erişilebilirlik beyanı
+  zh-CN: 无障碍声明
+  zh-TW: 無障礙聲明
+  ja-JP: アクセシビリティ方針
+  ko-KR: 접근성 정책
+  th-TH: คำแถลงการเข้าถึง
+  vi-VN: Tuyên bố về khả năng tiếp cận
+  id-ID: Pernyataan aksesibilitas
+  hi-IN: सुगम्यता विवरण
+  ar-SA: بيان إمكانية الوصول
+  he-IL: הצהרת נגישות
+  fa-IR: بیانیه دسترس‌پذیری
+
+brand.link_cookies:
+  en-US: Cookie policy
+  es-ES: Política de cookies
+  fr-FR: Politique relative aux cookies
+  de-DE: Cookie-Richtlinie
+  it-IT: Informativa sui cookie
+  pt-PT: Política de cookies
+  nl-NL: Cookiebeleid
+  da-DK: Cookiepolitik
+  ca-ES: Política de galetes
+  el-GR: Πολιτική cookies
+  sv-SE: Cookiepolicy
+  pl-PL: Polityka plików cookie
+  pt-BR: Política de cookies
+  ru-RU: Политика использования файлов cookie
+  uk-UA: Політика щодо файлів cookie
+  bg-BG: Политика за бисквитките
+  cs-CZ: Zásady používání souborů cookie
+  sk-SK: Zásady používania súborov cookie
+  sl-SI: Politika piškotkov
+  hr-HR: Pravila o kolačićima
+  lt-LT: Slapukų politika
+  hu-HU: Cookie-szabályzat
+  ro-RO: Politica privind cookie-urile
+  fi-FI: Evästekäytäntö
+  nb-NO: Retningslinjer for informasjonskapsler
+  tr-TR: Çerez politikası
+  zh-CN: Cookie 政策
+  zh-TW: Cookie 政策
+  ja-JP: Cookie ポリシー
+  ko-KR: 쿠키 정책
+  th-TH: นโยบายคุกกี้
+  vi-VN: Chính sách cookie
+  id-ID: Kebijakan cookie
+  hi-IN: कुकी नीति
+  ar-SA: سياسة ملفات تعريف الارتباط
+  he-IL: מדיניות קובצי Cookie
+  fa-IR: سیاست کوکی
+
+brand.link_support:
+  en-US: Support
+  es-ES: Soporte
+  fr-FR: Assistance
+  de-DE: Support
+  it-IT: Assistenza
+  pt-PT: Suporte
+  nl-NL: Ondersteuning
+  da-DK: Support
+  ca-ES: Suport
+  el-GR: Υποστήριξη
+  sv-SE: Support
+  pl-PL: Pomoc techniczna
+  pt-BR: Suporte
+  ru-RU: Поддержка
+  uk-UA: Підтримка
+  bg-BG: Поддръжка
+  cs-CZ: Podpora
+  sk-SK: Podpora
+  sl-SI: Podpora
+  hr-HR: Podrška
+  lt-LT: Pagalba
+  hu-HU: Támogatás
+  ro-RO: Asistență
+  fi-FI: Tuki
+  nb-NO: Brukerstøtte
+  tr-TR: Destek
+  zh-CN: 支持
+  zh-TW: 支援
+  ja-JP: サポート
+  ko-KR: 지원
+  th-TH: ฝ่ายสนับสนุน
+  vi-VN: Hỗ trợ
+  id-ID: Dukungan
+  hi-IN: सहायता
+  ar-SA: الدعم
+  he-IL: תמיכה
+  fa-IR: پشتیبانی
+
+brand.link_contact:
+  en-US: Contact
+  es-ES: Contacto
+  fr-FR: Contact
+  de-DE: Kontakt
+  it-IT: Contatti
+  pt-PT: Contacto
+  nl-NL: Contact
+  da-DK: Kontakt
+  ca-ES: Contacte
+  el-GR: Επικοινωνία
+  sv-SE: Kontakt
+  pl-PL: Kontakt
+  pt-BR: Contato
+  ru-RU: Контакты
+  uk-UA: Контакти
+  bg-BG: Контакт
+  cs-CZ: Kontakt
+  sk-SK: Kontakt
+  sl-SI: Kontakt
+  hr-HR: Kontakt
+  lt-LT: Kontaktai
+  hu-HU: Kapcsolat
+  ro-RO: Contact
+  fi-FI: Yhteystiedot
+  nb-NO: Kontakt
+  tr-TR: İletişim
+  zh-CN: 联系我们
+  zh-TW: 聯絡我們
+  ja-JP: お問い合わせ
+  ko-KR: 문의
+  th-TH: ติดต่อ
+  vi-VN: Liên hệ
+  id-ID: Kontak
+  hi-IN: संपर्क
+  ar-SA: اتصل بنا
+  he-IL: צור קשר
+  fa-IR: تماس
+
+brand.link_abuse:
+  en-US: Report abuse
+  es-ES: Denunciar abusos
+  fr-FR: Signaler un abus
+  de-DE: Missbrauch melden
+  it-IT: Segnala un abuso
+  pt-PT: Denunciar abuso
+  nl-NL: Misbruik melden
+  da-DK: Rapportér misbrug
+  ca-ES: Denuncia un abús
+  el-GR: Αναφορά κατάχρησης
+  sv-SE: Rapportera missbruk
+  pl-PL: Zgłoś nadużycie
+  pt-BR: Denunciar abuso
+  ru-RU: Сообщить о нарушении
+  uk-UA: Повідомити про зловживання
+  bg-BG: Сигнал за злоупотреба
+  cs-CZ: Nahlásit zneužití
+  sk-SK: Nahlásiť zneužitie
+  sl-SI: Prijava zlorabe
+  hr-HR: Prijava zlouporabe
+  lt-LT: Pranešti apie piktnaudžiavimą
+  hu-HU: Visszaélés bejelentése
+  ro-RO: Raportează un abuz
+  fi-FI: Ilmoita väärinkäytöstä
+  nb-NO: Rapporter misbruk
+  tr-TR: Kötüye kullanımı bildir
+  zh-CN: 举报滥用
+  zh-TW: 檢舉濫用
+  ja-JP: 不正利用の報告
+  ko-KR: 악용 신고
+  th-TH: แจ้งการละเมิด
+  vi-VN: Báo cáo lạm dụng
+  id-ID: Laporkan penyalahgunaan
+  hi-IN: दुरुपयोग की रिपोर्ट करें
+  ar-SA: الإبلاغ عن إساءة الاستخدام
+  he-IL: דיווח על שימוש לרעה
+  fa-IR: گزارش سوءاستفاده
+
+brand.link_other:
+  en-US: More information
+  es-ES: Más información
+  fr-FR: Plus d'informations
+  de-DE: Weitere Informationen
+  it-IT: Ulteriori informazioni
+  pt-PT: Mais informações
+  nl-NL: Meer informatie
+  da-DK: Flere oplysninger
+  ca-ES: Més informació
+  el-GR: Περισσότερες πληροφορίες
+  sv-SE: Mer information
+  pl-PL: Więcej informacji
+  pt-BR: Mais informações
+  ru-RU: Подробнее
+  uk-UA: Докладніше
+  bg-BG: Още информация
+  cs-CZ: Další informace
+  sk-SK: Ďalšie informácie
+  sl-SI: Več informacij
+  hr-HR: Više informacija
+  lt-LT: Daugiau informacijos
+  hu-HU: További információ
+  ro-RO: Mai multe informații
+  fi-FI: Lisätietoja
+  nb-NO: Mer informasjon
+  tr-TR: Daha fazla bilgi
+  zh-CN: 更多信息
+  zh-TW: 更多資訊
+  ja-JP: 詳細情報
+  ko-KR: 자세한 정보
+  th-TH: ข้อมูลเพิ่มเติม
+  vi-VN: Thêm thông tin
+  id-ID: Informasi lebih lanjut
+  hi-IN: अधिक जानकारी
+  ar-SA: مزيد من المعلومات
+  he-IL: מידע נוסף
+  fa-IR: اطلاعات بیشتر
+
+brand.powered_by:
+  en-US: Powered by Stalwart
+  es-ES: Con la tecnología de Stalwart
+  fr-FR: Propulsé par Stalwart
+  de-DE: Bereitgestellt von Stalwart
+  it-IT: Basato su Stalwart
+  pt-PT: Com tecnologia Stalwart
+  nl-NL: Mogelijk gemaakt door Stalwart
+  da-DK: Drevet af Stalwart
+  ca-ES: Funciona amb Stalwart
+  el-GR: Με την υποστήριξη του Stalwart
+  sv-SE: Drivs av Stalwart
+  pl-PL: Obsługiwane przez Stalwart
+  pt-BR: Com tecnologia Stalwart
+  ru-RU: Работает на Stalwart
+  uk-UA: Працює на Stalwart
+  bg-BG: Задвижвано от Stalwart
+  cs-CZ: Využívá Stalwart
+  sk-SK: Využíva Stalwart
+  sl-SI: Poganja Stalwart
+  hr-HR: Pokreće Stalwart
+  lt-LT: Veikia su Stalwart
+  hu-HU: A Stalwart működteti
+  ro-RO: Oferit de Stalwart
+  fi-FI: "Toteutus: Stalwart"
+  nb-NO: Drevet av Stalwart
+  tr-TR: Stalwart tarafından desteklenmektedir
+  zh-CN: 由 Stalwart 提供支持
+  zh-TW: 由 Stalwart 提供技術支援
+  ja-JP: Stalwart で稼働
+  ko-KR: Stalwart 기반
+  th-TH: ขับเคลื่อนโดย Stalwart
+  vi-VN: Được hỗ trợ bởi Stalwart
+  id-ID: Didukung oleh Stalwart
+  hi-IN: Stalwart द्वारा संचालित
+  ar-SA: مدعوم من Stalwart
+  he-IL: מופעל על ידי Stalwart
+  fa-IR: قدرت‌گرفته از Stalwart

@@ -8,11 +8,21 @@ use super::{
     ArchivedFileNode, ArchivedFileNodeContent, FileNode, FileNodeContent, content::FileContentKind,
 };
 use common::storage::index::{
-    IndexValue, IndexableAndSerializableObject, IndexableObject, SerializableObject,
-    serialize_object,
+    IndexValue, IndexableAndSerializableObject, IndexableObject, SerializableObject, UniqueClaim,
+    parent_container, serialize_object,
 };
 use store::write::{ArchiveCompression, BatchBuilder, Compression, SearchIndex, Slot};
-use types::{acl::AclGrant, collection::SyncCollection, metadata::MetadataKinds};
+use types::{
+    acl::AclGrant, collection::SyncCollection, field::FileNodeField, metadata::MetadataKinds,
+};
+
+pub fn name_claim(name: &str, stored_parent_id: u32) -> UniqueClaim {
+    UniqueClaim::new(
+        FileNodeField::NameClaim.into(),
+        name.as_bytes(),
+        [parent_container(stored_parent_id)],
+    )
+}
 
 impl IndexableObject for FileNode {
     fn index_values(&self) -> impl Iterator<Item = IndexValue<'_>> {
@@ -21,6 +31,7 @@ impl IndexableObject for FileNode {
         values.extend([
             IndexValue::Acl {
                 value: (&self.acls).into(),
+                name: &self.name,
             },
             IndexValue::LogItem {
                 prefix: None,
@@ -29,6 +40,7 @@ impl IndexableObject for FileNode {
             IndexValue::Quota {
                 used: self.size() as u32,
             },
+            IndexValue::Claim(name_claim(&self.name, self.parent_id)),
         ]);
 
         if let Some(file) = self.file() {
@@ -67,6 +79,7 @@ impl IndexableObject for &ArchivedFileNode {
                     .map(AclGrant::from)
                     .collect::<Vec<_>>()
                     .into(),
+                name: self.name.as_str(),
             },
             IndexValue::LogItem {
                 prefix: None,
@@ -75,6 +88,7 @@ impl IndexableObject for &ArchivedFileNode {
             IndexValue::Quota {
                 used: self.size() as u32,
             },
+            IndexValue::Claim(name_claim(&self.name, self.parent_id.to_native())),
         ]);
 
         if let Some(file) = self.file() {

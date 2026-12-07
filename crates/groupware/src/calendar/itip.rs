@@ -1412,6 +1412,12 @@ pub struct RsvpToken {
     attendee: String,
 }
 
+impl RsvpToken {
+    pub fn account_id(&self) -> u32 {
+        self.account_id
+    }
+}
+
 fn build_rsvp_reply(
     snapshots: &ItipSnapshots<'_>,
     instances: &[&InstanceId],

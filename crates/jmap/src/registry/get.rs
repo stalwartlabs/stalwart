@@ -124,6 +124,7 @@ impl RegistryGet for Server {
             | ObjectType::Calendar
             | ObjectType::CalendarAlarm
             | ObjectType::CalendarScheduling
+            | ObjectType::Branding
             | ObjectType::Certificate
             | ObjectType::ExternalPublicKey
             | ObjectType::SmimeTrustAnchor
@@ -216,6 +217,7 @@ impl RegistryGet for Server {
             #[cfg(feature = "enterprise")]
             ObjectType::AiModel
             | ObjectType::Alert
+            | ObjectType::MessagingGateway
             | ObjectType::Enterprise
             | ObjectType::MetricsStore
             | ObjectType::SpamAi

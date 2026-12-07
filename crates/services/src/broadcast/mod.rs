@@ -182,12 +182,12 @@ impl<T: AsRef<[BroadcastEvent]>> BroadcastBatch<T> {
                             // SPDX-SnippetEnd
                             CacheInvalidation::Role(id) => (6u8, *id),
                             CacheInvalidation::List(id) => (7u8, *id),
-                            CacheInvalidation::DomainLogo(id) => (8u8, *id),
+                            CacheInvalidation::DomainBrand(id) => (8u8, *id),
                             // SPDX-SnippetBegin
                             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
-                            CacheInvalidation::TenantLogo(id) => (9u8, *id),
+                            CacheInvalidation::TenantBrand(id) => (9u8, *id),
                             // SPDX-SnippetEnd
                             CacheInvalidation::EmailNegative {
                                 domain_id,
@@ -214,6 +214,7 @@ impl<T: AsRef<[BroadcastEvent]>> BroadcastBatch<T> {
                             CacheInvalidation::ExternalPublicKey(address_hash) => {
                                 (16u8, *address_hash)
                             }
+                            CacheInvalidation::Branding => (17u8, 0),
                         };
 
                         serialized.push(marker);
@@ -369,12 +370,12 @@ impl BroadcastBatch<&[u8]> {
                             // SPDX-SnippetEnd
                             6 => CacheInvalidation::Role(id),
                             7 => CacheInvalidation::List(id),
-                            8 => CacheInvalidation::DomainLogo(id),
+                            8 => CacheInvalidation::DomainBrand(id),
                             // SPDX-SnippetBegin
                             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
-                            9 => CacheInvalidation::TenantLogo(id),
+                            9 => CacheInvalidation::TenantBrand(id),
                             // SPDX-SnippetEnd
                             10 => {
                                 let local_part_hash =
@@ -393,6 +394,7 @@ impl BroadcastBatch<&[u8]> {
                             },
                             15 => CacheInvalidation::ActiveSieveScript(id),
                             16 => CacheInvalidation::ExternalPublicKey(id),
+                            17 => CacheInvalidation::Branding,
                             _ => return Err(()),
                         });
                     }

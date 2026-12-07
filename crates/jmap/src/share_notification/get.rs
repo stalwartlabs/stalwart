@@ -56,7 +56,6 @@ impl ShareNotificationGet for Server {
             ShareNotificationProperty::ObjectType,
             ShareNotificationProperty::OldRights,
             ShareNotificationProperty::NewRights,
-            ShareNotificationProperty::Name,
         ]);
 
         let account_id = request.account_id.document_id();

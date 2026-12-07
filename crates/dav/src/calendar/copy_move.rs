@@ -20,19 +20,16 @@ use crate::{
 };
 use common::{
     ArchivedDavName, DavName, GroupwareResources, Server,
-    auth::AccessToken,
-    storage::{
-        batch::MAX_BATCH_DOCUMENTS, create_lock::CreateLock, index::PresenceFlags,
-        metadata::StoredEntry,
-    },
+    auth::{AccessToken, AccountInfo},
+    storage::{batch::MAX_BATCH_DOCUMENTS, index::PresenceFlags, metadata::StoredEntry},
 };
 use dav_proto::{Depth, RequestHeaders};
 use groupware::{
     DestroyArchive, Disposal,
     cache::GroupwareCache,
     calendar::{
-        ArchivedCalendarEvent, CALENDAR_SUBSCRIBED, Calendar, CalendarEvent, CalendarEventContent,
-        CalendarPreferences, EVENT_HAS_ALARMS, Timezone,
+        CALENDAR_SUBSCRIBED, Calendar, CalendarEvent, CalendarEventContent, CalendarPreferences,
+        EVENT_HAS_ALARMS, Timezone,
         alerts::{CalendarSettings, DefaultAlertsResolver},
         attendee_view::{AttendeeViewResolver, AttendeeViewTarget},
         identity::{CalendarAddresses, ParticipantIdentityAddresses},
@@ -608,60 +605,16 @@ async fn copy_event(
     let event = event_
         .to_unarchived::<CalendarEvent>()
         .caused_by(trc::location!())?;
-    let uid = Some(event.inner.uid.as_str()).filter(|uid| !uid.is_empty());
-    let locks = server
-        .acquire_create_locks(
-            uid.map(|uid| CreateLock::uid(to_account_id, Collection::CalendarEvent, uid))
-                .into_iter()
-                .collect(),
-        )
-        .await?;
-    let result = copy_event_locked(
-        server,
-        access_token,
-        to_resources,
-        event,
-        uid,
-        from_account_id,
-        from_document_id,
-        to_account_id,
-        to_document_id,
-        to_calendar_id,
-        new_name,
-    )
-    .await;
-    server.release_create_locks(locks).await;
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn copy_event_locked(
-    server: &Server,
-    access_token: &AccessToken,
-    to_resources: &GroupwareResources,
-    event: Archive<&ArchivedCalendarEvent>,
-    uid: Option<&str>,
-    from_account_id: u32,
-    from_document_id: u32,
-    to_account_id: u32,
-    to_document_id: Option<u32>,
-    to_calendar_id: u32,
-    new_name: &str,
-) -> crate::Result<HttpResponse> {
     let mut batch = BatchBuilder::new();
 
     // Validate UID
-    if uid.is_some() {
-        let current = server
-            .fetch_locked_groupware_resources(
-                access_token.account_id(),
-                to_account_id,
-                SyncCollection::Calendar,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        assert_is_unique_uid(&current, access_token, to_account_id, to_calendar_id, uid)?;
-    }
+    assert_is_unique_uid(
+        to_resources,
+        access_token,
+        to_account_id,
+        to_calendar_id,
+        Some(event.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
+    )?;
     let checked_content = server
         .assert_stored_event_supported(
             from_account_id,
@@ -674,6 +627,23 @@ async fn copy_event_locked(
     let changed_by = access_token.changed_by();
     let event_flags = event.inner.flags.to_native();
     let mut quota = NotificationQuota::default();
+    if to_document_id.is_some() {
+        let account_info = server
+            .account_info(access_token.account_id())
+            .await
+            .caused_by(trc::location!())?;
+        delete_overwritten_event(
+            server,
+            access_token,
+            &account_info,
+            to_account_id,
+            to_document_id,
+            to_calendar_id,
+            &mut quota,
+            &mut batch,
+        )
+        .await?;
+    }
     if from_account_id == to_account_id {
         let mut new_event = event
             .deserialize::<CalendarEvent>()
@@ -842,65 +812,12 @@ async fn copy_event_locked(
             .caused_by(trc::location!())?;
     }
 
-    let response = if let Some(to_document_id) = to_document_id {
-        // Overwrite event on destination
-        let event_ = server
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                to_account_id,
-                Collection::CalendarEvent,
-                to_document_id,
-            ))
-            .await
-            .caused_by(trc::location!())?;
-        if let Some(event_) = event_ {
-            let event = event_
-                .to_unarchived::<CalendarEvent>()
-                .caused_by(trc::location!())?;
-            let account_info = server
-                .account_info(access_token.account_id())
-                .await
-                .caused_by(trc::location!())?;
-
-            server
-                .notify_calendar_removal(
-                    access_token,
-                    to_account_id,
-                    to_document_id,
-                    to_calendar_id,
-                    event.inner.flags.to_native(),
-                    &mut quota,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-            DestroyArchive(event)
-                .delete(
-                    server,
-                    &account_info,
-                    to_account_id,
-                    to_document_id,
-                    to_calendar_id,
-                    None,
-                    None,
-                    false,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-        }
-
-        Ok(HttpResponse::new(StatusCode::NO_CONTENT))
-    } else {
-        Ok(HttpResponse::new(StatusCode::CREATED))
-    };
-
     server
         .commit_batch(batch)
         .await
         .caused_by(trc::location!())?;
 
-    response
+    Ok(HttpResponse::new(overwrite_status(to_document_id)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -941,65 +858,17 @@ async fn move_event(
     }
 
     // Validate UID
-    let uid = Some(event.inner.uid.as_str()).filter(|uid| {
-        !uid.is_empty()
-            && (from_account_id != to_account_id
-                || from_calendar_id != to_calendar_id
-                || to_document_id.is_none())
-    });
-    let locks = server
-        .acquire_create_locks(
-            uid.map(|uid| CreateLock::uid(to_account_id, Collection::CalendarEvent, uid))
-                .into_iter()
-                .collect(),
-        )
-        .await?;
-    let result = move_event_locked(
-        server,
-        access_token,
-        to_resources,
-        event,
-        uid,
-        from_account_id,
-        from_document_id,
-        from_calendar_id,
-        from_resource_path,
-        to_account_id,
-        to_document_id,
-        to_calendar_id,
-        new_name,
-    )
-    .await;
-    server.release_create_locks(locks).await;
-    result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn move_event_locked(
-    server: &Server,
-    access_token: &AccessToken,
-    to_resources: &GroupwareResources,
-    event: Archive<&ArchivedCalendarEvent>,
-    uid: Option<&str>,
-    from_account_id: u32,
-    from_document_id: u32,
-    from_calendar_id: u32,
-    from_resource_path: String,
-    to_account_id: u32,
-    to_document_id: Option<u32>,
-    to_calendar_id: u32,
-    new_name: &str,
-) -> crate::Result<HttpResponse> {
-    if uid.is_some() {
-        let current = server
-            .fetch_locked_groupware_resources(
-                access_token.account_id(),
-                to_account_id,
-                SyncCollection::Calendar,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        assert_is_unique_uid(&current, access_token, to_account_id, to_calendar_id, uid)?;
+    if from_account_id != to_account_id
+        || from_calendar_id != to_calendar_id
+        || to_document_id.is_none()
+    {
+        assert_is_unique_uid(
+            to_resources,
+            access_token,
+            to_account_id,
+            to_calendar_id,
+            Some(event.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
+        )?;
     }
     let checked_content = if from_account_id != to_account_id || from_calendar_id != to_calendar_id
     {
@@ -1022,6 +891,17 @@ async fn move_event_locked(
     let mut batch = BatchBuilder::new();
     let event_flags = event.inner.flags.to_native();
     let mut quota = NotificationQuota::default();
+    delete_overwritten_event(
+        server,
+        access_token,
+        &account_info,
+        to_account_id,
+        to_document_id,
+        to_calendar_id,
+        &mut quota,
+        &mut batch,
+    )
+    .await?;
     if from_calendar_id != to_calendar_id || from_account_id != to_account_id {
         server
             .notify_calendar_removal(
@@ -1228,61 +1108,78 @@ async fn move_event_locked(
             .caused_by(trc::location!())?;
     }
 
-    let response = if let Some(to_document_id) = to_document_id {
-        // Overwrite event on destination
-        let event_ = server
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                to_account_id,
-                Collection::CalendarEvent,
-                to_document_id,
-            ))
-            .await
-            .caused_by(trc::location!())?;
-        if let Some(event_) = event_ {
-            let event = event_
-                .to_unarchived::<CalendarEvent>()
-                .caused_by(trc::location!())?;
-
-            server
-                .notify_calendar_removal(
-                    access_token,
-                    to_account_id,
-                    to_document_id,
-                    to_calendar_id,
-                    event.inner.flags.to_native(),
-                    &mut quota,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-            DestroyArchive(event)
-                .delete(
-                    server,
-                    &account_info,
-                    to_account_id,
-                    to_document_id,
-                    to_calendar_id,
-                    None,
-                    None,
-                    false,
-                    &mut batch,
-                )
-                .await
-                .caused_by(trc::location!())?;
-        }
-
-        Ok(HttpResponse::new(StatusCode::NO_CONTENT))
-    } else {
-        Ok(HttpResponse::new(StatusCode::CREATED))
-    };
-
     server
         .commit_batch(batch)
         .await
         .caused_by(trc::location!())?;
 
-    response
+    Ok(HttpResponse::new(overwrite_status(to_document_id)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn delete_overwritten_event(
+    server: &Server,
+    access_token: &AccessToken,
+    account_info: &AccountInfo,
+    account_id: u32,
+    document_id: Option<u32>,
+    calendar_id: u32,
+    quota: &mut NotificationQuota,
+    batch: &mut BatchBuilder,
+) -> crate::Result<()> {
+    let Some(document_id) = document_id else {
+        return Ok(());
+    };
+    let Some(event_) = server
+        .store()
+        .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
+            account_id,
+            Collection::CalendarEvent,
+            document_id,
+        ))
+        .await
+        .caused_by(trc::location!())?
+    else {
+        return Ok(());
+    };
+    let event = event_
+        .to_unarchived::<CalendarEvent>()
+        .caused_by(trc::location!())?;
+    server
+        .notify_calendar_removal(
+            access_token,
+            account_id,
+            document_id,
+            calendar_id,
+            event.inner.flags.to_native(),
+            quota,
+            batch,
+        )
+        .await
+        .caused_by(trc::location!())?;
+    DestroyArchive(event)
+        .delete(
+            server,
+            account_info,
+            account_id,
+            document_id,
+            calendar_id,
+            None,
+            None,
+            false,
+            batch,
+        )
+        .await
+        .caused_by(trc::location!())?;
+    Ok(())
+}
+
+fn overwrite_status(to_document_id: Option<u32>) -> StatusCode {
+    if to_document_id.is_some() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CREATED
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

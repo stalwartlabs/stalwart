@@ -156,13 +156,40 @@
                     style="width:600px;max-width:600px;background-color:#fffdf9;border:1px solid #ece6dc;border-radius:20px;border-collapse:separate;">
 
                     <tr>
-                        <td class="pad" style="padding:32px 40px 0 40px;">
+                        <td class="pad" style="padding:10px 40px 0 40px;font-size:0;line-height:0;">&nbsp;</td>
+                    </tr>
+                    {{#if brand_header}}
+                    <tr>
+                        <td class="pad" style="padding:22px 40px 0 40px;">
+                            {{#if logo_wide}}
                             <span class="e-logo" style="display:inline-block;border-radius:12px;">
-                                <img src="{{logo_cid}}" width="150" height="27" alt=""
+                                <img src="{{logo_cid}}" width="150" alt="{{brand_name}}"
                                     style="display:block;width:150px;max-width:150px;height:auto;border:0;">
                             </span>
+                            {{/if logo_wide}}
+                            {{#if logo_square}}
+                            <table role="presentation" border="0" cellpadding="0" cellspacing="0">
+                                <tr>
+                                    <td valign="middle" style="padding:0;">
+                                        <img src="{{logo_cid}}" width="48" height="48" alt=""
+                                            style="display:block;width:48px;height:48px;border:0;border-radius:12px;">
+                                    </td>
+                                    {{#if brand_name}}
+                                    <td class="e-fg" valign="middle"
+                                        style="padding:0 0 0 12px;font-family:'Plus Jakarta Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:18px;font-weight:700;line-height:1.2;color:#1c1a17;">
+                                        {{brand_name}}</td>
+                                    {{/if brand_name}}
+                                </tr>
+                            </table>
+                            {{/if logo_square}}
+                            {{#if logo_text}}
+                            <div class="e-fg"
+                                style="font-family:'Plus Jakarta Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:18px;font-weight:700;line-height:1.2;color:#1c1a17;">
+                                {{brand_name}}</div>
+                            {{/if logo_text}}
                         </td>
                     </tr>
+                    {{/if brand_header}}
 
                     {{#if header}}
                     <tr>
@@ -255,7 +282,7 @@
                                     <td align="center" valign="middle"
                                         style="border-radius:999px;background-color:#db2d54;mso-padding-alt:14px 24px;">
                                         <a href="{{action_url}}" target="_blank"
-                                            style="display:block;padding:14px 24px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;line-height:1;color:#ffffff;text-decoration:none;border-radius:999px;">{{action_name}}</a>
+                                            style="display:block;padding:14px 24px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;line-height:1;color:#fffffe;text-decoration:none;border-radius:999px;">{{action_name}}</a>
                                     </td>
                                 </tr>
                             </table>
@@ -282,6 +309,43 @@
                     </tr>
                 </table>
                 {{/if footer}}
+
+                {{#if footer_text}}
+                <table role="presentation" class="shell" border="0" cellpadding="0" cellspacing="0" width="600"
+                    style="width:600px;max-width:600px;">
+                    <tr>
+                        <td align="center" class="pad" style="padding:8px 40px 0 40px;">
+                            <div class="e-dim"
+                                style="font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:1.55;color:#6b645b;">
+                                {{footer_text}}</div>
+                        </td>
+                    </tr>
+                </table>
+                {{/if footer_text}}
+                {{#if links}}
+                <table role="presentation" class="shell" border="0" cellpadding="0" cellspacing="0" width="600"
+                    style="width:600px;max-width:600px;">
+                    <tr>
+                        <td align="center" class="pad e-dim"
+                            style="padding:8px 40px 0 40px;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:1.55;color:#6b645b;">
+                            {{#each links}}<a class="e-dim" href="{{url}}" target="_blank"
+                                style="display:inline-block;margin:0 8px;color:#6b645b;text-decoration:underline;">{{label}}</a>{{/each links}}
+                        </td>
+                    </tr>
+                </table>
+                {{/if links}}
+                {{#if powered_by}}
+                <table role="presentation" class="shell" border="0" cellpadding="0" cellspacing="0" width="600"
+                    style="width:600px;max-width:600px;">
+                    <tr>
+                        <td align="center" class="pad" style="padding:8px 40px 0 40px;">
+                            <div class="e-dim"
+                                style="font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:11px;line-height:1.55;color:#6b645b;">
+                                {{powered_by}}</div>
+                        </td>
+                    </tr>
+                </table>
+                {{/if powered_by}}
 
             </td>
         </tr>

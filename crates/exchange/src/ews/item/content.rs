@@ -1,16 +1,16 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{ItemError, attach::printable, create::address, edit::CarriedEdit};
 use crate::{
-    eas::convert::compose::{HeaderEdit, NewBody, Overrides},
+    eas::convert::compose::{HeaderEdit, IMPORTANCE_HIGH, IMPORTANCE_LOW, NewBody, Overrides},
     mail::FlagEdit,
 };
 use exchange_proto::ews::{
-    schema::{BodyType, UnindexedField},
+    schema::{BodyType, Importance, UnindexedField},
     types::{address::EmailAddress, item::Item},
 };
 use mail_builder::headers::address::Address;
@@ -37,6 +37,7 @@ pub(crate) struct ContentEdit<'x> {
     to: Option<RecipientEdit<'x>>,
     cc: Option<RecipientEdit<'x>>,
     bcc: Option<RecipientEdit<'x>>,
+    importance: Option<Importance>,
 }
 
 #[derive(Default)]
@@ -97,6 +98,24 @@ impl<'x> ContentEdit<'x> {
                 };
                 set_once(&mut self.body, body)?;
             }
+            UnindexedField::ItemImportance => {
+                let importance = match (kind, value) {
+                    (ChangeKind::Set, Some(value)) => value
+                        .fields()
+                        .importance
+                        .ok_or(ItemError::InvalidPropertySet)?,
+                    (ChangeKind::Delete, _) => Importance::Normal,
+                    (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                    (ChangeKind::Set, None) => return Err(ItemError::InvalidPropertySet),
+                };
+                set_once(&mut self.importance, importance)?;
+            }
+            UnindexedField::ItemSensitivity => match (kind, value) {
+                (ChangeKind::Set, Some(value)) if value.fields().sensitivity.is_some() => {}
+                (ChangeKind::Delete, _) => {}
+                (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                (ChangeKind::Set, _) => return Err(ItemError::InvalidPropertySet),
+            },
             UnindexedField::MessageToRecipients
             | UnindexedField::MessageCcRecipients
             | UnindexedField::MessageBccRecipients => {
@@ -150,6 +169,12 @@ impl<'x> ContentEdit<'x> {
             to: recipients(self.to, original.to())?,
             cc: recipients(self.cc, original.cc())?,
             bcc: recipients(self.bcc, original.bcc())?,
+            importance: match self.importance {
+                None => HeaderEdit::Keep,
+                Some(Importance::Normal) => HeaderEdit::Remove,
+                Some(Importance::High) => HeaderEdit::Set(IMPORTANCE_HIGH),
+                Some(Importance::Low) => HeaderEdit::Set(IMPORTANCE_LOW),
+            },
             body: self.body,
         })
     }

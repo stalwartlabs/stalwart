@@ -319,10 +319,21 @@ impl FileNodeSet for Server {
                 }
             }
             if deferred.len() == pending {
-                for index in resolve_name_cycles(&mut writer, &deferred)
-                    .into_iter()
-                    .rev()
+                let cycles = resolve_name_cycles(&mut writer, &deferred);
+                for update in cycles
+                    .iter()
+                    .filter_map(|&index| match deferred.get(index) {
+                        Some(Planned::Update(update)) => Some(update),
+                        _ => None,
+                    })
                 {
+                    writer.release_name(
+                        update.id.document_id(),
+                        update.previous.0,
+                        &update.previous.1,
+                    );
+                }
+                for index in cycles.into_iter().rev() {
                     if let Planned::Update(update) = deferred.remove(index) {
                         unprocessed.remove(&NodeRef::Node(update.id.document_id()));
                         let id = update.id;
@@ -650,6 +661,7 @@ fn commit_create(
     if let Some(metadata) = metadata {
         writer.metadata.write(metadata, slot, &mut writer.batch)?;
     }
+    writer.release_vacated(parent, &node.name);
     node.insert_stamped(
         writer.access_token.changed_by(),
         writer.account_id,
@@ -933,6 +945,9 @@ fn commit_update(
             .write(metadata, document_id, &mut writer.batch)?;
     }
     writer.reserve_disk_quota(update.growth);
+    if update.effects.renamed || update.effects.moved {
+        writer.release_vacated(update.parent, &node.name);
+    }
     node.update_stamped(
         writer.access_token.changed_by(),
         current,

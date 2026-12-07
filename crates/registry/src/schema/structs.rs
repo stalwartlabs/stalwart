@@ -255,8 +255,7 @@ pub struct AiModelTypeSafe {
 #[serde(default)]
 pub struct Alert {
     pub condition: Expression,
-    #[serde(rename = "emailAlert")]
-    pub email_alert: AlertEmail,
+    pub channel: AlertChannel,
     #[serde(rename = "eventAlert")]
     pub event_alert: AlertEvent,
     pub enable: bool,
@@ -265,9 +264,18 @@ pub struct Alert {
 #[cfg(feature = "enterprise")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "@type")]
-pub enum AlertEmail {
+pub enum AlertChannel {
     Disabled,
-    Enabled(AlertEmailProperties),
+    Email(AlertEmailProperties),
+    Sms(AlertSmsProperties),
+    Telegram(AlertTelegramProperties),
+    Matrix(AlertMatrixProperties),
+    Webhook(AlertWebhookProperties),
+    Ntfy(AlertNtfyProperties),
+    Gotify(AlertGotifyProperties),
+    PagerDuty(AlertPagerDutyProperties),
+    WhatsApp(AlertWhatsAppProperties),
+    Slack(AlertSlackProperties),
 }
 
 #[cfg(feature = "enterprise")]
@@ -297,6 +305,126 @@ pub enum AlertEvent {
 pub struct AlertEventProperties {
     #[serde(rename = "eventMessage")]
     pub event_message: Option<String>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertGotifyProperties {
+    pub url: String,
+    #[serde(rename = "appToken")]
+    pub app_token: SecretKey,
+    pub severity: AlertSeverity,
+    pub title: Option<String>,
+    pub message: String,
+    pub timeout: Duration,
+    #[serde(rename = "allowInvalidCerts")]
+    pub allow_invalid_certs: bool,
+    #[serde(rename = "httpAuth")]
+    pub http_auth: HttpAuth,
+    #[serde(rename = "httpHeaders")]
+    pub http_headers: VecMap<String, String>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertMatrixProperties {
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: Id,
+    #[serde(rename = "roomIds")]
+    pub room_ids: Map<String>,
+    pub message: String,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertNtfyProperties {
+    pub url: String,
+    pub topic: String,
+    pub severity: AlertSeverity,
+    pub title: Option<String>,
+    pub message: String,
+    pub timeout: Duration,
+    #[serde(rename = "allowInvalidCerts")]
+    pub allow_invalid_certs: bool,
+    #[serde(rename = "httpAuth")]
+    pub http_auth: HttpAuth,
+    #[serde(rename = "httpHeaders")]
+    pub http_headers: VecMap<String, String>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertPagerDutyProperties {
+    #[serde(rename = "routingKey")]
+    pub routing_key: SecretKey,
+    pub region: PagerDutyRegion,
+    pub severity: AlertSeverity,
+    pub message: String,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSlackProperties {
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: Id,
+    #[serde(rename = "channelIds")]
+    pub channel_ids: Map<String>,
+    pub message: String,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSmsProperties {
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: Id,
+    pub to: Map<String>,
+    pub message: String,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertTelegramProperties {
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: Id,
+    #[serde(rename = "chatIds")]
+    pub chat_ids: Map<String>,
+    pub message: String,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertWebhookProperties {
+    pub url: String,
+    pub format: AlertWebhookFormat,
+    #[serde(rename = "signatureKey")]
+    pub signature_key: SecretKeyOptional,
+    pub title: Option<String>,
+    pub message: String,
+    pub timeout: Duration,
+    #[serde(rename = "allowInvalidCerts")]
+    pub allow_invalid_certs: bool,
+    #[serde(rename = "httpAuth")]
+    pub http_auth: HttpAuth,
+    #[serde(rename = "httpHeaders")]
+    pub http_headers: VecMap<String, String>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertWhatsAppProperties {
+    #[serde(rename = "gatewayId")]
+    pub gateway_id: Id,
+    pub to: Map<String>,
+    pub message: String,
 }
 
 // SPDX-SnippetEnd
@@ -827,6 +955,115 @@ pub struct Bootstrap {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Brand {
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "displayName")]
+    pub display_name: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub logo: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "logoDark")]
+    pub logo_dark: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub icon: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "accentColor")]
+    pub accent_color: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "accentColorDark")]
+    pub accent_color_dark: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub font: Option<BrandFont>,
+    #[cfg(feature = "enterprise")]
+    pub corners: Option<BrandCorners>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "colorScheme")]
+    pub color_scheme: Option<BrandColorScheme>,
+    // SPDX-SnippetEnd
+    #[serde(rename = "footerText")]
+    pub footer_text: Option<String>,
+    pub links: List<PublicLink>,
+    #[serde(rename = "cookieNotice")]
+    pub cookie_notice: Option<String>,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "hidePoweredBy")]
+    pub hide_powered_by: Option<bool>,
+    // SPDX-SnippetEnd
+    pub translations: VecMap<Locale, BrandText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrandText {
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "displayName")]
+    pub display_name: Option<String>,
+    // SPDX-SnippetEnd
+    #[serde(rename = "footerText")]
+    pub footer_text: Option<String>,
+    #[serde(rename = "cookieNotice")]
+    pub cookie_notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Branding {
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "fieldAccess")]
+    pub field_access: VecMap<BrandField, BrandFieldAccess>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "displayName")]
+    pub display_name: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub logo: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "logoDark")]
+    pub logo_dark: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub icon: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "accentColor")]
+    pub accent_color: Option<String>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "accentColorDark")]
+    pub accent_color_dark: Option<String>,
+    #[cfg(feature = "enterprise")]
+    pub font: Option<BrandFont>,
+    #[cfg(feature = "enterprise")]
+    pub corners: Option<BrandCorners>,
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "colorScheme")]
+    pub color_scheme: Option<BrandColorScheme>,
+    // SPDX-SnippetEnd
+    #[serde(rename = "footerText")]
+    pub footer_text: Option<String>,
+    pub links: List<PublicLink>,
+    #[serde(rename = "cookieNotice")]
+    pub cookie_notice: Option<String>,
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    #[serde(rename = "hidePoweredBy")]
+    pub hide_powered_by: Option<bool>,
+    // SPDX-SnippetEnd
+    pub translations: VecMap<Locale, BrandText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Cache {
     #[serde(rename = "accessTokens")]
     pub access_tokens: u64,
@@ -950,12 +1187,6 @@ pub struct CalendarAlarm {
     pub from_name: String,
     #[serde(rename = "minTriggerInterval")]
     pub min_trigger_interval: Duration,
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    pub template: Option<String>,
-    // SPDX-SnippetEnd
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -974,16 +1205,6 @@ pub struct CalendarScheduling {
     pub max_itip_size: u64,
     #[serde(rename = "maxRecipients")]
     pub max_recipients: u64,
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    #[serde(rename = "emailTemplate")]
-    pub email_template: Option<String>,
-    #[cfg(feature = "enterprise")]
-    #[serde(rename = "httpRsvpTemplate")]
-    pub http_rsvp_template: Option<String>,
-    // SPDX-SnippetEnd
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3049,12 +3270,6 @@ pub struct Domain {
     #[serde(rename = "createdAt")]
     pub created_at: UTCDateTime,
     pub description: Option<String>,
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    pub logo: Option<String>,
-    // SPDX-SnippetEnd
     #[serde(rename = "certificateManagement")]
     pub certificate_management: CertificateManagement,
     #[serde(rename = "dkimManagement")]
@@ -3086,6 +3301,7 @@ pub struct Domain {
     #[serde(rename = "allowScimProvisioning")]
     pub allow_scim_provisioning: bool,
     // SPDX-SnippetEnd
+    pub branding: Brand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3244,7 +3460,6 @@ pub struct Enterprise {
     pub api_key: SecretKeyOptional,
     #[serde(rename = "licenseKey")]
     pub license_key: SecretKeyOptional,
-    pub logo: Option<String>,
 }
 
 // SPDX-SnippetEnd
@@ -4200,6 +4415,40 @@ pub struct MailingList {
     pub recipients: Map<String>,
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManagedBrand {
+    #[serde(rename = "fieldAccess")]
+    pub field_access: VecMap<BrandField, BrandFieldAccess>,
+    #[serde(rename = "displayName")]
+    pub display_name: Option<String>,
+    pub logo: Option<String>,
+    #[serde(rename = "logoDark")]
+    pub logo_dark: Option<String>,
+    pub icon: Option<String>,
+    #[serde(rename = "accentColor")]
+    pub accent_color: Option<String>,
+    #[serde(rename = "accentColorDark")]
+    pub accent_color_dark: Option<String>,
+    pub font: Option<BrandFont>,
+    pub corners: Option<BrandCorners>,
+    #[serde(rename = "colorScheme")]
+    pub color_scheme: Option<BrandColorScheme>,
+    #[serde(rename = "footerText")]
+    pub footer_text: Option<String>,
+    pub links: List<PublicLink>,
+    #[serde(rename = "cookieNotice")]
+    pub cookie_notice: Option<String>,
+    #[serde(rename = "hidePoweredBy")]
+    pub hide_powered_by: Option<bool>,
+    pub translations: VecMap<Locale, BrandText>,
+}
+
+// SPDX-SnippetEnd
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaskedEmail {
@@ -4257,6 +4506,123 @@ pub struct MemoryLookupKeyValue {
     pub is_glob_pattern: bool,
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
+pub enum MessagingGateway {
+    Twilio(MessagingGatewayTwilio),
+    Http(MessagingGatewayHttp),
+    Telegram(MessagingGatewayTelegram),
+    Matrix(MessagingGatewayMatrix),
+    WhatsApp(MessagingGatewayWhatsApp),
+    Slack(MessagingGatewaySlack),
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewayHttp {
+    pub url: String,
+    pub encoding: HttpSmsEncoding,
+    #[serde(rename = "bodyTemplate")]
+    pub body_template: String,
+    pub sender: Option<String>,
+    pub timeout: Duration,
+    #[serde(rename = "allowInvalidCerts")]
+    pub allow_invalid_certs: bool,
+    #[serde(rename = "httpAuth")]
+    pub http_auth: HttpAuth,
+    #[serde(rename = "httpHeaders")]
+    pub http_headers: VecMap<String, String>,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewayMatrix {
+    #[serde(rename = "homeserverUrl")]
+    pub homeserver_url: String,
+    #[serde(rename = "accessToken")]
+    pub access_token: SecretKey,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewaySlack {
+    #[serde(rename = "botToken")]
+    pub bot_token: SecretKey,
+    #[serde(rename = "apiUrl")]
+    pub api_url: String,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewayTelegram {
+    #[serde(rename = "botToken")]
+    pub bot_token: SecretKey,
+    #[serde(rename = "apiUrl")]
+    pub api_url: String,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewayTwilio {
+    #[serde(rename = "accountSid")]
+    pub account_sid: String,
+    #[serde(rename = "authToken")]
+    pub auth_token: SecretKey,
+    pub sender: Option<String>,
+    #[serde(rename = "whatsApp")]
+    pub whats_app: TwilioWhatsApp,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingGatewayWhatsApp {
+    #[serde(rename = "phoneNumberId")]
+    pub phone_number_id: String,
+    #[serde(rename = "accessToken")]
+    pub access_token: SecretKey,
+    #[serde(rename = "templateName")]
+    pub template_name: String,
+    #[serde(rename = "templateLanguage")]
+    pub template_language: String,
+    #[serde(rename = "apiUrl")]
+    pub api_url: String,
+    pub description: String,
+    pub enable: bool,
+    #[serde(rename = "rateLimit")]
+    pub rate_limit: Option<Rate>,
+}
+
+// SPDX-SnippetEnd
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Metadata {
@@ -5222,6 +5588,24 @@ pub struct PublicKey {
     pub expires_at: Option<UTCDateTime>,
     #[serde(rename = "emailAddresses")]
     pub email_addresses: Map<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublicLink {
+    pub kind: PublicLinkKind,
+    pub label: Option<String>,
+    pub url: Option<String>,
+    pub text: Option<String>,
+    pub translations: VecMap<Locale, PublicLinkText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublicLinkText {
+    pub label: Option<String>,
+    pub url: Option<String>,
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6943,9 +7327,9 @@ pub struct Tenant {
     pub name: String,
     #[serde(rename = "createdAt")]
     pub created_at: UTCDateTime,
-    pub logo: Option<String>,
     pub roles: Roles,
     pub permissions: Permissions,
+    pub branding: ManagedBrand,
     pub quotas: VecMap<TenantStorageQuota, u64>,
 }
 
@@ -7327,6 +7711,23 @@ pub enum TracingStore {
     FoundationDb(FoundationDbStore),
     PostgreSql(PostgreSqlStore),
     MySql(MySqlStore),
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "@type")]
+pub enum TwilioWhatsApp {
+    Disabled,
+    Enabled(TwilioWhatsAppProperties),
+}
+
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TwilioWhatsAppProperties {
+    pub sender: String,
+    #[serde(rename = "contentSid")]
+    pub content_sid: String,
 }
 
 // SPDX-SnippetEnd

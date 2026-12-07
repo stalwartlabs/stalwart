@@ -45,7 +45,7 @@ use calcard::{
 use common::{
     ArchivedDavName, DavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
-    storage::{create_lock::CreateLock, metadata::ContainerCleanup},
+    storage::metadata::ContainerCleanup,
 };
 use compact_str::ToCompactString;
 use registry::schema::enums::{Permission, StorageQuota};
@@ -244,35 +244,6 @@ impl EventWriter<'_> {
     pub async fn update_with(
         &self,
         stored: StoredEvent,
-        ical: ICalendar,
-        if_schedule_tag: Option<u32>,
-        itip: ItipMode,
-        uid_change: UidChange,
-    ) -> EventWriteResult<EventWrite> {
-        let lock = match (uid_change, validate_ical(&ical)) {
-            (UidChange::AllowUnscheduled, Ok((uid, _))) if stored.event()?.inner.uid != uid => {
-                CreateLock::uid(self.account_id, Collection::CalendarEvent, uid)
-            }
-            _ => {
-                return self
-                    .update_locked(stored, ical, if_schedule_tag, itip, uid_change)
-                    .await;
-            }
-        };
-        let locks = self
-            .server
-            .acquire_create_locks([lock].into_iter().collect())
-            .await?;
-        let result = self
-            .update_locked(stored, ical, if_schedule_tag, itip, uid_change)
-            .await;
-        self.server.release_create_locks(locks).await;
-        result
-    }
-
-    async fn update_locked(
-        &self,
-        stored: StoredEvent,
         mut ical: ICalendar,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
@@ -294,6 +265,7 @@ impl EventWriter<'_> {
         }
 
         let (uid, component) = validate_ical(&ical)?;
+        let mut changed_uid = None;
         if event.inner.uid.as_str() != uid {
             if uid_change == UidChange::Refuse
                 || itip != ItipMode::Suppress
@@ -304,16 +276,16 @@ impl EventWriter<'_> {
                     resources.format_resource_path_by_parent(document_id, stored.calendar_id),
                 ));
             }
-            let current = server
-                .fetch_locked_groupware_resources(
-                    access_token.account_id(),
-                    account_id,
-                    SyncCollection::Calendar,
-                )
-                .await?;
-            for calendar_id in event.inner.names.iter().map(ArchivedDavName::parent_id) {
-                assert_unique_uid(&current, access_token, account_id, calendar_id, Some(uid))?;
+            let calendar_ids = event
+                .inner
+                .names
+                .iter()
+                .map(ArchivedDavName::parent_id)
+                .collect::<Vec<_>>();
+            for &calendar_id in &calendar_ids {
+                assert_unique_uid(resources, access_token, account_id, calendar_id, Some(uid))?;
             }
+            changed_uid = Some((uid.to_string(), calendar_ids));
         }
         SupportedComponents::fetch(server, account_id, stored.calendar_id)
             .await?
@@ -673,11 +645,18 @@ impl EventWriter<'_> {
                 .queue(&mut batch)
                 .caused_by(trc::location!())?;
         }
-        let change_id = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?
-            .change_id(account_id, SyncCollection::Calendar);
+        let change_id = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids.change_id(account_id, SyncCollection::Calendar),
+            Err(err) => {
+                return Err(match changed_uid {
+                    Some((uid, calendar_ids)) => {
+                        self.current_uid_conflict(err, &calendar_ids, &uid, Some(document_id), None)
+                            .await
+                    }
+                    None => EventWriteError::Store(err.caused_by(trc::location!())),
+                });
+            }
+        };
 
         Ok(EventWrite::Written(WrittenEvent {
             document_id,
@@ -744,23 +723,6 @@ impl EventWriter<'_> {
         input: EventCreate,
         replaced: Option<(EventDeletion, Option<String>)>,
     ) -> EventWriteResult<WrittenEvent> {
-        let (uid, _) = validate_ical(&input.ical)?;
-        let lock = CreateLock::uid(self.account_id, Collection::CalendarEvent, uid);
-        let locks = self
-            .server
-            .acquire_create_locks([lock].into_iter().collect())
-            .await?;
-        let result = self.create_locked(new, input, replaced).await;
-        self.server.release_create_locks(locks).await;
-        result
-    }
-
-    async fn create_locked(
-        &self,
-        new: NewEvent,
-        input: EventCreate,
-        replaced: Option<(EventDeletion, Option<String>)>,
-    ) -> EventWriteResult<WrittenEvent> {
         let server = self.server;
         let access_token = self.access_token;
         let account_id = self.account_id;
@@ -777,15 +739,8 @@ impl EventWriter<'_> {
             .transpose()?;
 
         let (uid, component) = validate_ical(&ical)?;
-        let current = server
-            .fetch_locked_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::Calendar,
-            )
-            .await?;
         unique_uid_except(
-            &current,
+            resources,
             access_token,
             account_id,
             calendar_id,
@@ -956,6 +911,24 @@ impl EventWriter<'_> {
             event.schedule_tag = replaced.as_ref().and_then(|replaced| replaced.schedule_tag);
         }
         let schedule_tag = event.schedule_tag;
+        let replaced_id = replaced
+            .as_ref()
+            .map(|replaced| replaced.deletion.document_id);
+        let created_name = event
+            .names
+            .first()
+            .map(|name| name.name.clone())
+            .unwrap_or_default();
+        if let Some(replaced) = replaced {
+            Box::pin(self.destroy_into(
+                replaced.deletion,
+                replaced.delete_path,
+                false,
+                Disposal::Discard,
+                &mut batch,
+            ))
+            .await?;
+        }
         let etag = event
             .insert(
                 content,
@@ -972,20 +945,21 @@ impl EventWriter<'_> {
                 .queue(&mut batch)
                 .caused_by(trc::location!())?;
         }
-        if let Some(replaced) = replaced {
-            Box::pin(self.destroy_into(
-                replaced.deletion,
-                replaced.delete_path,
-                false,
-                Disposal::Discard,
-                &mut batch,
-            ))
-            .await?;
-        }
-        let assigned_ids = server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?;
+        let assigned_ids = match server.commit_batch(batch).await {
+            Ok(assigned_ids) => assigned_ids,
+            Err(err) => {
+                let (uid, _) = validate_ical(&submitted_ical)?;
+                return Err(self
+                    .current_uid_conflict(
+                        err,
+                        &[calendar_id],
+                        uid,
+                        replaced_id,
+                        Some(&created_name),
+                    )
+                    .await);
+            }
+        };
 
         Ok(WrittenEvent {
             document_id: assigned_ids.slot(slot),
@@ -994,6 +968,48 @@ impl EventWriter<'_> {
             schedule_tag,
             serves_submitted,
         })
+    }
+
+    async fn current_uid_conflict(
+        &self,
+        err: trc::Error,
+        calendar_ids: &[u32],
+        uid: &str,
+        replaced: Option<u32>,
+        created_name: Option<&str>,
+    ) -> EventWriteError {
+        if err.is_assertion_failure()
+            && let Ok(current) = self
+                .server
+                .fetch_current_groupware_resources(
+                    self.access_token.account_id(),
+                    self.account_id,
+                    SyncCollection::Calendar,
+                )
+                .await
+            && !created_name.is_some_and(|name| {
+                calendar_ids.iter().any(|&calendar_id| {
+                    current
+                        .child_named(calendar_id, name)
+                        .is_some_and(|child_id| Some(child_id) != replaced)
+                })
+            })
+            && let Some(conflict) = calendar_ids.iter().find_map(|&calendar_id| {
+                unique_uid_except(
+                    &current,
+                    self.access_token,
+                    self.account_id,
+                    calendar_id,
+                    uid,
+                    replaced,
+                )
+                .err()
+            })
+        {
+            conflict
+        } else {
+            EventWriteError::Store(err.caused_by(trc::location!()))
+        }
     }
 
     pub async fn prepare_delete(

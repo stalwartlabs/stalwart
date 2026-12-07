@@ -224,13 +224,7 @@ impl Payload {
             )
         })?;
 
-        let signature = if !settings.key.is_empty() {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, settings.key.as_bytes());
-            let tag = hmac::sign(&key, &body);
-            HeaderValue::try_from(STANDARD.encode(tag.as_ref())).ok()
-        } else {
-            None
-        };
+        let signature = sign_body(settings.key.as_bytes(), &body);
 
         Ok(Payload {
             body: Bytes::from(body),
@@ -239,6 +233,14 @@ impl Payload {
             oldest_event,
         })
     }
+}
+
+pub fn sign_body(key: &[u8], body: &[u8]) -> Option<HeaderValue> {
+    if key.is_empty() {
+        return None;
+    }
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), body);
+    HeaderValue::try_from(STANDARD.encode(tag.as_ref())).ok()
 }
 
 #[derive(serde::Serialize)]

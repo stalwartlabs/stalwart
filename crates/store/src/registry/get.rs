@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    IterateParams, RegistryStore, U16_LEN, ValueKey,
+    Deserialize, IterateParams, RegistryStore, U16_LEN, ValueKey,
     registry::{RegistryObject, local::RegistryInit},
     write::{RegistryClass, ValueClass, key::DeserializeBigEndian},
 };
@@ -50,6 +50,14 @@ impl RegistryStore {
         }
     }
 
+    pub async fn get_raw(&self, object_id: ObjectId) -> trc::Result<Option<Vec<u8>>> {
+        self.0
+            .store
+            .get_value_fresh::<RawBytes>(item_key(object_id))
+            .await
+            .map(|value| value.map(|value| value.0))
+    }
+
     pub async fn object<T: ObjectImpl + From<Object>>(&self, id: Id) -> trc::Result<Option<T>> {
         self.get(ObjectId::new(T::OBJECT, id))
             .await
@@ -78,7 +86,7 @@ impl RegistryStore {
         Ok(results)
     }
 
-    async fn iterate_objects(
+    pub async fn iterate_objects(
         &self,
         object_type: ObjectType,
         cb: &mut (dyn FnMut(ObjectId, u64, &[u8]) -> bool + Send + Sync),
@@ -107,6 +115,18 @@ impl RegistryStore {
             })
             .await
             .caused_by(trc::location!())
+    }
+}
+
+struct RawBytes(Vec<u8>);
+
+impl Deserialize for RawBytes {
+    fn deserialize(bytes: &[u8]) -> trc::Result<Self> {
+        Ok(RawBytes(bytes.to_vec()))
+    }
+
+    fn deserialize_owned(bytes: Vec<u8>) -> trc::Result<Self> {
+        Ok(RawBytes(bytes))
     }
 }
 

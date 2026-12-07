@@ -130,6 +130,12 @@ impl Display for EntryLimitExceeded {
     }
 }
 
+impl From<EntryLimitExceeded> for ReportError {
+    fn from(err: EntryLimitExceeded) -> Self {
+        ReportError::Parse(err.to_string())
+    }
+}
+
 impl From<EntryLimitExceeded> for String {
     fn from(err: EntryLimitExceeded) -> Self {
         err.to_string()

@@ -244,17 +244,21 @@ impl SieveHandler<'_, '_> {
         }
 
         if request.create {
-            let Some(cache) = &self.cache else {
-                return Err(Unresolved::Cache);
-            };
             let MailboxQuery::Path(path) = &request.path else {
                 return Ok(FileIntoTarget::Mailbox(INBOX_ID));
             };
-            Ok(cache
-                .mailbox_by_folded_path(path)
-                .map_or(FileIntoTarget::Create, |mailbox| {
-                    FileIntoTarget::Mailbox(mailbox.document_id)
-                }))
+            match &self.cache {
+                Some(cache) => Ok(cache
+                    .mailbox_by_folded_path(path)
+                    .map_or(FileIntoTarget::Create, |mailbox| {
+                        FileIntoTarget::Mailbox(mailbox.document_id)
+                    })),
+                None => self
+                    .answer(&request.path)
+                    .ok_or(Unresolved::Query(&request.path))?
+                    .map(FileIntoTarget::Mailbox)
+                    .ok_or(Unresolved::Cache),
+            }
         } else {
             self.answer(&request.path)
                 .ok_or(Unresolved::Query(&request.path))

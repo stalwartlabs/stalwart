@@ -6,12 +6,13 @@
 
 use crate::task_manager::{
     outcome::{Failure, Outcome, RetryClass},
-    tasks::{SmtpRejection, append_error},
+    tasks::{SmtpRejection, append_error, logo_part},
 };
 use calcard::icalendar::{ICalendarParticipationStatus, ICalendarProperty};
 use common::{
-    DEFAULT_LOGO_BASE64, Server,
+    Server,
     auth::AccountInfo,
+    brand::{BrandScope, email::EmailBrand},
     config::groupware::CalendarTemplateVariable,
     i18n::Locale,
     network::{ServerInstance, stream::NullIo},
@@ -95,39 +96,14 @@ async fn send_imip(
         .next()
         .and_then(|msg| msg.from.rsplit('@').next())
         .unwrap_or("localhost");
-
-    // Obtain logo image
-    let logo = match server.logo_resource(sender_domain).await {
-        Ok(logo) => logo,
-        Err(err) => {
-            trc::error!(
-                err.caused_by(trc::location!())
-                    .details("Failed to fetch logo image")
-            );
-            None
-        }
-    };
     let logo_cid = format!("logo.{}@{sender_domain}", now());
-    let logo = if let Some(logo) = &logo {
-        MimePart::new(
-            ContentType::new(logo.content_type.as_ref()),
-            BodyPart::Binary(logo.contents[..].into()),
-        )
-    } else {
-        MimePart::new(
-            ContentType::new("image/png"),
-            BodyPart::Binary(DEFAULT_LOGO_BASE64.as_bytes().into()),
-        )
-        .transfer_encoding("base64")
-    }
-    .inline()
-    .cid(&logo_cid);
 
     let account_info = server
         .build_account_info(account)
         .await
         .caused_by(trc::location!())?;
-    let formatter = TextFormatter::new(account_info.locale().as_str())?;
+    let language = account_info.locale().as_str();
+    let formatter = TextFormatter::new(language)?;
     let mut pending = List::default();
     let mut errors = String::new();
 
@@ -175,12 +151,19 @@ async fn send_imip(
                 .filter(|primary| primary.eq_ignore_ascii_case(from))
                 .map(|_| sender_info.description().unwrap_or(sender_info.name()))
         });
+        let brand = server
+            .brand(BrandScope::Account(sender_info.account().account_id()))
+            .await
+            .caused_by(trc::location!())?;
+        let brand = brand.email(language).await;
+        let logo = logo_part(&brand.logo, &logo_cid);
         let mut template = ItipTemplate::new(
             server,
             &formatter,
             itip_message.from.as_str(),
             &summary,
             &logo_cid,
+            &brand,
         );
         let mut shared_body = None;
 
@@ -219,8 +202,8 @@ async fn send_imip(
                     BodyPart::Multipart(vec![
                         MimePart::new(
                             ContentType::new("multipart/related"),
-                            BodyPart::Multipart(vec![
-                                MimePart::new(
+                            BodyPart::Multipart(
+                                [MimePart::new(
                                     ContentType::new("multipart/alternative"),
                                     BodyPart::Multipart(vec![
                                         MimePart::new(
@@ -240,9 +223,11 @@ async fn send_imip(
                                             ),
                                         ),
                                     ]),
-                                ),
-                                logo.clone(),
-                            ]),
+                                )]
+                                .into_iter()
+                                .chain(logo.clone())
+                                .collect(),
+                            ),
                         ),
                         MimePart::new(
                             ContentType::new("application/ics").attribute("name", "event.ics"),
@@ -410,8 +395,14 @@ pub async fn build_itip_template(
     summary: &ItipSummary,
     logo_cid: &str,
 ) -> trc::Result<Details> {
-    let formatter = TextFormatter::new(account_info.locale().as_str())?;
-    let mut template = ItipTemplate::new(server, &formatter, from, summary, logo_cid);
+    let language = account_info.locale().as_str();
+    let formatter = TextFormatter::new(language)?;
+    let brand = server
+        .brand(BrandScope::Account(account_id))
+        .await
+        .caused_by(trc::location!())?;
+    let brand = brand.email(language).await;
+    let mut template = ItipTemplate::new(server, &formatter, from, summary, logo_cid, &brand);
     template
         .set_recipient(server, account_info, account_id, document_id, to)
         .await;
@@ -428,23 +419,13 @@ impl<'x> ItipTemplate<'x> {
         from: &str,
         summary: &ItipSummary,
         logo_cid: &str,
+        brand: &EmailBrand<'_>,
     ) -> Self {
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let template = server
-            .core
-            .enterprise
-            .as_ref()
-            .and_then(|e| e.template_scheduling_email.as_ref())
-            .unwrap_or(&server.core.groupware.itip_template);
-        // SPDX-SnippetEnd
-        #[cfg(not(feature = "enterprise"))]
         let template = &server.core.groupware.itip_template;
         let locale = formatter.locale;
 
         let mut variables = Variables::new();
+        brand.insert_variables(&mut variables);
         let mut subject;
         let (fields, old_fields) = match summary {
             ItipSummary::Invite(fields) => {

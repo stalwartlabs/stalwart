@@ -104,6 +104,8 @@ impl<T: SessionStream> Session<T> {
         let permit = if sets_seen {
             _write_permit = self.acquire_write_permit().await;
             None
+        } else if self.client.requires_ordered_fetch() {
+            None
         } else {
             self.acquire_read_permit().await
         };

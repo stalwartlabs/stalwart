@@ -37,6 +37,7 @@ impl EnumImpl for ObjectType {
             b"BlockedIp" => ObjectType::BlockedIp,
             b"BlockedSender" => ObjectType::BlockedSender,
             b"Bootstrap" => ObjectType::Bootstrap,
+            b"Branding" => ObjectType::Branding,
             b"Cache" => ObjectType::Cache,
             b"Calendar" => ObjectType::Calendar,
             b"CalendarAlarm" => ObjectType::CalendarAlarm,
@@ -78,6 +79,7 @@ impl EnumImpl for ObjectType {
             b"MaskedEmail" => ObjectType::MaskedEmail,
             b"MemoryLookupKey" => ObjectType::MemoryLookupKey,
             b"MemoryLookupKeyValue" => ObjectType::MemoryLookupKeyValue,
+            b"MessagingGateway" => ObjectType::MessagingGateway,
             b"Metadata" => ObjectType::Metadata,
             b"Metric" => ObjectType::Metric,
             b"Metrics" => ObjectType::Metrics,
@@ -174,6 +176,7 @@ impl EnumImpl for ObjectType {
             b"BlockedIp" => ObjectType::BlockedIp,
             b"BlockedSender" => ObjectType::BlockedSender,
             b"Bootstrap" => ObjectType::Bootstrap,
+            b"Branding" => ObjectType::Branding,
             b"Cache" => ObjectType::Cache,
             b"Calendar" => ObjectType::Calendar,
             b"CalendarAlarm" => ObjectType::CalendarAlarm,
@@ -314,6 +317,7 @@ impl EnumImpl for ObjectType {
             ObjectType::BlockedIp => "BlockedIp",
             ObjectType::BlockedSender => "BlockedSender",
             ObjectType::Bootstrap => "Bootstrap",
+            ObjectType::Branding => "Branding",
             ObjectType::Cache => "Cache",
             ObjectType::Calendar => "Calendar",
             ObjectType::CalendarAlarm => "CalendarAlarm",
@@ -360,6 +364,12 @@ impl EnumImpl for ObjectType {
             ObjectType::MaskedEmail => "MaskedEmail",
             ObjectType::MemoryLookupKey => "MemoryLookupKey",
             ObjectType::MemoryLookupKeyValue => "MemoryLookupKeyValue",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => "MessagingGateway",
+            // SPDX-SnippetEnd
             ObjectType::Metadata => "Metadata",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -499,6 +509,7 @@ impl EnumImpl for ObjectType {
             17 => Some(ObjectType::BlockedIp),
             125 => Some(ObjectType::BlockedSender),
             18 => Some(ObjectType::Bootstrap),
+            130 => Some(ObjectType::Branding),
             19 => Some(ObjectType::Cache),
             20 => Some(ObjectType::Calendar),
             21 => Some(ObjectType::CalendarAlarm),
@@ -545,6 +556,12 @@ impl EnumImpl for ObjectType {
             52 => Some(ObjectType::MaskedEmail),
             53 => Some(ObjectType::MemoryLookupKey),
             54 => Some(ObjectType::MemoryLookupKeyValue),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            131 => Some(ObjectType::MessagingGateway),
+            // SPDX-SnippetEnd
             55 => Some(ObjectType::Metadata),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -648,7 +665,7 @@ impl EnumImpl for ObjectType {
         }
     }
 
-    const COUNT: usize = 130;
+    const COUNT: usize = 132;
 }
 
 impl serde::Serialize for ObjectType {
@@ -682,6 +699,8 @@ impl EnumImpl for Property {
             b"@type" => Property::Type,
             b"abuseBanPeriod" => Property::AbuseBanPeriod,
             b"abuseBanRate" => Property::AbuseBanRate,
+            b"accentColor" => Property::AccentColor,
+            b"accentColorDark" => Property::AccentColorDark,
             b"acceptedAudiences" => Property::AcceptedAudiences,
             b"accessKeyId" => Property::AccessKeyId,
             b"accessToken" => Property::AccessToken,
@@ -693,6 +712,7 @@ impl EnumImpl for Property {
             b"accountIdentifier" => Property::AccountIdentifier,
             b"accountKey" => Property::AccountKey,
             b"accountName" => Property::AccountName,
+            b"accountSid" => Property::AccountSid,
             b"accountSwitchKey" => Property::AccountSwitchKey,
             b"accountType" => Property::AccountType,
             b"accountUri" => Property::AccountUri,
@@ -746,7 +766,9 @@ impl EnumImpl for Property {
             b"ansi" => Property::Ansi,
             b"apiKey" => Property::ApiKey,
             b"apiKeyId" => Property::ApiKeyId,
+            b"apiUrl" => Property::ApiUrl,
             b"apiUser" => Property::ApiUser,
+            b"appToken" => Property::AppToken,
             b"applicationKey" => Property::ApplicationKey,
             b"applicationSecret" => Property::ApplicationSecret,
             b"arcResult" => Property::ArcResult,
@@ -782,6 +804,7 @@ impl EnumImpl for Property {
             b"authFailure" => Property::AuthFailure,
             b"authId" => Property::AuthId,
             b"authSecret" => Property::AuthSecret,
+            b"authToken" => Property::AuthToken,
             b"authUsername" => Property::AuthUsername,
             b"authenticatedAs" => Property::AuthenticatedAs,
             b"authenticatedEncryption" => Property::AuthenticatedEncryption,
@@ -810,8 +833,11 @@ impl EnumImpl for Property {
             b"blockCount" => Property::BlockCount,
             b"blockedFingerprints" => Property::BlockedFingerprints,
             b"body" => Property::Body,
+            b"bodyTemplate" => Property::BodyTemplate,
             b"booking" => Property::Booking,
             b"bookingWindow" => Property::BookingWindow,
+            b"botToken" => Property::BotToken,
+            b"branding" => Property::Branding,
             b"breakerCooldown" => Property::BreakerCooldown,
             b"breakerThreshold" => Property::BreakerThreshold,
             b"bucket" => Property::Bucket,
@@ -833,6 +859,9 @@ impl EnumImpl for Property {
             b"certificate" => Property::Certificate,
             b"certificateManagement" => Property::CertificateManagement,
             b"challengeType" => Property::ChallengeType,
+            b"channel" => Property::Channel,
+            b"channelIds" => Property::ChannelIds,
+            b"chatIds" => Property::ChatIds,
             b"chunkSize" => Property::ChunkSize,
             b"chunking" => Property::Chunking,
             b"cipher" => Property::Cipher,
@@ -855,6 +884,7 @@ impl EnumImpl for Property {
             b"cluster" => Property::Cluster,
             b"clusterDiscovery" => Property::ClusterDiscovery,
             b"clusterFile" => Property::ClusterFile,
+            b"colorScheme" => Property::ColorScheme,
             b"columnClass" => Property::ColumnClass,
             b"columnDescription" => Property::ColumnDescription,
             b"columnEmail" => Property::ColumnEmail,
@@ -877,11 +907,14 @@ impl EnumImpl for Property {
             b"contactInfo" => Property::ContactInfo,
             b"contacts" => Property::Contacts,
             b"container" => Property::Container,
+            b"contentSid" => Property::ContentSid,
             b"contentTypes" => Property::ContentTypes,
             b"contents" => Property::Contents,
             b"context" => Property::Context,
+            b"cookieNotice" => Property::CookieNotice,
             b"coordinators" => Property::Coordinators,
             b"copyTo" => Property::CopyTo,
+            b"corners" => Property::Corners,
             b"count" => Property::Count,
             b"create" => Property::Create,
             b"createdAt" => Property::CreatedAt,
@@ -946,6 +979,7 @@ impl EnumImpl for Property {
             b"discard" => Property::Discard,
             b"discardAfter" => Property::DiscardAfter,
             b"discoveryProxy" => Property::DiscoveryProxy,
+            b"displayName" => Property::DisplayName,
             b"disposition" => Property::Disposition,
             b"dkim2Pass" => Property::Dkim2Pass,
             b"dkim2Result" => Property::Dkim2Result,
@@ -1015,6 +1049,7 @@ impl EnumImpl for Property {
             b"enableSpamFilter" => Property::EnableSpamFilter,
             b"enableSpanExporter" => Property::EnableSpanExporter,
             b"enabledPermissions" => Property::EnabledPermissions,
+            b"encoding" => Property::Encoding,
             b"encryptAtRest" => Property::EncryptAtRest,
             b"encryptOnAppend" => Property::EncryptOnAppend,
             b"encryption" => Property::Encryption,
@@ -1082,6 +1117,7 @@ impl EnumImpl for Property {
             b"featureL2Normalize" => Property::FeatureL2Normalize,
             b"featureLogScale" => Property::FeatureLogScale,
             b"feedbackType" => Property::FeedbackType,
+            b"fieldAccess" => Property::FieldAccess,
             b"fieldEmail" => Property::FieldEmail,
             b"fieldHoneyPot" => Property::FieldHoneyPot,
             b"fieldName" => Property::FieldName,
@@ -1102,6 +1138,8 @@ impl EnumImpl for Property {
             b"flushChanges" => Property::FlushChanges,
             b"flushInterval" => Property::FlushInterval,
             b"folderId" => Property::FolderId,
+            b"font" => Property::Font,
+            b"footerText" => Property::FooterText,
             b"forDomain" => Property::ForDomain,
             b"format" => Property::Format,
             b"forwardedHops" => Property::ForwardedHops,
@@ -1112,6 +1150,7 @@ impl EnumImpl for Property {
             b"gatewayEnable" => Property::GatewayEnable,
             b"gatewayEncryptSigned" => Property::GatewayEncryptSigned,
             b"gatewayHeaderProtection" => Property::GatewayHeaderProtection,
+            b"gatewayId" => Property::GatewayId,
             b"gatewayMethods" => Property::GatewayMethods,
             b"gatewayMinTrust" => Property::GatewayMinTrust,
             b"gatewayOutbound" => Property::GatewayOutbound,
@@ -1131,11 +1170,13 @@ impl EnumImpl for Property {
             b"headerFrom" => Property::HeaderFrom,
             b"headerProtection" => Property::HeaderProtection,
             b"headers" => Property::Headers,
+            b"hidePoweredBy" => Property::HidePoweredBy,
             b"hkpServers" => Property::HkpServers,
             b"holdMetricsFor" => Property::HoldMetricsFor,
             b"holdMtaReportsFor" => Property::HoldMtaReportsFor,
             b"holdSamplesFor" => Property::HoldSamplesFor,
             b"holdTracesFor" => Property::HoldTracesFor,
+            b"homeserverUrl" => Property::HomeserverUrl,
             b"host" => Property::Host,
             b"hostedZoneId" => Property::HostedZoneId,
             b"hostname" => Property::Hostname,
@@ -1151,6 +1192,7 @@ impl EnumImpl for Property {
             b"httpRua" => Property::HttpRua,
             b"humanResult" => Property::HumanResult,
             b"iCalendarData" => Property::ICalendarData,
+            b"icon" => Property::Icon,
             b"id" => Property::Id,
             b"idTokenExpiry" => Property::IdTokenExpiry,
             b"identityAlignment" => Property::IdentityAlignment,
@@ -1228,6 +1270,7 @@ impl EnumImpl for Property {
             b"kind" => Property::Kind,
             b"l1Ratio" => Property::L1Ratio,
             b"l2Ratio" => Property::L2Ratio,
+            b"label" => Property::Label,
             b"lastChecked" => Property::LastChecked,
             b"lastRenewal" => Property::LastRenewal,
             b"lastSeen" => Property::LastSeen,
@@ -1241,6 +1284,7 @@ impl EnumImpl for Property {
             b"level" => Property::Level,
             b"licenseKey" => Property::LicenseKey,
             b"line" => Property::Line,
+            b"links" => Property::Links,
             b"listMailingLists" => Property::ListMailingLists,
             b"listenerIds" => Property::ListenerIds,
             b"listeners" => Property::Listeners,
@@ -1249,6 +1293,7 @@ impl EnumImpl for Property {
             b"locale" => Property::Locale,
             b"location" => Property::Location,
             b"logo" => Property::Logo,
+            b"logoDark" => Property::LogoDark,
             b"logprobs" => Property::Logprobs,
             b"loiterBanPeriod" => Property::LoiterBanPeriod,
             b"loiterBanRate" => Property::LoiterBanRate,
@@ -1490,6 +1535,7 @@ impl EnumImpl for Property {
             b"percent" => Property::Percent,
             b"period" => Property::Period,
             b"permissions" => Property::Permissions,
+            b"phoneNumberId" => Property::PhoneNumberId,
             b"pingInterval" => Property::PingInterval,
             b"pinned" => Property::Pinned,
             b"pipelining" => Property::Pipelining,
@@ -1638,9 +1684,11 @@ impl EnumImpl for Property {
             b"rewrite" => Property::Rewrite,
             b"roleIds" => Property::RoleIds,
             b"roles" => Property::Roles,
+            b"roomIds" => Property::RoomIds,
             b"rotate" => Property::Rotate,
             b"rotateAfter" => Property::RotateAfter,
             b"route" => Property::Route,
+            b"routingKey" => Property::RoutingKey,
             b"rsaKeySize" => Property::RsaKeySize,
             b"rua" => Property::Rua,
             b"sampleRate" => Property::SampleRate,
@@ -1667,6 +1715,7 @@ impl EnumImpl for Property {
             b"selector" => Property::Selector,
             b"selectorTemplate" => Property::SelectorTemplate,
             b"sendFrequency" => Property::SendFrequency,
+            b"sender" => Property::Sender,
             b"sendingMtaIp" => Property::SendingMtaIp,
             b"sentinelSecret" => Property::SentinelSecret,
             b"sentinelUsername" => Property::SentinelUsername,
@@ -1682,6 +1731,7 @@ impl EnumImpl for Property {
             b"sessionTimeout" => Property::SessionTimeout,
             b"sessionToken" => Property::SessionToken,
             b"setImportance" => Property::SetImportance,
+            b"severity" => Property::Severity,
             b"shardConnections" => Property::ShardConnections,
             b"shardIndex" => Property::ShardIndex,
             b"shareFreeBusy" => Property::ShareFreeBusy,
@@ -1754,6 +1804,8 @@ impl EnumImpl for Property {
             b"tempFailOnError" => Property::TempFailOnError,
             b"temperature" => Property::Temperature,
             b"template" => Property::Template,
+            b"templateLanguage" => Property::TemplateLanguage,
+            b"templateName" => Property::TemplateName,
             b"tenancyOcid" => Property::TenancyOcid,
             b"tenantId" => Property::TenantId,
             b"tenants" => Property::Tenants,
@@ -1781,6 +1833,7 @@ impl EnumImpl for Property {
             b"token" => Property::Token,
             b"tokenFile" => Property::TokenFile,
             b"tokenUrl" => Property::TokenUrl,
+            b"topic" => Property::Topic,
             b"totalFailedSessions" => Property::TotalFailedSessions,
             b"totalSuccessfulSessions" => Property::TotalSuccessfulSessions,
             b"tracer" => Property::Tracer,
@@ -1789,6 +1842,7 @@ impl EnumImpl for Property {
             b"transactionRetryLimit" => Property::TransactionRetryLimit,
             b"transactionTimeout" => Property::TransactionTimeout,
             b"transferLimit" => Property::TransferLimit,
+            b"translations" => Property::Translations,
             b"trimQuotes" => Property::TrimQuotes,
             b"trust" => Property::Trust,
             b"trustContacts" => Property::TrustContacts,
@@ -1840,6 +1894,7 @@ impl EnumImpl for Property {
             b"websocketHeartbeat" => Property::WebsocketHeartbeat,
             b"websocketThrottle" => Property::WebsocketThrottle,
             b"websocketTimeout" => Property::WebsocketTimeout,
+            b"whatsApp" => Property::WhatsApp,
             b"windowEnd" => Property::WindowEnd,
             b"workingHours" => Property::WorkingHours,
             b"writeTimeout" => Property::WriteTimeout,
@@ -1974,6 +2029,7 @@ impl EnumImpl for Property {
             b"blockedFingerprints" => Property::BlockedFingerprints,
             b"booking" => Property::Booking,
             b"bookingWindow" => Property::BookingWindow,
+            b"branding" => Property::Branding,
             b"bucket" => Property::Bucket,
             b"bufferSize" => Property::BufferSize,
             b"buffered" => Property::Buffered,
@@ -2037,6 +2093,7 @@ impl EnumImpl for Property {
             b"contentTypes" => Property::ContentTypes,
             b"contents" => Property::Contents,
             b"context" => Property::Context,
+            b"cookieNotice" => Property::CookieNotice,
             b"coordinators" => Property::Coordinators,
             b"copyTo" => Property::CopyTo,
             b"count" => Property::Count,
@@ -2156,6 +2213,7 @@ impl EnumImpl for Property {
             b"emailAddress" => Property::EmailAddress,
             b"emailAddresses" => Property::EmailAddresses,
             b"emailAddressesNegative" => Property::EmailAddressesNegative,
+            b"emailAlert" => Property::EmailAlert,
             b"emailDomain" => Property::EmailDomain,
             b"emailLimit" => Property::EmailLimit,
             b"emailPrefix" => Property::EmailPrefix,
@@ -2247,6 +2305,7 @@ impl EnumImpl for Property {
             b"flushChanges" => Property::FlushChanges,
             b"flushInterval" => Property::FlushInterval,
             b"folderId" => Property::FolderId,
+            b"footerText" => Property::FooterText,
             b"forDomain" => Property::ForDomain,
             b"format" => Property::Format,
             b"forwardedHops" => Property::ForwardedHops,
@@ -2362,6 +2421,7 @@ impl EnumImpl for Property {
             b"kind" => Property::Kind,
             b"l1Ratio" => Property::L1Ratio,
             b"l2Ratio" => Property::L2Ratio,
+            b"label" => Property::Label,
             b"lastChecked" => Property::LastChecked,
             b"lastRenewal" => Property::LastRenewal,
             b"lastSeen" => Property::LastSeen,
@@ -2373,6 +2433,7 @@ impl EnumImpl for Property {
             b"lenientIssuerMatch" => Property::LenientIssuerMatch,
             b"level" => Property::Level,
             b"line" => Property::Line,
+            b"links" => Property::Links,
             b"listMailingLists" => Property::ListMailingLists,
             b"listenerIds" => Property::ListenerIds,
             b"listeners" => Property::Listeners,
@@ -2894,6 +2955,7 @@ impl EnumImpl for Property {
             b"transactionRetryLimit" => Property::TransactionRetryLimit,
             b"transactionTimeout" => Property::TransactionTimeout,
             b"transferLimit" => Property::TransferLimit,
+            b"translations" => Property::Translations,
             b"trust" => Property::Trust,
             b"trustContacts" => Property::TrustContacts,
             b"trustReplies" => Property::TrustReplies,
@@ -2951,6 +3013,14 @@ impl EnumImpl for Property {
             Property::Type => "@type",
             Property::AbuseBanPeriod => "abuseBanPeriod",
             Property::AbuseBanRate => "abuseBanRate",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::AccentColor => "accentColor",
+            #[cfg(feature = "enterprise")]
+            Property::AccentColorDark => "accentColorDark",
+            // SPDX-SnippetEnd
             Property::AcceptedAudiences => "acceptedAudiences",
             Property::AccessKeyId => "accessKeyId",
             Property::AccessToken => "accessToken",
@@ -2962,6 +3032,12 @@ impl EnumImpl for Property {
             Property::AccountIdentifier => "accountIdentifier",
             Property::AccountKey => "accountKey",
             Property::AccountName => "accountName",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::AccountSid => "accountSid",
+            // SPDX-SnippetEnd
             Property::AccountSwitchKey => "accountSwitchKey",
             Property::AccountType => "accountType",
             Property::AccountUri => "accountUri",
@@ -3032,7 +3108,19 @@ impl EnumImpl for Property {
             Property::Ansi => "ansi",
             Property::ApiKey => "apiKey",
             Property::ApiKeyId => "apiKeyId",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::ApiUrl => "apiUrl",
+            // SPDX-SnippetEnd
             Property::ApiUser => "apiUser",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::AppToken => "appToken",
+            // SPDX-SnippetEnd
             Property::ApplicationKey => "applicationKey",
             Property::ApplicationSecret => "applicationSecret",
             Property::ArcResult => "arcResult",
@@ -3081,6 +3169,12 @@ impl EnumImpl for Property {
             Property::AuthFailure => "authFailure",
             Property::AuthId => "authId",
             Property::AuthSecret => "authSecret",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::AuthToken => "authToken",
+            // SPDX-SnippetEnd
             Property::AuthUsername => "authUsername",
             Property::AuthenticatedAs => "authenticatedAs",
             Property::AuthenticatedEncryption => "authenticatedEncryption",
@@ -3113,9 +3207,18 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Property::Body => "body",
+            #[cfg(feature = "enterprise")]
+            Property::BodyTemplate => "bodyTemplate",
             // SPDX-SnippetEnd
             Property::Booking => "booking",
             Property::BookingWindow => "bookingWindow",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::BotToken => "botToken",
+            // SPDX-SnippetEnd
+            Property::Branding => "branding",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -3154,6 +3257,16 @@ impl EnumImpl for Property {
             Property::Certificate => "certificate",
             Property::CertificateManagement => "certificateManagement",
             Property::ChallengeType => "challengeType",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Channel => "channel",
+            #[cfg(feature = "enterprise")]
+            Property::ChannelIds => "channelIds",
+            #[cfg(feature = "enterprise")]
+            Property::ChatIds => "chatIds",
+            // SPDX-SnippetEnd
             Property::ChunkSize => "chunkSize",
             Property::Chunking => "chunking",
             Property::Cipher => "cipher",
@@ -3176,6 +3289,12 @@ impl EnumImpl for Property {
             Property::Cluster => "cluster",
             Property::ClusterDiscovery => "clusterDiscovery",
             Property::ClusterFile => "clusterFile",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::ColorScheme => "colorScheme",
+            // SPDX-SnippetEnd
             Property::ColumnClass => "columnClass",
             Property::ColumnDescription => "columnDescription",
             Property::ColumnEmail => "columnEmail",
@@ -3198,11 +3317,24 @@ impl EnumImpl for Property {
             Property::ContactInfo => "contactInfo",
             Property::Contacts => "contacts",
             Property::Container => "container",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::ContentSid => "contentSid",
+            // SPDX-SnippetEnd
             Property::ContentTypes => "contentTypes",
             Property::Contents => "contents",
             Property::Context => "context",
+            Property::CookieNotice => "cookieNotice",
             Property::Coordinators => "coordinators",
             Property::CopyTo => "copyTo",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Corners => "corners",
+            // SPDX-SnippetEnd
             Property::Count => "count",
             Property::Create => "create",
             Property::CreatedAt => "createdAt",
@@ -3272,6 +3404,12 @@ impl EnumImpl for Property {
             Property::Discard => "discard",
             Property::DiscardAfter => "discardAfter",
             Property::DiscoveryProxy => "discoveryProxy",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::DisplayName => "displayName",
+            // SPDX-SnippetEnd
             Property::Disposition => "disposition",
             Property::Dkim2Pass => "dkim2Pass",
             Property::Dkim2Result => "dkim2Result",
@@ -3332,12 +3470,7 @@ impl EnumImpl for Property {
             Property::EmailAddress => "emailAddress",
             Property::EmailAddresses => "emailAddresses",
             Property::EmailAddressesNegative => "emailAddressesNegative",
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
             Property::EmailAlert => "emailAlert",
-            // SPDX-SnippetEnd
             Property::EmailDomain => "emailDomain",
             Property::EmailLimit => "emailLimit",
             Property::EmailPrefix => "emailPrefix",
@@ -3356,6 +3489,12 @@ impl EnumImpl for Property {
             Property::EnableSpamFilter => "enableSpamFilter",
             Property::EnableSpanExporter => "enableSpanExporter",
             Property::EnabledPermissions => "enabledPermissions",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Encoding => "encoding",
+            // SPDX-SnippetEnd
             Property::EncryptAtRest => "encryptAtRest",
             Property::EncryptOnAppend => "encryptOnAppend",
             Property::Encryption => "encryption",
@@ -3459,6 +3598,12 @@ impl EnumImpl for Property {
             Property::FeatureL2Normalize => "featureL2Normalize",
             Property::FeatureLogScale => "featureLogScale",
             Property::FeedbackType => "feedbackType",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::FieldAccess => "fieldAccess",
+            // SPDX-SnippetEnd
             Property::FieldEmail => "fieldEmail",
             Property::FieldHoneyPot => "fieldHoneyPot",
             Property::FieldName => "fieldName",
@@ -3479,6 +3624,13 @@ impl EnumImpl for Property {
             Property::FlushChanges => "flushChanges",
             Property::FlushInterval => "flushInterval",
             Property::FolderId => "folderId",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Font => "font",
+            // SPDX-SnippetEnd
+            Property::FooterText => "footerText",
             Property::ForDomain => "forDomain",
             Property::Format => "format",
             Property::ForwardedHops => "forwardedHops",
@@ -3489,6 +3641,12 @@ impl EnumImpl for Property {
             Property::GatewayEnable => "gatewayEnable",
             Property::GatewayEncryptSigned => "gatewayEncryptSigned",
             Property::GatewayHeaderProtection => "gatewayHeaderProtection",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::GatewayId => "gatewayId",
+            // SPDX-SnippetEnd
             Property::GatewayMethods => "gatewayMethods",
             Property::GatewayMinTrust => "gatewayMinTrust",
             Property::GatewayOutbound => "gatewayOutbound",
@@ -3508,6 +3666,12 @@ impl EnumImpl for Property {
             Property::HeaderFrom => "headerFrom",
             Property::HeaderProtection => "headerProtection",
             Property::Headers => "headers",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::HidePoweredBy => "hidePoweredBy",
+            // SPDX-SnippetEnd
             Property::HkpServers => "hkpServers",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -3522,6 +3686,8 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Property::HoldTracesFor => "holdTracesFor",
+            #[cfg(feature = "enterprise")]
+            Property::HomeserverUrl => "homeserverUrl",
             // SPDX-SnippetEnd
             Property::Host => "host",
             Property::HostedZoneId => "hostedZoneId",
@@ -3543,6 +3709,12 @@ impl EnumImpl for Property {
             Property::HttpRua => "httpRua",
             Property::HumanResult => "humanResult",
             Property::ICalendarData => "iCalendarData",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Icon => "icon",
+            // SPDX-SnippetEnd
             Property::Id => "id",
             Property::IdTokenExpiry => "idTokenExpiry",
             Property::IdentityAlignment => "identityAlignment",
@@ -3652,6 +3824,7 @@ impl EnumImpl for Property {
             Property::Kind => "kind",
             Property::L1Ratio => "l1Ratio",
             Property::L2Ratio => "l2Ratio",
+            Property::Label => "label",
             Property::LastChecked => "lastChecked",
             Property::LastRenewal => "lastRenewal",
             Property::LastSeen => "lastSeen",
@@ -3675,6 +3848,7 @@ impl EnumImpl for Property {
             Property::LicenseKey => "licenseKey",
             // SPDX-SnippetEnd
             Property::Line => "line",
+            Property::Links => "links",
             Property::ListMailingLists => "listMailingLists",
             Property::ListenerIds => "listenerIds",
             Property::Listeners => "listeners",
@@ -3686,6 +3860,8 @@ impl EnumImpl for Property {
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::LogoDark => "logoDark",
             #[cfg(feature = "enterprise")]
             Property::Logprobs => "logprobs",
             // SPDX-SnippetEnd
@@ -3974,6 +4150,12 @@ impl EnumImpl for Property {
             Property::Percent => "percent",
             Property::Period => "period",
             Property::Permissions => "permissions",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::PhoneNumberId => "phoneNumberId",
+            // SPDX-SnippetEnd
             Property::PingInterval => "pingInterval",
             Property::Pinned => "pinned",
             Property::Pipelining => "pipelining",
@@ -4148,9 +4330,21 @@ impl EnumImpl for Property {
             Property::Rewrite => "rewrite",
             Property::RoleIds => "roleIds",
             Property::Roles => "roles",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::RoomIds => "roomIds",
+            // SPDX-SnippetEnd
             Property::Rotate => "rotate",
             Property::RotateAfter => "rotateAfter",
             Property::Route => "route",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::RoutingKey => "routingKey",
+            // SPDX-SnippetEnd
             Property::RsaKeySize => "rsaKeySize",
             Property::Rua => "rua",
             // SPDX-SnippetBegin
@@ -4187,6 +4381,12 @@ impl EnumImpl for Property {
             Property::Selector => "selector",
             Property::SelectorTemplate => "selectorTemplate",
             Property::SendFrequency => "sendFrequency",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Sender => "sender",
+            // SPDX-SnippetEnd
             Property::SendingMtaIp => "sendingMtaIp",
             Property::SentinelSecret => "sentinelSecret",
             Property::SentinelUsername => "sentinelUsername",
@@ -4202,6 +4402,12 @@ impl EnumImpl for Property {
             Property::SessionTimeout => "sessionTimeout",
             Property::SessionToken => "sessionToken",
             Property::SetImportance => "setImportance",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Severity => "severity",
+            // SPDX-SnippetEnd
             Property::ShardConnections => "shardConnections",
             Property::ShardIndex => "shardIndex",
             Property::ShareFreeBusy => "shareFreeBusy",
@@ -4299,6 +4505,10 @@ impl EnumImpl for Property {
             Property::Temperature => "temperature",
             #[cfg(feature = "enterprise")]
             Property::Template => "template",
+            #[cfg(feature = "enterprise")]
+            Property::TemplateLanguage => "templateLanguage",
+            #[cfg(feature = "enterprise")]
+            Property::TemplateName => "templateName",
             // SPDX-SnippetEnd
             Property::TenancyOcid => "tenancyOcid",
             Property::TenantId => "tenantId",
@@ -4342,6 +4552,12 @@ impl EnumImpl for Property {
             Property::Token => "token",
             Property::TokenFile => "tokenFile",
             Property::TokenUrl => "tokenUrl",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::Topic => "topic",
+            // SPDX-SnippetEnd
             Property::TotalFailedSessions => "totalFailedSessions",
             Property::TotalSuccessfulSessions => "totalSuccessfulSessions",
             Property::Tracer => "tracer",
@@ -4350,6 +4566,7 @@ impl EnumImpl for Property {
             Property::TransactionRetryLimit => "transactionRetryLimit",
             Property::TransactionTimeout => "transactionTimeout",
             Property::TransferLimit => "transferLimit",
+            Property::Translations => "translations",
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -4433,6 +4650,12 @@ impl EnumImpl for Property {
             Property::WebsocketHeartbeat => "websocketHeartbeat",
             Property::WebsocketThrottle => "websocketThrottle",
             Property::WebsocketTimeout => "websocketTimeout",
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Property::WhatsApp => "whatsApp",
+            // SPDX-SnippetEnd
             Property::WindowEnd => "windowEnd",
             Property::WorkingHours => "workingHours",
             // SPDX-SnippetBegin
@@ -4456,6 +4679,14 @@ impl EnumImpl for Property {
             0 => Some(Property::Type),
             792 => Some(Property::AbuseBanPeriod),
             791 => Some(Property::AbuseBanRate),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1173 => Some(Property::AccentColor),
+            #[cfg(feature = "enterprise")]
+            1174 => Some(Property::AccentColorDark),
+            // SPDX-SnippetEnd
             710 => Some(Property::AcceptedAudiences),
             354 => Some(Property::AccessKeyId),
             378 => Some(Property::AccessToken),
@@ -4467,6 +4698,12 @@ impl EnumImpl for Property {
             374 => Some(Property::AccountIdentifier),
             15 => Some(Property::AccountKey),
             950 => Some(Property::AccountName),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1198 => Some(Property::AccountSid),
+            // SPDX-SnippetEnd
             379 => Some(Property::AccountSwitchKey),
             952 => Some(Property::AccountType),
             16 => Some(Property::AccountUri),
@@ -4537,7 +4774,19 @@ impl EnumImpl for Property {
             999 => Some(Property::Ansi),
             39 => Some(Property::ApiKey),
             372 => Some(Property::ApiKeyId),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1197 => Some(Property::ApiUrl),
+            // SPDX-SnippetEnd
             390 => Some(Property::ApiUser),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1184 => Some(Property::AppToken),
+            // SPDX-SnippetEnd
             399 => Some(Property::ApplicationKey),
             400 => Some(Property::ApplicationSecret),
             337 => Some(Property::ArcResult),
@@ -4586,6 +4835,12 @@ impl EnumImpl for Property {
             95 => Some(Property::AuthFailure),
             370 => Some(Property::AuthId),
             597 => Some(Property::AuthSecret),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1199 => Some(Property::AuthToken),
+            // SPDX-SnippetEnd
             598 => Some(Property::AuthUsername),
             882 => Some(Property::AuthenticatedAs),
             1034 => Some(Property::AuthenticatedEncryption),
@@ -4618,9 +4873,18 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             52 => Some(Property::Body),
+            #[cfg(feature = "enterprise")]
+            1193 => Some(Property::BodyTemplate),
             // SPDX-SnippetEnd
             1129 => Some(Property::Booking),
             1081 => Some(Property::BookingWindow),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1196 => Some(Property::BotToken),
+            // SPDX-SnippetEnd
+            1181 => Some(Property::Branding),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -4659,6 +4923,16 @@ impl EnumImpl for Property {
             214 => Some(Property::Certificate),
             413 => Some(Property::CertificateManagement),
             10 => Some(Property::ChallengeType),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1183 => Some(Property::Channel),
+            #[cfg(feature = "enterprise")]
+            1190 => Some(Property::ChannelIds),
+            #[cfg(feature = "enterprise")]
+            1191 => Some(Property::ChatIds),
+            // SPDX-SnippetEnd
             756 => Some(Property::ChunkSize),
             614 => Some(Property::Chunking),
             1058 => Some(Property::Cipher),
@@ -4681,6 +4955,12 @@ impl EnumImpl for Property {
             1091 => Some(Property::Cluster),
             1068 => Some(Property::ClusterDiscovery),
             458 => Some(Property::ClusterFile),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1177 => Some(Property::ColorScheme),
+            // SPDX-SnippetEnd
             921 => Some(Property::ColumnClass),
             922 => Some(Property::ColumnDescription),
             919 => Some(Property::ColumnEmail),
@@ -4703,11 +4983,24 @@ impl EnumImpl for Property {
             986 => Some(Property::ContactInfo),
             160 => Some(Property::Contacts),
             137 => Some(Property::Container),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1204 => Some(Property::ContentSid),
+            // SPDX-SnippetEnd
             900 => Some(Property::ContentTypes),
             79 => Some(Property::Contents),
             364 => Some(Property::Context),
+            1169 => Some(Property::CookieNotice),
             1090 => Some(Property::Coordinators),
             1105 => Some(Property::CopyTo),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1176 => Some(Property::Corners),
+            // SPDX-SnippetEnd
             301 => Some(Property::Count),
             444 => Some(Property::Create),
             60 => Some(Property::CreatedAt),
@@ -4777,6 +5070,12 @@ impl EnumImpl for Property {
             1107 => Some(Property::Discard),
             1010 => Some(Property::DiscardAfter),
             1026 => Some(Property::DiscoveryProxy),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1167 => Some(Property::DisplayName),
+            // SPDX-SnippetEnd
             890 => Some(Property::Disposition),
             336 => Some(Property::Dkim2Pass),
             335 => Some(Property::Dkim2Result),
@@ -4837,12 +5136,7 @@ impl EnumImpl for Property {
             469 => Some(Property::EmailAddress),
             180 => Some(Property::EmailAddresses),
             181 => Some(Property::EmailAddressesNegative),
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
             49 => Some(Property::EmailAlert),
-            // SPDX-SnippetEnd
             577 => Some(Property::EmailDomain),
             893 => Some(Property::EmailLimit),
             576 => Some(Property::EmailPrefix),
@@ -4861,6 +5155,12 @@ impl EnumImpl for Property {
             657 => Some(Property::EnableSpamFilter),
             1002 => Some(Property::EnableSpanExporter),
             731 => Some(Property::EnabledPermissions),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1192 => Some(Property::Encoding),
+            // SPDX-SnippetEnd
             430 => Some(Property::EncryptAtRest),
             429 => Some(Property::EncryptOnAppend),
             1060 => Some(Property::Encryption),
@@ -4964,6 +5264,12 @@ impl EnumImpl for Property {
             880 => Some(Property::FeatureL2Normalize),
             881 => Some(Property::FeatureLogScale),
             81 => Some(Property::FeedbackType),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1170 => Some(Property::FieldAccess),
+            // SPDX-SnippetEnd
             485 => Some(Property::FieldEmail),
             486 => Some(Property::FieldHoneyPot),
             488 => Some(Property::FieldName),
@@ -4984,6 +5290,13 @@ impl EnumImpl for Property {
             144 => Some(Property::FlushChanges),
             145 => Some(Property::FlushInterval),
             410 => Some(Property::FolderId),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1175 => Some(Property::Font),
+            // SPDX-SnippetEnd
+            1168 => Some(Property::FooterText),
             574 => Some(Property::ForDomain),
             493 => Some(Property::Format),
             480 => Some(Property::ForwardedHops),
@@ -4994,6 +5307,12 @@ impl EnumImpl for Property {
             1018 => Some(Property::GatewayEnable),
             1023 => Some(Property::GatewayEncryptSigned),
             1022 => Some(Property::GatewayHeaderProtection),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1186 => Some(Property::GatewayId),
+            // SPDX-SnippetEnd
             1021 => Some(Property::GatewayMethods),
             1020 => Some(Property::GatewayMinTrust),
             1019 => Some(Property::GatewayOutbound),
@@ -5013,6 +5332,12 @@ impl EnumImpl for Property {
             308 => Some(Property::HeaderFrom),
             1032 => Some(Property::HeaderProtection),
             107 => Some(Property::Headers),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1179 => Some(Property::HidePoweredBy),
+            // SPDX-SnippetEnd
             1025 => Some(Property::HkpServers),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -5027,6 +5352,8 @@ impl EnumImpl for Property {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             243 => Some(Property::HoldTracesFor),
+            #[cfg(feature = "enterprise")]
+            1195 => Some(Property::HomeserverUrl),
             // SPDX-SnippetEnd
             376 => Some(Property::Host),
             404 => Some(Property::HostedZoneId),
@@ -5048,6 +5375,12 @@ impl EnumImpl for Property {
             984 => Some(Property::HttpRua),
             274 => Some(Property::HumanResult),
             948 => Some(Property::ICalendarData),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1172 => Some(Property::Icon),
+            // SPDX-SnippetEnd
             1 => Some(Property::Id),
             723 => Some(Property::IdTokenExpiry),
             105 => Some(Property::IdentityAlignment),
@@ -5157,6 +5490,7 @@ impl EnumImpl for Property {
             1037 => Some(Property::Kind),
             467 => Some(Property::L1Ratio),
             468 => Some(Property::L2Ratio),
+            1182 => Some(Property::Label),
             1045 => Some(Property::LastChecked),
             224 => Some(Property::LastRenewal),
             1044 => Some(Property::LastSeen),
@@ -5180,6 +5514,7 @@ impl EnumImpl for Property {
             447 => Some(Property::LicenseKey),
             // SPDX-SnippetEnd
             358 => Some(Property::Line),
+            1178 => Some(Property::Links),
             1157 => Some(Property::ListMailingLists),
             221 => Some(Property::ListenerIds),
             226 => Some(Property::Listeners),
@@ -5191,6 +5526,8 @@ impl EnumImpl for Property {
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1171 => Some(Property::LogoDark),
             #[cfg(feature = "enterprise")]
             45 => Some(Property::Logprobs),
             // SPDX-SnippetEnd
@@ -5479,6 +5816,12 @@ impl EnumImpl for Property {
             1126 => Some(Property::Percent),
             748 => Some(Property::Period),
             62 => Some(Property::Permissions),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1201 => Some(Property::PhoneNumberId),
+            // SPDX-SnippetEnd
             676 => Some(Property::PingInterval),
             1033 => Some(Property::Pinned),
             621 => Some(Property::Pipelining),
@@ -5653,9 +5996,21 @@ impl EnumImpl for Property {
             660 => Some(Property::Rewrite),
             231 => Some(Property::RoleIds),
             183 => Some(Property::Roles),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1187 => Some(Property::RoomIds),
+            // SPDX-SnippetEnd
             998 => Some(Property::Rotate),
             267 => Some(Property::RotateAfter),
             635 => Some(Property::Route),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1189 => Some(Property::RoutingKey),
+            // SPDX-SnippetEnd
             1160 => Some(Property::RsaKeySize),
             276 => Some(Property::Rua),
             // SPDX-SnippetBegin
@@ -5692,6 +6047,12 @@ impl EnumImpl for Property {
             260 => Some(Property::Selector),
             266 => Some(Property::SelectorTemplate),
             270 => Some(Property::SendFrequency),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1194 => Some(Property::Sender),
+            // SPDX-SnippetEnd
             975 => Some(Property::SendingMtaIp),
             755 => Some(Property::SentinelSecret),
             754 => Some(Property::SentinelUsername),
@@ -5707,6 +6068,12 @@ impl EnumImpl for Property {
             550 => Some(Property::SessionTimeout),
             357 => Some(Property::SessionToken),
             1102 => Some(Property::SetImportance),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1185 => Some(Property::Severity),
+            // SPDX-SnippetEnd
             1070 => Some(Property::ShardConnections),
             973 => Some(Property::ShardIndex),
             1083 => Some(Property::ShareFreeBusy),
@@ -5804,6 +6171,10 @@ impl EnumImpl for Property {
             33 => Some(Property::Temperature),
             #[cfg(feature = "enterprise")]
             205 => Some(Property::Template),
+            #[cfg(feature = "enterprise")]
+            1203 => Some(Property::TemplateLanguage),
+            #[cfg(feature = "enterprise")]
+            1202 => Some(Property::TemplateName),
             // SPDX-SnippetEnd
             393 => Some(Property::TenancyOcid),
             131 => Some(Property::TenantId),
@@ -5847,6 +6218,12 @@ impl EnumImpl for Property {
             373 => Some(Property::Token),
             135 => Some(Property::TokenFile),
             1148 => Some(Property::TokenUrl),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1188 => Some(Property::Topic),
+            // SPDX-SnippetEnd
             991 => Some(Property::TotalFailedSessions),
             990 => Some(Property::TotalSuccessfulSessions),
             156 => Some(Property::Tracer),
@@ -5855,6 +6232,7 @@ impl EnumImpl for Property {
             462 => Some(Property::TransactionRetryLimit),
             463 => Some(Property::TransactionTimeout),
             628 => Some(Property::TransferLimit),
+            1180 => Some(Property::Translations),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -5938,6 +6316,12 @@ impl EnumImpl for Property {
             540 => Some(Property::WebsocketHeartbeat),
             541 => Some(Property::WebsocketThrottle),
             542 => Some(Property::WebsocketTimeout),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            1200 => Some(Property::WhatsApp),
+            // SPDX-SnippetEnd
             960 => Some(Property::WindowEnd),
             1084 => Some(Property::WorkingHours),
             // SPDX-SnippetBegin
@@ -5953,7 +6337,7 @@ impl EnumImpl for Property {
         }
     }
 
-    const COUNT: usize = 1167;
+    const COUNT: usize = 1205;
 }
 
 impl serde::Serialize for Property {
@@ -6009,6 +6393,7 @@ impl ObjectType {
             ObjectType::BlockedIp => BlockedIp::FLAGS,
             ObjectType::BlockedSender => BlockedSender::FLAGS,
             ObjectType::Bootstrap => Bootstrap::FLAGS,
+            ObjectType::Branding => Branding::FLAGS,
             ObjectType::Cache => Cache::FLAGS,
             ObjectType::Calendar => Calendar::FLAGS,
             ObjectType::CalendarAlarm => CalendarAlarm::FLAGS,
@@ -6055,6 +6440,12 @@ impl ObjectType {
             ObjectType::MaskedEmail => MaskedEmail::FLAGS,
             ObjectType::MemoryLookupKey => MemoryLookupKey::FLAGS,
             ObjectType::MemoryLookupKeyValue => MemoryLookupKeyValue::FLAGS,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => MessagingGateway::FLAGS,
+            // SPDX-SnippetEnd
             ObjectType::Metadata => Metadata::FLAGS,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -6395,6 +6786,16 @@ impl ObjectType {
                 IndexSchemaType::Search,
                 IndexSchemaValueType::Keyword,
             )],
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => vec![IndexSchema::new(
+                Property::Type,
+                IndexSchemaType::Search,
+                IndexSchemaValueType::Enum,
+            )],
+            // SPDX-SnippetEnd
             ObjectType::MtaConnectionStrategy => vec![IndexSchema::new(
                 Property::Name,
                 IndexSchemaType::Unique,
@@ -6570,6 +6971,7 @@ impl ObjectType {
             ObjectType::BlockedIp => Permission::SysBlockedIpGet,
             ObjectType::BlockedSender => Permission::SysBlockedSenderGet,
             ObjectType::Bootstrap => Permission::SysBootstrapGet,
+            ObjectType::Branding => Permission::SysBrandingGet,
             ObjectType::Cache => Permission::SysCacheGet,
             ObjectType::Calendar => Permission::SysCalendarGet,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmGet,
@@ -6616,6 +7018,12 @@ impl ObjectType {
             ObjectType::MaskedEmail => Permission::SysMaskedEmailGet,
             ObjectType::MemoryLookupKey => Permission::SysMemoryLookupKeyGet,
             ObjectType::MemoryLookupKeyValue => Permission::SysMemoryLookupKeyValueGet,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => Permission::SysMessagingGatewayGet,
+            // SPDX-SnippetEnd
             ObjectType::Metadata => Permission::SysMetadataGet,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -6766,6 +7174,8 @@ impl ObjectType {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => Permission::SysMessagingGatewayQuery,
+            #[cfg(feature = "enterprise")]
             ObjectType::Metric => Permission::SysMetricQuery,
             // SPDX-SnippetEnd
             ObjectType::MtaConnectionStrategy => Permission::SysMtaConnectionStrategyQuery,
@@ -6850,6 +7260,7 @@ impl ObjectType {
             ObjectType::BlockedIp => Permission::SysBlockedIpCreate,
             ObjectType::BlockedSender => Permission::SysBlockedSenderCreate,
             ObjectType::Bootstrap => Permission::SysBootstrapUpdate,
+            ObjectType::Branding => Permission::SysBrandingUpdate,
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
@@ -6896,6 +7307,12 @@ impl ObjectType {
             ObjectType::MaskedEmail => Permission::SysMaskedEmailCreate,
             ObjectType::MemoryLookupKey => Permission::SysMemoryLookupKeyCreate,
             ObjectType::MemoryLookupKeyValue => Permission::SysMemoryLookupKeyValueCreate,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => Permission::SysMessagingGatewayCreate,
+            // SPDX-SnippetEnd
             ObjectType::Metadata => Permission::SysMetadataUpdate,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -7031,6 +7448,7 @@ impl ObjectType {
             ObjectType::BlockedIp => Permission::SysBlockedIpUpdate,
             ObjectType::BlockedSender => unreachable!(),
             ObjectType::Bootstrap => Permission::SysBootstrapUpdate,
+            ObjectType::Branding => Permission::SysBrandingUpdate,
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
@@ -7077,6 +7495,12 @@ impl ObjectType {
             ObjectType::MaskedEmail => Permission::SysMaskedEmailUpdate,
             ObjectType::MemoryLookupKey => Permission::SysMemoryLookupKeyUpdate,
             ObjectType::MemoryLookupKeyValue => Permission::SysMemoryLookupKeyValueUpdate,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => Permission::SysMessagingGatewayUpdate,
+            // SPDX-SnippetEnd
             ObjectType::Metadata => Permission::SysMetadataUpdate,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -7212,6 +7636,7 @@ impl ObjectType {
             ObjectType::BlockedIp => Permission::SysBlockedIpDestroy,
             ObjectType::BlockedSender => Permission::SysBlockedSenderDestroy,
             ObjectType::Bootstrap => Permission::SysBootstrapUpdate,
+            ObjectType::Branding => Permission::SysBrandingUpdate,
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
@@ -7258,6 +7683,12 @@ impl ObjectType {
             ObjectType::MaskedEmail => Permission::SysMaskedEmailDestroy,
             ObjectType::MemoryLookupKey => Permission::SysMemoryLookupKeyDestroy,
             ObjectType::MemoryLookupKeyValue => Permission::SysMemoryLookupKeyValueDestroy,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => Permission::SysMessagingGatewayDestroy,
+            // SPDX-SnippetEnd
             ObjectType::Metadata => Permission::SysMetadataUpdate,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -7683,6 +8114,7 @@ impl ObjectInner {
             ObjectInner::BlockedIp(obj) => obj.to_pickled_vec(),
             ObjectInner::BlockedSender(_) => unimplemented!("BlockedSender is not stored"),
             ObjectInner::Bootstrap(_) => unimplemented!("Bootstrap is not stored"),
+            ObjectInner::Branding(obj) => obj.to_pickled_vec(),
             ObjectInner::Cache(obj) => obj.to_pickled_vec(),
             ObjectInner::Calendar(obj) => obj.to_pickled_vec(),
             ObjectInner::CalendarAlarm(obj) => obj.to_pickled_vec(),
@@ -7729,6 +8161,12 @@ impl ObjectInner {
             ObjectInner::MaskedEmail(obj) => obj.to_pickled_vec(),
             ObjectInner::MemoryLookupKey(obj) => obj.to_pickled_vec(),
             ObjectInner::MemoryLookupKeyValue(obj) => obj.to_pickled_vec(),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => obj.to_pickled_vec(),
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(obj) => obj.to_pickled_vec(),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -7891,6 +8329,9 @@ impl ObjectInner {
             }
             ObjectType::BlockedSender => unimplemented!("BlockedSender is not stored"),
             ObjectType::Bootstrap => unimplemented!("Bootstrap is not stored"),
+            ObjectType::Branding => {
+                Pickle::unpickle(stream).map(|obj| ObjectInner::Branding(Box::new(obj)))
+            }
             ObjectType::Cache => {
                 Pickle::unpickle(stream).map(|obj| ObjectInner::Cache(Box::new(obj)))
             }
@@ -8009,6 +8450,14 @@ impl ObjectInner {
             ObjectType::MemoryLookupKeyValue => {
                 Pickle::unpickle(stream).map(|obj| ObjectInner::MemoryLookupKeyValue(Box::new(obj)))
             }
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => {
+                Pickle::unpickle(stream).map(|obj| ObjectInner::MessagingGateway(Box::new(obj)))
+            }
+            // SPDX-SnippetEnd
             ObjectType::Metadata => {
                 Pickle::unpickle(stream).map(|obj| ObjectInner::Metadata(Box::new(obj)))
             }
@@ -8303,6 +8752,9 @@ impl ObjectInner {
                 .map(|obj| ObjectInner::BlockedSender(Box::new(obj))),
             ObjectType::Bootstrap => Bootstrap::deserialize(deserializer)
                 .map(|obj| ObjectInner::Bootstrap(Box::new(obj))),
+            ObjectType::Branding => {
+                Branding::deserialize(deserializer).map(|obj| ObjectInner::Branding(Box::new(obj)))
+            }
             ObjectType::Cache => {
                 Cache::deserialize(deserializer).map(|obj| ObjectInner::Cache(Box::new(obj)))
             }
@@ -8401,6 +8853,13 @@ impl ObjectInner {
                 .map(|obj| ObjectInner::MemoryLookupKey(Box::new(obj))),
             ObjectType::MemoryLookupKeyValue => MemoryLookupKeyValue::deserialize(deserializer)
                 .map(|obj| ObjectInner::MemoryLookupKeyValue(Box::new(obj))),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => MessagingGateway::deserialize(deserializer)
+                .map(|obj| ObjectInner::MessagingGateway(Box::new(obj))),
+            // SPDX-SnippetEnd
             ObjectType::Metadata => {
                 Metadata::deserialize(deserializer).map(|obj| ObjectInner::Metadata(Box::new(obj)))
             }
@@ -8672,6 +9131,7 @@ impl Object {
             ObjectInner::BlockedIp(_) => BlockedIp::FLAGS,
             ObjectInner::BlockedSender(_) => BlockedSender::FLAGS,
             ObjectInner::Bootstrap(_) => Bootstrap::FLAGS,
+            ObjectInner::Branding(_) => Branding::FLAGS,
             ObjectInner::Cache(_) => Cache::FLAGS,
             ObjectInner::Calendar(_) => Calendar::FLAGS,
             ObjectInner::CalendarAlarm(_) => CalendarAlarm::FLAGS,
@@ -8718,6 +9178,12 @@ impl Object {
             ObjectInner::MaskedEmail(_) => MaskedEmail::FLAGS,
             ObjectInner::MemoryLookupKey(_) => MemoryLookupKey::FLAGS,
             ObjectInner::MemoryLookupKeyValue(_) => MemoryLookupKeyValue::FLAGS,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(_) => MessagingGateway::FLAGS,
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(_) => Metadata::FLAGS,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -8853,6 +9319,7 @@ impl Object {
             ObjectInner::BlockedIp(_) => ObjectType::BlockedIp,
             ObjectInner::BlockedSender(_) => ObjectType::BlockedSender,
             ObjectInner::Bootstrap(_) => ObjectType::Bootstrap,
+            ObjectInner::Branding(_) => ObjectType::Branding,
             ObjectInner::Cache(_) => ObjectType::Cache,
             ObjectInner::Calendar(_) => ObjectType::Calendar,
             ObjectInner::CalendarAlarm(_) => ObjectType::CalendarAlarm,
@@ -8899,6 +9366,12 @@ impl Object {
             ObjectInner::MaskedEmail(_) => ObjectType::MaskedEmail,
             ObjectInner::MemoryLookupKey(_) => ObjectType::MemoryLookupKey,
             ObjectInner::MemoryLookupKeyValue(_) => ObjectType::MemoryLookupKeyValue,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(_) => ObjectType::MessagingGateway,
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(_) => ObjectType::Metadata,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -9026,6 +9499,8 @@ impl Object {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => Some(obj.object_type().as_str()),
+            #[cfg(feature = "enterprise")]
             ObjectInner::Metric(obj) => Some(obj.object_type().as_str()),
             #[cfg(feature = "enterprise")]
             ObjectInner::MetricsStore(obj) => Some(obj.object_type().as_str()),
@@ -9086,6 +9561,7 @@ impl Object {
             ObjectInner::BlockedIp(obj) => obj.validate(errors),
             ObjectInner::BlockedSender(obj) => obj.validate(errors),
             ObjectInner::Bootstrap(obj) => obj.validate(errors),
+            ObjectInner::Branding(obj) => obj.validate(errors),
             ObjectInner::Cache(obj) => obj.validate(errors),
             ObjectInner::Calendar(obj) => obj.validate(errors),
             ObjectInner::CalendarAlarm(obj) => obj.validate(errors),
@@ -9132,6 +9608,12 @@ impl Object {
             ObjectInner::MaskedEmail(obj) => obj.validate(errors),
             ObjectInner::MemoryLookupKey(obj) => obj.validate(errors),
             ObjectInner::MemoryLookupKeyValue(obj) => obj.validate(errors),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => obj.validate(errors),
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(obj) => obj.validate(errors),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -9241,6 +9723,7 @@ impl Object {
     pub fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
         match &self.inner {
             ObjectInner::AiModel(obj) => obj.validate_inline_secrets(errors),
+            ObjectInner::Alert(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Asn(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::BlobStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Bootstrap(obj) => obj.validate_inline_secrets(errors),
@@ -9256,6 +9739,7 @@ impl Object {
             ObjectInner::HttpLookup(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::InMemoryStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Jmap(obj) => obj.validate_inline_secrets(errors),
+            ObjectInner::MessagingGateway(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::Metrics(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::MetricsStore(obj) => obj.validate_inline_secrets(errors),
             ObjectInner::MtaHook(obj) => obj.validate_inline_secrets(errors),
@@ -9306,6 +9790,7 @@ impl Object {
             ObjectInner::BlockedIp(obj) => obj.index(i),
             ObjectInner::BlockedSender(obj) => obj.index(i),
             ObjectInner::Bootstrap(obj) => obj.index(i),
+            ObjectInner::Branding(obj) => obj.index(i),
             ObjectInner::Cache(obj) => obj.index(i),
             ObjectInner::Calendar(obj) => obj.index(i),
             ObjectInner::CalendarAlarm(obj) => obj.index(i),
@@ -9352,6 +9837,12 @@ impl Object {
             ObjectInner::MaskedEmail(obj) => obj.index(i),
             ObjectInner::MemoryLookupKey(obj) => obj.index(i),
             ObjectInner::MemoryLookupKeyValue(obj) => obj.index(i),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => obj.index(i),
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(obj) => obj.index(i),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -9491,6 +9982,7 @@ impl Object {
             ObjectInner::BlockedIp(obj) => obj.patch(pointer, value),
             ObjectInner::BlockedSender(obj) => obj.patch(pointer, value),
             ObjectInner::Bootstrap(obj) => obj.patch(pointer, value),
+            ObjectInner::Branding(obj) => obj.patch(pointer, value),
             ObjectInner::Cache(obj) => obj.patch(pointer, value),
             ObjectInner::Calendar(obj) => obj.patch(pointer, value),
             ObjectInner::CalendarAlarm(obj) => obj.patch(pointer, value),
@@ -9537,6 +10029,12 @@ impl Object {
             ObjectInner::MaskedEmail(obj) => obj.patch(pointer, value),
             ObjectInner::MemoryLookupKey(obj) => obj.patch(pointer, value),
             ObjectInner::MemoryLookupKeyValue(obj) => obj.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => obj.patch(pointer, value),
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(obj) => obj.patch(pointer, value),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -9678,6 +10176,7 @@ impl IntoValue for Object {
             ObjectInner::BlockedIp(obj) => (*obj).into_value_with(opts),
             ObjectInner::BlockedSender(obj) => (*obj).into_value_with(opts),
             ObjectInner::Bootstrap(obj) => (*obj).into_value_with(opts),
+            ObjectInner::Branding(obj) => (*obj).into_value_with(opts),
             ObjectInner::Cache(obj) => (*obj).into_value_with(opts),
             ObjectInner::Calendar(obj) => (*obj).into_value_with(opts),
             ObjectInner::CalendarAlarm(obj) => (*obj).into_value_with(opts),
@@ -9724,6 +10223,12 @@ impl IntoValue for Object {
             ObjectInner::MaskedEmail(obj) => (*obj).into_value_with(opts),
             ObjectInner::MemoryLookupKey(obj) => (*obj).into_value_with(opts),
             ObjectInner::MemoryLookupKeyValue(obj) => (*obj).into_value_with(opts),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectInner::MessagingGateway(obj) => (*obj).into_value_with(opts),
+            // SPDX-SnippetEnd
             ObjectInner::Metadata(obj) => (*obj).into_value_with(opts),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -9861,6 +10366,7 @@ impl From<ObjectType> for ObjectInner {
             ObjectType::BlockedIp => ObjectInner::BlockedIp(Box::default()),
             ObjectType::BlockedSender => ObjectInner::BlockedSender(Box::default()),
             ObjectType::Bootstrap => ObjectInner::Bootstrap(Box::default()),
+            ObjectType::Branding => ObjectInner::Branding(Box::default()),
             ObjectType::Cache => ObjectInner::Cache(Box::default()),
             ObjectType::Calendar => ObjectInner::Calendar(Box::default()),
             ObjectType::CalendarAlarm => ObjectInner::CalendarAlarm(Box::default()),
@@ -9907,6 +10413,12 @@ impl From<ObjectType> for ObjectInner {
             ObjectType::MaskedEmail => ObjectInner::MaskedEmail(Box::default()),
             ObjectType::MemoryLookupKey => ObjectInner::MemoryLookupKey(Box::default()),
             ObjectType::MemoryLookupKeyValue => ObjectInner::MemoryLookupKeyValue(Box::default()),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            ObjectType::MessagingGateway => ObjectInner::MessagingGateway(Box::default()),
+            // SPDX-SnippetEnd
             ObjectType::Metadata => ObjectInner::Metadata(Box::default()),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -10321,6 +10833,21 @@ impl From<Object> for Bootstrap {
     fn from(obj: Object) -> Self {
         match obj.inner {
             ObjectInner::Bootstrap(obj) => *obj,
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl From<Branding> for ObjectInner {
+    fn from(value: Branding) -> Self {
+        ObjectInner::Branding(Box::new(value))
+    }
+}
+
+impl From<Object> for Branding {
+    fn from(obj: Object) -> Self {
+        match obj.inner {
+            ObjectInner::Branding(obj) => *obj,
             _ => unreachable!(),
         }
     }
@@ -10947,6 +11474,27 @@ impl From<Object> for MemoryLookupKeyValue {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl From<MessagingGateway> for ObjectInner {
+    fn from(value: MessagingGateway) -> Self {
+        ObjectInner::MessagingGateway(Box::new(value))
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl From<Object> for MessagingGateway {
+    fn from(obj: Object) -> Self {
+        match obj.inner {
+            ObjectInner::MessagingGateway(obj) => *obj,
+            _ => unreachable!(),
+        }
+    }
+}
+
+// SPDX-SnippetEnd
 impl From<Metadata> for ObjectInner {
     fn from(value: Metadata) -> Self {
         ObjectInner::Metadata(Box::new(value))

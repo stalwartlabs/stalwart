@@ -24,6 +24,7 @@ use utils::map::vec_map::VecMap;
 pub mod account;
 pub mod action;
 pub mod bootstrap;
+pub mod branding;
 pub mod calendar_settings;
 pub mod cluster;
 pub mod dkim;
@@ -49,6 +50,9 @@ pub mod tls;
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+pub mod alert;
+
 #[cfg(feature = "enterprise")]
 pub mod archived_item;
 

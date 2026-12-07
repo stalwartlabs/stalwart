@@ -38,7 +38,7 @@ use file::{build_file_resources, build_nested_hierarchy, push_file};
 use registry::schema::enums::StorageQuota;
 use std::{collections::hash_map::Entry, sync::Arc, time::Instant};
 use store::{
-    InMemoryStore, IterateParams, U32_LEN, ValueKey,
+    IterateParams, U32_LEN, ValueKey,
     ahash::AHashMap,
     query::log::{Change, Query},
     write::{
@@ -114,7 +114,7 @@ pub trait GroupwareCache: Sync + Send {
         min_change_id: u64,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send;
 
-    fn fetch_locked_groupware_resources(
+    fn fetch_current_groupware_resources(
         &self,
         access_account_id: u32,
         account_id: u32,
@@ -181,18 +181,13 @@ impl GroupwareCache for Server {
         self.fetch_groupware_resources_at(access_account_id, account_id, collection, 0)
     }
 
-    fn fetch_locked_groupware_resources(
+    fn fetch_current_groupware_resources(
         &self,
         access_account_id: u32,
         account_id: u32,
         collection: SyncCollection,
     ) -> impl Future<Output = trc::Result<Arc<GroupwareResources>>> + Send {
-        let min_change_id = if matches!(self.in_memory_store(), InMemoryStore::Local(_)) {
-            0
-        } else {
-            u64::MAX
-        };
-        self.fetch_groupware_resources_at(access_account_id, account_id, collection, min_change_id)
+        self.fetch_groupware_resources_at(access_account_id, account_id, collection, u64::MAX)
     }
 
     async fn fetch_groupware_resources_at(

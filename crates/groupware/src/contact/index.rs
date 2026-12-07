@@ -18,7 +18,8 @@ use common::storage::{
     dav::PresenceBits,
     index::{
         ArchivedSplitObject, IndexItem, IndexValue, IndexableAndSerializableObject,
-        IndexableObject, SEARCH_HASH_UNCHANGED, SerializableObject, SplitObject, serialize_object,
+        IndexableObject, SEARCH_HASH_UNCHANGED, SerializableObject, SplitObject, UniqueClaim,
+        serialize_object,
     },
 };
 use nlp::language::{
@@ -45,6 +46,10 @@ impl IndexableObject for AddressBook {
         [
             IndexValue::Acl {
                 value: (&self.acls).into(),
+                name: self
+                    .preferences
+                    .first()
+                    .map_or(self.name.as_str(), |p| p.name.as_str()),
             },
             IndexValue::Quota {
                 used: self.size() as u32,
@@ -71,6 +76,10 @@ impl IndexableObject for &ArchivedAddressBook {
                     .map(AclGrant::from)
                     .collect::<Vec<_>>()
                     .into(),
+                name: self
+                    .preferences
+                    .first()
+                    .map_or(self.name.as_str(), |p| p.name.as_str()),
             },
             IndexValue::Quota {
                 used: self.size() as u32,
@@ -115,6 +124,8 @@ impl IndexableObject for ContactCard {
                 sync_collection: SyncCollection::AddressBook,
                 prefix: None,
             },
+            self.uid_claim(),
+            self.name_claim(),
         ]
         .into_iter()
     }
@@ -208,6 +219,8 @@ impl SplitObject for ContactCard {
                 sync_collection: SyncCollection::AddressBook,
                 prefix: None,
             },
+            self.uid_claim(),
+            self.name_claim(),
         ]
     }
 }
@@ -258,6 +271,8 @@ impl ArchivedSplitObject for ArchivedContactCard {
                 sync_collection: SyncCollection::AddressBook,
                 prefix: None,
             },
+            self.uid_claim(),
+            self.name_claim(),
         ]
     }
 
@@ -281,7 +296,47 @@ impl ArchivedSplitObject for ArchivedContactCard {
                 sync_collection: SyncCollection::AddressBook,
                 prefix: None,
             },
+            self.uid_claim(),
+            self.name_claim(),
         ]
+    }
+}
+
+impl ContactCard {
+    fn uid_claim(&self) -> IndexValue<'static> {
+        IndexValue::Claim(UniqueClaim::new(
+            ContactField::UidClaim.into(),
+            self.uid.as_bytes(),
+            self.names.iter().map(|name| name.parent_id),
+        ))
+    }
+
+    fn name_claim(&self) -> IndexValue<'static> {
+        IndexValue::Claim(UniqueClaim::per_container(
+            ContactField::NameClaim.into(),
+            self.names
+                .iter()
+                .map(|name| (name.name.as_bytes(), name.parent_id)),
+        ))
+    }
+}
+
+impl ArchivedContactCard {
+    fn uid_claim(&self) -> IndexValue<'static> {
+        IndexValue::Claim(UniqueClaim::new(
+            ContactField::UidClaim.into(),
+            self.uid.as_bytes(),
+            self.names.iter().map(|name| name.parent_id.to_native()),
+        ))
+    }
+
+    fn name_claim(&self) -> IndexValue<'static> {
+        IndexValue::Claim(UniqueClaim::per_container(
+            ContactField::NameClaim.into(),
+            self.names
+                .iter()
+                .map(|name| (name.name.as_bytes(), name.parent_id.to_native())),
+        ))
     }
 }
 

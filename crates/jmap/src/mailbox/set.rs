@@ -7,6 +7,7 @@
 use crate::{
     api::{
         acl::{JmapAcl, JmapRights},
+        attempt::SetAttempt,
         metadata::{
             MetadataAccess, MetadataPatches, MetadataTarget, MetadataType, MetadataWriter,
             ObjectMetadata, is_empty_update,
@@ -19,10 +20,7 @@ use common::{
     Server,
     auth::AccessToken,
     sharing::EffectiveAcl,
-    storage::{
-        create_lock::CreateLock,
-        index::{ObjectIndexBuilder, PresenceFlags, RewritePresence},
-    },
+    storage::index::{ObjectIndexBuilder, PresenceFlags, RewritePresence},
 };
 use email::{
     cache::{
@@ -33,7 +31,7 @@ use email::{
     mailbox::{
         Mailbox,
         destroy::{MailboxDestroy, MailboxDestroyError},
-        manage::MailboxFnc,
+        index::FoldedName,
         merge_subscription,
         role::RoleChange,
     },
@@ -165,7 +163,7 @@ pub trait MailboxSet: Sync + Send {
         request: SetRequest<'_, mailbox::Mailbox>,
         access_token: &AccessToken,
         using: CapabilityIds,
-        lock: Option<&CreateLock>,
+        attempt: SetAttempt,
     ) -> impl Future<Output = trc::Result<SetResponse<mailbox::Mailbox>>> + Send;
 
     fn mailbox_set_item(
@@ -210,18 +208,21 @@ impl MailboxSet for Server {
                 });
         if !changes_names {
             return self
-                .apply_mailbox_set(request, access_token, using, None)
+                .apply_mailbox_set(request, access_token, using, SetAttempt::Single)
                 .await;
         }
 
-        let lock = self
-            .lock_mailbox_names(request.account_id.document_id())
-            .await?;
-        let result = self
-            .apply_mailbox_set(request, access_token, using, Some(&lock))
-            .await;
-        self.unlock_mailbox_names(lock).await;
-        result
+        let retry = request.clone();
+        match self
+            .apply_mailbox_set(request, access_token, using, SetAttempt::First)
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                self.apply_mailbox_set(retry, access_token, using, SetAttempt::Retry)
+                    .await
+            }
+            result => result,
+        }
     }
 
     #[allow(clippy::blocks_in_conditions)]
@@ -230,14 +231,14 @@ impl MailboxSet for Server {
         mut request: SetRequest<'_, mailbox::Mailbox>,
         access_token: &AccessToken,
         using: CapabilityIds,
-        lock: Option<&CreateLock>,
+        attempt: SetAttempt,
     ) -> trc::Result<SetResponse<mailbox::Mailbox>> {
         // Prepare response
         let account_id = request.account_id.document_id();
         let on_destroy_remove_emails = request.arguments.on_destroy_remove_emails.unwrap_or(false);
         let object_metadata = ObjectMetadata::new(self, access_token, using, MetadataType::Mailbox);
         let sampled = object_metadata.viewer_change_id(self, account_id).await?;
-        let cache = if lock.is_some() {
+        let cache = if attempt.reads_current() {
             self.get_current_messages(account_id).await?
         } else {
             self.get_cached_messages(account_id).await?
@@ -420,11 +421,28 @@ impl MailboxSet for Server {
             }
         }
 
-        if !batch.is_empty() {
-            let assigned_ids = metadata_writer
-                .commit(self, batch)
-                .await
-                .caused_by(trc::location!())?;
+        let assigned_ids = if batch.is_empty() {
+            None
+        } else {
+            let atomic = !batch.has_commit_points();
+            match metadata_writer.commit(self, batch).await {
+                Ok(assigned_ids) => Some(assigned_ids),
+                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
+                Err(err) if err.is_assertion_failure() => {
+                    for (id, ..) in created.drain(..) {
+                        ctx.response.not_created.append(
+                            id,
+                            SetError::forbidden().with_description(
+                                "Another process modified this mailbox, please try again.",
+                            ),
+                        );
+                    }
+                    None
+                }
+                Err(err) => return Err(err.caused_by(trc::location!())),
+            }
+        };
+        if let Some(assigned_ids) = assigned_ids {
             change_id = assigned_ids
                 .last_change_id(account_id, SyncCollection::Email)
                 .into();
@@ -694,6 +712,7 @@ impl MailboxSet for Server {
         }
 
         if !batch.is_empty() {
+            let atomic = change_id.is_none() && !batch.has_commit_points();
             match metadata_writer.commit(self, batch).await {
                 Ok(assigned_ids) => {
                     change_id =
@@ -710,6 +729,7 @@ impl MailboxSet for Server {
                         );
                     }
                 }
+                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
                 Err(err) if err.is_assertion_failure() => {
                     for (id, _) in will_update {
                         ctx.response.not_updated.append(
@@ -1090,20 +1110,13 @@ impl MailboxSet for Server {
             if update.as_ref().is_none_or(|(_, m)| {
                 m.inner.name != changes.name || m.inner.parent_id != changes.parent_id
             }) {
-                let lower_name = changes
-                    .name
-                    .chars()
-                    .flat_map(char::to_lowercase)
-                    .collect::<String>();
+                let lower_name = FoldedName::new(&changes.name);
                 let current_id = update.as_ref().map(|(document_id, _)| *document_id);
                 if let Some(parent_cache_id) = parent.cache_id()
                     && let Some(existing) = cached_mailboxes.mailboxes.items.iter().find(|m| {
                         Some(m.document_id) != current_id
                             && m.parent_id() == parent_cache_id
-                            && m.name
-                                .chars()
-                                .flat_map(char::to_lowercase)
-                                .eq(lower_name.chars())
+                            && lower_name.matches(&m.name)
                     })
                 {
                     return Ok(Err(SetError::already_exists()
@@ -1113,7 +1126,7 @@ impl MailboxSet for Server {
                             changes.name
                         ))));
                 }
-                let claim = (parent, lower_name);
+                let claim = (parent, lower_name.into_string());
                 if let Some(holder) = ctx.claimed_names.get(&claim) {
                     let err = match holder {
                         Some(document_id) => {

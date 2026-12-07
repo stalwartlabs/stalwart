@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod branding;
 pub mod form;
 pub mod request;
 mod stream;

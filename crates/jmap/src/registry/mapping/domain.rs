@@ -28,28 +28,12 @@ use utils::outbound::{OutboundError, OutboundPolicy};
 const MAX_HOSTNAME_LEN: usize = 253;
 const MAX_LABEL_LEN: usize = 63;
 
-#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
 pub(crate) async fn validate_domain(
     set: &RegistrySetResponse<'_>,
     domain: &mut Domain,
     old_domain: Option<&Domain>,
-    outbound_policy: OutboundPolicy,
     tasks: &mut Vec<Task>,
 ) -> ValidationResult {
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    if let Some(logo) = &domain.logo
-        && old_domain.is_none_or(|old| old.logo.as_ref() != Some(logo))
-        && let Err(err) = common::enterprise::logo::LogoSource::parse(logo, outbound_policy)
-    {
-        return Ok(Err(SetError::invalid_properties()
-            .with_property(Property::Logo)
-            .with_description(err.as_str())));
-    }
-    // SPDX-SnippetEnd
-
     let response = ObjectResponse::default();
 
     // Validate DKIM selector template

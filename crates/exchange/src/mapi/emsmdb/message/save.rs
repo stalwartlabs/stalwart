@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
@@ -68,7 +68,7 @@ use exchange_proto::{
         rop::{DecodedRop, requests::SaveChangesMessage, responses::SaveChangesMessageResponse},
     },
 };
-use groupware::{cache::GroupwareCache, calendar::CalendarEventContent};
+use groupware::calendar::CalendarEventContent;
 use jiff::Timestamp;
 use mail_parser::{Message, MessageParser};
 use smallvec::SmallVec;
@@ -76,7 +76,7 @@ use std::{borrow::Cow, str, sync::Arc};
 use store::write::{BatchBuilder, PendingId};
 use trc::{AddContext, EventType, LimitEvent};
 use types::{
-    collection::{Collection, SyncCollection},
+    collection::Collection,
     field::CalendarEventField,
     keyword::{ANSWERED, DRAFT, FLAGGED, FORWARDED, Keyword, SEEN},
     type_state::DataType,
@@ -591,10 +591,14 @@ impl RopContext<'_, '_> {
         }
         let server = self.request.server;
         let Some(document_id) = server
-            .fetch_groupware_resources(account_id, account_id, SyncCollection::Calendar)
+            .document_ids_matching(
+                account_id,
+                Collection::CalendarEvent,
+                CalendarEventField::Uid,
+                uid.as_bytes(),
+            )
             .await
             .caused_by(trc::location!())?
-            .uid_matches(uid)
             .min()
         else {
             return Ok(None);

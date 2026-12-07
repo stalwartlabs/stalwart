@@ -43,6 +43,10 @@ impl ClientId {
     pub fn parse(name: &[u8]) -> Self {
         hashify::fnc_map_ignore_case!(name,
             "Microsoft Office 365" => Self::MicrosoftOffice365,
+            "com.apple.email.maild" => Self::AppleMail,
+            "iPhone Mail" => Self::AppleMail,
+            "iPad Mail" => Self::AppleMail,
+            "Mac OS X Mail" => Self::AppleMail,
             _ => Self::Unknown,
         )
     }

@@ -18,6 +18,8 @@ pub enum ContactField {
     Email,
     Archive,
     Content,
+    UidClaim,
+    NameClaim,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +28,8 @@ pub enum CalendarEventField {
     Uid,
     Archive,
     Content,
+    UidClaim,
+    NameClaim,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +54,15 @@ pub enum EmailField {
 #[repr(u8)]
 pub enum MailboxField {
     Name = 1,
+    NameClaim = 2,
     UidCounter = 84,
     Archive = ARCHIVE_FIELD,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FileNodeField {
+    NameClaim,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +105,8 @@ impl ContactField {
             ContactField::Email => 1,
             ContactField::Archive => ARCHIVE_FIELD,
             ContactField::Content => 2,
+            ContactField::UidClaim => 3,
+            ContactField::NameClaim => 4,
         }
     }
 
@@ -108,6 +121,8 @@ impl CalendarEventField {
             CalendarEventField::Uid => 0,
             CalendarEventField::Archive => ARCHIVE_FIELD,
             CalendarEventField::Content => 1,
+            CalendarEventField::UidClaim => 2,
+            CalendarEventField::NameClaim => 3,
         }
     }
 
@@ -164,8 +179,17 @@ impl From<MailboxField> for u8 {
     fn from(value: MailboxField) -> Self {
         match value {
             MailboxField::Name => 1,
+            MailboxField::NameClaim => 2,
             MailboxField::UidCounter => 84,
             MailboxField::Archive => ARCHIVE_FIELD,
+        }
+    }
+}
+
+impl From<FileNodeField> for u8 {
+    fn from(value: FileNodeField) -> Self {
+        match value {
+            FileNodeField::NameClaim => 1,
         }
     }
 }

@@ -2818,14 +2818,19 @@ impl ObjectImpl for Alert {
         let neb = errors.len();
         let value = &self.condition;
         value.validate(errors);
-        let value = &self.email_alert;
+        let value = &self.channel;
         value.validate(errors);
         let value = &self.event_alert;
         value.validate(errors);
         errors.len() == neb
     }
 
-    fn index<'x>(&'x self, _: &mut IndexBuilder<'x>) {}
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        self.channel.index(i);
+    }
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        self.channel.validate_inline_secrets(errors);
+    }
 }
 
 #[cfg(feature = "enterprise")]
@@ -2854,7 +2859,7 @@ impl Pickle for Alert {
         }
         let block = crate::pickle::begin_block(out, 4, 1, bitmap);
         self.condition.pickle(out);
-        self.email_alert.pickle(out);
+        self.channel.pickle(out);
         self.event_alert.pickle(out);
         crate::pickle::end_block(out, block);
     }
@@ -2869,10 +2874,10 @@ impl Pickle for Alert {
         } else {
             Default::default()
         };
-        let field1: AlertEmail = if block.has(1) {
+        let field1: AlertChannel = if block.has(1) {
             Pickle::unpickle(stream)?
         } else {
-            Default::default()
+            AlertChannel::Disabled
         };
         let field2: AlertEvent = if block.has(2) {
             Pickle::unpickle(stream)?
@@ -2883,7 +2888,7 @@ impl Pickle for Alert {
         stream.close_block(block);
         Some(Self {
             condition: field0,
-            email_alert: field1,
+            channel: field1,
             event_alert: field2,
             enable: field3,
         })
@@ -2895,7 +2900,7 @@ impl Default for Alert {
     fn default() -> Self {
         Self {
             condition: Default::default(),
-            email_alert: Default::default(),
+            channel: AlertChannel::Disabled,
             event_alert: Default::default(),
             enable: true,
         }
@@ -2911,7 +2916,7 @@ impl IntoValue for Alert {
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
         let mut map = jmap_tools::Map::with_capacity(6);
         map.insert_unchecked(Property::Condition, self.condition.into_value_with(opts));
-        map.insert_unchecked(Property::EmailAlert, self.email_alert.into_value_with(opts));
+        map.insert_unchecked(Property::Channel, self.channel.into_value_with(opts));
         map.insert_unchecked(Property::EventAlert, self.event_alert.into_value_with(opts));
         map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
         JmapValue::Object(map)
@@ -2927,7 +2932,7 @@ impl RegistryJsonPropertyPatch for Alert {
     ) -> PatchResult<'x> {
         match pointer.next_property() {
             Some(Property::Condition) => self.condition.patch(pointer, value),
-            Some(Property::EmailAlert) => self.email_alert.patch(pointer, value),
+            Some(Property::Channel) => self.channel.patch(pointer, value),
             Some(Property::EventAlert) => self.event_alert.patch(pointer, value),
             Some(Property::Enable) => self.enable.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
@@ -2940,31 +2945,111 @@ impl RegistryJsonPropertyPatch for Alert {
 }
 
 #[cfg(feature = "enterprise")]
-impl AlertEmail {
+impl AlertChannel {
     fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
         match self {
-            AlertEmail::Disabled => true,
-            AlertEmail::Enabled(inner) => inner.validate(errors),
+            AlertChannel::Disabled => true,
+            AlertChannel::Email(inner) => inner.validate(errors),
+            AlertChannel::Sms(inner) => inner.validate(errors),
+            AlertChannel::Telegram(inner) => inner.validate(errors),
+            AlertChannel::Matrix(inner) => inner.validate(errors),
+            AlertChannel::Webhook(inner) => inner.validate(errors),
+            AlertChannel::Ntfy(inner) => inner.validate(errors),
+            AlertChannel::Gotify(inner) => inner.validate(errors),
+            AlertChannel::PagerDuty(inner) => inner.validate(errors),
+            AlertChannel::WhatsApp(inner) => inner.validate(errors),
+            AlertChannel::Slack(inner) => inner.validate(errors),
+        }
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        match self {
+            AlertChannel::Disabled => {}
+            AlertChannel::Email(_) => {}
+            AlertChannel::Sms(object) => {
+                object.index(i);
+            }
+            AlertChannel::Telegram(object) => {
+                object.index(i);
+            }
+            AlertChannel::Matrix(object) => {
+                object.index(i);
+            }
+            AlertChannel::Webhook(_) => {}
+            AlertChannel::Ntfy(_) => {}
+            AlertChannel::Gotify(_) => {}
+            AlertChannel::PagerDuty(_) => {}
+            AlertChannel::WhatsApp(object) => {
+                object.index(i);
+            }
+            AlertChannel::Slack(object) => {
+                object.index(i);
+            }
+        }
+    }
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        match self {
+            AlertChannel::Webhook(inner) => inner.validate_inline_secrets(errors),
+            AlertChannel::Ntfy(inner) => inner.validate_inline_secrets(errors),
+            AlertChannel::Gotify(inner) => inner.validate_inline_secrets(errors),
+            AlertChannel::PagerDuty(inner) => inner.validate_inline_secrets(errors),
+            _ => {}
         }
     }
 }
 
 #[cfg(feature = "enterprise")]
-impl Default for AlertEmail {
+impl Default for AlertChannel {
     fn default() -> Self {
-        AlertEmail::Disabled
+        AlertChannel::Disabled
     }
 }
 
 #[cfg(feature = "enterprise")]
-impl Pickle for AlertEmail {
+impl Pickle for AlertChannel {
     fn pickle(&self, out: &mut Vec<u8>) {
         match self {
-            AlertEmail::Disabled => {
+            AlertChannel::Disabled => {
                 0u16.pickle(out);
             }
-            AlertEmail::Enabled(inner) => {
+            AlertChannel::Email(inner) => {
                 1u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Sms(inner) => {
+                2u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Telegram(inner) => {
+                3u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Matrix(inner) => {
+                4u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Webhook(inner) => {
+                5u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Ntfy(inner) => {
+                6u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Gotify(inner) => {
+                7u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::PagerDuty(inner) => {
+                8u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::WhatsApp(inner) => {
+                9u16.pickle(out);
+                inner.pickle(out);
+            }
+            AlertChannel::Slack(inner) => {
+                10u16.pickle(out);
                 inner.pickle(out);
             }
         }
@@ -2972,31 +3057,103 @@ impl Pickle for AlertEmail {
 
     fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
         match u16::unpickle(stream)? {
-            0 => Some(AlertEmail::Disabled),
-            1 => Pickle::unpickle(stream).map(AlertEmail::Enabled),
+            0 => Some(AlertChannel::Disabled),
+            1 => Pickle::unpickle(stream).map(AlertChannel::Email),
+            2 => Pickle::unpickle(stream).map(AlertChannel::Sms),
+            3 => Pickle::unpickle(stream).map(AlertChannel::Telegram),
+            4 => Pickle::unpickle(stream).map(AlertChannel::Matrix),
+            5 => Pickle::unpickle(stream).map(AlertChannel::Webhook),
+            6 => Pickle::unpickle(stream).map(AlertChannel::Ntfy),
+            7 => Pickle::unpickle(stream).map(AlertChannel::Gotify),
+            8 => Pickle::unpickle(stream).map(AlertChannel::PagerDuty),
+            9 => Pickle::unpickle(stream).map(AlertChannel::WhatsApp),
+            10 => Pickle::unpickle(stream).map(AlertChannel::Slack),
             _ => None,
         }
     }
 }
 
 #[cfg(feature = "enterprise")]
-impl IntoValue for AlertEmail {
+impl IntoValue for AlertChannel {
     fn into_value(self) -> JmapValue<'static> {
         self.into_value_with(ValueOptions::default())
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
         match self {
-            AlertEmail::Disabled => {
+            AlertChannel::Disabled => {
                 let mut obj = jmap_tools::Map::new();
                 obj.insert_unchecked(Property::Type, JmapValue::Str("Disabled".into()));
                 JmapValue::Object(obj)
             }
-            AlertEmail::Enabled(obj) => {
+            AlertChannel::Email(obj) => {
                 let mut obj = obj.into_value_with(opts);
                 obj.as_object_mut()
                     .unwrap()
-                    .insert_unchecked(Property::Type, JmapValue::Str("Enabled".into()));
+                    .insert_unchecked(Property::Type, JmapValue::Str("Email".into()));
+                obj
+            }
+            AlertChannel::Sms(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Sms".into()));
+                obj
+            }
+            AlertChannel::Telegram(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Telegram".into()));
+                obj
+            }
+            AlertChannel::Matrix(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Matrix".into()));
+                obj
+            }
+            AlertChannel::Webhook(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Webhook".into()));
+                obj
+            }
+            AlertChannel::Ntfy(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Ntfy".into()));
+                obj
+            }
+            AlertChannel::Gotify(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Gotify".into()));
+                obj
+            }
+            AlertChannel::PagerDuty(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("PagerDuty".into()));
+                obj
+            }
+            AlertChannel::WhatsApp(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("WhatsApp".into()));
+                obj
+            }
+            AlertChannel::Slack(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Slack".into()));
                 obj
             }
         }
@@ -3004,7 +3161,7 @@ impl IntoValue for AlertEmail {
 }
 
 #[cfg(feature = "enterprise")]
-impl RegistryJsonPatch for AlertEmail {
+impl RegistryJsonPatch for AlertChannel {
     fn patch<'x>(
         &mut self,
         pointer: JsonPointerPatch<'_>,
@@ -3012,23 +3169,50 @@ impl RegistryJsonPatch for AlertEmail {
     ) -> PatchResult<'x> {
         if !pointer.has_next() {
             match object_type(&pointer, &value)? {
-                AlertEmailType::Disabled => *self = AlertEmail::Disabled,
-                AlertEmailType::Enabled => *self = AlertEmail::Enabled(Default::default()),
+                AlertChannelType::Disabled => *self = AlertChannel::Disabled,
+                AlertChannelType::Email => *self = AlertChannel::Email(Default::default()),
+                AlertChannelType::Sms => *self = AlertChannel::Sms(Default::default()),
+                AlertChannelType::Telegram => *self = AlertChannel::Telegram(Default::default()),
+                AlertChannelType::Matrix => *self = AlertChannel::Matrix(Default::default()),
+                AlertChannelType::Webhook => *self = AlertChannel::Webhook(Default::default()),
+                AlertChannelType::Ntfy => *self = AlertChannel::Ntfy(Default::default()),
+                AlertChannelType::Gotify => *self = AlertChannel::Gotify(Default::default()),
+                AlertChannelType::PagerDuty => *self = AlertChannel::PagerDuty(Default::default()),
+                AlertChannelType::WhatsApp => *self = AlertChannel::WhatsApp(Default::default()),
+                AlertChannelType::Slack => *self = AlertChannel::Slack(Default::default()),
             }
         }
         match self {
-            AlertEmail::Disabled => pointer.assert_eof(),
-            AlertEmail::Enabled(inner) => inner.patch(pointer, value),
+            AlertChannel::Disabled => pointer.assert_eof(),
+            AlertChannel::Email(inner) => inner.patch(pointer, value),
+            AlertChannel::Sms(inner) => inner.patch(pointer, value),
+            AlertChannel::Telegram(inner) => inner.patch(pointer, value),
+            AlertChannel::Matrix(inner) => inner.patch(pointer, value),
+            AlertChannel::Webhook(inner) => inner.patch(pointer, value),
+            AlertChannel::Ntfy(inner) => inner.patch(pointer, value),
+            AlertChannel::Gotify(inner) => inner.patch(pointer, value),
+            AlertChannel::PagerDuty(inner) => inner.patch(pointer, value),
+            AlertChannel::WhatsApp(inner) => inner.patch(pointer, value),
+            AlertChannel::Slack(inner) => inner.patch(pointer, value),
         }
     }
 }
 
 #[cfg(feature = "enterprise")]
-impl AlertEmail {
-    pub fn object_type(&self) -> AlertEmailType {
+impl AlertChannel {
+    pub fn object_type(&self) -> AlertChannelType {
         match self {
-            AlertEmail::Disabled => AlertEmailType::Disabled,
-            AlertEmail::Enabled(_) => AlertEmailType::Enabled,
+            AlertChannel::Disabled => AlertChannelType::Disabled,
+            AlertChannel::Email(_) => AlertChannelType::Email,
+            AlertChannel::Sms(_) => AlertChannelType::Sms,
+            AlertChannel::Telegram(_) => AlertChannelType::Telegram,
+            AlertChannel::Matrix(_) => AlertChannelType::Matrix,
+            AlertChannel::Webhook(_) => AlertChannelType::Webhook,
+            AlertChannel::Ntfy(_) => AlertChannelType::Ntfy,
+            AlertChannel::Gotify(_) => AlertChannelType::Gotify,
+            AlertChannel::PagerDuty(_) => AlertChannelType::PagerDuty,
+            AlertChannel::WhatsApp(_) => AlertChannelType::WhatsApp,
+            AlertChannel::Slack(_) => AlertChannelType::Slack,
         }
     }
 }
@@ -3359,6 +3543,1353 @@ impl RegistryJsonPropertyPatch for AlertEventProperties {
     ) -> PatchResult<'x> {
         match pointer.next_property() {
             Some(Property::EventMessage) => self.event_message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertGotifyProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        let value = &self.app_token;
+        value.validate(errors);
+        if let Some(value) = &self.title {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Title));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Title, 200));
+            }
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4096 {
+            errors.push(ValidationError::max_length(Property::Message, 4096));
+        }
+        let value = &self.http_auth;
+        value.validate(errors);
+        let value = &self.http_headers;
+        for value in value.values() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HttpHeaders));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.app_token.external_source() {
+            errors.push(ValidationError::invalid(Property::AppToken, source));
+        }
+        self.http_auth.validate_inline_secrets(errors);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertGotifyProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.title.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_invalid_certs {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 9, 2, bitmap);
+        self.url.pickle(out);
+        self.app_token.pickle(out);
+        self.severity.pickle(out);
+        if let Some(value) = &self.title {
+            value.pickle(out);
+        }
+        self.message.pickle(out);
+        self.timeout.pickle(out);
+        self.http_auth.pickle(out);
+        self.http_headers.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: AlertSeverity = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            AlertSeverity::Warning
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Duration = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(30000)
+        };
+        let field6: bool = if block.has(6) { block.flag(1) } else { false };
+        let field7: HttpAuth = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: VecMap<String, String> = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            url: field0,
+            app_token: field1,
+            severity: field2,
+            title: field3,
+            message: field4,
+            timeout: field5,
+            allow_invalid_certs: field6,
+            http_auth: field7,
+            http_headers: field8,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertGotifyProperties {
+    fn default() -> Self {
+        Self {
+            url: Default::default(),
+            app_token: Default::default(),
+            severity: AlertSeverity::Warning,
+            title: Default::default(),
+            message: Default::default(),
+            timeout: Duration::from_millis(30000),
+            allow_invalid_certs: false,
+            http_auth: Default::default(),
+            http_headers: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertGotifyProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(11);
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::AppToken, self.app_token.into_value_with(opts));
+        map.insert_unchecked(Property::Severity, self.severity.into_value_with(opts));
+        map.insert_unchecked(Property::Title, self.title.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        map.insert_unchecked(Property::Timeout, self.timeout.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowInvalidCerts,
+            self.allow_invalid_certs.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::HttpAuth, self.http_auth.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HttpHeaders,
+            self.http_headers.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertGotifyProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Url) => self
+                .url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::AppToken) => self.app_token.patch(pointer, value),
+            Some(Property::Severity) => self.severity.patch(pointer, value),
+            Some(Property::Title) => self.title.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Timeout) => self.timeout.patch(pointer, value),
+            Some(Property::AllowInvalidCerts) => self.allow_invalid_certs.patch(pointer, value),
+            Some(Property::HttpAuth) => self.http_auth.patch(pointer, value),
+            Some(Property::HttpHeaders) => self
+                .http_headers
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertMatrixProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.gateway_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::GatewayId));
+        }
+        let value = &self.room_ids;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomIds));
+            }
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::RoomIds, 1));
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::RoomIds, 20));
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4000 {
+            errors.push(ValidationError::max_length(Property::Message, 4000));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::MessagingGateway,
+            self.gateway_id.into(),
+            Some(MessagingGatewayType::Matrix.to_id()),
+        );
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertMatrixProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 3, 0, 0);
+        self.gateway_id.pickle(out);
+        self.room_ids.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            gateway_id: field0,
+            room_ids: field1,
+            message: field2,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertMatrixProperties {
+    fn default() -> Self {
+        Self {
+            gateway_id: Default::default(),
+            room_ids: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertMatrixProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::GatewayId, self.gateway_id.into_value_with(opts));
+        map.insert_unchecked(Property::RoomIds, self.room_ids.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertMatrixProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::GatewayId) => self.gateway_id.patch(pointer, value),
+            Some(Property::RoomIds) => self.room_ids.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertNtfyProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        let value = &self.topic;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Topic));
+        }
+        if value.len() > 64 {
+            errors.push(ValidationError::max_length(Property::Topic, 64));
+        }
+        if let Some(value) = &self.title {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Title));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Title, 200));
+            }
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4096 {
+            errors.push(ValidationError::max_length(Property::Message, 4096));
+        }
+        let value = &self.http_auth;
+        value.validate(errors);
+        let value = &self.http_headers;
+        for value in value.values() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HttpHeaders));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        self.http_auth.validate_inline_secrets(errors);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertNtfyProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.title.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_invalid_certs {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 9, 2, bitmap);
+        self.url.pickle(out);
+        self.topic.pickle(out);
+        self.severity.pickle(out);
+        if let Some(value) = &self.title {
+            value.pickle(out);
+        }
+        self.message.pickle(out);
+        self.timeout.pickle(out);
+        self.http_auth.pickle(out);
+        self.http_headers.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://ntfy.sh".to_string()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: AlertSeverity = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            AlertSeverity::Warning
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Duration = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(30000)
+        };
+        let field6: bool = if block.has(6) { block.flag(1) } else { false };
+        let field7: HttpAuth = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: VecMap<String, String> = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            url: field0,
+            topic: field1,
+            severity: field2,
+            title: field3,
+            message: field4,
+            timeout: field5,
+            allow_invalid_certs: field6,
+            http_auth: field7,
+            http_headers: field8,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertNtfyProperties {
+    fn default() -> Self {
+        Self {
+            url: "https://ntfy.sh".to_string(),
+            topic: Default::default(),
+            severity: AlertSeverity::Warning,
+            title: Default::default(),
+            message: Default::default(),
+            timeout: Duration::from_millis(30000),
+            allow_invalid_certs: false,
+            http_auth: Default::default(),
+            http_headers: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertNtfyProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(11);
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::Topic, self.topic.into_value_with(opts));
+        map.insert_unchecked(Property::Severity, self.severity.into_value_with(opts));
+        map.insert_unchecked(Property::Title, self.title.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        map.insert_unchecked(Property::Timeout, self.timeout.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowInvalidCerts,
+            self.allow_invalid_certs.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::HttpAuth, self.http_auth.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HttpHeaders,
+            self.http_headers.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertNtfyProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Url) => self
+                .url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Topic) => self.topic.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Severity) => self.severity.patch(pointer, value),
+            Some(Property::Title) => self.title.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Timeout) => self.timeout.patch(pointer, value),
+            Some(Property::AllowInvalidCerts) => self.allow_invalid_certs.patch(pointer, value),
+            Some(Property::HttpAuth) => self.http_auth.patch(pointer, value),
+            Some(Property::HttpHeaders) => self
+                .http_headers
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertPagerDutyProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.routing_key;
+        value.validate(errors);
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 1024 {
+            errors.push(ValidationError::max_length(Property::Message, 1024));
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.routing_key.external_source() {
+            errors.push(ValidationError::invalid(Property::RoutingKey, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertPagerDutyProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 4, 0, 0);
+        self.routing_key.pickle(out);
+        self.region.pickle(out);
+        self.severity.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: SecretKey = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: PagerDutyRegion = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            PagerDutyRegion::Us
+        };
+        let field2: AlertSeverity = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            AlertSeverity::Warning
+        };
+        let field3: String = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            routing_key: field0,
+            region: field1,
+            severity: field2,
+            message: field3,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertPagerDutyProperties {
+    fn default() -> Self {
+        Self {
+            routing_key: Default::default(),
+            region: PagerDutyRegion::Us,
+            severity: AlertSeverity::Warning,
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertPagerDutyProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::RoutingKey, self.routing_key.into_value_with(opts));
+        map.insert_unchecked(Property::Region, self.region.into_value_with(opts));
+        map.insert_unchecked(Property::Severity, self.severity.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertPagerDutyProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::RoutingKey) => self.routing_key.patch(pointer, value),
+            Some(Property::Region) => self.region.patch(pointer, value),
+            Some(Property::Severity) => self.severity.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertSlackProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.gateway_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::GatewayId));
+        }
+        let value = &self.channel_ids;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ChannelIds));
+            }
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::ChannelIds, 1));
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::ChannelIds, 20));
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4000 {
+            errors.push(ValidationError::max_length(Property::Message, 4000));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::MessagingGateway,
+            self.gateway_id.into(),
+            Some(MessagingGatewayType::Slack.to_id()),
+        );
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertSlackProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 3, 0, 0);
+        self.gateway_id.pickle(out);
+        self.channel_ids.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            gateway_id: field0,
+            channel_ids: field1,
+            message: field2,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertSlackProperties {
+    fn default() -> Self {
+        Self {
+            gateway_id: Default::default(),
+            channel_ids: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertSlackProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::GatewayId, self.gateway_id.into_value_with(opts));
+        map.insert_unchecked(Property::ChannelIds, self.channel_ids.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertSlackProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::GatewayId) => self.gateway_id.patch(pointer, value),
+            Some(Property::ChannelIds) => self.channel_ids.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertSmsProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.gateway_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::GatewayId));
+        }
+        let value = &self.to;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::To));
+            }
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::To, 1));
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::To, 20));
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 480 {
+            errors.push(ValidationError::max_length(Property::Message, 480));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::MessagingGateway, self.gateway_id.into(), None);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertSmsProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 3, 0, 0);
+        self.gateway_id.pickle(out);
+        self.to.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            gateway_id: field0,
+            to: field1,
+            message: field2,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertSmsProperties {
+    fn default() -> Self {
+        Self {
+            gateway_id: Default::default(),
+            to: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertSmsProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::GatewayId, self.gateway_id.into_value_with(opts));
+        map.insert_unchecked(Property::To, self.to.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertSmsProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::GatewayId) => self.gateway_id.patch(pointer, value),
+            Some(Property::To) => self.to.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertTelegramProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.gateway_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::GatewayId));
+        }
+        let value = &self.chat_ids;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ChatIds));
+            }
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::ChatIds, 1));
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::ChatIds, 20));
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4096 {
+            errors.push(ValidationError::max_length(Property::Message, 4096));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::MessagingGateway,
+            self.gateway_id.into(),
+            Some(MessagingGatewayType::Telegram.to_id()),
+        );
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertTelegramProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 3, 0, 0);
+        self.gateway_id.pickle(out);
+        self.chat_ids.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            gateway_id: field0,
+            chat_ids: field1,
+            message: field2,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertTelegramProperties {
+    fn default() -> Self {
+        Self {
+            gateway_id: Default::default(),
+            chat_ids: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertTelegramProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::GatewayId, self.gateway_id.into_value_with(opts));
+        map.insert_unchecked(Property::ChatIds, self.chat_ids.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertTelegramProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::GatewayId) => self.gateway_id.patch(pointer, value),
+            Some(Property::ChatIds) => self.chat_ids.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertWebhookProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        let value = &self.signature_key;
+        value.validate(errors);
+        if let Some(value) = &self.title {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Title));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Title, 200));
+            }
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 4000 {
+            errors.push(ValidationError::max_length(Property::Message, 4000));
+        }
+        let value = &self.http_auth;
+        value.validate(errors);
+        let value = &self.http_headers;
+        for value in value.values() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HttpHeaders));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.signature_key.external_source() {
+            errors.push(ValidationError::invalid(Property::SignatureKey, source));
+        }
+        self.http_auth.validate_inline_secrets(errors);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertWebhookProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.title.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_invalid_certs {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 9, 2, bitmap);
+        self.url.pickle(out);
+        self.format.pickle(out);
+        self.signature_key.pickle(out);
+        if let Some(value) = &self.title {
+            value.pickle(out);
+        }
+        self.message.pickle(out);
+        self.timeout.pickle(out);
+        self.http_auth.pickle(out);
+        self.http_headers.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: AlertWebhookFormat = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            AlertWebhookFormat::Slack
+        };
+        let field2: SecretKeyOptional = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Duration = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(30000)
+        };
+        let field6: bool = if block.has(6) { block.flag(1) } else { false };
+        let field7: HttpAuth = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: VecMap<String, String> = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            url: field0,
+            format: field1,
+            signature_key: field2,
+            title: field3,
+            message: field4,
+            timeout: field5,
+            allow_invalid_certs: field6,
+            http_auth: field7,
+            http_headers: field8,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertWebhookProperties {
+    fn default() -> Self {
+        Self {
+            url: Default::default(),
+            format: AlertWebhookFormat::Slack,
+            signature_key: Default::default(),
+            title: Default::default(),
+            message: Default::default(),
+            timeout: Duration::from_millis(30000),
+            allow_invalid_certs: false,
+            http_auth: Default::default(),
+            http_headers: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertWebhookProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(11);
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::Format, self.format.into_value_with(opts));
+        map.insert_unchecked(
+            Property::SignatureKey,
+            self.signature_key.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Title, self.title.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        map.insert_unchecked(Property::Timeout, self.timeout.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowInvalidCerts,
+            self.allow_invalid_certs.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::HttpAuth, self.http_auth.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HttpHeaders,
+            self.http_headers.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertWebhookProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Url) => self
+                .url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Format) => self.format.patch(pointer, value),
+            Some(Property::SignatureKey) => self.signature_key.patch(pointer, value),
+            Some(Property::Title) => self.title.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Timeout) => self.timeout.patch(pointer, value),
+            Some(Property::AllowInvalidCerts) => self.allow_invalid_certs.patch(pointer, value),
+            Some(Property::HttpAuth) => self.http_auth.patch(pointer, value),
+            Some(Property::HttpHeaders) => self
+                .http_headers
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl AlertWhatsAppProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.gateway_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::GatewayId));
+        }
+        let value = &self.to;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::To));
+            }
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::To, 1));
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::To, 20));
+        }
+        let value = &self.message;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Message));
+        }
+        if value.len() > 1024 {
+            errors.push(ValidationError::max_length(Property::Message, 1024));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::MessagingGateway, self.gateway_id.into(), None);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for AlertWhatsAppProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 3, 0, 0);
+        self.gateway_id.pickle(out);
+        self.to.pickle(out);
+        self.message.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            gateway_id: field0,
+            to: field1,
+            message: field2,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for AlertWhatsAppProperties {
+    fn default() -> Self {
+        Self {
+            gateway_id: Default::default(),
+            to: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for AlertWhatsAppProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::GatewayId, self.gateway_id.into_value_with(opts));
+        map.insert_unchecked(Property::To, self.to.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for AlertWhatsAppProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::GatewayId) => self.gateway_id.patch(pointer, value),
+            Some(Property::To) => self.to.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Message) => self.message.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -4120,15 +5651,17 @@ impl RegistryJsonPropertyPatch for ArchivedCalendarEvent {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(Property::Title) => self.title.patch(pointer, value),
-            Some(Property::StartTime) => self.start_time.patch(pointer, value),
+            Some(Property::Title) => self.title.patch(pointer.assert_read_only()?, value),
+            Some(Property::StartTime) => self.start_time.patch(pointer.assert_read_only()?, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::AccountId) => self
                 .account_id
-                .patch(pointer.assert_can_set_account()?, value),
-            Some(Property::ArchivedAt) => self.archived_at.patch(pointer, value),
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::ArchivedAt) => {
+                self.archived_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::ArchivedUntil) => self.archived_until.patch(pointer, value),
-            Some(Property::BlobId) => self.blob_id.patch(pointer, value),
+            Some(Property::BlobId) => self.blob_id.patch(pointer.assert_read_only()?, value),
             Some(property @ Property::Status) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -4287,14 +5820,16 @@ impl RegistryJsonPropertyPatch for ArchivedContactCard {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(Property::Name) => self.name.patch(pointer, value),
+            Some(Property::Name) => self.name.patch(pointer.assert_read_only()?, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::AccountId) => self
                 .account_id
-                .patch(pointer.assert_can_set_account()?, value),
-            Some(Property::ArchivedAt) => self.archived_at.patch(pointer, value),
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::ArchivedAt) => {
+                self.archived_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::ArchivedUntil) => self.archived_until.patch(pointer, value),
-            Some(Property::BlobId) => self.blob_id.patch(pointer, value),
+            Some(Property::BlobId) => self.blob_id.patch(pointer.assert_read_only()?, value),
             Some(property @ Property::Status) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -4464,16 +5999,20 @@ impl RegistryJsonPropertyPatch for ArchivedEmail {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(Property::From) => self.from.patch(pointer, value),
-            Some(Property::Subject) => self.subject.patch(pointer, value),
-            Some(Property::ReceivedAt) => self.received_at.patch(pointer, value),
+            Some(Property::From) => self.from.patch(pointer.assert_read_only()?, value),
+            Some(Property::Subject) => self.subject.patch(pointer.assert_read_only()?, value),
+            Some(Property::ReceivedAt) => {
+                self.received_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::Size) => self.size.patch(pointer.assert_read_only()?, value),
             Some(Property::AccountId) => self
                 .account_id
-                .patch(pointer.assert_can_set_account()?, value),
-            Some(Property::ArchivedAt) => self.archived_at.patch(pointer, value),
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::ArchivedAt) => {
+                self.archived_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::ArchivedUntil) => self.archived_until.patch(pointer, value),
-            Some(Property::BlobId) => self.blob_id.patch(pointer, value),
+            Some(Property::BlobId) => self.blob_id.patch(pointer.assert_read_only()?, value),
             Some(property @ Property::Status) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -4621,14 +6160,16 @@ impl RegistryJsonPropertyPatch for ArchivedFileNode {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(Property::Name) => self.name.patch(pointer, value),
+            Some(Property::Name) => self.name.patch(pointer.assert_read_only()?, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::AccountId) => self
                 .account_id
-                .patch(pointer.assert_can_set_account()?, value),
-            Some(Property::ArchivedAt) => self.archived_at.patch(pointer, value),
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::ArchivedAt) => {
+                self.archived_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::ArchivedUntil) => self.archived_until.patch(pointer, value),
-            Some(Property::BlobId) => self.blob_id.patch(pointer, value),
+            Some(Property::BlobId) => self.blob_id.patch(pointer.assert_read_only()?, value),
             Some(property @ Property::Status) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -4954,14 +6495,16 @@ impl RegistryJsonPropertyPatch for ArchivedSieveScript {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(Property::Name) => self.name.patch(pointer, value),
+            Some(Property::Name) => self.name.patch(pointer.assert_read_only()?, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::AccountId) => self
                 .account_id
-                .patch(pointer.assert_can_set_account()?, value),
-            Some(Property::ArchivedAt) => self.archived_at.patch(pointer, value),
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::ArchivedAt) => {
+                self.archived_at.patch(pointer.assert_read_only()?, value)
+            }
             Some(Property::ArchivedUntil) => self.archived_until.patch(pointer, value),
-            Some(Property::BlobId) => self.blob_id.patch(pointer, value),
+            Some(Property::BlobId) => self.blob_id.patch(pointer.assert_read_only()?, value),
             Some(property @ Property::Status) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -9051,6 +10594,1380 @@ impl RegistryJsonPropertyPatch for Bootstrap {
     }
 }
 
+impl Brand {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DisplayName));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::DisplayName, 64));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Logo));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::Logo, 350000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::LogoDark));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::LogoDark, 350000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.icon {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Icon));
+            }
+            if value.len() > 90000 {
+                errors.push(ValidationError::max_length(Property::Icon, 90000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColor));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColorDark));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::FooterText));
+            }
+            if value.len() > 280 {
+                errors.push(ValidationError::max_length(Property::FooterText, 280));
+            }
+        }
+        let value = &self.links;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Links, 20));
+        }
+        if let Some(value) = &self.cookie_notice {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::CookieNotice));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::CookieNotice, 2000));
+            }
+        }
+        let value = &self.translations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Translations, 20));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for Brand {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.display_name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.logo.is_some() {
+            bitmap |= 1 << 1;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.logo_dark.is_some() {
+            bitmap |= 1 << 2;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.icon.is_some() {
+            bitmap |= 1 << 3;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.accent_color.is_some() {
+            bitmap |= 1 << 4;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.accent_color_dark.is_some() {
+            bitmap |= 1 << 5;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.font.is_some() {
+            bitmap |= 1 << 6;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.corners.is_some() {
+            bitmap |= 1 << 7;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.color_scheme.is_some() {
+            bitmap |= 1 << 8;
+        }
+        // SPDX-SnippetEnd
+        if self.footer_text.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.cookie_notice.is_some() {
+            bitmap |= 1 << 10;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.hide_powered_by.is_some() {
+            bitmap |= 1 << 11;
+        }
+        // SPDX-SnippetEnd
+        let block = crate::pickle::begin_block(out, 14, 12, bitmap);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo_dark {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.icon {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color_dark {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.font {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.corners {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.color_scheme {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            value.pickle(out);
+        }
+        self.links.pickle(out);
+        if let Some(value) = &self.cookie_notice {
+            value.pickle(out);
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.hide_powered_by {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        self.translations.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field6: Option<BrandFont> = if block.has(6) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field7: Option<BrandCorners> = if block.has(7) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field8: Option<BrandColorScheme> = if block.has(8) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field9: Option<String> = if block.has(9) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: List<PublicLink> = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field11: Option<String> = if block.has(11) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field12: Option<bool> = if block.has(12) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field13: VecMap<Locale, BrandText> = if block.has(13) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            display_name: field0,
+            #[cfg(feature = "enterprise")]
+            logo: field1,
+            #[cfg(feature = "enterprise")]
+            logo_dark: field2,
+            #[cfg(feature = "enterprise")]
+            icon: field3,
+            #[cfg(feature = "enterprise")]
+            accent_color: field4,
+            #[cfg(feature = "enterprise")]
+            accent_color_dark: field5,
+            #[cfg(feature = "enterprise")]
+            font: field6,
+            #[cfg(feature = "enterprise")]
+            corners: field7,
+            #[cfg(feature = "enterprise")]
+            color_scheme: field8,
+            // SPDX-SnippetEnd
+            footer_text: field9,
+            links: field10,
+            cookie_notice: field11,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            hide_powered_by: field12,
+            // SPDX-SnippetEnd
+            translations: field13,
+        })
+    }
+}
+
+impl Default for Brand {
+    fn default() -> Self {
+        Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            display_name: Default::default(),
+            #[cfg(feature = "enterprise")]
+            logo: Default::default(),
+            #[cfg(feature = "enterprise")]
+            logo_dark: Default::default(),
+            #[cfg(feature = "enterprise")]
+            icon: Default::default(),
+            #[cfg(feature = "enterprise")]
+            accent_color: Default::default(),
+            #[cfg(feature = "enterprise")]
+            accent_color_dark: Default::default(),
+            #[cfg(feature = "enterprise")]
+            font: Default::default(),
+            #[cfg(feature = "enterprise")]
+            corners: Default::default(),
+            #[cfg(feature = "enterprise")]
+            color_scheme: Default::default(),
+            // SPDX-SnippetEnd
+            footer_text: Default::default(),
+            links: Default::default(),
+            cookie_notice: Default::default(),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            hide_powered_by: Default::default(),
+            // SPDX-SnippetEnd
+            translations: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for Brand {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(16);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::DisplayName,
+            self.display_name.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::LogoDark, self.logo_dark.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Icon, self.icon.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::AccentColor,
+            self.accent_color.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::AccentColorDark,
+            self.accent_color_dark.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Font, self.font.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Corners, self.corners.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ColorScheme,
+            self.color_scheme.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::FooterText, self.footer_text.into_value_with(opts));
+        map.insert_unchecked(Property::Links, self.links.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CookieNotice,
+            self.cookie_notice.into_value_with(opts),
+        );
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::HidePoweredBy,
+            self.hide_powered_by.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(
+            Property::Translations,
+            self.translations.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for Brand {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::DisplayName) => self.display_name.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::SingleLine]),
+                value,
+            ),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Logo) => self.logo.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::LogoDark) => self.logo_dark.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Icon) => self.icon.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::AccentColor) => self.accent_color.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::AccentColorDark) => self.accent_color_dark.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Font) => self.font.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Corners) => self.corners.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::ColorScheme) => self.color_scheme.patch(pointer, value),
+            // SPDX-SnippetEnd
+            Some(Property::FooterText) => self
+                .footer_text
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Links) => self.links.patch(pointer, value),
+            Some(Property::CookieNotice) => self.cookie_notice.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::HidePoweredBy) => self.hide_powered_by.patch(pointer, value),
+            // SPDX-SnippetEnd
+            Some(Property::Translations) => self.translations.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BrandText {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DisplayName));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::DisplayName, 64));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::FooterText));
+            }
+            if value.len() > 280 {
+                errors.push(ValidationError::max_length(Property::FooterText, 280));
+            }
+        }
+        if let Some(value) = &self.cookie_notice {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::CookieNotice));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::CookieNotice, 2000));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BrandText {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.display_name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        // SPDX-SnippetEnd
+        if self.footer_text.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.cookie_notice.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 3, 3, bitmap);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.cookie_notice {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            display_name: field0,
+            // SPDX-SnippetEnd
+            footer_text: field1,
+            cookie_notice: field2,
+        })
+    }
+}
+
+impl Default for BrandText {
+    fn default() -> Self {
+        Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            display_name: Default::default(),
+            // SPDX-SnippetEnd
+            footer_text: Default::default(),
+            cookie_notice: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BrandText {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::DisplayName,
+            self.display_name.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::FooterText, self.footer_text.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CookieNotice,
+            self.cookie_notice.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BrandText {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::DisplayName) => self.display_name.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::SingleLine]),
+                value,
+            ),
+            // SPDX-SnippetEnd
+            Some(Property::FooterText) => self
+                .footer_text
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::CookieNotice) => self.cookie_notice.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for Branding {
+    const FLAGS: u64 = OBJ_SINGLETON;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::Branding;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DisplayName));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::DisplayName, 64));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Logo));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::Logo, 350000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::LogoDark));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::LogoDark, 350000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.icon {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Icon));
+            }
+            if value.len() > 90000 {
+                errors.push(ValidationError::max_length(Property::Icon, 90000));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColor));
+            }
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColorDark));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::FooterText));
+            }
+            if value.len() > 280 {
+                errors.push(ValidationError::max_length(Property::FooterText, 280));
+            }
+        }
+        let value = &self.links;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Links, 20));
+        }
+        if let Some(value) = &self.cookie_notice {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::CookieNotice));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::CookieNotice, 2000));
+            }
+        }
+        let value = &self.translations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Translations, 20));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, _: &mut IndexBuilder<'x>) {}
+}
+
+impl Pickle for Branding {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.display_name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.logo.is_some() {
+            bitmap |= 1 << 1;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.logo_dark.is_some() {
+            bitmap |= 1 << 2;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.icon.is_some() {
+            bitmap |= 1 << 3;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.accent_color.is_some() {
+            bitmap |= 1 << 4;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.accent_color_dark.is_some() {
+            bitmap |= 1 << 5;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.font.is_some() {
+            bitmap |= 1 << 6;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.corners.is_some() {
+            bitmap |= 1 << 7;
+        }
+        #[cfg(feature = "enterprise")]
+        if self.color_scheme.is_some() {
+            bitmap |= 1 << 8;
+        }
+        // SPDX-SnippetEnd
+        if self.footer_text.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.cookie_notice.is_some() {
+            bitmap |= 1 << 10;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.hide_powered_by.is_some() {
+            bitmap |= 1 << 11;
+        }
+        // SPDX-SnippetEnd
+        let block = crate::pickle::begin_block(out, 15, 12, bitmap);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        self.field_access.pickle(out);
+        // SPDX-SnippetEnd
+        #[cfg(not(feature = "enterprise"))]
+        {
+            let block = crate::pickle::begin_block(out, 0, 0, 0);
+            crate::pickle::end_block(out, block);
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.display_name {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.logo_dark {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.icon {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.accent_color_dark {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.font {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.corners {
+            value.pickle(out);
+        }
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.color_scheme {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.footer_text {
+            value.pickle(out);
+        }
+        self.links.pickle(out);
+        if let Some(value) = &self.cookie_notice {
+            value.pickle(out);
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.hide_powered_by {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        self.translations.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field0: VecMap<BrandField, BrandFieldAccess> = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        #[cfg(not(feature = "enterprise"))]
+        if block.has(0) {
+            let block = stream.open_block()?;
+            stream.close_block(block);
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field7: Option<BrandFont> = if block.has(7) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field8: Option<BrandCorners> = if block.has(8) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field9: Option<BrandColorScheme> = if block.has(9) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field10: Option<String> = if block.has(10) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: List<PublicLink> = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field12: Option<String> = if block.has(12) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field13: Option<bool> = if block.has(13) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field14: VecMap<Locale, BrandText> = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            field_access: field0,
+            #[cfg(feature = "enterprise")]
+            display_name: field1,
+            #[cfg(feature = "enterprise")]
+            logo: field2,
+            #[cfg(feature = "enterprise")]
+            logo_dark: field3,
+            #[cfg(feature = "enterprise")]
+            icon: field4,
+            #[cfg(feature = "enterprise")]
+            accent_color: field5,
+            #[cfg(feature = "enterprise")]
+            accent_color_dark: field6,
+            #[cfg(feature = "enterprise")]
+            font: field7,
+            #[cfg(feature = "enterprise")]
+            corners: field8,
+            #[cfg(feature = "enterprise")]
+            color_scheme: field9,
+            // SPDX-SnippetEnd
+            footer_text: field10,
+            links: field11,
+            cookie_notice: field12,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            hide_powered_by: field13,
+            // SPDX-SnippetEnd
+            translations: field14,
+        })
+    }
+}
+
+impl Default for Branding {
+    fn default() -> Self {
+        Self {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            field_access: Default::default(),
+            #[cfg(feature = "enterprise")]
+            display_name: Default::default(),
+            #[cfg(feature = "enterprise")]
+            logo: Default::default(),
+            #[cfg(feature = "enterprise")]
+            logo_dark: Default::default(),
+            #[cfg(feature = "enterprise")]
+            icon: Default::default(),
+            #[cfg(feature = "enterprise")]
+            accent_color: Default::default(),
+            #[cfg(feature = "enterprise")]
+            accent_color_dark: Default::default(),
+            #[cfg(feature = "enterprise")]
+            font: Default::default(),
+            #[cfg(feature = "enterprise")]
+            corners: Default::default(),
+            #[cfg(feature = "enterprise")]
+            color_scheme: Default::default(),
+            // SPDX-SnippetEnd
+            footer_text: Default::default(),
+            links: Default::default(),
+            cookie_notice: Default::default(),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            hide_powered_by: Default::default(),
+            // SPDX-SnippetEnd
+            translations: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for Branding {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(17);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::FieldAccess,
+            self.field_access.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::DisplayName,
+            self.display_name.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::LogoDark, self.logo_dark.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Icon, self.icon.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::AccentColor,
+            self.accent_color.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::AccentColorDark,
+            self.accent_color_dark.into_value_with(opts),
+        );
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Font, self.font.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(Property::Corners, self.corners.into_value_with(opts));
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::ColorScheme,
+            self.color_scheme.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::FooterText, self.footer_text.into_value_with(opts));
+        map.insert_unchecked(Property::Links, self.links.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CookieNotice,
+            self.cookie_notice.into_value_with(opts),
+        );
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::HidePoweredBy,
+            self.hide_powered_by.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(
+            Property::Translations,
+            self.translations.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for Branding {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::FieldAccess) => self.field_access.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::DisplayName) => self.display_name.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::SingleLine]),
+                value,
+            ),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Logo) => self.logo.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::LogoDark) => self.logo_dark.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Icon) => self.icon.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::AccentColor) => self.accent_color.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::AccentColorDark) => self.accent_color_dark.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Font) => self.font.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::Corners) => self.corners.patch(pointer, value),
+            #[cfg(feature = "enterprise")]
+            Some(Property::ColorScheme) => self.color_scheme.patch(pointer, value),
+            // SPDX-SnippetEnd
+            Some(Property::FooterText) => self
+                .footer_text
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Links) => self.links.patch(pointer, value),
+            Some(Property::CookieNotice) => self.cookie_notice.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::HidePoweredBy) => self.hide_powered_by.patch(pointer, value),
+            // SPDX-SnippetEnd
+            Some(Property::Translations) => self.translations.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
 impl ObjectImpl for Cache {
     const FLAGS: u64 = OBJ_SINGLETON;
     const VERSION: u8 = 0;
@@ -10238,16 +13155,6 @@ impl ObjectImpl for CalendarAlarm {
         if value.is_empty() {
             errors.push(ValidationError::required(Property::FromName));
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.template {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::Template));
-            }
-        }
-        // SPDX-SnippetEnd
         errors.len() == neb
     }
 
@@ -10266,28 +13173,12 @@ impl Pickle for CalendarAlarm {
         if self.from_address.is_some() {
             bitmap |= 1 << 2;
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if self.template.is_some() {
-            bitmap |= 1 << 3;
-        }
-        // SPDX-SnippetEnd
         let block = crate::pickle::begin_block(out, 6, 4, bitmap);
         if let Some(value) = &self.from_address {
             value.pickle(out);
         }
         self.from_name.pickle(out);
         self.min_trigger_interval.pickle(out);
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.template {
-            value.pickle(out);
-        }
-        // SPDX-SnippetEnd
         crate::pickle::end_block(out, block);
     }
 
@@ -10317,20 +13208,9 @@ impl Pickle for CalendarAlarm {
         } else {
             Duration::from_millis(3600000)
         };
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let field5: Option<String> = if block.has(5) {
-            if block.flag(3) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
-        // SPDX-SnippetEnd
+        if block.has(5) && block.flag(3) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         stream.close_block(block);
         Some(Self {
             allow_external_rcpts: field0,
@@ -10338,12 +13218,6 @@ impl Pickle for CalendarAlarm {
             from_address: field2,
             from_name: field3,
             min_trigger_interval: field4,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            template: field5,
-            // SPDX-SnippetEnd
         })
     }
 }
@@ -10356,12 +13230,6 @@ impl Default for CalendarAlarm {
             from_address: Default::default(),
             from_name: "Stalwart Calendar".to_string(),
             min_trigger_interval: Duration::from_millis(3600000),
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            template: Default::default(),
-            // SPDX-SnippetEnd
         }
     }
 }
@@ -10372,7 +13240,7 @@ impl IntoValue for CalendarAlarm {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(8);
+        let mut map = jmap_tools::Map::with_capacity(7);
         map.insert_unchecked(
             Property::AllowExternalRcpts,
             self.allow_external_rcpts.into_value_with(opts),
@@ -10387,12 +13255,6 @@ impl IntoValue for CalendarAlarm {
             Property::MinTriggerInterval,
             self.min_trigger_interval.into_value_with(opts),
         );
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        map.insert_unchecked(Property::Template, self.template.into_value_with(opts));
-        // SPDX-SnippetEnd
         JmapValue::Object(map)
     }
 }
@@ -10417,7 +13279,9 @@ impl RegistryJsonPropertyPatch for CalendarAlarm {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(Property::Template) => self.template.patch(pointer, value),
+            Some(property @ Property::Template) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
             // SPDX-SnippetEnd
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -10448,22 +13312,6 @@ impl ObjectImpl for CalendarScheduling {
         if *value < 1 {
             errors.push(ValidationError::min_value(Property::MaxRecipients, 1));
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.email_template {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::EmailTemplate));
-            }
-        }
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.http_rsvp_template {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::HttpRsvpTemplate));
-            }
-        }
-        // SPDX-SnippetEnd
         errors.len() == neb
     }
 
@@ -10485,18 +13333,6 @@ impl Pickle for CalendarScheduling {
         if self.auto_add_invitations {
             bitmap |= 1 << 3;
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if self.email_template.is_some() {
-            bitmap |= 1 << 4;
-        }
-        #[cfg(feature = "enterprise")]
-        if self.http_rsvp_template.is_some() {
-            bitmap |= 1 << 5;
-        }
-        // SPDX-SnippetEnd
         let block = crate::pickle::begin_block(out, 9, 6, bitmap);
         self.http_rsvp_link_expiry.pickle(out);
         if let Some(value) = &self.http_rsvp_url {
@@ -10504,18 +13340,6 @@ impl Pickle for CalendarScheduling {
         }
         self.max_itip_size.pickle(out);
         self.max_recipients.pickle(out);
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.email_template {
-            value.pickle(out);
-        }
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.http_rsvp_template {
-            value.pickle(out);
-        }
-        // SPDX-SnippetEnd
         crate::pickle::end_block(out, block);
     }
 
@@ -10551,34 +13375,12 @@ impl Pickle for CalendarScheduling {
         } else {
             100u64
         };
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let field7: Option<String> = if block.has(7) {
-            if block.flag(4) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
-        // SPDX-SnippetEnd
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let field8: Option<String> = if block.has(8) {
-            if block.flag(5) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
-        // SPDX-SnippetEnd
+        if block.has(7) && block.flag(4) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
+        if block.has(8) && block.flag(5) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         stream.close_block(block);
         Some(Self {
             enable: field0,
@@ -10588,14 +13390,6 @@ impl Pickle for CalendarScheduling {
             auto_add_invitations: field4,
             max_itip_size: field5,
             max_recipients: field6,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            email_template: field7,
-            #[cfg(feature = "enterprise")]
-            http_rsvp_template: field8,
-            // SPDX-SnippetEnd
         })
     }
 }
@@ -10610,14 +13404,6 @@ impl Default for CalendarScheduling {
             auto_add_invitations: false,
             max_itip_size: 524288,
             max_recipients: 100u64,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            email_template: Default::default(),
-            #[cfg(feature = "enterprise")]
-            http_rsvp_template: Default::default(),
-            // SPDX-SnippetEnd
         }
     }
 }
@@ -10628,7 +13414,7 @@ impl IntoValue for CalendarScheduling {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(11);
+        let mut map = jmap_tools::Map::with_capacity(9);
         map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
         map.insert_unchecked(
             Property::HttpRsvpEnable,
@@ -10654,20 +13440,6 @@ impl IntoValue for CalendarScheduling {
             Property::MaxRecipients,
             self.max_recipients.into_value_with(opts),
         );
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        map.insert_unchecked(
-            Property::EmailTemplate,
-            self.email_template.into_value_with(opts),
-        );
-        #[cfg(feature = "enterprise")]
-        map.insert_unchecked(
-            Property::HttpRsvpTemplate,
-            self.http_rsvp_template.into_value_with(opts),
-        );
-        // SPDX-SnippetEnd
         JmapValue::Object(map)
     }
 }
@@ -10692,9 +13464,13 @@ impl RegistryJsonPropertyPatch for CalendarScheduling {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(Property::EmailTemplate) => self.email_template.patch(pointer, value),
+            Some(property @ Property::EmailTemplate) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
             #[cfg(feature = "enterprise")]
-            Some(Property::HttpRsvpTemplate) => self.http_rsvp_template.patch(pointer, value),
+            Some(property @ Property::HttpRsvpTemplate) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
             // SPDX-SnippetEnd
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -34583,16 +37359,6 @@ impl ObjectImpl for Domain {
                 errors.push(ValidationError::required(Property::Description));
             }
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.logo {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::Logo));
-            }
-        }
-        // SPDX-SnippetEnd
         let value = &self.certificate_management;
         value.validate(errors);
         let value = &self.dkim_management;
@@ -34627,6 +37393,8 @@ impl ObjectImpl for Domain {
                 errors.push(ValidationError::required(Property::ReportAddressUri));
             }
         }
+        let value = &self.branding;
+        value.validate(errors);
         errors.len() == neb
     }
 
@@ -34672,10 +37440,6 @@ impl Pickle for Domain {
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        if self.logo.is_some() {
-            bitmap |= 1 << 2;
-        }
-        #[cfg(feature = "enterprise")]
         if self.member_tenant_id.is_some() {
             bitmap |= 1 << 3;
         }
@@ -34701,21 +37465,13 @@ impl Pickle for Domain {
             bitmap |= 1 << 8;
         }
         // SPDX-SnippetEnd
-        let block = crate::pickle::begin_block(out, 16, 9, bitmap);
+        let block = crate::pickle::begin_block(out, 17, 9, bitmap);
         self.name.pickle(out);
         self.aliases.pickle(out);
         self.created_at.pickle(out);
         if let Some(value) = &self.description {
             value.pickle(out);
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if let Some(value) = &self.logo {
-            value.pickle(out);
-        }
-        // SPDX-SnippetEnd
         self.certificate_management.pickle(out);
         self.dkim_management.pickle(out);
         self.dns_management.pickle(out);
@@ -34738,6 +37494,7 @@ impl Pickle for Domain {
         if let Some(value) = &self.report_address_uri {
             value.pickle(out);
         }
+        self.branding.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -34771,20 +37528,9 @@ impl Pickle for Domain {
         } else {
             Default::default()
         };
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let field5: Option<String> = if block.has(5) {
-            if block.flag(2) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
-        // SPDX-SnippetEnd
+        if block.has(5) && block.flag(2) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         let field6: CertificateManagement = if block.has(6) {
             Pickle::unpickle(stream)?
         } else {
@@ -34858,6 +37604,13 @@ impl Pickle for Domain {
         #[cfg(feature = "enterprise")]
         let field15: bool = if block.has(15) { block.flag(8) } else { false };
         // SPDX-SnippetEnd
+        let field16: Brand = if block.has(16) {
+            Pickle::unpickle(stream)?
+        } else {
+            Brand {
+                ..Default::default()
+            }
+        };
         stream.close_block(block);
         Some(Self {
             name: field0,
@@ -34865,12 +37618,6 @@ impl Pickle for Domain {
             enable: field2,
             created_at: field3,
             description: field4,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            logo: field5,
-            // SPDX-SnippetEnd
             certificate_management: field6,
             dkim_management: field7,
             dns_management: field8,
@@ -34892,6 +37639,7 @@ impl Pickle for Domain {
             #[cfg(feature = "enterprise")]
             allow_scim_provisioning: field15,
             // SPDX-SnippetEnd
+            branding: field16,
         })
     }
 }
@@ -34904,12 +37652,6 @@ impl Default for Domain {
             enable: true,
             created_at: Default::default(),
             description: Default::default(),
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            logo: Default::default(),
-            // SPDX-SnippetEnd
             certificate_management: Default::default(),
             dkim_management: DkimManagement::Automatic(Default::default()),
             dns_management: Default::default(),
@@ -34931,6 +37673,9 @@ impl Default for Domain {
             #[cfg(feature = "enterprise")]
             allow_scim_provisioning: false,
             // SPDX-SnippetEnd
+            branding: Brand {
+                ..Default::default()
+            },
         }
     }
 }
@@ -34950,12 +37695,6 @@ impl IntoValue for Domain {
             Property::Description,
             self.description.into_value_with(opts),
         );
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
-        // SPDX-SnippetEnd
         map.insert_unchecked(
             Property::CertificateManagement,
             self.certificate_management.into_value_with(opts),
@@ -35007,6 +37746,7 @@ impl IntoValue for Domain {
             self.allow_scim_provisioning.into_value_with(opts),
         );
         // SPDX-SnippetEnd
+        map.insert_unchecked(Property::Branding, self.branding.into_value_with(opts));
         JmapValue::Object(map)
     }
 }
@@ -35031,7 +37771,7 @@ impl RegistryJsonPropertyPatch for Domain {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(Property::Logo) => self.logo.patch(pointer, value),
+            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
             // SPDX-SnippetEnd
             Some(Property::CertificateManagement) => {
                 self.certificate_management.patch(pointer, value)
@@ -35065,6 +37805,7 @@ impl RegistryJsonPropertyPatch for Domain {
                 self.allow_scim_provisioning.patch(pointer, value)
             }
             // SPDX-SnippetEnd
+            Some(Property::Branding) => self.branding.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -36728,11 +39469,6 @@ impl ObjectImpl for Enterprise {
         value.validate(errors);
         let value = &self.license_key;
         value.validate(errors);
-        if let Some(value) = &self.logo {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::Logo));
-            }
-        }
         errors.len() == neb
     }
 
@@ -36751,16 +39487,10 @@ impl ObjectImpl for Enterprise {
 #[cfg(feature = "enterprise")]
 impl Pickle for Enterprise {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let mut bitmap = 0u64;
-        if self.logo.is_some() {
-            bitmap |= 1 << 0;
-        }
+        let bitmap = 0u64;
         let block = crate::pickle::begin_block(out, 3, 1, bitmap);
         self.api_key.pickle(out);
         self.license_key.pickle(out);
-        if let Some(value) = &self.logo {
-            value.pickle(out);
-        }
         crate::pickle::end_block(out, block);
     }
 
@@ -36779,20 +39509,13 @@ impl Pickle for Enterprise {
         } else {
             Default::default()
         };
-        let field2: Option<String> = if block.has(2) {
-            if block.flag(0) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
+        if block.has(2) && block.flag(0) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         stream.close_block(block);
         Some(Self {
             api_key: field0,
             license_key: field1,
-            logo: field2,
         })
     }
 }
@@ -36803,7 +39526,6 @@ impl Default for Enterprise {
         Self {
             api_key: Default::default(),
             license_key: Default::default(),
-            logo: Default::default(),
         }
     }
 }
@@ -36815,10 +39537,9 @@ impl IntoValue for Enterprise {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(5);
+        let mut map = jmap_tools::Map::with_capacity(4);
         map.insert_unchecked(Property::ApiKey, self.api_key.into_value_with(opts));
         map.insert_unchecked(Property::LicenseKey, self.license_key.into_value_with(opts));
-        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
         JmapValue::Object(map)
     }
 }
@@ -36833,7 +39554,7 @@ impl RegistryJsonPropertyPatch for Enterprise {
         match pointer.next_property() {
             Some(Property::ApiKey) => self.api_key.patch(pointer, value),
             Some(Property::LicenseKey) => self.license_key.patch(pointer, value),
-            Some(Property::Logo) => self.logo.patch(pointer, value),
+            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -46777,6 +49498,430 @@ impl RegistryJsonPropertyPatch for MailingList {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl ManagedBrand {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.display_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DisplayName));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::DisplayName, 64));
+            }
+        }
+        if let Some(value) = &self.logo {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Logo));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::Logo, 350000));
+            }
+        }
+        if let Some(value) = &self.logo_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::LogoDark));
+            }
+            if value.len() > 350000 {
+                errors.push(ValidationError::max_length(Property::LogoDark, 350000));
+            }
+        }
+        if let Some(value) = &self.icon {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Icon));
+            }
+            if value.len() > 90000 {
+                errors.push(ValidationError::max_length(Property::Icon, 90000));
+            }
+        }
+        if let Some(value) = &self.accent_color {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColor));
+            }
+        }
+        if let Some(value) = &self.accent_color_dark {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AccentColorDark));
+            }
+        }
+        if let Some(value) = &self.footer_text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::FooterText));
+            }
+            if value.len() > 280 {
+                errors.push(ValidationError::max_length(Property::FooterText, 280));
+            }
+        }
+        let value = &self.links;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Links, 20));
+        }
+        if let Some(value) = &self.cookie_notice {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::CookieNotice));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::CookieNotice, 2000));
+            }
+        }
+        let value = &self.translations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Translations, 20));
+        }
+        errors.len() == neb
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for ManagedBrand {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.display_name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.logo.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.logo_dark.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.icon.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.accent_color.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.accent_color_dark.is_some() {
+            bitmap |= 1 << 5;
+        }
+        if self.font.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.corners.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.color_scheme.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.footer_text.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.cookie_notice.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.hide_powered_by.is_some() {
+            bitmap |= 1 << 11;
+        }
+        let block = crate::pickle::begin_block(out, 15, 12, bitmap);
+        self.field_access.pickle(out);
+        if let Some(value) = &self.display_name {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.logo {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.logo_dark {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.icon {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.accent_color {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.accent_color_dark {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.font {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.corners {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.color_scheme {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.footer_text {
+            value.pickle(out);
+        }
+        self.links.pickle(out);
+        if let Some(value) = &self.cookie_notice {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.hide_powered_by {
+            value.pickle(out);
+        }
+        self.translations.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: VecMap<BrandField, BrandFieldAccess> = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: Option<BrandFont> = if block.has(7) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: Option<BrandCorners> = if block.has(8) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: Option<BrandColorScheme> = if block.has(9) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: Option<String> = if block.has(10) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: List<PublicLink> = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field12: Option<String> = if block.has(12) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field13: Option<bool> = if block.has(13) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field14: VecMap<Locale, BrandText> = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            field_access: field0,
+            display_name: field1,
+            logo: field2,
+            logo_dark: field3,
+            icon: field4,
+            accent_color: field5,
+            accent_color_dark: field6,
+            font: field7,
+            corners: field8,
+            color_scheme: field9,
+            footer_text: field10,
+            links: field11,
+            cookie_notice: field12,
+            hide_powered_by: field13,
+            translations: field14,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for ManagedBrand {
+    fn default() -> Self {
+        Self {
+            field_access: Default::default(),
+            display_name: Default::default(),
+            logo: Default::default(),
+            logo_dark: Default::default(),
+            icon: Default::default(),
+            accent_color: Default::default(),
+            accent_color_dark: Default::default(),
+            font: Default::default(),
+            corners: Default::default(),
+            color_scheme: Default::default(),
+            footer_text: Default::default(),
+            links: Default::default(),
+            cookie_notice: Default::default(),
+            hide_powered_by: Default::default(),
+            translations: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for ManagedBrand {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(17);
+        map.insert_unchecked(
+            Property::FieldAccess,
+            self.field_access.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::DisplayName,
+            self.display_name.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
+        map.insert_unchecked(Property::LogoDark, self.logo_dark.into_value_with(opts));
+        map.insert_unchecked(Property::Icon, self.icon.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AccentColor,
+            self.accent_color.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AccentColorDark,
+            self.accent_color_dark.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Font, self.font.into_value_with(opts));
+        map.insert_unchecked(Property::Corners, self.corners.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ColorScheme,
+            self.color_scheme.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::FooterText, self.footer_text.into_value_with(opts));
+        map.insert_unchecked(Property::Links, self.links.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CookieNotice,
+            self.cookie_notice.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::HidePoweredBy,
+            self.hide_powered_by.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Translations,
+            self.translations.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for ManagedBrand {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::FieldAccess) => self.field_access.patch(pointer, value),
+            Some(Property::DisplayName) => self.display_name.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::SingleLine]),
+                value,
+            ),
+            Some(Property::Logo) => self.logo.patch(pointer, value),
+            Some(Property::LogoDark) => self.logo_dark.patch(pointer, value),
+            Some(Property::Icon) => self.icon.patch(pointer, value),
+            Some(Property::AccentColor) => self.accent_color.patch(pointer, value),
+            Some(Property::AccentColorDark) => self.accent_color_dark.patch(pointer, value),
+            Some(Property::Font) => self.font.patch(pointer, value),
+            Some(Property::Corners) => self.corners.patch(pointer, value),
+            Some(Property::ColorScheme) => self.color_scheme.patch(pointer, value),
+            Some(Property::FooterText) => self
+                .footer_text
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Links) => self.links.patch(pointer, value),
+            Some(Property::CookieNotice) => self.cookie_notice.patch(pointer, value),
+            Some(Property::HidePoweredBy) => self.hide_powered_by.patch(pointer, value),
+            Some(Property::Translations) => self.translations.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+// SPDX-SnippetEnd
 impl ObjectImpl for MaskedEmail {
     const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
     const VERSION: u8 = 0;
@@ -47437,6 +50582,1293 @@ impl RegistryJsonPropertyPatch for MemoryLookupKeyValue {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+impl ObjectImpl for MessagingGateway {
+    const FLAGS: u64 = 0;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::MessagingGateway;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            MessagingGateway::Twilio(inner) => inner.validate(errors),
+            MessagingGateway::Http(inner) => inner.validate(errors),
+            MessagingGateway::Telegram(inner) => inner.validate(errors),
+            MessagingGateway::Matrix(inner) => inner.validate(errors),
+            MessagingGateway::WhatsApp(inner) => inner.validate(errors),
+            MessagingGateway::Slack(inner) => inner.validate(errors),
+        }
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        match self {
+            MessagingGateway::Twilio(_) => {
+                i.typ(0);
+            }
+            MessagingGateway::Http(_) => {
+                i.typ(1);
+            }
+            MessagingGateway::Telegram(_) => {
+                i.typ(2);
+            }
+            MessagingGateway::Matrix(_) => {
+                i.typ(3);
+            }
+            MessagingGateway::WhatsApp(_) => {
+                i.typ(4);
+            }
+            MessagingGateway::Slack(_) => {
+                i.typ(5);
+            }
+        }
+    }
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        match self {
+            MessagingGateway::Twilio(inner) => inner.validate_inline_secrets(errors),
+            MessagingGateway::Http(inner) => inner.validate_inline_secrets(errors),
+            MessagingGateway::Telegram(inner) => inner.validate_inline_secrets(errors),
+            MessagingGateway::Matrix(inner) => inner.validate_inline_secrets(errors),
+            MessagingGateway::WhatsApp(inner) => inner.validate_inline_secrets(errors),
+            MessagingGateway::Slack(inner) => inner.validate_inline_secrets(errors),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGateway {
+    fn default() -> Self {
+        MessagingGateway::Twilio(Default::default())
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGateway {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            MessagingGateway::Twilio(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            MessagingGateway::Http(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+            MessagingGateway::Telegram(inner) => {
+                2u16.pickle(out);
+                inner.pickle(out);
+            }
+            MessagingGateway::Matrix(inner) => {
+                3u16.pickle(out);
+                inner.pickle(out);
+            }
+            MessagingGateway::WhatsApp(inner) => {
+                4u16.pickle(out);
+                inner.pickle(out);
+            }
+            MessagingGateway::Slack(inner) => {
+                5u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(MessagingGateway::Twilio),
+            1 => Pickle::unpickle(stream).map(MessagingGateway::Http),
+            2 => Pickle::unpickle(stream).map(MessagingGateway::Telegram),
+            3 => Pickle::unpickle(stream).map(MessagingGateway::Matrix),
+            4 => Pickle::unpickle(stream).map(MessagingGateway::WhatsApp),
+            5 => Pickle::unpickle(stream).map(MessagingGateway::Slack),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGateway {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            MessagingGateway::Twilio(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Twilio".into()));
+                obj
+            }
+            MessagingGateway::Http(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Http".into()));
+                obj
+            }
+            MessagingGateway::Telegram(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Telegram".into()));
+                obj
+            }
+            MessagingGateway::Matrix(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Matrix".into()));
+                obj
+            }
+            MessagingGateway::WhatsApp(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("WhatsApp".into()));
+                obj
+            }
+            MessagingGateway::Slack(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Slack".into()));
+                obj
+            }
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPatch for MessagingGateway {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                MessagingGatewayType::Twilio => {
+                    *self = MessagingGateway::Twilio(Default::default())
+                }
+                MessagingGatewayType::Http => *self = MessagingGateway::Http(Default::default()),
+                MessagingGatewayType::Telegram => {
+                    *self = MessagingGateway::Telegram(Default::default())
+                }
+                MessagingGatewayType::Matrix => {
+                    *self = MessagingGateway::Matrix(Default::default())
+                }
+                MessagingGatewayType::WhatsApp => {
+                    *self = MessagingGateway::WhatsApp(Default::default())
+                }
+                MessagingGatewayType::Slack => *self = MessagingGateway::Slack(Default::default()),
+            }
+        }
+        match self {
+            MessagingGateway::Twilio(inner) => inner.patch(pointer, value),
+            MessagingGateway::Http(inner) => inner.patch(pointer, value),
+            MessagingGateway::Telegram(inner) => inner.patch(pointer, value),
+            MessagingGateway::Matrix(inner) => inner.patch(pointer, value),
+            MessagingGateway::WhatsApp(inner) => inner.patch(pointer, value),
+            MessagingGateway::Slack(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGateway {
+    pub fn object_type(&self) -> MessagingGatewayType {
+        match self {
+            MessagingGateway::Twilio(_) => MessagingGatewayType::Twilio,
+            MessagingGateway::Http(_) => MessagingGatewayType::Http,
+            MessagingGateway::Telegram(_) => MessagingGatewayType::Telegram,
+            MessagingGateway::Matrix(_) => MessagingGatewayType::Matrix,
+            MessagingGateway::WhatsApp(_) => MessagingGatewayType::WhatsApp,
+            MessagingGateway::Slack(_) => MessagingGatewayType::Slack,
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewayHttp {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        let value = &self.body_template;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BodyTemplate));
+        }
+        if let Some(value) = &self.sender {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Sender));
+            }
+        }
+        let value = &self.http_auth;
+        value.validate(errors);
+        let value = &self.http_headers;
+        for value in value.values() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HttpHeaders));
+            }
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        self.http_auth.validate_inline_secrets(errors);
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewayHttp {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.sender.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_invalid_certs {
+            bitmap |= 1 << 1;
+        }
+        if self.enable {
+            bitmap |= 1 << 2;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 11, 4, bitmap);
+        self.url.pickle(out);
+        self.encoding.pickle(out);
+        self.body_template.pickle(out);
+        if let Some(value) = &self.sender {
+            value.pickle(out);
+        }
+        self.timeout.pickle(out);
+        self.http_auth.pickle(out);
+        self.http_headers.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: HttpSmsEncoding = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            HttpSmsEncoding::Form
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            "to={to}&from={sender}&text={message}".to_string()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Duration = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(30000)
+        };
+        let field5: bool = if block.has(5) { block.flag(1) } else { false };
+        let field6: HttpAuth = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: VecMap<String, String> = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: String = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field9: bool = if block.has(9) { block.flag(2) } else { true };
+        let field10: Option<Rate> = if block.has(10) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            url: field0,
+            encoding: field1,
+            body_template: field2,
+            sender: field3,
+            timeout: field4,
+            allow_invalid_certs: field5,
+            http_auth: field6,
+            http_headers: field7,
+            description: field8,
+            enable: field9,
+            rate_limit: field10,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewayHttp {
+    fn default() -> Self {
+        Self {
+            url: Default::default(),
+            encoding: HttpSmsEncoding::Form,
+            body_template: "to={to}&from={sender}&text={message}".to_string(),
+            sender: Default::default(),
+            timeout: Duration::from_millis(30000),
+            allow_invalid_certs: false,
+            http_auth: Default::default(),
+            http_headers: Default::default(),
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewayHttp {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(13);
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::Encoding, self.encoding.into_value_with(opts));
+        map.insert_unchecked(
+            Property::BodyTemplate,
+            self.body_template.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Sender, self.sender.into_value_with(opts));
+        map.insert_unchecked(Property::Timeout, self.timeout.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowInvalidCerts,
+            self.allow_invalid_certs.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::HttpAuth, self.http_auth.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HttpHeaders,
+            self.http_headers.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewayHttp {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Url) => self
+                .url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Encoding) => self.encoding.patch(pointer, value),
+            Some(Property::BodyTemplate) => self.body_template.patch(pointer, value),
+            Some(Property::Sender) => self
+                .sender
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Timeout) => self.timeout.patch(pointer, value),
+            Some(Property::AllowInvalidCerts) => self.allow_invalid_certs.patch(pointer, value),
+            Some(Property::HttpAuth) => self.http_auth.patch(pointer, value),
+            Some(Property::HttpHeaders) => self
+                .http_headers
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewayMatrix {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.homeserver_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::HomeserverUrl));
+        }
+        let value = &self.access_token;
+        value.validate(errors);
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.access_token.external_source() {
+            errors.push(ValidationError::invalid(Property::AccessToken, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewayMatrix {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        self.homeserver_url.pickle(out);
+        self.access_token.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { true };
+        let field4: Option<Rate> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            homeserver_url: field0,
+            access_token: field1,
+            description: field2,
+            enable: field3,
+            rate_limit: field4,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewayMatrix {
+    fn default() -> Self {
+        Self {
+            homeserver_url: Default::default(),
+            access_token: Default::default(),
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewayMatrix {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(
+            Property::HomeserverUrl,
+            self.homeserver_url.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AccessToken,
+            self.access_token.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewayMatrix {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::HomeserverUrl) => self
+                .homeserver_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::AccessToken) => self.access_token.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewaySlack {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.bot_token;
+        value.validate(errors);
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.bot_token.external_source() {
+            errors.push(ValidationError::invalid(Property::BotToken, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewaySlack {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        self.bot_token.pickle(out);
+        self.api_url.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: SecretKey = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://slack.com/api".to_string()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { true };
+        let field4: Option<Rate> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            bot_token: field0,
+            api_url: field1,
+            description: field2,
+            enable: field3,
+            rate_limit: field4,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewaySlack {
+    fn default() -> Self {
+        Self {
+            bot_token: Default::default(),
+            api_url: "https://slack.com/api".to_string(),
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewaySlack {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::BotToken, self.bot_token.into_value_with(opts));
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewaySlack {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::BotToken) => self.bot_token.patch(pointer, value),
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewayTelegram {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.bot_token;
+        value.validate(errors);
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.bot_token.external_source() {
+            errors.push(ValidationError::invalid(Property::BotToken, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewayTelegram {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        self.bot_token.pickle(out);
+        self.api_url.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: SecretKey = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://api.telegram.org".to_string()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { true };
+        let field4: Option<Rate> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            bot_token: field0,
+            api_url: field1,
+            description: field2,
+            enable: field3,
+            rate_limit: field4,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewayTelegram {
+    fn default() -> Self {
+        Self {
+            bot_token: Default::default(),
+            api_url: "https://api.telegram.org".to_string(),
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewayTelegram {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::BotToken, self.bot_token.into_value_with(opts));
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewayTelegram {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::BotToken) => self.bot_token.patch(pointer, value),
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewayTwilio {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_sid;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::AccountSid));
+        }
+        let value = &self.auth_token;
+        value.validate(errors);
+        if let Some(value) = &self.sender {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Sender));
+            }
+        }
+        let value = &self.whats_app;
+        value.validate(errors);
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.auth_token.external_source() {
+            errors.push(ValidationError::invalid(Property::AuthToken, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewayTwilio {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.sender.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.enable {
+            bitmap |= 1 << 1;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 7, 3, bitmap);
+        self.account_sid.pickle(out);
+        self.auth_token.pickle(out);
+        if let Some(value) = &self.sender {
+            value.pickle(out);
+        }
+        self.whats_app.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: TwilioWhatsApp = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            TwilioWhatsApp::Disabled
+        };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: bool = if block.has(5) { block.flag(1) } else { true };
+        let field6: Option<Rate> = if block.has(6) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            account_sid: field0,
+            auth_token: field1,
+            sender: field2,
+            whats_app: field3,
+            description: field4,
+            enable: field5,
+            rate_limit: field6,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewayTwilio {
+    fn default() -> Self {
+        Self {
+            account_sid: Default::default(),
+            auth_token: Default::default(),
+            sender: Default::default(),
+            whats_app: TwilioWhatsApp::Disabled,
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewayTwilio {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(9);
+        map.insert_unchecked(Property::AccountSid, self.account_sid.into_value_with(opts));
+        map.insert_unchecked(Property::AuthToken, self.auth_token.into_value_with(opts));
+        map.insert_unchecked(Property::Sender, self.sender.into_value_with(opts));
+        map.insert_unchecked(Property::WhatsApp, self.whats_app.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewayTwilio {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AccountSid) => self
+                .account_sid
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::AuthToken) => self.auth_token.patch(pointer, value),
+            Some(Property::Sender) => self
+                .sender
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::WhatsApp) => self.whats_app.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl MessagingGatewayWhatsApp {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.phone_number_id;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::PhoneNumberId));
+        }
+        let value = &self.access_token;
+        value.validate(errors);
+        let value = &self.template_name;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::TemplateName));
+        }
+        if value.len() > 512 {
+            errors.push(ValidationError::max_length(Property::TemplateName, 512));
+        }
+        let value = &self.template_language;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::TemplateLanguage));
+        }
+        if value.len() > 16 {
+            errors.push(ValidationError::max_length(Property::TemplateLanguage, 16));
+        }
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        if let Some(value) = &self.rate_limit {
+            value.validate(errors);
+        }
+        errors.len() == neb
+    }
+
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.access_token.external_source() {
+            errors.push(ValidationError::invalid(Property::AccessToken, source));
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for MessagingGatewayWhatsApp {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        if self.rate_limit.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 8, 2, bitmap);
+        self.phone_number_id.pickle(out);
+        self.access_token.pickle(out);
+        self.template_name.pickle(out);
+        self.template_language.pickle(out);
+        self.api_url.pickle(out);
+        self.description.pickle(out);
+        if let Some(value) = &self.rate_limit {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: String = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            "en_US".to_string()
+        };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://graph.facebook.com".to_string()
+        };
+        let field5: String = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field6: bool = if block.has(6) { block.flag(0) } else { true };
+        let field7: Option<Rate> = if block.has(7) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            phone_number_id: field0,
+            access_token: field1,
+            template_name: field2,
+            template_language: field3,
+            api_url: field4,
+            description: field5,
+            enable: field6,
+            rate_limit: field7,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for MessagingGatewayWhatsApp {
+    fn default() -> Self {
+        Self {
+            phone_number_id: Default::default(),
+            access_token: Default::default(),
+            template_name: Default::default(),
+            template_language: "en_US".to_string(),
+            api_url: "https://graph.facebook.com".to_string(),
+            description: Default::default(),
+            enable: true,
+            rate_limit: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for MessagingGatewayWhatsApp {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(10);
+        map.insert_unchecked(
+            Property::PhoneNumberId,
+            self.phone_number_id.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AccessToken,
+            self.access_token.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::TemplateName,
+            self.template_name.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::TemplateLanguage,
+            self.template_language.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::RateLimit, self.rate_limit.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for MessagingGatewayWhatsApp {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::PhoneNumberId) => self.phone_number_id.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::AccessToken) => self.access_token.patch(pointer, value),
+            Some(Property::TemplateName) => self.template_name.patch(
+                pointer.with_validators(&[
+                    StringValidator::Trim,
+                    StringValidator::RemoveSpaces,
+                    StringValidator::Lowercase,
+                ]),
+                value,
+            ),
+            Some(Property::TemplateLanguage) => self.template_language.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::RateLimit) => self.rate_limit.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+// SPDX-SnippetEnd
 impl ObjectImpl for Metadata {
     const FLAGS: u64 = OBJ_SINGLETON;
     const VERSION: u8 = 0;
@@ -59212,6 +63644,308 @@ impl RegistryJsonPropertyPatch for PublicKey {
             Some(Property::Fingerprints) => pointer.assert_server_set(),
             Some(Property::Capabilities) => pointer.assert_server_set(),
             Some(Property::Warnings) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PublicLink {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::Label, 64));
+            }
+        }
+        if let Some(value) = &self.url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Url));
+            }
+        }
+        if let Some(value) = &self.text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Text));
+            }
+            if value.len() > 20000 {
+                errors.push(ValidationError::max_length(Property::Text, 20000));
+            }
+        }
+        let value = &self.translations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Translations, 20));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PublicLink {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.url.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.text.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 5, 3, bitmap);
+        self.kind.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.url {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.text {
+            value.pickle(out);
+        }
+        self.translations.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: PublicLinkKind = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            PublicLinkKind::Other
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: VecMap<Locale, PublicLinkText> = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            kind: field0,
+            label: field1,
+            url: field2,
+            text: field3,
+            translations: field4,
+        })
+    }
+}
+
+impl Default for PublicLink {
+    fn default() -> Self {
+        Self {
+            kind: PublicLinkKind::Other,
+            label: Default::default(),
+            url: Default::default(),
+            text: Default::default(),
+            translations: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PublicLink {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::Kind, self.kind.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::Text, self.text.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Translations,
+            self.translations.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PublicLink {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Kind) => self.kind.patch(pointer, value),
+            Some(Property::Label) => self
+                .label
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Url) => self.url.patch(pointer, value),
+            Some(Property::Text) => self.text.patch(pointer, value),
+            Some(Property::Translations) => self.translations.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PublicLinkText {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::Label, 64));
+            }
+        }
+        if let Some(value) = &self.url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Url));
+            }
+        }
+        if let Some(value) = &self.text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Text));
+            }
+            if value.len() > 20000 {
+                errors.push(ValidationError::max_length(Property::Text, 20000));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PublicLinkText {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.url.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.text.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 3, 3, bitmap);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.url {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.text {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            label: field0,
+            url: field1,
+            text: field2,
+        })
+    }
+}
+
+impl Default for PublicLinkText {
+    fn default() -> Self {
+        Self {
+            label: Default::default(),
+            url: Default::default(),
+            text: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PublicLinkText {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::Text, self.text.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PublicLinkText {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Label) => self
+                .label
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Url) => self.url.patch(pointer, value),
+            Some(Property::Text) => self.text.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -78904,14 +83638,11 @@ impl ObjectImpl for Tenant {
         if !value.is_valid() {
             errors.push(ValidationError::invalid(Property::CreatedAt, value));
         }
-        if let Some(value) = &self.logo {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::Logo));
-            }
-        }
         let value = &self.roles;
         value.validate(errors);
         let value = &self.permissions;
+        value.validate(errors);
+        let value = &self.branding;
         value.validate(errors);
         errors.len() == neb
     }
@@ -78926,19 +83657,14 @@ impl ObjectImpl for Tenant {
 #[cfg(feature = "enterprise")]
 impl Pickle for Tenant {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let mut bitmap = 0u64;
-        if self.logo.is_some() {
-            bitmap |= 1 << 0;
-        }
-        let block = crate::pickle::begin_block(out, 6, 1, bitmap);
+        let bitmap = 0u64;
+        let block = crate::pickle::begin_block(out, 7, 1, bitmap);
         self.name.pickle(out);
         self.created_at.pickle(out);
-        if let Some(value) = &self.logo {
-            value.pickle(out);
-        }
         self.roles.pickle(out);
         self.permissions.pickle(out);
         self.quotas.pickle(out);
+        self.branding.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -78957,15 +83683,9 @@ impl Pickle for Tenant {
         } else {
             Default::default()
         };
-        let field2: Option<String> = if block.has(2) {
-            if block.flag(0) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
+        if block.has(2) && block.flag(0) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         let field3: Roles = if block.has(3) {
             Pickle::unpickle(stream)?
         } else {
@@ -78981,14 +83701,21 @@ impl Pickle for Tenant {
         } else {
             Default::default()
         };
+        let field6: ManagedBrand = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            ManagedBrand {
+                ..Default::default()
+            }
+        };
         stream.close_block(block);
         Some(Self {
             name: field0,
             created_at: field1,
-            logo: field2,
             roles: field3,
             permissions: field4,
             quotas: field5,
+            branding: field6,
         })
     }
 }
@@ -78999,9 +83726,11 @@ impl Default for Tenant {
         Self {
             name: Default::default(),
             created_at: Default::default(),
-            logo: Default::default(),
             roles: Default::default(),
             permissions: Default::default(),
+            branding: ManagedBrand {
+                ..Default::default()
+            },
             quotas: Default::default(),
         }
     }
@@ -79017,12 +83746,12 @@ impl IntoValue for Tenant {
         let mut map = jmap_tools::Map::with_capacity(8);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
-        map.insert_unchecked(Property::Logo, self.logo.into_value_with(opts));
         map.insert_unchecked(Property::Roles, self.roles.into_value_with(opts));
         map.insert_unchecked(
             Property::Permissions,
             self.permissions.into_value_with(opts),
         );
+        map.insert_unchecked(Property::Branding, self.branding.into_value_with(opts));
         map.insert_unchecked(Property::Quotas, self.quotas.into_value_with(opts));
         JmapValue::Object(map)
     }
@@ -79040,9 +83769,10 @@ impl RegistryJsonPropertyPatch for Tenant {
                 .name
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
-            Some(Property::Logo) => self.logo.patch(pointer, value),
+            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
             Some(Property::Roles) => self.roles.patch(pointer, value),
             Some(Property::Permissions) => self.permissions.patch(pointer, value),
+            Some(Property::Branding) => self.branding.patch(pointer, value),
             Some(Property::Quotas) => self.quotas.patch(pointer, value),
             Some(Property::UsedDiskQuota) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
@@ -83041,6 +87771,197 @@ impl TracingStore {
             TracingStore::FoundationDb(_) => TracingStoreType::FoundationDb,
             TracingStore::PostgreSql(_) => TracingStoreType::PostgreSql,
             TracingStore::MySql(_) => TracingStoreType::MySql,
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl TwilioWhatsApp {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            TwilioWhatsApp::Disabled => true,
+            TwilioWhatsApp::Enabled(inner) => inner.validate(errors),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for TwilioWhatsApp {
+    fn default() -> Self {
+        TwilioWhatsApp::Disabled
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for TwilioWhatsApp {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            TwilioWhatsApp::Disabled => {
+                0u16.pickle(out);
+            }
+            TwilioWhatsApp::Enabled(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Some(TwilioWhatsApp::Disabled),
+            1 => Pickle::unpickle(stream).map(TwilioWhatsApp::Enabled),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for TwilioWhatsApp {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            TwilioWhatsApp::Disabled => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("Disabled".into()));
+                JmapValue::Object(obj)
+            }
+            TwilioWhatsApp::Enabled(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Enabled".into()));
+                obj
+            }
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPatch for TwilioWhatsApp {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                TwilioWhatsAppType::Disabled => *self = TwilioWhatsApp::Disabled,
+                TwilioWhatsAppType::Enabled => *self = TwilioWhatsApp::Enabled(Default::default()),
+            }
+        }
+        match self {
+            TwilioWhatsApp::Disabled => pointer.assert_eof(),
+            TwilioWhatsApp::Enabled(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl TwilioWhatsApp {
+    pub fn object_type(&self) -> TwilioWhatsAppType {
+        match self {
+            TwilioWhatsApp::Disabled => TwilioWhatsAppType::Disabled,
+            TwilioWhatsApp::Enabled(_) => TwilioWhatsAppType::Enabled,
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl TwilioWhatsAppProperties {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.sender;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Sender));
+        }
+        let value = &self.content_sid;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ContentSid));
+        }
+        if value.len() > 34 {
+            errors.push(ValidationError::max_length(Property::ContentSid, 34));
+        }
+        errors.len() == neb
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Pickle for TwilioWhatsAppProperties {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.sender.pickle(out);
+        self.content_sid.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            sender: field0,
+            content_sid: field1,
+        })
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl Default for TwilioWhatsAppProperties {
+    fn default() -> Self {
+        Self {
+            sender: Default::default(),
+            content_sid: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl IntoValue for TwilioWhatsAppProperties {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Sender, self.sender.into_value_with(opts));
+        map.insert_unchecked(Property::ContentSid, self.content_sid.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+#[cfg(feature = "enterprise")]
+impl RegistryJsonPropertyPatch for TwilioWhatsAppProperties {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Sender) => self.sender.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::ContentSid) => self.content_sid.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
         }
     }
 }

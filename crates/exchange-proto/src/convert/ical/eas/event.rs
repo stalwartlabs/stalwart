@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use std::{borrow::Cow, cmp::Reverse, str::FromStr};
@@ -96,10 +96,8 @@ pub fn event_from_eas(ical: &mut ICalendar, update: &EventUpdate<'_>) -> Result<
             tz: Tz::UTC,
             tzid: None,
         })
-    } else if recurrence.is_some() {
-        Zone::decode(calendar.timezone.as_ref()).resolved(start)
     } else {
-        Zone::decode(calendar.timezone.as_ref())
+        Zone::decode(calendar.timezone.as_ref()).resolved(start)
     };
     let (start, end) = if all_day {
         let start = match calendar.start_time {

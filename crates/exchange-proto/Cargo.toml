@@ -1,9 +1,9 @@
 [package]
 name = "exchange-proto"
 description = "EWS, Autodiscover, Exchange ActiveSync and MAPI over HTTP protocol codecs"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2024"
-license = "AGPL-3.0-only OR LicenseRef-SEL"
+license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]

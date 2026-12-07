@@ -5,7 +5,7 @@
  */
 
 use super::MessageCacheFetch;
-use crate::mailbox::{ArchivedMailbox, Mailbox, manage::MailboxFnc};
+use crate::mailbox::{ArchivedMailbox, Mailbox, index::FoldedName, manage::MailboxFnc};
 use common::{
     MailboxCache, MailboxesCache, MessageStoreCache, Server, auth::AccessToken,
     sharing::EffectiveAcl,
@@ -508,12 +508,8 @@ impl MailboxCacheAccess for MailboxesCache {
     }
 
     fn mailbox_by_lowercase_path(&self, lowercase_path: &str) -> Option<&MailboxCache> {
-        self.items.iter().find(|m| {
-            m.path
-                .chars()
-                .flat_map(char::to_lowercase)
-                .eq(lowercase_path.chars())
-        })
+        let lowercase_path = FoldedName::from_folded(lowercase_path);
+        self.items.iter().find(|m| lowercase_path.matches(&m.path))
     }
 
     fn mailbox_by_role(&self, role: &SpecialUse) -> Option<&MailboxCache> {

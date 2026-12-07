@@ -20,6 +20,7 @@ use crate::{
             token::TokenHandler,
         },
     },
+    branding::BrandingHandler,
     form::FormHandler,
     is_exchange_enabled,
     stream::InFlightStream,
@@ -118,6 +119,11 @@ const UI_ASSET_PREFIX: &str = concat!(
 );
 
 const _: () = assert!(UI_ASSET_PREFIX.len() == "ui-".len() + 12);
+
+const UPLOAD_OWN_ACCOUNT_ONLY: &str = concat!(
+    "Files can only be uploaded to your own account. ",
+    "Upload to your account and use the returned blobId in the shared account."
+);
 
 pub trait ParseHttp: Sync + Send {
     fn parse_http_request(
@@ -292,7 +298,9 @@ impl ParseHttp for Server {
                             access_token.assert_allows_oauth_scopes(OAuthScopes::INTEROPERABLE)?;
 
                         if let Some(account_id) = path.next().and_then(|p| Id::from_str(p).ok()) {
-                            access_token.assert_is_member(account_id)?;
+                            access_token
+                                .assert_is_member(account_id)
+                                .map_err(|err| err.details(UPLOAD_OWN_ACCOUNT_ONLY))?;
 
                             return match fetch_body(
                                 &mut req,
@@ -676,23 +684,6 @@ impl ParseHttp for Server {
                     && req.method() == Method::GET
                     && path.next().unwrap_or_default() == "rsvp"
                 {
-                    // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-                    // SPDX-License-Identifier: LicenseRef-SEL
-                    #[cfg(feature = "enterprise")]
-                    if let Some(page) = self
-                        .core
-                        .enterprise
-                        .as_ref()
-                        .and_then(|e| e.template_scheduling_web.as_ref())
-                    {
-                        return Ok(HttpResponse::new(StatusCode::OK)
-                            .with_content_type("text/html; charset=utf-8")
-                            .with_text_body(page.to_string())
-                            .with_no_store());
-                    }
-                    // SPDX-SnippetEnd
-
                     return Ok(HttpResponse::new(StatusCode::OK)
                         .with_content_type("text/html; charset=utf-8")
                         .with_header(CONTENT_ENCODING, "gzip")
@@ -786,6 +777,27 @@ impl ParseHttp for Server {
                         });
                 }
             }
+            "branding" if req.method() == Method::GET => {
+                self.is_http_anonymous_request_allowed(session.remote_ip)
+                    .await?;
+
+                match path.next() {
+                    None | Some("") => return self.handle_branding_request(&req).await,
+                    // SPDX-SnippetBegin
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-License-Identifier: LicenseRef-SEL
+                    #[cfg(feature = "enterprise")]
+                    Some("image") => {
+                        if let (Some(key), Some(field), Some(hash), None) =
+                            (path.next(), path.next(), path.next(), path.next())
+                        {
+                            return self.handle_branding_image(key, field, hash).await;
+                        }
+                    }
+                    // SPDX-SnippetEnd
+                    _ => (),
+                }
+            }
             "robots.txt" => {
                 // Limit anonymous requests
                 self.is_http_anonymous_request_allowed(session.remote_ip)
@@ -856,38 +868,10 @@ impl ParseHttp for Server {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             "logo" if self.is_enterprise_edition() => {
-                let domain_hint = req
-                    .uri()
-                    .query()
-                    .and_then(|q| {
-                        form_urlencoded::parse(q.as_bytes())
-                            .find(|(k, v)| k == "domain" && !v.is_empty())
-                            .map(|(_, v)| v)
-                    })
-                    .or_else(|| {
-                        req.headers()
-                            .get(header::HOST)
-                            .and_then(|h| h.to_str().ok())
-                            .map(|h| h.rsplit_once(':').map_or(h, |(h, _)| h))
-                            .map(std::borrow::Cow::Borrowed)
-                    });
-                match self
-                    .logo_resource(domain_hint.as_deref().unwrap_or_default())
-                    .await
-                {
-                    Ok(Some(resource)) => {
-                        return Ok(resource
-                            .into_http_response()
-                            .with_image_sandbox_policy()
-                            .with_content_disposition("inline; filename=\"logo\""));
-                    }
-                    Ok(None) => {
-                        return Err(trc::ResourceEvent::NotFound.into_err());
-                    }
-                    Err(err) => {
-                        trc::error!(err.span_id(session.session_id));
-                    }
-                }
+                self.is_http_anonymous_request_allowed(session.remote_ip)
+                    .await?;
+
+                return self.handle_logo_request(&req).await;
             }
             // SPDX-SnippetEnd
             "form" => {

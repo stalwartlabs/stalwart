@@ -16,6 +16,7 @@ use super::{
         AiCategory, AiClassifier, AiModel, AiSignal, BreakerPolicy, PreparedClassifier,
         VerbalConfidence,
     },
+    alerts::channel::AlertChannelBuilder,
     archive::DeletedItemsRetention,
     license::LicenseKey,
 };
@@ -24,10 +25,10 @@ use ahash::AHashSet;
 use compact_str::CompactString;
 use registry::schema::{
     enums,
-    prelude::{ObjectType, Property},
+    prelude::ObjectType,
     structs::{
-        self, Alert, CalendarAlarm, CalendarScheduling, DataRetention, SecretKeyOptional,
-        SecretKeyValue, SpamAi, SpamAiProperties, SystemSettings,
+        self, Alert, DataRetention, SecretKeyOptional, SecretKeyValue, SpamAi, SpamAiProperties,
+        SystemSettings,
     },
 };
 use std::sync::Arc;
@@ -36,7 +37,6 @@ use store::{
     roaring::RoaringBitmap,
 };
 use trc::MetricType;
-use utils::template::Template;
 
 impl Enterprise {
     pub async fn parse(bp: &mut Bootstrap) -> Option<Self> {
@@ -123,7 +123,6 @@ impl Enterprise {
         };
 
         // Update the license if a new one was obtained
-        let logo = enterprise.logo.clone();
         if let Some(license) = update_license {
             enterprise.license_key = SecretKeyOptional::Value(SecretKeyValue { secret: license });
             if let Err(err) = bp
@@ -193,19 +192,16 @@ impl Enterprise {
             deleted_accounts_retention: dr
                 .archive_deleted_accounts_for
                 .map(|retention| retention.into_inner()),
-            logo,
             metrics_alerts: Default::default(),
             ai_models,
             spam_ai,
-            template_calendar_alarm: None,
-            template_scheduling_email: None,
-            template_scheduling_web: None,
             trace_retention: dr.hold_traces_for.map(|d| d.into_inner()),
             metrics_retention: dr.hold_metrics_for.map(|d| d.into_inner()),
             metrics_interval: dr.metrics_collection_interval.into(),
         };
 
         // Parse metric alerts
+        let mut channels = AlertChannelBuilder::default();
         for alert in bp.list_infallible::<Alert>().await {
             let id = alert.id;
             let alert = alert.object;
@@ -220,15 +216,9 @@ impl Enterprise {
                 Box::default(),
                 condition.default,
             );
-            let mut method = Vec::with_capacity(1);
-            if let structs::AlertEmail::Enabled(alert) = alert.email_alert {
-                method.push(AlertMethod::Email {
-                    from_name: alert.from_name,
-                    from_addr: alert.from_address,
-                    to: alert.to.into_inner(),
-                    subject: AlertContent::new(&alert.subject),
-                    body: AlertContent::new(&alert.body),
-                });
+            let mut method = Vec::with_capacity(2);
+            if let Some(channel) = channels.build(bp, id, alert.channel).await {
+                method.push(channel);
             }
             if let structs::AlertEvent::Enabled(alert) = alert.event_alert {
                 method.push(AlertMethod::Event {
@@ -242,41 +232,6 @@ impl Enterprise {
                 method,
             });
         }
-
-        // Parse templates
-        let sched = bp.setting_infallible::<CalendarScheduling>().await;
-        let alarm = bp.setting_infallible::<CalendarAlarm>().await;
-
-        for (template, value, object, property) in [
-            (
-                alarm.template,
-                &mut enterprise.template_calendar_alarm,
-                ObjectType::CalendarAlarm.singleton(),
-                Property::Template,
-            ),
-            (
-                sched.email_template,
-                &mut enterprise.template_scheduling_email,
-                ObjectType::CalendarScheduling.singleton(),
-                Property::EmailTemplate,
-            ),
-        ] {
-            if let Some(template) = template {
-                match Template::parse(&template) {
-                    Ok(template) => *value = Some(template),
-                    Err(err) => {
-                        bp.invalid_property(object, property, format!("Invalid template: {err}"));
-                    }
-                }
-            }
-        }
-
-        enterprise.template_scheduling_web = sched
-            .http_rsvp_template
-            .as_deref()
-            .map(|page| page.trim())
-            .filter(|page| !page.is_empty())
-            .map(Arc::from);
 
         Some(enterprise)
     }
@@ -454,7 +409,7 @@ fn ai_tag(name: &str, suffix: &str) -> CompactString {
 }
 
 impl AlertContent {
-    fn new(value: &str) -> Self {
+    pub(crate) fn new(value: &str) -> Self {
         let mut tokens = Vec::new();
         let mut value = value.chars().peekable();
         let mut buf = String::new();

@@ -1,6 +1,6 @@
 [package]
 name = "common"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2024"
 build = "build.rs"
 
@@ -47,6 +47,8 @@ pem = "4.0"
 jiff = "1.0.3"
 hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 imagesize = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "webp"], optional = true }
+resvg = { version = "0.50", default-features = false, optional = true }
 sha1 = "0.11"
 sha2 = "0.11"
 siphasher = "1"
@@ -98,7 +100,7 @@ dns-update = { version = "0.6.5", features = ["test_provider"] }
 [features]
 dev_mode = []
 exchange = ["store/exchange"]
-enterprise = ["store/enterprise", "utils/enterprise", "trc/enterprise", "telemetry/enterprise", "directory/enterprise", "coordinator/enterprise", "registry/enterprise", "jmap_proto/enterprise"]
+enterprise = ["store/enterprise", "utils/enterprise", "trc/enterprise", "telemetry/enterprise", "directory/enterprise", "coordinator/enterprise", "registry/enterprise", "jmap_proto/enterprise", "dep:image", "dep:resvg"]
 foundation = []
 redis = ["store/redis"]
 keep = ["store/keep"]

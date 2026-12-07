@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{LOAD_CONCURRENCY, email::LoadedMail};
@@ -35,16 +35,13 @@ use exchange_proto::{
     },
 };
 use futures::{StreamExt, TryStreamExt, future::try_join_all, stream, try_join};
-use groupware::{cache::GroupwareCache, calendar::CalendarEventContent};
+use groupware::calendar::CalendarEventContent;
 use store::{
     ValueKey,
     write::{Archive, ArchiveBytes, BatchBuilder},
 };
 use trc::AddContext;
-use types::{
-    collection::{Collection, SyncCollection},
-    field::CalendarEventField,
-};
+use types::{collection::Collection, field::CalendarEventField};
 
 const OWNER_CRITICAL_CHANGE_KEY: PropKeyRef<'static> = PropKeyRef::Lid {
     set: PSETID_MEETING,
@@ -269,23 +266,32 @@ pub fn resolve_meetings<'m>(
 
 impl Decider<'_> {
     async fn decide(&self, undecided: Vec<Pending<'_>>) -> trc::Result<()> {
-        let resources = self
-            .server
-            .fetch_groupware_resources(self.account_id, self.account_id, SyncCollection::Calendar)
-            .await?;
-        let mut candidates: Vec<Candidate<'_>> = undecided
-            .into_iter()
-            .filter_map(|pending| {
-                let version = meeting_version(&pending.meeting.ical)?;
-                let event_id = resources.uid_matches(version.uid).min()?;
-                let revision = version.revision;
-                Some(Candidate {
-                    event_id,
-                    revision,
-                    pending,
-                })
-            })
-            .collect();
+        let mut candidates: Vec<Candidate<'_>> = Vec::with_capacity(undecided.len());
+        for pending in undecided {
+            let Some(version) = meeting_version(&pending.meeting.ical) else {
+                continue;
+            };
+            let revision = version.revision;
+            let Some(event_id) = self
+                .server
+                .document_ids_matching(
+                    self.account_id,
+                    Collection::CalendarEvent,
+                    CalendarEventField::Uid,
+                    version.uid.as_bytes(),
+                )
+                .await
+                .caused_by(trc::location!())?
+                .min()
+            else {
+                continue;
+            };
+            candidates.push(Candidate {
+                event_id,
+                revision,
+                pending,
+            });
+        }
         candidates.sort_unstable_by_key(|candidate| {
             (
                 candidate.event_id,

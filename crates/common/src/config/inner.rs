@@ -112,7 +112,7 @@ impl Data {
             span_id_gen: id_generator,
             queue_status: true.into(),
             applications,
-            logos: Default::default(),
+            brands: Default::default(),
             smtp_connectors: TlsConnectors::try_new().failed("Failed to build TLS connectors"),
             memory_budget: Default::default(),
             #[cfg(feature = "exchange")]
@@ -313,7 +313,7 @@ impl Default for Data {
             registry_id_gen: Default::default(),
             queue_status: true.into(),
             applications: WebApplications::new(),
-            logos: Default::default(),
+            brands: Default::default(),
             smtp_connectors: TlsConnectors::try_new().unwrap(),
             memory_budget: Default::default(),
             #[cfg(feature = "exchange")]

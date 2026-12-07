@@ -7,12 +7,13 @@
 use super::{ArchivedMailbox, Mailbox};
 use common::storage::index::{
     ArchivedIdField, IndexValue, IndexableAndSerializableObject, IndexableObject,
-    SerializableObject, serialize_object,
+    SerializableObject, UniqueClaim, parent_container, serialize_object,
 };
+use std::borrow::Cow;
 use store::{
     U32_LEN,
     write::{ArchiveCompression, BatchBuilder, Compression, IndexPropertyClass, Slot, ValueClass},
-    xxhash_rust::xxh3::xxh3_128,
+    xxhash_rust::xxh3::{Xxh3, xxh3_128},
 };
 use types::{
     acl::AclGrant, collection::SyncCollection, field::MailboxField, metadata::MetadataKinds,
@@ -37,6 +38,78 @@ fn name_index(name: &str, stored_parent_id: u32) -> IndexValue<'static> {
     }
 }
 
+fn needs_folding(name: &str) -> bool {
+    name.bytes()
+        .any(|byte| !byte.is_ascii() || byte.is_ascii_uppercase())
+}
+
+pub struct FoldedName<'x> {
+    folded: Cow<'x, str>,
+    is_ascii: bool,
+}
+
+impl<'x> FoldedName<'x> {
+    pub fn new(name: &'x str) -> Self {
+        let folded = if needs_folding(name) {
+            Cow::Owned(
+                name.chars()
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>(),
+            )
+        } else {
+            Cow::Borrowed(name)
+        };
+        FoldedName {
+            is_ascii: folded.is_ascii(),
+            folded,
+        }
+    }
+
+    pub fn from_folded(folded: &'x str) -> Self {
+        FoldedName {
+            is_ascii: folded.is_ascii(),
+            folded: Cow::Borrowed(folded),
+        }
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        if name.is_ascii() {
+            self.is_ascii && name.eq_ignore_ascii_case(&self.folded)
+        } else {
+            name.chars()
+                .flat_map(char::to_lowercase)
+                .eq(self.folded.chars())
+        }
+    }
+
+    pub fn into_string(self) -> String {
+        self.folded.into_owned()
+    }
+}
+
+fn folded_hash(name: &str) -> Option<u128> {
+    if name.is_empty() {
+        None
+    } else if needs_folding(name) {
+        let mut hasher = Xxh3::new();
+        let mut buf = [0u8; 4];
+        for ch in name.chars().flat_map(char::to_lowercase) {
+            hasher.update(ch.encode_utf8(&mut buf).as_bytes());
+        }
+        Some(hasher.digest128())
+    } else {
+        Some(xxh3_128(name.as_bytes()))
+    }
+}
+
+fn name_claim(name: &str, stored_parent_id: u32) -> IndexValue<'static> {
+    IndexValue::Claim(UniqueClaim::with_hash(
+        MailboxField::NameClaim.into(),
+        folded_hash(name),
+        [parent_container(stored_parent_id)],
+    ))
+}
+
 impl IndexableObject for Mailbox {
     fn index_values(&self) -> impl Iterator<Item = IndexValue<'_>> {
         [
@@ -45,8 +118,10 @@ impl IndexableObject for Mailbox {
             },
             IndexValue::Acl {
                 value: (&self.acls).into(),
+                name: &self.name,
             },
             name_index(&self.name, self.parent_id),
+            name_claim(&self.name, self.parent_id),
         ]
         .into_iter()
     }
@@ -69,8 +144,10 @@ impl IndexableObject for &ArchivedMailbox {
                     .map(AclGrant::from)
                     .collect::<Vec<_>>()
                     .into(),
+                name: self.name.as_str(),
             },
             name_index(&self.name, self.parent_id.to_native()),
+            name_claim(&self.name, self.parent_id.to_native()),
         ]
         .into_iter()
     }

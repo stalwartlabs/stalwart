@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 pub mod main;
 pub mod search;
 
+const KEYWORD_IGNORE_ABOVE: u32 = 8191;
+
 pub struct ElasticSearchStore {
     client: Client,
     url: String,
@@ -83,7 +85,8 @@ impl SearchField {
               "type": "text",
               "fields": {
                 "keyword": {
-                  "type": "keyword"
+                  "type": "keyword",
+                  "ignore_above": KEYWORD_IGNORE_ABOVE
                 }
               }
             }),
@@ -99,7 +102,8 @@ impl SearchField {
                   "type": "text",
                   "fields": {
                     "keyword": {
-                      "type": "keyword"
+                      "type": "keyword",
+                      "ignore_above": KEYWORD_IGNORE_ABOVE
                     }
                   }
                 })

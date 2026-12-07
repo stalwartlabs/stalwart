@@ -2,6 +2,52 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [1.2.4] - 2026-12-07
+
+Upgrade instructions:
+
+- **Add the new permissions to the default roles.** Branding and messaging gateways need new permissions, which default roles created by an earlier version do not include:
+  - Administrator role: `sysBrandingGet`, `sysBrandingUpdate` and `sysMessagingGateway*`.
+
+  Add these permissions manually using the recovery administrator or restart the server once with the environment variable `STALWART_UPDATE_ROLE_PERMISSIONS=true` to add them, then remove the variable. See [Default roles on upgraded servers](https://stalw.art/docs/auth/authorization/permissions#default-roles-on-upgraded-servers) for details.
+- **Upgrade the WebUI to version 2.2.0**, which is required for the branding settings.
+
+## Added
+- Branding: 
+  - Server, tenant and domain branding for the login, consent, device and RSVP pages and for calendar invitation and alarm emails. 
+  - SVG and WebP logos are converted to PNG for emails. A brand without a usable image shows its display name instead.
+- Alerts: 
+  - Each metric alert has one notification channel: email, SMS, WhatsApp, Telegram, Matrix, Slack, webhook (Slack, Discord, Microsoft Teams, Google Chat or JSON, optionally HMAC-signed), ntfy, Gotify or PagerDuty.
+  - Messaging gateways for Twilio (SMS and WhatsApp templates), generic HTTP SMS, Telegram bots, Matrix, the WhatsApp Cloud API and Slack apps, each with an optional rate limit.
+- Configuration migrations run once at startup, tracked by a configuration version and guarded by a cluster lock.
+- Exchange: Apple Notes on macOS can create and edit notes over EWS.
+- Sieve: trusted functions `is_local_account`, `account_id` and `has_permission`, so an RCPT-stage script can refuse accounts without the `emailReceive` permission.
+
+## Changed
+- Groupware: folder names, UIDs and DAV resource names are kept unique with database claim keys instead of in-memory locks.
+- Branding: the `logo` settings of tenants, domains and the Enterprise settings move to their branding settings, and existing logos are migrated on first start.
+- Calendar: the `emailTemplate`, alarm `template` and `httpRsvpTemplate` overrides are removed. Emails and the RSVP page use the built-in templates with the configured branding.
+- Alerts: the `emailAlert` property is renamed `channel`. Existing email alerts keep working as the email channel, but JSON using the old name must be updated.
+- Exchange: ActiveSync devices see the Junk folder as "Junk Email", whatever its name on the server, so iOS Mail uses it as its spam folder.
+
+## Fixed
+- Exchange:
+  - One-off appointments added from ActiveSync devices that send their time zone as rules keep their named time zone instead of UTC.
+  - Mail sent with a From that holds only the account's own address gets the account's display name.
+  - Outlook for Mac can mark read, move and delete mail over EWS: an UpdateItem that also sets Importance or Sensitivity is no longer refused.
+- Calendar:
+  - Invitation, RSVP and alarm emails describe only the first recurrence rule and list each valid recurrence time, day, month and position once, so rules with many repeated or out-of-range values can no longer exhaust memory or flood the queue.
+  - Participant identities for addresses the account no longer owns are removed, so events organized after an address change send invitations again.
+- IMAP: pipelined FETCH responses to Apple Mail are returned in request order, so attachment downloads on iOS no longer fail.
+- JMAP:
+  - Uploads to an account the user does not own return 403 with a hint to upload to their own account, and unknown accounts return 404, instead of a generic 400.
+  - ShareNotification `name` holds the shared object's name, a requested `name` is no longer null, and the default properties list it once.
+- MTA:
+  - The live delivery test no longer connects to loopback addresses, and both it and the queue also refuse IPv4-mapped loopback and unspecified addresses (Reported by Vinay Sharma).
+  - Inbound DMARC, TLS and ARF report analysis bounds report parts, index words, ARF entries, zip directories and logged values, and runs off the async runtime, so crafted reports can no longer exhaust memory or stall SMTP sessions (Reported by helixnebulatech).
+- Search: new Elasticsearch indexes skip `From`, `To` and `Subject` values too long for a keyword term instead of rejecting the whole message.
+- WebUI: archived item fields set by the server are shown read-only, so users without the Impersonate permission can restore their archived items again.
+
 ## [1.2.3] - 2026-12-03
 
 ## Added

@@ -8,7 +8,7 @@ use crate::api::metadata::{
     MetadataAccess, MetadataPatches, MetadataTarget, MetadataType, MetadataWriter, NewMetadata,
     ObjectMetadata, PreparedMetadata, is_empty_update, reject_uncommitted,
 };
-use crate::api::pending_creates::PendingCreates;
+use crate::api::{attempt::SetAttempt, pending_creates::PendingCreates};
 use crate::blob::embedded::EmbeddedExport;
 use crate::changes::state::JmapCacheState;
 use crate::contact::{CreatedUids, assert_is_unique_uid};
@@ -19,10 +19,7 @@ use calcard::jscontact::{
 use common::{
     DavName, GroupwareResources, Server,
     auth::AccessToken,
-    storage::{
-        create_lock::CreateLock,
-        quota::{DiskQuotaBudget, ObjectQuotaUsage},
-    },
+    storage::quota::{DiskQuotaBudget, ObjectQuotaUsage},
 };
 use groupware::{
     DestroyArchive, Disposal, SizeWriter,
@@ -67,9 +64,8 @@ pub trait ContactCardSet: Sync + Send {
         &self,
         request: SetRequest<'_, contact::ContactCard>,
         access_token: &AccessToken,
-        session: &HttpSessionData,
         using: CapabilityIds,
-        uids_locked: bool,
+        attempt: SetAttempt,
     ) -> impl Future<Output = trc::Result<SetResponse<contact::ContactCard>>> + Send;
 
     #[allow(clippy::too_many_arguments)]
@@ -94,54 +90,52 @@ impl ContactCardSet for Server {
         &self,
         request: SetRequest<'_, contact::ContactCard>,
         access_token: &AccessToken,
-        session: &HttpSessionData,
+        _session: &HttpSessionData,
         using: CapabilityIds,
     ) -> trc::Result<SetResponse<contact::ContactCard>> {
-        let account_id = request.account_id.document_id();
-        let locks = self
-            .acquire_create_locks(
-                request
-                    .create
-                    .iter()
-                    .flat_map(|create| create.values())
-                    .chain(request.update.iter().flat_map(|update| update.values()))
-                    .filter_map(|object| {
-                        match object.as_object_and_get(&Key::Property(JSContactProperty::Uid)) {
-                            Some(Value::Str(uid)) => {
-                                Some(CreateLock::uid(account_id, Collection::ContactCard, uid))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect(),
-            )
-            .await?;
-        if locks.is_empty() {
+        let has_client_uids = request
+            .create
+            .iter()
+            .flat_map(|create| create.values())
+            .chain(request.update.iter().flat_map(|update| update.values()))
+            .any(|object| {
+                matches!(
+                    object.as_object_and_get(&Key::Property(JSContactProperty::Uid)),
+                    Some(Value::Str(_))
+                )
+            });
+        if !has_client_uids {
             return self
-                .apply_contact_card_set(request, access_token, session, using, false)
+                .apply_contact_card_set(request, access_token, using, SetAttempt::Single)
                 .await;
         }
-        let result = self
-            .apply_contact_card_set(request, access_token, session, using, true)
-            .await;
-        self.release_create_locks(locks).await;
-        result
+
+        let retry = request.clone();
+        match self
+            .apply_contact_card_set(request, access_token, using, SetAttempt::First)
+            .await
+        {
+            Err(err) if err.is_assertion_failure() => {
+                self.apply_contact_card_set(retry, access_token, using, SetAttempt::Retry)
+                    .await
+            }
+            result => result,
+        }
     }
 
     async fn apply_contact_card_set(
         &self,
         mut request: SetRequest<'_, contact::ContactCard>,
         access_token: &AccessToken,
-        _session: &HttpSessionData,
         using: CapabilityIds,
-        uids_locked: bool,
+        attempt: SetAttempt,
     ) -> trc::Result<SetResponse<contact::ContactCard>> {
         let account_id = request.account_id.document_id();
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::ContactCard);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
         let account = self.account(account_id).await.caused_by(trc::location!())?;
-        let cache = if uids_locked {
-            self.fetch_locked_groupware_resources(
+        let cache = if attempt.reads_current() {
+            self.fetch_current_groupware_resources(
                 access_token.account_id(),
                 account_id,
                 SyncCollection::AddressBook,
@@ -406,7 +400,27 @@ impl ContactCardSet for Server {
                 content.inner.card.uid().filter(|uid| !uid.is_empty()),
                 new_content.card.uid().filter(|uid| !uid.is_empty()),
             ) {
-                (Some(stored_uid), Some(uid)) if stored_uid == uid => {}
+                (Some(stored_uid), Some(uid)) if stored_uid == uid => {
+                    let added_names = new_contact_card
+                        .names
+                        .iter()
+                        .filter(|name| {
+                            !contact_card
+                                .inner
+                                .names
+                                .iter()
+                                .any(|current| current.parent_id() == name.parent_id)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if !added_names.is_empty()
+                        && let Err(err) =
+                            assert_is_unique_uid(&cache, &created_uids, &added_names, Some(uid))?
+                    {
+                        response.not_updated.append(id, err);
+                        continue 'update;
+                    }
+                }
                 (None, uid) => {
                     if let Err(err) =
                         assert_is_unique_uid(&cache, &created_uids, &new_contact_card.names, uid)?
@@ -667,8 +681,10 @@ impl ContactCardSet for Server {
 
         // Write changes
         if !batch.is_empty() {
+            let atomic = !batch.has_commit_points();
             let assigned_ids = match metadata_writer.commit(self, batch).await {
                 Ok(assigned_ids) => assigned_ids,
+                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
                 Err(err) if err.is_assertion_failure() => {
                     reject_uncommitted(
                         &mut response,

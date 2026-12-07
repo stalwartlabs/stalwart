@@ -661,6 +661,7 @@ impl EventType {
             b"task-manager.manager-started" => EventType::TaskManager(TaskManagerEvent::ManagerStarted),
             b"telemetry.alert-event" => EventType::Telemetry(TelemetryEvent::AlertEvent),
             b"telemetry.alert-message" => EventType::Telemetry(TelemetryEvent::AlertMessage),
+            b"telemetry.alert-error" => EventType::Telemetry(TelemetryEvent::AlertError),
             b"telemetry.log-error" => EventType::Telemetry(TelemetryEvent::LogError),
             b"telemetry.webhook-error" => EventType::Telemetry(TelemetryEvent::WebhookError),
             b"telemetry.otel-exporter-error" => EventType::Telemetry(TelemetryEvent::OtelExporterError),
@@ -2209,6 +2210,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "telemetry.alert-event",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "telemetry.alert-message",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "telemetry.alert-error",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "telemetry.log-error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "telemetry.webhook-error",
@@ -2961,6 +2964,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => 531,
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => 349,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => 681,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => 518,
             EventType::Telemetry(TelemetryEvent::WebhookError) => 522,
@@ -3741,6 +3746,8 @@ impl EventType {
             531 => Some(EventType::Telemetry(TelemetryEvent::AlertEvent)),
             #[cfg(feature = "enterprise")]
             349 => Some(EventType::Telemetry(TelemetryEvent::AlertMessage)),
+            #[cfg(feature = "enterprise")]
+            681 => Some(EventType::Telemetry(TelemetryEvent::AlertError)),
             // SPDX-SnippetEnd
             518 => Some(EventType::Telemetry(TelemetryEvent::LogError)),
             522 => Some(EventType::Telemetry(TelemetryEvent::WebhookError)),
@@ -4226,6 +4233,8 @@ impl EventType {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertEvent) => Level::Warn,
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => Level::Warn,
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => Level::Warn,
             EventType::Telemetry(TelemetryEvent::WebhookError) => Level::Warn,
@@ -5091,6 +5100,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent) => "Alert event triggered",
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage) => "Alert message sent",
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError) => "Alert notification failed",
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError) => "Log collector error",
             EventType::Telemetry(TelemetryEvent::WebhookError) => "Webhook collector error",
@@ -7528,6 +7539,8 @@ impl EventType {
             EventType::Telemetry(TelemetryEvent::AlertEvent),
             #[cfg(feature = "enterprise")]
             EventType::Telemetry(TelemetryEvent::AlertMessage),
+            #[cfg(feature = "enterprise")]
+            EventType::Telemetry(TelemetryEvent::AlertError),
             // SPDX-SnippetEnd
             EventType::Telemetry(TelemetryEvent::LogError),
             EventType::Telemetry(TelemetryEvent::WebhookError),

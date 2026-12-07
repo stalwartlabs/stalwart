@@ -6,7 +6,7 @@
 
 // This file is auto-generated. Do not edit directly.
 
-pub const TOTAL_EVENT_COUNT: usize = 681;
+pub const TOTAL_EVENT_COUNT: usize = 682;
 pub const TOTAL_METRIC_COUNT: usize = 402;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -971,6 +971,8 @@ pub enum TelemetryEvent {
     AlertEvent = 531,
     #[cfg(feature = "enterprise")]
     AlertMessage = 349,
+    #[cfg(feature = "enterprise")]
+    AlertError = 681,
     // SPDX-SnippetEnd
     LogError = 518,
     WebhookError = 522,

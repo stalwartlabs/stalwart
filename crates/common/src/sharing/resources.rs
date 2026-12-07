@@ -129,6 +129,12 @@ impl GroupwareResources {
             .filter_map(move |resource| self.child_path(resource.document_id(), container_id))
     }
 
+    pub fn child_named(&self, container_id: u32, name: &str) -> Option<u32> {
+        self.container_resource_path_by_id(container_id)
+            .and_then(|container| self.by_path(&format!("{}/{name}", container.path())))
+            .map(|child| child.document_id())
+    }
+
     pub fn event_ids_with_flags(&self, mask: u16) -> RoaringBitmap {
         let [document_ids] = self.event_ids_with_flag_masks([mask]);
         document_ids

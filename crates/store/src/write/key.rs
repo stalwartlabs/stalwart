@@ -1118,6 +1118,7 @@ pub enum SystemKind {
     #[cfg(feature = "enterprise")]
     BlobMirrorRepair = 0x02,
     // SPDX-SnippetEnd
+    ConfigVersion = 0x03,
 }
 
 impl QueueEvent {

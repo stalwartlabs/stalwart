@@ -1,7 +1,7 @@
 /*
  * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
  *
- * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use crate::{
@@ -27,7 +27,7 @@ use email::{
     },
 };
 use mail_builder::headers::{Header, address::Address, date::Date};
-use mail_parser::{AddressList, HeaderName, MessageParser};
+use mail_parser::{AddressList, HeaderName, Headers, MessageParser};
 use registry::schema::enums::Permission;
 use smallvec::SmallVec;
 use smtp::{
@@ -157,7 +157,7 @@ struct Envelope {
     rcpt_to: Vec<String>,
     prefix: Vec<u8>,
     bcc: SmallVec<[Range<usize>; 1]>,
-    sender: SmallVec<[Range<usize>; 1]>,
+    stripped: SmallVec<[Range<usize>; 1]>,
     return_receipt: bool,
 }
 
@@ -187,6 +187,12 @@ struct SubmitTask {
     instance: Arc<ServerInstance>,
     session_id: u64,
     options: SubmitOptions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FromName {
+    Account,
+    AsWritten,
 }
 
 enum Disposition {
@@ -434,9 +440,18 @@ impl SubmitTask {
                     .caused_by(trc::location!())?,
             )
         };
-        let envelope = match Envelope::parse(&raw, &account, caller.as_ref(), recipients, || {
-            server.core.network.message_id()
-        }) {
+        let from_name = match disposition {
+            Disposition::Stored { .. } => FromName::AsWritten,
+            Disposition::Discard | Disposition::SaveCopy(_) => FromName::Account,
+        };
+        let envelope = match Envelope::parse(
+            &raw,
+            &account,
+            caller.as_ref(),
+            recipients,
+            from_name,
+            || server.core.network.message_id(),
+        ) {
             Ok(envelope) => envelope,
             Err(err) => {
                 if let SubmitError::Recipients(invalid) = &err {
@@ -733,6 +748,7 @@ impl Envelope {
         account: &AccountInfo,
         caller: Option<&AccountInfo>,
         recipients: Recipients,
+        from_name: FromName,
         message_id: impl FnOnce() -> String,
     ) -> Result<Self, SubmitError> {
         let message = MessageParser::new()
@@ -749,7 +765,7 @@ impl Envelope {
             }
         }
         let mut sender = None;
-        let mut replaced = SmallVec::new();
+        let mut stripped: SmallVec<[Range<usize>; 1]> = SmallVec::new();
         for header in headers.all(HeaderName::Sender) {
             let list = header.value().as_address().ok_or(SubmitError::Malformed)?;
             match own_address(&list, account) {
@@ -761,7 +777,7 @@ impl Envelope {
                 Err(SubmitError::SendAsDenied)
                     if caller.is_some_and(|caller| own_address(&list, caller).is_ok()) =>
                 {
-                    replaced.push(header.offset_field() as usize..header.offset_end() as usize);
+                    stripped.push(header.offset_field() as usize..header.offset_end() as usize);
                 }
                 Err(err) => return Err(err),
             }
@@ -769,7 +785,21 @@ impl Envelope {
 
         let mut prefix = Vec::new();
         let from = match from {
-            Some(from) => from,
+            Some(from) => {
+                if from_name == FromName::Account
+                    && let Some(name) = account
+                        .account
+                        .description
+                        .as_deref()
+                        .filter(|name| !name.trim().is_empty())
+                    && let Some((field, address)) = unnamed_from(&headers)
+                {
+                    prefix.extend_from_slice(b"From: ");
+                    Address::new_address(Some(name), address).write_header(&mut prefix, 6);
+                    stripped.push(field);
+                }
+                from
+            }
             None if headers.contains(HeaderName::From) => return Err(SubmitError::Malformed),
             None => {
                 let primary = account.addresses.first().ok_or(SubmitError::SendAsDenied)?;
@@ -779,6 +809,7 @@ impl Envelope {
                 primary.to_ascii_lowercase()
             }
         };
+        stripped.sort_unstable_by_key(|range| range.start);
         let mail_from = sender.unwrap_or(from);
         if !headers.contains(HeaderName::Date) {
             prefix.extend_from_slice(b"Date: ");
@@ -842,13 +873,13 @@ impl Envelope {
             rcpt_to,
             prefix,
             bcc,
-            sender: replaced,
+            stripped,
             return_receipt: headers.contains(HeaderName::ReturnReceiptTo),
         })
     }
 
     fn into_wire(self, raw: Vec<u8>) -> (Wire, Option<SentCopy>) {
-        if self.prefix.is_empty() && self.bcc.is_empty() && self.sender.is_empty() {
+        if self.prefix.is_empty() && self.bcc.is_empty() && self.stripped.is_empty() {
             let wire = Wire {
                 mail_from: self.mail_from,
                 rcpt_to: self.rcpt_to,
@@ -859,11 +890,11 @@ impl Envelope {
         }
         let mut message = Vec::with_capacity(self.prefix.len() + raw.len());
         message.extend_from_slice(&self.prefix);
-        if self.sender.is_empty() {
+        if self.stripped.is_empty() {
             extend_without(&mut message, &raw, &self.bcc);
         } else {
             let mut removed: SmallVec<[Range<usize>; 2]> =
-                self.bcc.iter().chain(&self.sender).cloned().collect();
+                self.bcc.iter().chain(&self.stripped).cloned().collect();
             removed.sort_unstable_by_key(|range| range.start);
             extend_without(&mut message, &raw, &removed);
         }
@@ -873,7 +904,7 @@ impl Envelope {
             message,
             return_receipt: self.return_receipt,
         };
-        let retained = if self.sender.is_empty() {
+        let retained = if self.stripped.is_empty() {
             let draft = if self.prefix.is_empty() {
                 DraftCopy::Unchanged
             } else {
@@ -886,7 +917,7 @@ impl Envelope {
             }
         } else {
             let mut kept = Vec::with_capacity(raw.len());
-            extend_without(&mut kept, &raw, &self.sender);
+            extend_without(&mut kept, &raw, &self.stripped);
             SentCopy {
                 prefix: self.prefix,
                 raw: kept,
@@ -969,6 +1000,28 @@ impl Disposition {
             },
         }
     }
+}
+
+fn unnamed_from<'m>(headers: &Headers<'m>) -> Option<(Range<usize>, &'m str)> {
+    let mut fields = headers.all(HeaderName::From);
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return None;
+    };
+    let list = field.value().as_address()?;
+    if list.has_groups() {
+        return None;
+    }
+    let mut mailboxes = list.mailboxes();
+    let (Some(mailbox), None) = (mailboxes.next(), mailboxes.next()) else {
+        return None;
+    };
+    if mailbox.name().is_some_and(|name| !name.trim().is_empty()) {
+        return None;
+    }
+    Some((
+        field.offset_field() as usize..field.offset_end() as usize,
+        mailbox.address()?,
+    ))
 }
 
 fn own_address(
