@@ -15,7 +15,7 @@ use crate::{KV_ACME, Server};
 use compact_str::{CompactString, ToCompactString, format_compact};
 use dns_update::DnsRecord;
 use futures::future::try_join_all;
-use rcgen::{CertificateParams, DistinguishedName, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{CertificateParams, DistinguishedName, KeyPair, PKCS_ECDSA_P384_SHA384};
 use registry::types::datetime::UTCDateTime;
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -132,7 +132,7 @@ impl AcmeRequestBuilder {
             Some(pem) => KeyPair::from_pem(&pem).map_err(|err| {
                 AcmeError::Crypto(format!("Failed to load private key for reuse: {}", err))
             })?,
-            None => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|err| {
+            None => KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(|err| {
                 AcmeError::Crypto(format!("Failed to generate key pair: {}", err))
             })?,
         };
