@@ -13,6 +13,7 @@ use calcard::icalendar::{
     ICalendar, ICalendarParameterName, ICalendarParameterValue, ICalendarProperty,
     ICalendarScheduleAgentValue, ICalendarValue, Uri,
 };
+use std::mem;
 
 pub fn itip_snapshot<'x, 'y>(
     ical: &'x ICalendar,
@@ -411,17 +412,19 @@ impl ItipSnapshot<'_> {
         skip_fields: &[ItipField],
     ) -> Vec<ItipField> {
         let mut fields = Vec::with_capacity(5);
+        let mut has_rrule = false;
 
         for entry in &self.entries {
-            if matches!(
-                entry.name,
+            let is_summary_field = match entry.name {
                 ICalendarProperty::Summary
-                    | ICalendarProperty::Description
-                    | ICalendarProperty::Dtstart
-                    | ICalendarProperty::Location
-                    | ICalendarProperty::Conference
-                    | ICalendarProperty::Rrule
-            ) {
+                | ICalendarProperty::Description
+                | ICalendarProperty::Dtstart
+                | ICalendarProperty::Location
+                | ICalendarProperty::Conference => true,
+                ICalendarProperty::Rrule => !mem::replace(&mut has_rrule, true),
+                _ => false,
+            };
+            if is_summary_field {
                 let value = match &entry.value {
                     ItipEntryValue::DateTime(dt) => ItipValue::Time(ItipTime {
                         start: dt.timestamp,
