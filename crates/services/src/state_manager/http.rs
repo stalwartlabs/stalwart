@@ -11,7 +11,11 @@ use super::{
 };
 use crate::state_manager::{PushBatch, PushRegistration};
 use calcard::jscalendar::JSCalendarDateTime;
-use common::{Server, ipc::PushNotification, network::webpush::Vapid};
+use common::{
+    Server,
+    ipc::PushNotification,
+    network::{is_global_ip, webpush::Vapid},
+};
 use email::push::{PushSubscription, Urgency};
 use jmap_proto::{
     object::email::{EmailProperty, EmailValue},
@@ -21,11 +25,15 @@ use jmap_proto::{
 use jmap_tools::Value;
 use reqwest::{
     Client, Url,
+    dns::{Addrs, Name, Resolve, Resolving},
     header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE},
     redirect::Policy,
 };
-use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    net::{IpAddr, ToSocketAddrs},
+    time::{Duration, Instant},
+};
 use store::write::now;
 use tokio::sync::mpsc;
 use trc::PushSubscriptionEvent;
@@ -35,6 +43,8 @@ use utils::map::vec_map::VecMap;
 const MAX_ERROR_RESPONSE_LEN: usize = 1024;
 const MAX_REDIRECTS: usize = 4;
 const PUSH_OBJECT_OVERHEAD: usize = 128;
+
+struct PublicResolver;
 
 #[derive(Default)]
 struct EmailPushObject {
@@ -255,6 +265,8 @@ async fn post_object(
 
 pub(crate) fn build_push_client() -> Client {
     utils::http::http_client_builder(cfg!(feature = "test_mode"))
+        .no_proxy()
+        .dns_resolver(PublicResolver)
         .redirect(Policy::custom(|attempt| match attempt.previous().last() {
             Some(previous) if is_same_organization(previous, attempt.url()) => {
                 if attempt.previous().len() > MAX_REDIRECTS {
@@ -353,6 +365,37 @@ pub(crate) async fn http_request(
     }
 }
 
+impl Resolve for PublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let mut addrs =
+                tokio::task::spawn_blocking(move || (name.as_str(), 0).to_socket_addrs())
+                    .await??
+                    .filter(|addr| is_permitted_ip(addr.ip()))
+                    .peekable();
+
+            if addrs.peek().is_some() {
+                Ok(Box::new(addrs) as Addrs)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Push destination resolves to a local or reserved IP address",
+                )
+                .into())
+            }
+        })
+    }
+}
+
+fn is_permitted_ip(ip: IpAddr) -> bool {
+    #[cfg(feature = "test_mode")]
+    if ip.is_loopback() {
+        return true;
+    }
+
+    is_global_ip(&ip)
+}
+
 fn is_same_organization(previous: &Url, next: &Url) -> bool {
     if previous.scheme() == next.scheme()
         && let (Some(previous_host), Some(next_host)) = (previous.host_str(), next.host_str())
@@ -380,8 +423,35 @@ fn is_ip_literal(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_same_organization;
-    use reqwest::Url;
+    use super::{PublicResolver, is_same_organization};
+    use reqwest::{
+        Url,
+        dns::{Name, Resolve},
+    };
+    use std::str::FromStr;
+
+    #[test]
+    fn push_resolver_drops_local_addresses() {
+        // Hostnames resolving only to loopback or private addresses must fail to resolve.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let resolves = |host: &str| {
+            let name = Name::from_str(host).expect("name");
+            runtime.block_on(PublicResolver.resolve(name)).is_ok()
+        };
+
+        for host in ["10.0.0.1", "192.168.1.1", "169.254.169.254", "fd00::1"] {
+            assert!(!resolves(host), "expected {host} to be refused");
+        }
+        for host in ["localhost", "127.0.0.1"] {
+            assert_eq!(
+                resolves(host),
+                cfg!(feature = "test_mode"),
+                "unexpected result for {host}"
+            );
+        }
+    }
 
     #[test]
     fn same_organization_redirects() {
