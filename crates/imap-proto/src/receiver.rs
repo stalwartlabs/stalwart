@@ -73,6 +73,7 @@ pub struct Receiver<T: CommandParser> {
 }
 
 const ARG_MAX_LEN: usize = 8000;
+const TOKEN_COST: usize = size_of::<Token>();
 
 struct ArgumentBuffer {
     buf: Vec<u8>,
@@ -115,24 +116,8 @@ impl<T: CommandParser> Receiver<T> {
         err
     }
 
-    fn push_argument(&mut self, in_quote: bool) -> Result<(), Error> {
-        if !self.buf.is_empty() {
-            self.current_request_size += self.buf.len();
-            if self.current_request_size > self.max_request_size {
-                return Err(self.error_reset(format_compact!(
-                    "Request exceeds maximum limit of {} bytes.",
-                    self.max_request_size
-                )));
-            }
-            self.request.tokens.push(Token::Argument(self.buf.take()));
-        } else if in_quote {
-            self.request.tokens.push(Token::Nil);
-        }
-        Ok(())
-    }
-
-    fn push_token(&mut self, token: Token) -> Result<(), Error> {
-        self.current_request_size += 1;
+    fn push_request_token(&mut self, token: Token, len: usize) -> Result<(), Error> {
+        self.current_request_size += len + TOKEN_COST;
         if self.current_request_size > self.max_request_size {
             return Err(self.error_reset(format_compact!(
                 "Request exceeds maximum limit of {} bytes.",
@@ -141,6 +126,22 @@ impl<T: CommandParser> Receiver<T> {
         }
         self.request.tokens.push(token);
         Ok(())
+    }
+
+    fn push_argument(&mut self, in_quote: bool) -> Result<(), Error> {
+        if !self.buf.is_empty() {
+            let len = self.buf.len();
+            let token = Token::Argument(self.buf.take());
+            self.push_request_token(token, len)
+        } else if in_quote {
+            self.push_request_token(Token::Nil, 0)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn push_token(&mut self, token: Token) -> Result<(), Error> {
+        self.push_request_token(token, 0)
     }
 
     pub fn parse(&mut self, bytes: &mut std::slice::Iter<'_, u8>) -> Result<Request<T>, Error> {
@@ -1143,7 +1144,7 @@ mod tests {
                 "a1 APPEND inbox (\\Draft) {40+}\r\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\nb2 NOOP\r\n",
             ],
         ] {
-            let mut receiver = Receiver::<Command>::with_max_request_size(30);
+            let mut receiver = Receiver::<Command>::with_max_request_size(120);
             let mut requests = Vec::new();
             let mut errors = 0;
             for frame in &frames {
@@ -1168,6 +1169,24 @@ mod tests {
                 "connection did not resync for {:#?}",
                 frames
             );
+        }
+    }
+
+    #[test]
+    fn receiver_charges_every_token() {
+        // Floods of empty quoted strings or parentheses without CRLF must hit the request size limit.
+        for (prefix, unit) in [("a1 LOGIN", " \"\""), ("a1 SEARCH", " (")] {
+            let mut receiver = Receiver::<Command>::with_max_request_size(1024);
+            let mut frame = String::from(prefix);
+            for _ in 0..1024 {
+                frame.push_str(unit);
+            }
+
+            match receiver.parse(&mut frame.as_bytes().iter()) {
+                Err(Error::Error { .. }) => {}
+                result => panic!("expected size error for {unit:?}, got: {result:?}"),
+            }
+            assert!(receiver.request.tokens.is_empty());
         }
     }
 }

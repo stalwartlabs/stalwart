@@ -11,7 +11,9 @@ If you are upgrading from v0.16.x, replace the binary (or run `docker pull`). If
 ## Changed
 
 ## Fixed
-- Security: Push subscriptions no longer connect to host names that resolve to local or reserved IP addresses, and ignore proxy settings from the environment, so a push URL can no longer reach internal services.
+- Security:
+  - Push subscriptions no longer connect to host names that resolve to local or reserved IP addresses, and ignore proxy settings from the environment, so a push URL can no longer reach internal services.
+  - IMAP and ManageSieve: every token of a request, including empty quoted strings, now counts toward the request size limit at its in-memory size, so floods of `""` or `(` can no longer exhaust server memory.
 
 ## [0.16.27] - 2026-10-18
 
