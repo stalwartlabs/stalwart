@@ -11,7 +11,9 @@
 use crate::utils::{jmap::JmapUtils, server::TestServer};
 use ahash::{AHashMap, AHashSet};
 use common::auth::BuildAccessToken;
-use email::message::delivery::{IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery};
+use email::message::delivery::{
+    IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery, SenderAuthentication,
+};
 use jmap_proto::error::set::SetErrorType;
 use registry::{
     schema::{
@@ -526,7 +528,7 @@ pub async fn test(test: &mut TestServer) {
         test.server
             .deliver_message(IngestMessage {
                 sender_address: "bill@foobar.org".to_string(),
-                sender_authenticated: true,
+                sender_authentication: SenderAuthentication::Submission,
                 recipients: vec![IngestRecipient {
                     address: "user@tenantx.org".to_string(),
                     orcpt: None,
@@ -563,7 +565,7 @@ pub async fn test(test: &mut TestServer) {
         test.server
             .deliver_message(IngestMessage {
                 sender_address: "bill@foobar.org".to_string(),
-                sender_authenticated: true,
+                sender_authentication: SenderAuthentication::Submission,
                 recipients: vec![IngestRecipient {
                     address: "user@tenantx.org".to_string(),
                     orcpt: None,

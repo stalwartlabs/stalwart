@@ -16,7 +16,7 @@ use calcard::{
     },
 };
 use dav_proto::schema::property::{CalDavProperty, DavProperty, WebDavProperty};
-use email::cache::MessageCacheFetch;
+use email::{cache::MessageCacheFetch, mailbox::INBOX_ID};
 use groupware::{
     cache::GroupwareCache,
     calendar::{CalendarEvent, EVENT_HIDE_ATTENDEES, itip::ItipIngest},
@@ -31,7 +31,10 @@ use store::{
     ValueKey,
     write::{AlignedBytes, Archive, BatchBuilder, now},
 };
-use types::collection::{Collection, SyncCollection};
+use types::{
+    collection::{Collection, SyncCollection},
+    id::Id,
+};
 
 async fn set_hide_attendees(test: &TestServer, account_id: u32, document_id: u32) {
     let archive = test
@@ -891,6 +894,47 @@ pub async fn test(test: &TestServer) {
         Vec::<String>::new()
     );
 
+    // A local user cannot cancel Bill's event by forging the organizer in the From header
+    let jane_jmap = jane.jmap_client().await;
+    let jane_identity_id = jane_jmap
+        .identity_create("Jane Doe-Smith", "jane@example.com")
+        .await
+        .unwrap()
+        .take_id();
+    let forged_email_id = jane_jmap
+        .email_import(
+            FORGED_CANCEL.replace("\n", "\r\n").into_bytes(),
+            [Id::from(INBOX_ID).to_string()],
+            None::<Vec<&str>>,
+            None,
+        )
+        .await
+        .unwrap()
+        .take_id();
+    let forged_submission_id = jane_jmap
+        .email_submission_create(&forged_email_id, &jane_identity_id)
+        .await
+        .unwrap()
+        .take_id();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    test.wait_for_tasks().await;
+    assert_eq!(
+        bill_client.fetch_and_remove_itips().await,
+        Vec::<String>::new()
+    );
+    let cals = bill_client.fetch_icals().await;
+    assert_eq!(cals.len(), 1);
+    assert!(
+        !unfold(&cals[0].ical).contains("STATUS:CANCELLED"),
+        "forged cancel was applied: {}",
+        cals[0].ical
+    );
+    jane_jmap
+        .email_submission_destroy(&forged_submission_id)
+        .await
+        .unwrap();
+    jane_jmap.identity_destroy(&jane_identity_id).await.unwrap();
+
     // Removing the event should from John's calendar send a cancellation to Bill
     john_client
         .request("DELETE", &main_event_href, "")
@@ -1297,6 +1341,27 @@ pub async fn test_build_itip_templates(test: &TestServer) {
         );
     }
 }
+
+const FORGED_CANCEL: &str = r#"From: John Doe <jdoe@example.com>
+To: bill@example.com
+Subject: Cancelled: Breakfast at Tiffany's
+MIME-Version: 1.0
+Content-Type: text/calendar; method=CANCEL; charset=utf-8
+
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Example Corp.//CalDAV Client//EN
+METHOD:CANCEL
+BEGIN:VEVENT
+UID:9263504FD3AD
+SEQUENCE:100
+DTSTAMP:20090602T170000Z
+STATUS:CANCELLED
+ORGANIZER:mailto:jdoe@example.com
+ATTENDEE;CUTYPE=INDIVIDUAL:mailto:bill@example.com
+END:VEVENT
+END:VCALENDAR
+"#;
 
 const TEST_ITIP: &str = r#"BEGIN:VCALENDAR
 VERSION:2.0

@@ -19,10 +19,23 @@ use types::blob_hash::BlobHash;
 
 pub const ORCPT_ADDR_TYPE: &str = "rfc822;";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SenderAuthentication {
+    Unauthenticated,
+    DmarcPass,
+    Submission,
+}
+
+impl SenderAuthentication {
+    pub fn is_authenticated(&self) -> bool {
+        !matches!(self, SenderAuthentication::Unauthenticated)
+    }
+}
+
 #[derive(Debug)]
 pub struct IngestMessage {
     pub sender_address: String,
-    pub sender_authenticated: bool,
+    pub sender_authentication: SenderAuthentication,
     pub recipients: Vec<IngestRecipient>,
     pub message_blob: BlobHash,
     pub message_size: u64,
@@ -186,7 +199,8 @@ impl MailDelivery for Server {
                                 received_at: None,
                                 source: IngestSource::Smtp {
                                     deliver_to: &rcpt.address,
-                                    is_sender_authenticated: message.sender_authenticated,
+                                    envelope_from: &message.sender_address,
+                                    sender_authentication: message.sender_authentication,
                                     is_spam: rcpt.is_spam(),
                                 },
                                 session_id: message.session_id,
@@ -199,7 +213,7 @@ impl MailDelivery for Server {
                                 &message.message_blob,
                                 &raw_message,
                                 &message.sender_address,
-                                message.sender_authenticated,
+                                message.sender_authentication,
                                 &rcpt,
                                 message.session_id,
                                 active_script,

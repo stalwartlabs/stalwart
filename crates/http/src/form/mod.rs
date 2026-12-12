@@ -12,7 +12,9 @@ use common::{
     network::ip_to_bytes,
     psl,
 };
-use email::message::delivery::{IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery};
+use email::message::delivery::{
+    IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery, SenderAuthentication,
+};
 use http_proto::*;
 use hyper::StatusCode;
 use mail_auth::common::cache::NoCache;
@@ -176,7 +178,7 @@ impl FormHandler for Server {
             for result in self
                 .deliver_message(IngestMessage {
                     sender_address: from_email,
-                    sender_authenticated: false,
+                    sender_authentication: SenderAuthentication::Unauthenticated,
                     recipients: form
                         .rcpt_to
                         .iter()

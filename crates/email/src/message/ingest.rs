@@ -10,6 +10,7 @@ use crate::{
     mailbox::{INBOX_ID, JUNK_ID, SENT_ID, TRASH_ID, UidMailbox},
     message::{
         crypto::EncryptionFlags,
+        delivery::SenderAuthentication,
         index::{IndexMessage, extractors::VisitText},
         metadata::{MessageData, MessageMetadata},
     },
@@ -80,7 +81,8 @@ pub struct IngestEmail<'x> {
 pub enum IngestSource<'x> {
     Smtp {
         deliver_to: &'x str,
-        is_sender_authenticated: bool,
+        envelope_from: &'x str,
+        sender_authentication: SenderAuthentication,
         is_spam: bool,
     },
     Jmap {
@@ -244,7 +246,8 @@ impl EmailIngest for Server {
         let is_spam = match params.source {
             IngestSource::Smtp {
                 deliver_to,
-                is_sender_authenticated,
+                envelope_from,
+                sender_authentication,
                 mut is_spam,
             } => {
                 // Add delivered to header
@@ -272,7 +275,7 @@ impl EmailIngest for Server {
                             .and_then(|s| s.address())
                             .and_then(sanitize_email)
                         && sender != deliver_to
-                        && is_sender_authenticated
+                        && sender_authentication.is_authenticated()
                         && self
                             .document_exists(
                                 account_id,
@@ -363,7 +366,7 @@ impl EmailIngest for Server {
                 // iMIP processing
                 if self.core.groupware.itip_enabled
                     && !is_spam
-                    && is_sender_authenticated
+                    && sender_authentication.is_authenticated()
                     && params
                         .access_token
                         .has_permission(Permission::CalendarSchedulingReceive)
@@ -384,11 +387,15 @@ impl EmailIngest for Server {
                         {
                             if itip_message.len() < self.core.groupware.itip_inbound_max_ical_size {
                                 if let Some(sender) = sender.get_or_insert_with(|| {
-                                    message
-                                        .from()
-                                        .and_then(|s| s.first())
-                                        .and_then(|s| s.address())
-                                        .and_then(sanitize_email)
+                                    if sender_authentication == SenderAuthentication::Submission {
+                                        sanitize_email(envelope_from)
+                                    } else {
+                                        message
+                                            .from()
+                                            .and_then(|s| s.first())
+                                            .and_then(|s| s.address())
+                                            .and_then(sanitize_email)
+                                    }
                                 }) {
                                     match self
                                         .itip_ingest(

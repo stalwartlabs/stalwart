@@ -16,7 +16,9 @@ use crate::{
     },
 };
 use common::Server;
-use email::message::delivery::{IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery};
+use email::message::delivery::{
+    IngestMessage, IngestRecipient, LocalDeliveryStatus, MailDelivery, SenderAuthentication,
+};
 use smtp_proto::Response;
 use trc::SieveEvent;
 
@@ -45,9 +47,13 @@ impl MessageWrapper {
         let delivery_result = server
             .deliver_message(IngestMessage {
                 sender_address: self.message.return_path.to_string(),
-                sender_authenticated: self.message.flags
-                    & (FROM_UNAUTHENTICATED_DMARC | FROM_AUTHENTICATED)
-                    != 0,
+                sender_authentication: if self.message.flags & FROM_AUTHENTICATED != 0 {
+                    SenderAuthentication::Submission
+                } else if self.message.flags & FROM_UNAUTHENTICATED_DMARC != 0 {
+                    SenderAuthentication::DmarcPass
+                } else {
+                    SenderAuthentication::Unauthenticated
+                },
                 recipients,
                 message_blob: self.message.blob_hash.clone(),
                 message_size: self.message.size,
