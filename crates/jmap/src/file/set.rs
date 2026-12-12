@@ -27,6 +27,7 @@ use jmap_tools::{JsonPointerItem, Key, Value};
 use store::{
     ValueKey,
     ahash::{AHashMap, AHashSet},
+    roaring::RoaringBitmap,
     write::{AlignedBytes, Archive, BatchBuilder, now},
 };
 use trc::AddContext;
@@ -72,6 +73,10 @@ impl FileNodeSet for Server {
             .with_state(cache.assert_state(false, &request.if_in_state)?);
         let mut will_destroy = response.collect_will_destroy(request.unwrap_destroy());
         let is_shared = access_token.is_shared(account_id);
+        let can_add_to =
+            is_shared.then(|| cache.shared_containers(access_token, [Acl::AddItems], true));
+        let can_remove_from =
+            is_shared.then(|| cache.shared_containers(access_token, [Acl::RemoveItems], true));
         let on_destroy_remove_children = request
             .arguments
             .on_destroy_remove_children
@@ -151,6 +156,15 @@ impl FileNodeSet for Server {
                 validate_file_node_hierarchy(None, &file_node, is_shared, &cache, &created_folders)
             {
                 response.not_created.append(id, err);
+                continue 'create;
+            }
+            if !may_add_to_parent(file_node.parent_id, can_add_to.as_ref(), &created_folders) {
+                response.not_created.append(
+                    id,
+                    SetError::forbidden().with_description(
+                        "You are not allowed to create file nodes in this folder.",
+                    ),
+                );
                 continue 'create;
             }
 
@@ -402,6 +416,22 @@ impl FileNodeSet for Server {
                 &created_folders,
             ) {
                 response.not_updated.append(id, err);
+                continue 'update;
+            }
+            let old_parent_id = u32::from(file_node.inner.parent_id);
+            if new_file_node.parent_id != old_parent_id
+                && (!may_add_to_parent(
+                    new_file_node.parent_id,
+                    can_add_to.as_ref(),
+                    &created_folders,
+                ) || !may_remove_from_parent(old_parent_id, can_remove_from.as_ref()))
+            {
+                response.not_updated.append(
+                    id,
+                    SetError::forbidden().with_description(
+                        "You are not allowed to move this file node to the requested folder.",
+                    ),
+                );
                 continue 'update;
             }
 
@@ -901,6 +931,26 @@ pub(super) fn validate_file_node_hierarchy(
     }
 
     Ok(())
+}
+
+fn may_add_to_parent(
+    parent_id: u32,
+    can_add_to: Option<&RoaringBitmap>,
+    created_folders: &AHashMap<u32, Vec<AclGrant>>,
+) -> bool {
+    can_add_to.is_none_or(|can_add_to| {
+        parent_id.checked_sub(1).is_some_and(|parent_id| {
+            can_add_to.contains(parent_id) || created_folders.contains_key(&parent_id)
+        })
+    })
+}
+
+fn may_remove_from_parent(parent_id: u32, can_remove_from: Option<&RoaringBitmap>) -> bool {
+    can_remove_from.is_none_or(|can_remove_from| {
+        parent_id
+            .checked_sub(1)
+            .is_some_and(|parent_id| can_remove_from.contains(parent_id))
+    })
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

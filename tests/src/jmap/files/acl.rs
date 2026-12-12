@@ -230,6 +230,32 @@ pub async fn test(test: &TestServer) {
         "You are not allowed to delete this file node."
     );
 
+    // A read-only sharee cannot create nodes in the shared folder or in unshared folders
+    let john_private_id = john
+        .jmap_create(
+            MethodObject::FileNode,
+            [json!({"name": "Private"})],
+            Vec::<(&str, &str)>::new(),
+        )
+        .await
+        .created(0)
+        .id()
+        .to_string();
+    for parent_id in [&john_folder_id, &john_private_id] {
+        assert_eq!(
+            jane.jmap_create_account(
+                john,
+                MethodObject::FileNode,
+                [json!({"name": "Intruder", "parentId": parent_id})],
+                Vec::<(&str, &str)>::new(),
+            )
+            .await
+            .not_created(0)
+            .description(),
+            "You are not allowed to create file nodes in this folder."
+        );
+    }
+
     // Grant Jane write access
     john.jmap_update(
         MethodObject::FileNode,
@@ -275,7 +301,6 @@ pub async fn test(test: &TestServer) {
     let response = jane
         .jmap_changes(MethodObject::ShareNotification, &jane_share_change_id)
         .await;
-    jane_share_change_id = response.new_state().to_string();
     let changes = response.changes().collect::<Vec<_>>();
     assert_eq!(changes.len(), 1);
     let share_id = changes[0].as_created();
@@ -366,6 +391,108 @@ pub async fn test(test: &TestServer) {
         "id": john_folder_id,
         "name": "Jane's updated name",
         }));
+
+    // A sharee with mayAddChildren can create nested nodes but cannot move them into unshared folders
+    let response = jane
+        .jmap_create_account(
+            john,
+            MethodObject::FileNode,
+            [
+                json!({"name": "Jane's folder", "parentId": &john_folder_id}),
+                json!({"name": "Jane's subfolder", "parentId": "#i0"}),
+            ],
+            Vec::<(&str, &str)>::new(),
+        )
+        .await;
+    let jane_sub_id = response.created(0).id().to_string();
+    response.created(1);
+    for parent_id in [json!(&john_private_id), json!(null)] {
+        assert_eq!(
+            jane.jmap_update_account(
+                john,
+                MethodObject::FileNode,
+                [(&jane_sub_id, json!({"parentId": parent_id}))],
+                Vec::<(&str, &str)>::new(),
+            )
+            .await
+            .not_updated(&jane_sub_id)
+            .description(),
+            "You are not allowed to move this file node to the requested folder."
+        );
+    }
+
+    // A sharee cannot move a node out of a folder where it lacks mayDelete
+    let response = john
+        .jmap_create(
+            MethodObject::FileNode,
+            [
+                json!({
+                    "name": "Drop box",
+                    "shareWith": { &jane_id: { "mayRead": true, "mayAddChildren": true } }
+                }),
+                json!({
+                    "name": "Pinned",
+                    "parentId": "#i0",
+                    "shareWith": { &jane_id: { "mayRead": true, "mayRename": true } }
+                }),
+            ],
+            Vec::<(&str, &str)>::new(),
+        )
+        .await;
+    let john_dropbox_id = response.created(0).id().to_string();
+    let john_pinned_id = response.created(1).id().to_string();
+    assert_eq!(
+        jane.jmap_update_account(
+            john,
+            MethodObject::FileNode,
+            [(&john_pinned_id, json!({"parentId": &john_folder_id}))],
+            Vec::<(&str, &str)>::new(),
+        )
+        .await
+        .not_updated(&john_pinned_id)
+        .description(),
+        "You are not allowed to move this file node to the requested folder."
+    );
+    jane.jmap_update_account(
+        john,
+        MethodObject::FileNode,
+        [(&john_pinned_id, json!({"name": "Pinned and renamed"}))],
+        Vec::<(&str, &str)>::new(),
+    )
+    .await
+    .updated(&john_pinned_id);
+    assert_eq!(
+        jane.jmap_destroy_account(
+            john,
+            MethodObject::FileNode,
+            [jane_sub_id.as_str()],
+            [("onDestroyRemoveChildren", true)],
+        )
+        .await
+        .destroyed()
+        .count(),
+        2
+    );
+    assert_eq!(
+        john.jmap_destroy(
+            MethodObject::FileNode,
+            [john_private_id.as_str(), john_dropbox_id.as_str()],
+            [("onDestroyRemoveChildren", true)],
+        )
+        .await
+        .destroyed()
+        .count(),
+        3
+    );
+    jane_share_change_id = jane
+        .jmap_get(
+            MethodObject::ShareNotification,
+            Vec::<&str>::new(),
+            Vec::<&str>::new(),
+        )
+        .await
+        .state()
+        .to_string();
 
     // Revoke Jane's access
     john.jmap_update(

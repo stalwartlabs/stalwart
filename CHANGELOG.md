@@ -15,6 +15,7 @@ If you are upgrading from v0.16.x, replace the binary (or run `docker pull`). If
   - Push subscriptions no longer connect to host names that resolve to local or reserved IP addresses, and ignore proxy settings from the environment, so a push URL can no longer reach internal services.
   - IMAP and ManageSieve: every token of a request, including empty quoted strings, now counts toward the request size limit at its in-memory size, so floods of `""` or `(` can no longer exhaust server memory.
   - iTIP: invitation, update and RSVP emails describe only the first recurrence rule and list each valid recurrence time, day, month and position once, so rules with many repeated or out-of-range values can no longer exhaust memory.
+  - JMAP: `FileNode/set` refuses to create a node in, or move a node into, another account's folder unless the user may add children to it, and refuses to move a node out of a folder unless the user may delete from it, so a read-only sharee can no longer write into the owner's folders.
 
 ## [0.16.27] - 2026-10-18
 
