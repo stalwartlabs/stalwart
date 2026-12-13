@@ -9,7 +9,10 @@ use crate::{
     changes::state::JmapCacheState,
 };
 use common::{
-    Server, auth::AccessToken, sharing::EffectiveAcl, storage::index::ObjectIndexBuilder,
+    Server,
+    auth::AccessToken,
+    sharing::{EffectiveAcl, grants_rights_not_held},
+    storage::index::ObjectIndexBuilder,
 };
 #[allow(unused_imports)]
 use email::mailbox::{INBOX_ID, JUNK_ID, TRASH_ID, UidMailbox};
@@ -38,7 +41,11 @@ use store::{
 };
 use trc::AddContext;
 use types::{
-    acl::Acl, collection::Collection, field::MailboxField, id::Id, special_use::SpecialUse,
+    acl::{Acl, AclGrant},
+    collection::Collection,
+    field::MailboxField,
+    id::Id,
+    special_use::SpecialUse,
 };
 
 pub struct SetContext<'x> {
@@ -611,10 +618,31 @@ impl MailboxSet for Server {
         // Refresh ACLs
         let current = update.map(|(_, current)| current);
         if has_acl_changes {
-            if !changes.acls.is_empty()
-                && let Err(err) = self.acl_validate(&changes.acls).await
-            {
-                return Ok(Err(err.into()));
+            if !changes.acls.is_empty() {
+                if ctx.is_shared {
+                    let current_acls = current
+                        .as_ref()
+                        .map_or(&[] as &[AclGrant], |current| current.inner.acls.as_slice());
+                    let held = if current.is_some() {
+                        current_acls.effective_acl(ctx.access_token)
+                    } else {
+                        changes
+                            .parent_id
+                            .checked_sub(1)
+                            .and_then(|parent_id| cached_mailboxes.mailbox_by_id(&parent_id))
+                            .map(|parent| parent.acls.as_slice().effective_acl(ctx.access_token))
+                            .unwrap_or_default()
+                    };
+                    if grants_rights_not_held(held, current_acls, &changes.acls) {
+                        return Ok(Err(SetError::forbidden().with_description(
+                            "You cannot grant rights that you do not have yourself.",
+                        )));
+                    }
+                }
+
+                if let Err(err) = self.acl_validate(&changes.acls).await {
+                    return Ok(Err(err.into()));
+                }
             }
 
             self.refresh_acls(

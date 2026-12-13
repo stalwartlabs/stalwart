@@ -388,4 +388,35 @@ pub async fn test(
         .assert_read(Type::Tagged, ResponseType::Ok)
         .await
         .assert_count("Shared Folders", 3);
+
+    // John holds the share right but cannot grant rights he does not hold
+    imap_jane.send("SETACL INBOX jdoe@example.com +a").await;
+    imap_jane.assert_read(Type::Tagged, ResponseType::Ok).await;
+    imap_john
+        .send("SETACL \"Shared Folders/jane.smith@example.com/INBOX\" jdoe@example.com +i")
+        .await;
+    imap_john
+        .assert_read(Type::Tagged, ResponseType::No)
+        .await
+        .assert_contains("NOPERM");
+    imap_john
+        .send("SETACL \"Shared Folders/jane.smith@example.com/INBOX\" foobar@example.com lrt")
+        .await;
+    imap_john
+        .assert_read(Type::Tagged, ResponseType::No)
+        .await
+        .assert_contains("NOPERM");
+    imap_john
+        .send("SETACL \"Shared Folders/jane.smith@example.com/INBOX\" foobar@example.com lr")
+        .await;
+    imap_john.assert_read(Type::Tagged, ResponseType::Ok).await;
+    imap_jane.send("GETACL INBOX").await;
+    imap_jane
+        .assert_read(Type::Tagged, ResponseType::Ok)
+        .await
+        .assert_contains("\"foobar@example.com\" rl");
+    imap_jane.send("DELETEACL INBOX foobar@example.com").await;
+    imap_jane.assert_read(Type::Tagged, ResponseType::Ok).await;
+    imap_jane.send("SETACL INBOX jdoe@example.com -a").await;
+    imap_jane.assert_read(Type::Tagged, ResponseType::Ok).await;
 }

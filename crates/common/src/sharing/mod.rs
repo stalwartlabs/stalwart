@@ -48,3 +48,18 @@ impl EffectiveAcl for ArchivedVec<ArchivedAclGrant> {
         acl
     }
 }
+
+pub fn grants_rights_not_held(
+    held: Bitmap<Acl>,
+    current: &[AclGrant],
+    grants: &[AclGrant],
+) -> bool {
+    let held = held.into_inner();
+    grants.iter().any(|grant| {
+        let current = current
+            .iter()
+            .find(|current| current.account_id == grant.account_id)
+            .map_or(0, |current| current.grants.into_inner());
+        grant.grants.into_inner() & !(held | current) != 0
+    })
+}

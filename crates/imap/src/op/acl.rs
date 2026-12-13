@@ -10,7 +10,10 @@ use crate::{
     spawn_op,
 };
 use common::{
-    auth::AccessToken, ipc::CacheInvalidation, network::SessionStream, sharing::EffectiveAcl,
+    auth::AccessToken,
+    ipc::CacheInvalidation,
+    network::SessionStream,
+    sharing::{EffectiveAcl, grants_rights_not_held},
     storage::index::ObjectIndexBuilder,
 };
 use compact_str::ToCompactString;
@@ -264,7 +267,7 @@ impl<T: SessionStream> Session<T> {
 
         spawn_op!(data, {
             // Validate mailbox
-            let (mailbox_id, current_mailbox, _) = data
+            let (mailbox_id, current_mailbox, access_token) = data
                 .get_acl_mailbox(&arguments, true)
                 .await
                 .imap_ctx(&arguments.tag, trc::location!())?;
@@ -337,6 +340,20 @@ impl<T: SessionStream> Session<T> {
                     }
                     ModRightsOp::Remove => (),
                 }
+            }
+
+            if !access_token.is_member(mailbox_id.account_id)
+                && grants_rights_not_held(
+                    current_mailbox.inner.acls.effective_acl(&access_token),
+                    &current_mailbox.inner.acls,
+                    &mailbox.acls,
+                )
+            {
+                return Err(trc::ImapEvent::Error
+                    .into_err()
+                    .details("You cannot grant rights that you do not have yourself.")
+                    .code(ResponseCode::NoPerm)
+                    .id(arguments.tag.to_string()));
             }
 
             if mailbox.acls.len() > data.server.core.groupware.max_shares_per_item {

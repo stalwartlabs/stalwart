@@ -557,6 +557,32 @@ pub async fn test(test: &TestServer) {
             ACL::Rename
         ]
     );
+    // John cannot grant rights he does not hold, to Bill or to himself
+    assert_forbidden(
+        john_client
+            .set_default_account_id(jane.id_string())
+            .mailbox_update_acl(&inbox_id, bill.id_string(), [ACL::ReadItems, ACL::Delete])
+            .await,
+    );
+    assert_forbidden(
+        john_client
+            .set_default_account_id(jane.id_string())
+            .mailbox_update_acl(
+                &inbox_id,
+                john.id_string(),
+                [
+                    ACL::ReadItems,
+                    ACL::AddItems,
+                    ACL::RemoveItems,
+                    ACL::SetKeywords,
+                    ACL::CreateChild,
+                    ACL::Rename,
+                    ACL::Administer,
+                    ACL::Delete,
+                ],
+            )
+            .await,
+    );
     john_client
         .set_default_account_id(jane.id_string())
         .mailbox_update_acl(&inbox_id, bill.id_string(), [ACL::ReadItems])
