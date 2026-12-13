@@ -18,6 +18,7 @@ If you are upgrading from v0.16.x, replace the binary (or run `docker pull`). If
   - JMAP: `FileNode/set` refuses to create a node in, or move a node into, another account's folder unless the user may add children to it, and refuses to move a node out of a folder unless the user may delete from it, so a read-only sharee can no longer write into the owner's folders.
   - iTIP: for messages submitted by a local user, the scheduling sender is the authenticated envelope sender rather than the `From` header, so a local user can no longer cancel or change another user's events by putting the organizer's address in `From`.
   - Mailbox sharing: a sharee holding the share right can no longer grant itself or others rights it does not hold through JMAP `Mailbox/set` `shareWith` or IMAP `SETACL`.
+  - JMAP: the upload endpoint rejects uploads to accounts the caller is not a member of, so a user can no longer store blobs in, or use up the upload quota of, another account.
 
 ## [0.16.27] - 2026-10-18
 

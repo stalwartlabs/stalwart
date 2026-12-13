@@ -37,8 +37,8 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use jmap::{
     api::{
-        ToJmapHttpResponse, event_source::EventSourceHandler, request::RequestHandler,
-        session::SessionHandler,
+        ToJmapHttpResponse, auth::JmapAuthorization, event_source::EventSourceHandler,
+        request::RequestHandler, session::SessionHandler,
     },
     blob::{download::BlobDownload, upload::BlobUpload},
     websocket::upgrade::WebSocketUpgrade,
@@ -182,6 +182,8 @@ impl ParseHttp for Server {
                             self.authenticate_headers(&req, &session).await?;
 
                         if let Some(account_id) = path.next().and_then(|p| Id::from_str(p).ok()) {
+                            access_token.assert_is_member(account_id)?;
+
                             return match fetch_body(
                                 &mut req,
                                 if !access_token.has_permission(Permission::UnlimitedUploads) {

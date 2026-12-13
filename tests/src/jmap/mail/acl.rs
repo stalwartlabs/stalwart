@@ -270,6 +270,17 @@ pub async fn test(test: &TestServer) {
         .await
         .unwrap()
         .take_blob_id();
+    // Uploads into an account John is not a member of are rejected
+    assert!(matches!(
+        john_client
+            .upload(
+                Some(jane.id_string()),
+                b"Subject: uploaded by john into jane's account\r\n\r\ntest".to_vec(),
+                None,
+            )
+            .await,
+        Err(jmap_client::Error::Problem(_))
+    ));
     let mut request = john_client.set_default_account_id(jane.id_string()).build();
     let email_id = request
         .import_email()
