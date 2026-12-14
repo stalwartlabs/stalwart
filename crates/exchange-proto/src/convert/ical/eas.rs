@@ -23,8 +23,8 @@ use super::{
     series::{Series, Span},
     task::task_anchor,
     to_message::{
-        address, alarm_fire, disallows_counter, first_text, importance, keywords,
-        ranged_busy_status, reminder, sensitivity, tz_definition,
+        address, alarm_fire, description_text, disallows_counter, first_text, html_description,
+        importance, keywords, ranged_busy_status, reminder, sensitivity, tz_definition,
     },
 };
 use crate::{
@@ -116,12 +116,14 @@ const NOT_LEAP_MONTH: u8 = 0;
 pub struct EasEvent<'c> {
     pub calendar: Calendar<'c>,
     pub description: Option<&'c str>,
+    pub description_html: Option<&'c str>,
     pub exception_bodies: Vec<(usize, &'c str)>,
 }
 
 pub struct EasTask<'c> {
     pub task: Task<'c>,
     pub description: Option<&'c str>,
+    pub description_html: Option<&'c str>,
 }
 
 pub fn is_event_convertible(ical: &ICalendar) -> bool {
@@ -284,7 +286,8 @@ fn render_event<'c>(
 
     Some(EasEvent {
         calendar,
-        description: first_text(main, &ICalendarProperty::Description),
+        description: description_text(main),
+        description_html: html_description(main),
         exception_bodies,
     })
 }
@@ -411,7 +414,8 @@ pub fn todo_to_eas(ical: &ICalendar) -> Option<EasTask<'_>> {
     }
     Some(EasTask {
         task,
-        description: first_text(main, &ICalendarProperty::Description),
+        description: description_text(main),
+        description_html: html_description(main),
     })
 }
 
@@ -654,7 +658,7 @@ fn exceptions<'c>(
         let mut exception = CalendarException {
             deleted: Some(0),
             exception_start_time: Some(compact(id.0)),
-            instance_id: Some(utc(id.0)),
+            instance_id: Some(compact(id.0)),
             start_time: Some(Compact(start)),
             end_time: Some(Compact(end)),
             all_day_event: Some(u8::from(span.all_day)),
@@ -723,7 +727,7 @@ fn deleted<'c>(instant: Timestamp) -> CalendarException<'c> {
     CalendarException {
         deleted: Some(1),
         exception_start_time: Some(compact(instant)),
-        instance_id: Some(utc(instant)),
+        instance_id: Some(compact(instant)),
         ..Default::default()
     }
 }

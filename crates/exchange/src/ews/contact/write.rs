@@ -25,7 +25,7 @@ use crate::{
 use calcard::vcard::VCard;
 use common::Server;
 use exchange_proto::{
-    convert::vcard::is_contact_group,
+    convert::vcard::{is_contact_group, patch_contact_photo},
     ews::{
         Status,
         contact::{ContactEdit, ContactEditError, ContactFieldSet},
@@ -176,6 +176,23 @@ impl<'x> ContactWriter<'x> {
             Ok(())
         })
         .await
+    }
+
+    pub async fn set_photo(
+        &self,
+        contact: GroupwareRef,
+        photo: Option<&[u8]>,
+    ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
+        Ok(self
+            .commit(contact, None, |card| {
+                if patch_contact_photo(card, photo) {
+                    Ok(())
+                } else {
+                    Err(ItemError::ContentInvalid)
+                }
+            })
+            .await?
+            .and_then(|mut item| item.fields_mut().item_id.take().ok_or(ItemError::NotFound)))
     }
 
     async fn commit(

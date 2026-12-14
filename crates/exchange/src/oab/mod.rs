@@ -10,9 +10,7 @@ pub mod row;
 pub use generate::{OAB_REFRESH, RefreshOutcome, refresh, spawn_refresh};
 pub use row::{OAB_OWNER, OabRow, OabTenant};
 
-use crate::{
-    access::restrict_data_types, autodiscover::Endpoints, mapi::nspi::scan::directory_visible,
-};
+use crate::{autodiscover::Endpoints, mapi::nspi::scan::directory_visible};
 use common::{Server, auth::AccessToken};
 use dav_proto::schema::property::Rfc1123DateTime;
 use exchange_proto::{
@@ -102,7 +100,7 @@ impl OabHandler for Server {
 
 pub fn oab_allowed(server: &Server, access_token: &AccessToken) -> bool {
     let mut types = Bitmap::<DataType>::all();
-    restrict_data_types(access_token, &mut types);
+    access_token.restrict_data_types(&mut types);
     types.contains(DataType::Principal) && directory_visible(server, access_token)
 }
 

@@ -7,11 +7,21 @@
 use crate::registry::{
     EnterpriseRegistry,
     mapping::{
-        RegistryGetResponse, account::account_get, bootstrap::bootstrap_get,
-        calendar_settings::calendar_settings_get, cluster::cluster_node_get,
-        index_queue::index_queue_status_get, log::log_get, public_key::PublicKeyManagement,
-        queued_message::queued_message_get, report::report_get, spam_sample::spam_sample_get,
+        RegistryGetResponse,
+        account::account_get,
+        booking_profile::booking_profile_get,
+        booking_slot::booking_slot_get,
+        bootstrap::bootstrap_get,
+        calendar_settings::calendar_settings_get,
+        cluster::cluster_node_get,
+        index_queue::index_queue_status_get,
+        log::log_get,
+        public_key::PublicKeyManagement,
+        queued_message::queued_message_get,
+        report::report_get,
+        spam_sample::spam_sample_get,
         task::task_get,
+        video_provider::{is_provider_admin, video_provider_get},
     },
 };
 use common::{Server, auth::AccessToken, network::dkim::generate_dkim_public_key};
@@ -20,7 +30,7 @@ use jmap_proto::{
     method::get::{GetRequest, GetResponse},
     object::registry::Registry,
 };
-use jmap_tools::Key;
+use jmap_tools::{Key, Map};
 use registry::{
     jmap::{IntoValue, JmapValue, RegistryValue, ValueOptions},
     schema::{
@@ -30,6 +40,7 @@ use registry::{
     },
     types::id::ObjectId,
 };
+use scheduling::registry::{SchedulingCaches, SharedAccess};
 use store::{ahash::AHashSet, registry::RegistryQuery};
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -67,15 +78,7 @@ impl RegistryGet for Server {
         self.assert_enterprise_object(object_type)?;
 
         let object_flags = object_type.flags();
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let is_tenant_filtered =
-            (object_flags & OBJ_FILTER_TENANT) != 0 && access_token.tenant_id().is_some();
-        // SPDX-SnippetEnd
-        let is_account_filtered = (object_flags & OBJ_FILTER_ACCOUNT) != 0
-            && !access_token.has_permission(Permission::Impersonate);
+        let filters = ObjectFilters::new(object_flags, access_token);
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let has_properties = request.properties.is_some();
         let mut get = RegistryGetResponse {
@@ -103,9 +106,9 @@ impl RegistryGet for Server {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            is_tenant_filtered,
+            is_tenant_filtered: filters.is_tenant_filtered,
             // SPDX-SnippetEnd
-            is_account_filtered,
+            is_account_filtered: filters.is_account_filtered,
         };
         if has_properties {
             get.properties.insert(Property::Id);
@@ -210,7 +213,16 @@ impl RegistryGet for Server {
             | ObjectType::PublicKey
             | ObjectType::DkimSignature
             | ObjectType::Domain
+            | ObjectType::PublicOptOut
+            | ObjectType::BookingPage
+            | ObjectType::Booking
+            | ObjectType::Poll
+            | ObjectType::PollResponse
             | ObjectType::MaskedEmail => registry_object_get(get).await,
+            ObjectType::VideoProvider if !is_provider_admin(access_token) => {
+                video_provider_get(get).await.map(|get| get.into_response())
+            }
+            ObjectType::VideoProvider => registry_object_get(get).await,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -264,6 +276,10 @@ impl RegistryGet for Server {
             ObjectType::CalendarSettings => calendar_settings_get(get)
                 .await
                 .map(|get| get.into_response()),
+            ObjectType::BookingProfile => booking_profile_get(get)
+                .await
+                .map(|get| get.into_response()),
+            ObjectType::BookingSlot => booking_slot_get(get).await.map(|get| get.into_response()),
             ObjectType::AccountSettings
             | ObjectType::ApiKey
             | ObjectType::AccountPassword
@@ -301,12 +317,15 @@ async fn registry_object_get(
     let access_token = get.access_token;
     // SPDX-SnippetEnd
     let object_type = get.object_type;
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    let is_tenant_filtered = get.is_tenant_filtered;
-    // SPDX-SnippetEnd
+    let filters = ObjectFilters {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        is_tenant_filtered: get.is_tenant_filtered,
+        // SPDX-SnippetEnd
+        is_account_filtered: get.is_account_filtered,
+    };
     let is_account_filtered = get.is_account_filtered;
     let is_singleton = (get.object_flags & OBJ_SINGLETON) != 0;
 
@@ -331,26 +350,25 @@ async fn registry_object_get(
             .caused_by(trc::location!())?
     };
     get.response.list.reserve(ids.len());
+    let mut scheduling_caches = scheduling::registry::is_scheduling_type(object_type)
+        .then(|| SchedulingCaches::new(get.access_token));
 
     for id in ids {
-        let object = if let Some(object) = server
+        let mut object = if let Some(object) = server
             .registry()
             .get(ObjectId::new(object_type, id))
             .await
             .caused_by(trc::location!())?
         {
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            let is_tenant_mismatch = is_tenant_filtered
-                && access_token.tenant_id().map(Id::from) != object.inner.member_tenant_id();
-            // SPDX-SnippetEnd
-            #[cfg(not(feature = "enterprise"))]
-            let is_tenant_mismatch = false;
-            if is_tenant_mismatch
-                || (is_account_filtered
-                    && object.inner.account_id() != Some(Id::from(get.account_id)))
+            if filters
+                .hides(
+                    server,
+                    get.access_token,
+                    get.account_id,
+                    &object.inner,
+                    scheduling_caches.as_mut(),
+                )
+                .await?
             {
                 get.not_found(id);
                 continue;
@@ -363,76 +381,18 @@ async fn registry_object_get(
             continue;
         };
 
-        let mut extra_properties: VecMap<Property, _> = VecMap::new();
-        match &object.inner {
-            ObjectInner::DkimSignature(obj)
-                if get.properties.is_empty() || get.properties.contains(&Property::PublicKey) =>
-            {
-                if let Ok(public_key) = generate_dkim_public_key(obj).await {
-                    extra_properties.append(Property::PublicKey, JmapValue::Str(public_key.into()));
-                }
-            }
-            ObjectInner::Account(obj) => {
-                if get.properties.is_empty() || get.properties.contains(&Property::UsedDiskQuota) {
-                    let quota = server.get_used_quota_account(id.document_id()).await?;
-                    extra_properties
-                        .append(Property::UsedDiskQuota, JmapValue::Number(quota.into()));
-                }
-                if get.properties.is_empty() || get.properties.contains(&Property::EmailAddress) {
-                    let (name, domain_id) = match obj.as_ref() {
-                        Account::User(obj) => (obj.name.as_str(), obj.domain_id),
-                        Account::Group(obj) => (obj.name.as_str(), obj.domain_id),
-                        Account::Resource(obj) => (obj.name.as_str(), obj.domain_id),
-                    };
-                    let domain = server.domain_by_id(domain_id.document_id()).await?;
-                    let email = format!(
-                        "{}@{}",
-                        name,
-                        domain.as_ref().map(|d| d.name()).unwrap_or_default()
-                    );
-                    extra_properties.append(Property::EmailAddress, JmapValue::Str(email.into()));
-                }
-            }
-            ObjectInner::MailingList(obj)
-                if get.properties.is_empty()
-                    || get.properties.contains(&Property::EmailAddress) =>
-            {
-                let domain = server.domain_by_id(obj.domain_id.document_id()).await?;
-                let email = format!(
-                    "{}@{}",
-                    obj.name,
-                    domain.as_ref().map(|d| d.name()).unwrap_or_default()
-                );
-                extra_properties.append(Property::EmailAddress, JmapValue::Str(email.into()));
-            }
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            ObjectInner::Tenant(obj)
-                if get.properties.is_empty()
-                    || get.properties.contains(&Property::UsedDiskQuota) =>
-            {
-                let quota = server.get_used_quota_tenant(id.document_id()).await?;
-                extra_properties.append(Property::UsedDiskQuota, JmapValue::Number(quota.into()));
-            }
-            // SPDX-SnippetEnd
-            ObjectInner::PublicKey(obj) => {
-                server
-                    .public_key_properties(obj, &get.properties, &mut extra_properties)
-                    .await?;
-            }
-            ObjectInner::Domain(obj)
-                if get.properties.is_empty() || get.properties.contains(&Property::DnsZoneFile) =>
-            {
-                extra_properties.append(
-                    Property::DnsZoneFile,
-                    JmapValue::Str(server.build_bind_dns_records(id, obj).await?.into()),
-                );
-            }
-            _ => {}
+        if scheduling_caches.is_some() {
+            Box::pin(scheduling::registry::refresh(server, id, &mut object)).await?;
         }
-
+        let extra_properties = computed_properties(
+            server,
+            is_account_filtered,
+            id,
+            &mut object,
+            &get.properties,
+            scheduling_caches.as_mut(),
+        )
+        .await?;
         let mut object = object.into_value_with(value_options);
         if !extra_properties.is_empty()
             && let JmapValue::Object(obj) = &mut object
@@ -446,6 +406,279 @@ async fn registry_object_get(
     }
 
     Ok(get.into_response())
+}
+
+pub(crate) async fn computed_properties(
+    server: &Server,
+    is_account_filtered: bool,
+    id: Id,
+    object: &mut Object,
+    properties: &AHashSet<Property>,
+    caches: Option<&mut SchedulingCaches<'_>>,
+) -> trc::Result<VecMap<Property, JmapValue<'static>>> {
+    let mut extra_properties: VecMap<Property, _> = VecMap::new();
+    if let Some(caches) = caches {
+        let access = if is_account_filtered {
+            caches.access.shared_access(server, &object.inner).await?
+        } else {
+            SharedAccess::Destroy
+        };
+        if match object.inner {
+            ObjectInner::BookingPage(_) => {
+                properties.is_empty() || properties.contains(&Property::PrivateLinks)
+            }
+            ObjectInner::PollResponse(_) => {
+                properties.is_empty() || properties.contains(&Property::Url)
+            }
+            _ => false,
+        } && access >= SharedAccess::Write
+        {
+            Box::pin(scheduling::registry::fill_urls(
+                server,
+                id,
+                &mut object.inner,
+                &mut caches.sites,
+                &mut caches.access,
+            ))
+            .await?;
+        }
+        if (properties.is_empty() || properties.contains(&Property::MyRights))
+            && let Some(rights) = access.rights(&object.inner)
+        {
+            extra_properties.append(Property::MyRights, rights.into_value());
+        }
+        match &object.inner {
+            ObjectInner::Poll(obj) => {
+                if (properties.is_empty() || properties.contains(&Property::Url))
+                    && let Some(url) = Box::pin(caches.sites.poll_url(server, obj)).await?
+                {
+                    extra_properties.append(Property::Url, JmapValue::Str(url.into()));
+                }
+                if properties.contains(&Property::EffectiveTimeZone) {
+                    let zone = Box::pin(caches.zones.poll_zone(server, obj)).await?;
+                    extra_properties.append(Property::EffectiveTimeZone, zone_value(zone));
+                }
+            }
+            ObjectInner::BookingPage(obj) => {
+                if (properties.is_empty() || properties.contains(&Property::Url))
+                    && let Some(url) = Box::pin(caches.sites.page_url(server, obj)).await?
+                {
+                    extra_properties.append(Property::Url, JmapValue::Str(url.into()));
+                }
+                if properties.contains(&Property::EffectiveTimeZone) {
+                    let zone = Box::pin(caches.zones.page_zone(server, id, obj)).await?;
+                    extra_properties.append(Property::EffectiveTimeZone, zone_value(zone));
+                }
+                if properties.contains(&Property::ScheduleNames) {
+                    let names = Box::pin(caches.zones.schedule_names(server, obj.account_id))
+                        .await?
+                        .map(|name| JmapValue::Str(name.to_string().into()))
+                        .collect();
+                    extra_properties.append(Property::ScheduleNames, JmapValue::Array(names));
+                }
+            }
+            ObjectInner::Booking(obj) if properties.contains(&Property::EffectiveTimeZone) => {
+                let zone = Box::pin(caches.zones.booking_zone(server, obj)).await?;
+                extra_properties.append(Property::EffectiveTimeZone, zone_value(zone));
+            }
+            _ => {}
+        }
+    }
+
+    match &object.inner {
+        ObjectInner::DkimSignature(obj)
+            if properties.is_empty() || properties.contains(&Property::PublicKey) =>
+        {
+            if let Ok(public_key) = generate_dkim_public_key(obj).await {
+                extra_properties.append(Property::PublicKey, JmapValue::Str(public_key.into()));
+            }
+        }
+        ObjectInner::Account(obj) => {
+            if properties.is_empty() || properties.contains(&Property::UsedDiskQuota) {
+                let quota = server.get_used_quota_account(id.document_id()).await?;
+                extra_properties.append(Property::UsedDiskQuota, JmapValue::Number(quota.into()));
+            }
+            if properties.is_empty() || properties.contains(&Property::EmailAddress) {
+                let (name, domain_id) = match obj.as_ref() {
+                    Account::User(obj) => (obj.name.as_str(), obj.domain_id),
+                    Account::Group(obj) => (obj.name.as_str(), obj.domain_id),
+                    Account::Resource(obj) => (obj.name.as_str(), obj.domain_id),
+                };
+                let domain = server.domain_by_id(domain_id.document_id()).await?;
+                let email = format!(
+                    "{}@{}",
+                    name,
+                    domain.as_ref().map(|d| d.name()).unwrap_or_default()
+                );
+                extra_properties.append(Property::EmailAddress, JmapValue::Str(email.into()));
+            }
+        }
+        ObjectInner::MailingList(obj)
+            if properties.is_empty() || properties.contains(&Property::EmailAddress) =>
+        {
+            let domain = server.domain_by_id(obj.domain_id.document_id()).await?;
+            let email = format!(
+                "{}@{}",
+                obj.name,
+                domain.as_ref().map(|d| d.name()).unwrap_or_default()
+            );
+            extra_properties.append(Property::EmailAddress, JmapValue::Str(email.into()));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        ObjectInner::Tenant(obj)
+            if properties.is_empty() || properties.contains(&Property::UsedDiskQuota) =>
+        {
+            let quota = server.get_used_quota_tenant(id.document_id()).await?;
+            extra_properties.append(Property::UsedDiskQuota, JmapValue::Number(quota.into()));
+        }
+        // SPDX-SnippetEnd
+        ObjectInner::PublicKey(obj) => {
+            server
+                .public_key_properties(obj, properties, &mut extra_properties)
+                .await?;
+        }
+        ObjectInner::Domain(obj)
+            if properties.is_empty() || properties.contains(&Property::DnsZoneFile) =>
+        {
+            extra_properties.append(
+                Property::DnsZoneFile,
+                JmapValue::Str(server.build_bind_dns_records(id, obj).await?.into()),
+            );
+        }
+        _ => {}
+    }
+
+    Ok(extra_properties)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectFilters {
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    pub is_tenant_filtered: bool,
+    // SPDX-SnippetEnd
+    pub is_account_filtered: bool,
+}
+
+impl ObjectFilters {
+    pub(crate) fn new(object_flags: u64, access_token: &AccessToken) -> Self {
+        ObjectFilters {
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            is_tenant_filtered: (object_flags & OBJ_FILTER_TENANT) != 0
+                && access_token.tenant_id().is_some(),
+            // SPDX-SnippetEnd
+            is_account_filtered: (object_flags & OBJ_FILTER_ACCOUNT) != 0
+                && !access_token.has_permission(Permission::Impersonate),
+        }
+    }
+
+    pub(crate) async fn hides(
+        self,
+        server: &Server,
+        access_token: &AccessToken,
+        account_id: u32,
+        object: &ObjectInner,
+        caches: Option<&mut SchedulingCaches<'_>>,
+    ) -> trc::Result<bool> {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.is_tenant_filtered
+            && access_token.tenant_id().map(Id::from) != object.member_tenant_id()
+        {
+            return Ok(true);
+        }
+        // SPDX-SnippetEnd
+        if !self.is_account_filtered
+            || (object.account_id() == Some(Id::from(account_id))
+                && access_token.is_member(account_id))
+        {
+            return Ok(false);
+        }
+        match caches {
+            Some(caches) if scheduling::registry::is_scheduling_object(object) => {
+                Ok(caches.access.shared_access(server, object).await? == SharedAccess::None)
+            }
+            _ => Ok(true),
+        }
+    }
+}
+
+pub(crate) async fn visible_object(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    caches: &mut SchedulingCaches<'_>,
+    id: ObjectId,
+) -> trc::Result<Option<ObjectInner>> {
+    let Some(object) = server
+        .registry()
+        .get(id)
+        .await
+        .caused_by(trc::location!())?
+    else {
+        return Ok(None);
+    };
+    if ObjectFilters::new(id.object().flags(), access_token)
+        .hides(
+            server,
+            access_token,
+            account_id,
+            &object.inner,
+            Some(caches),
+        )
+        .await?
+    {
+        Ok(None)
+    } else {
+        Ok(Some(object.inner))
+    }
+}
+
+pub(crate) fn created_value(
+    server: &Server,
+    id: Id,
+    object: Object,
+    sent: &[Property],
+    response: Map<'static, Property, RegistryValue>,
+    is_account_filtered: bool,
+    is_tenant_removed: bool,
+) -> JmapValue<'static> {
+    let hide_account = !is_tenant_removed
+        && is_account_filtered
+        && !scheduling::registry::is_scheduling_object(&object.inner);
+    let mut value = object.into_value_with(ValueOptions {
+        include_secrets: server.core.network.include_secrets,
+    });
+    if let JmapValue::Object(created) = &mut value {
+        created.as_mut_vec().retain(|(key, _)| {
+            key.as_property().is_some_and(|property| {
+                !sent.contains(property) && !(hide_account && *property == Property::AccountId)
+            })
+        });
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if is_tenant_removed {
+            created.remove(&Key::Property(Property::MemberTenantId));
+        }
+        // SPDX-SnippetEnd
+        for (key, value) in response.into_vec() {
+            created.insert(key, value);
+        }
+        created.insert(Property::Id, RegistryValue::Id(id));
+    }
+    value
 }
 
 impl RegistryGetResponse<'_> {
@@ -464,7 +697,10 @@ impl RegistryGetResponse<'_> {
         // SPDX-SnippetEnd
         #[cfg(not(feature = "enterprise"))]
         let is_tenant_removed = false;
-        if !is_tenant_removed && self.is_account_filtered {
+        if !is_tenant_removed
+            && self.is_account_filtered
+            && !scheduling::registry::is_scheduling_type(self.object_type)
+        {
             object_map.remove(&Key::Property(Property::AccountId));
         }
 
@@ -492,4 +728,8 @@ impl RegistryGetResponse<'_> {
     pub fn into_response(self) -> GetResponse<Registry> {
         self.response
     }
+}
+
+fn zone_value(zone: Option<&'static str>) -> JmapValue<'static> {
+    zone.map_or(JmapValue::Null, |zone| JmapValue::Str(zone.into()))
 }

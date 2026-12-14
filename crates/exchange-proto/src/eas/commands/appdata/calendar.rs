@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use super::{Attachments, Body, Compact, List, Location, OrEmpty, eas_struct};
 use crate::common::base64::Base64Text;
 use crate::eas::tokens::tag::{airsyncbase as asb, calendar as cal, meeting_response};
-use crate::eas::types::EasDateTime;
 
 pub type Categories<'a> = List<Cow<'a, str>, { cal::CATEGORY.raw() }>;
 pub type Attendees<'a> = List<Attendee<'a>, { cal::ATTENDEE.raw() }>;
@@ -86,7 +85,7 @@ eas_struct!(CalendarException<'a> {
     all_day_event: u8 = cal::ALL_DAY_EVENT,
     reminder: OrEmpty<u32> = cal::REMINDER,
     dt_stamp: Compact = cal::DT_STAMP,
-    instance_id: EasDateTime = asb::INSTANCE_ID,
+    instance_id: Compact = asb::INSTANCE_ID,
     meeting_status: u8 = cal::MEETING_STATUS,
     attendees: Attendees<'a> = cal::ATTENDEES,
     appointment_reply_time: Compact = cal::APPOINTMENT_REPLY_TIME,

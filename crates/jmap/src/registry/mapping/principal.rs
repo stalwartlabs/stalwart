@@ -430,6 +430,7 @@ pub fn tenant_object_quota(object: &ObjectInner) -> Option<TenantStorageQuota> {
         ObjectInner::DnsServer(_) => Some(TenantStorageQuota::MaxDnsServers),
         ObjectInner::Directory(_) => Some(TenantStorageQuota::MaxDirectories),
         ObjectInner::AcmeProvider(_) => Some(TenantStorageQuota::MaxAcmeProviders),
+        ObjectInner::VideoProvider(_) => Some(TenantStorageQuota::MaxVideoProviders),
         _ => None,
     }
 }

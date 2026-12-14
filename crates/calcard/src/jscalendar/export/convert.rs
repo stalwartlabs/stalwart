@@ -563,9 +563,9 @@ impl ICalendar {
                                 (Key::Property(JSCalendarProperty::SentBy), Value::Str(text))
                                     if has_address =>
                                 {
-                                    entry.params.push(ICalendarParameter::sent_by(Uri::parse(
-                                        text.into_owned(),
-                                    )));
+                                    entry.params.push(ICalendarParameter::sent_by(
+                                        sent_by::uri_from_address(text.into_owned()),
+                                    ));
                                 }
                                 (
                                     Key::Property(JSCalendarProperty::Description),
@@ -634,31 +634,12 @@ impl ICalendar {
                             }
                         }
 
-                        match (description, description_content_type) {
-                            (Some(description), Some(content_type)) => {
-                                participant.entries.push(
-                                    ICalendarEntry::new(ICalendarProperty::StyledDescription)
-                                        .with_param(ICalendarParameter::fmttype(
-                                            content_type.into_owned(),
-                                        ))
-                                        .with_value(description.into_owned())
-                                        .import_converted(
-                                            &[JSCalendarProperty::Description],
-                                            &mut item_conversions,
-                                        ),
-                                );
-                            }
-                            (Some(description), None) => {
-                                participant.entries.push(
-                                    ICalendarEntry::new(ICalendarProperty::Description)
-                                        .with_value(description.into_owned())
-                                        .import_converted(
-                                            &[JSCalendarProperty::Description],
-                                            &mut item_conversions,
-                                        ),
-                                );
-                            }
-                            _ => {}
+                        if let Some(description) = description {
+                            participant.add_description(
+                                description,
+                                description_content_type,
+                                &mut item_conversions,
+                            );
                         }
 
                         let mut partstat = match (status, progress) {
@@ -1593,28 +1574,11 @@ impl ICalendar {
                     | ICalendarComponentType::VTodo
                     | ICalendarComponentType::VCalendar,
                 ) => {
-                    if let Some(description_content_type) = description_content_type.take() {
-                        component.entries.push(
-                            ICalendarEntry::new(ICalendarProperty::StyledDescription)
-                                .with_value(text.into_owned())
-                                .with_param(ICalendarParameter::fmttype(
-                                    description_content_type.into_owned(),
-                                ))
-                                .import_converted(
-                                    &[JSCalendarProperty::Description],
-                                    &mut root_conversions,
-                                ),
-                        );
-                    } else {
-                        component.entries.push(
-                            ICalendarEntry::new(ICalendarProperty::Description)
-                                .with_value(text.into_owned())
-                                .import_converted(
-                                    &[JSCalendarProperty::Description],
-                                    &mut root_conversions,
-                                ),
-                        );
-                    }
+                    component.add_description(
+                        text,
+                        description_content_type.take(),
+                        &mut root_conversions,
+                    );
                 }
                 (
                     JSCalendarProperty::RecurrenceRule,
@@ -2389,7 +2353,7 @@ impl ICalendar {
                     .iter()
                     .any(|param| param.name == ICalendarParameterName::SentBy)
             {
-                organizer_params.push(ICalendarParameter::sent_by(Uri::parse(
+                organizer_params.push(ICalendarParameter::sent_by(sent_by::uri_from_address(
                     sent_by.into_owned(),
                 )));
             }

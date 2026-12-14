@@ -25,7 +25,8 @@ use crate::{
     },
     ews::{
         item_edit::{
-            CommonField, cleared_value, common_field, extended_value, with_appended_categories,
+            CommonField, cleared_value, common_field, definition_zone, extended_value, named_zone,
+            utc_in, with_appended_categories,
         },
         schema::{LegacyFreeBusy, UnindexedField},
         types::{
@@ -39,12 +40,15 @@ use crate::{
     },
     mapi::prop::{OwnedPropValue, PropType},
 };
-use calcard::icalendar::{
-    ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarProperty,
+use calcard::{
+    common::timezone::Tz,
+    icalendar::{ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarProperty},
 };
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
-const CREATE_FIELDS: [UnindexedField; 16] = [
+const CREATE_FIELDS: [UnindexedField; 17] = [
+    UnindexedField::CalendarStartTimeZone,
+    UnindexedField::CalendarEndTimeZone,
     UnindexedField::ItemSubject,
     UnindexedField::ItemBody,
     UnindexedField::ItemSensitivity,
@@ -57,7 +61,6 @@ const CREATE_FIELDS: [UnindexedField; 16] = [
     UnindexedField::CalendarIsAllDayEvent,
     UnindexedField::CalendarLegacyFreeBusyStatus,
     UnindexedField::CalendarLocation,
-    UnindexedField::CalendarStartTimeZone,
     UnindexedField::CalendarConferenceType,
     UnindexedField::CalendarAllowNewTimeProposal,
     UnindexedField::CalendarIsResponseRequested,
@@ -85,7 +88,10 @@ pub enum CalendarEditError {
 pub struct CalendarEdit {
     props: PropBag,
     appended_categories: Vec<Box<str>>,
-    start_zone: Option<Box<str>>,
+    start_zone: Option<Tz>,
+    request_zone: Tz,
+    start_tz: Option<Tz>,
+    end_tz: Option<Tz>,
     recurrence: Option<RecurrenceEdit>,
     attendees: AttendeeLists,
     response_requested: Option<bool>,
@@ -116,11 +122,14 @@ impl RecurrenceEdit {
 }
 
 impl CalendarEdit {
-    pub fn new(max_attendees: usize) -> Self {
+    pub fn new(max_attendees: usize, request_zone: Tz) -> Self {
         CalendarEdit {
             props: PropBag::default(),
             appended_categories: Vec::new(),
             start_zone: None,
+            request_zone,
+            start_tz: None,
+            end_tz: None,
             recurrence: None,
             attendees: AttendeeLists::default(),
             response_requested: None,
@@ -131,8 +140,17 @@ impl CalendarEdit {
     pub fn from_item(
         item: &CalendarItem<'_>,
         max_attendees: usize,
+        request_zone: Tz,
     ) -> Result<Self, CalendarEditError> {
-        let mut edit = CalendarEdit::new(max_attendees);
+        let mut edit = CalendarEdit::new(max_attendees, request_zone);
+        let meeting_tz = item
+            .calendar
+            .meeting_time_zone
+            .as_ref()
+            .and_then(|zone| zone.time_zone_name.as_deref())
+            .and_then(named_zone);
+        edit.start_tz = meeting_tz;
+        edit.end_tz = meeting_tz;
         let source = Source::Set(item);
         for field in CREATE_FIELDS {
             edit.field(field, &source)?;
@@ -224,6 +242,14 @@ impl CalendarEdit {
             self.props
                 .set(REMINDER_SET.key(), OwnedPropValue::Bool(true));
         }
+    }
+
+    pub fn changes(&mut self, changes: &[ItemChange<'_>]) -> Result<(), CalendarEditError> {
+        let zones = changes.iter().filter(|change| is_zone_change(change));
+        let others = changes.iter().filter(|change| !is_zone_change(change));
+        zones
+            .chain(others)
+            .try_for_each(|change| self.change(change))
     }
 
     pub fn change(&mut self, change: &ItemChange<'_>) -> Result<(), CalendarEditError> {
@@ -378,14 +404,11 @@ impl CalendarEdit {
                 }
             }
         }
-        if let Some(blob) = self
-            .start_zone
-            .as_deref()
-            .and_then(|name| zone_definition_blob(name, self.start_year()))
-        {
-            props
-                .to_mut()
-                .set(TZDEF_START.key(), OwnedPropValue::Binary(blob.into()));
+        if let Some(zone) = self.start_zone {
+            props.to_mut().set(
+                TZDEF_START.key(),
+                OwnedPropValue::Binary(zone_definition_blob(zone, self.start_year()).into()),
+            );
         }
         let previous = match &self.recurrence {
             Some(RecurrenceEdit::Set(_)) => event_series_start(ical),
@@ -470,18 +493,27 @@ impl CalendarEdit {
             UnindexedField::ItemReminderNextTime => {
                 match item.map(|item| item.item.reminder_next_time.as_ref()) {
                     Some(None) => return Ok(false),
-                    Some(Some(date)) => (REMINDER_SIGNAL_TIME.prop(), time_value(date)?),
+                    Some(Some(date)) => (
+                        REMINDER_SIGNAL_TIME.prop(),
+                        time_value(date, self.start_tz.unwrap_or(self.request_zone))?,
+                    ),
                     None => return Err(CalendarEditError::InvalidPropertySet),
                 }
             }
             UnindexedField::CalendarStart => match item.map(|item| item.calendar.start.as_ref()) {
                 Some(None) => return Ok(false),
-                Some(Some(date)) => (START_WHOLE.prop(), time_value(date)?),
+                Some(Some(date)) => (
+                    START_WHOLE.prop(),
+                    time_value(date, self.start_tz.unwrap_or(self.request_zone))?,
+                ),
                 None => return Err(CalendarEditError::InvalidPropertySet),
             },
             UnindexedField::CalendarEnd => match item.map(|item| item.calendar.end.as_ref()) {
                 Some(None) => return Ok(false),
-                Some(Some(date)) => (END_WHOLE.prop(), time_value(date)?),
+                Some(Some(date)) => (
+                    END_WHOLE.prop(),
+                    time_value(date, self.end_tz.unwrap_or(self.request_zone))?,
+                ),
                 None => return Err(CalendarEditError::InvalidPropertySet),
             },
             UnindexedField::CalendarIsAllDayEvent => {
@@ -534,9 +566,21 @@ impl CalendarEdit {
                 match item.map(|item| item.calendar.start_time_zone.as_ref()) {
                     Some(None) => return Ok(false),
                     Some(Some(zone)) => {
-                        self.start_zone = zone.id.as_deref().map(Box::from);
+                        self.start_zone = definition_zone(zone);
+                        self.start_tz = self.start_zone;
                     }
-                    None => self.start_zone = None,
+                    None => {
+                        self.start_zone = None;
+                        self.start_tz = None;
+                    }
+                }
+                return Ok(true);
+            }
+            UnindexedField::CalendarEndTimeZone => {
+                match item.map(|item| item.calendar.end_time_zone.as_ref()) {
+                    Some(None) => return Ok(false),
+                    Some(Some(zone)) => self.end_tz = definition_zone(zone),
+                    None => self.end_tz = None,
                 }
                 return Ok(true);
             }
@@ -564,7 +608,6 @@ fn is_unstored(field: UnindexedField) -> bool {
             UnindexedField::ItemItemClass
                 | UnindexedField::CalendarUid
                 | UnindexedField::CalendarWhen
-                | UnindexedField::CalendarEndTimeZone
                 | UnindexedField::CalendarMeetingTimeZone
                 | UnindexedField::CalendarTimeZone
                 | UnindexedField::CalendarMeetingWorkspaceUrl
@@ -626,8 +669,22 @@ fn master_event(ical: &ICalendar) -> Option<&ICalendarComponent> {
     })
 }
 
-fn time_value(date: &DateTime) -> Result<OwnedPropValue, CalendarEditError> {
-    date.to_utc()
+fn is_zone_change(change: &ItemChange<'_>) -> bool {
+    matches!(
+        change,
+        ItemChange::Set {
+            path: Path::Field(
+                UnindexedField::CalendarStartTimeZone | UnindexedField::CalendarEndTimeZone
+            ),
+            ..
+        } | ItemChange::Delete(Path::Field(
+            UnindexedField::CalendarStartTimeZone | UnindexedField::CalendarEndTimeZone
+        ))
+    )
+}
+
+fn time_value(date: &DateTime, zone: Tz) -> Result<OwnedPropValue, CalendarEditError> {
+    utc_in(date, zone)
         .map(|seconds| OwnedPropValue::Time(FileTime::from_utc(seconds, 0)))
         .ok_or(CalendarEditError::InvalidPropertySet)
 }

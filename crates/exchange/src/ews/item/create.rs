@@ -919,7 +919,7 @@ pub(super) fn message_raw(
     }
 }
 
-pub(super) fn decoded<'x>(
+pub(crate) fn decoded<'x>(
     binary: &'x XBinary<'_>,
     max_size: usize,
     invalid: ItemError,

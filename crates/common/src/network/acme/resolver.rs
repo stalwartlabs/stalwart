@@ -10,8 +10,8 @@ use crate::{
 };
 use compact_str::{CompactString, ToCompactString};
 use rustls::{
-    ServerConfig,
-    crypto::aws_lc_rs::sign::any_ecdsa_type,
+    Error, ServerConfig,
+    crypto::aws_lc_rs::{default_provider, sign::any_ecdsa_type},
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -96,12 +96,15 @@ impl ResolvesServerCert for StaticResolver {
     }
 }
 
-pub(crate) fn build_acme_static_resolver(key: Option<Arc<CertifiedKey>>) -> Arc<ServerConfig> {
-    let mut challenge = ServerConfig::builder()
+pub(crate) fn build_acme_static_resolver(
+    key: Option<Arc<CertifiedKey>>,
+) -> Result<Arc<ServerConfig>, Error> {
+    let mut challenge = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(StaticResolver { key }));
     challenge.alpn_protocols.push(ACME_TLS_ALPN_NAME.to_vec());
-    Arc::new(challenge)
+    Ok(Arc::new(challenge))
 }
 
 pub trait IsTlsAlpnChallenge {

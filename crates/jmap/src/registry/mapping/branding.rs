@@ -28,7 +28,10 @@ use registry::schema::{
 #[cfg(feature = "enterprise")]
 use trc::AddContext;
 #[cfg(feature = "enterprise")]
-use utils::{map::vec_map::VecMap, outbound::OutboundPolicy};
+use utils::{
+    map::vec_map::VecMap,
+    outbound::{OutboundPolicy, OutboundTarget},
+};
 // SPDX-SnippetEnd
 
 const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
@@ -139,7 +142,15 @@ pub(crate) async fn validate_brand(
             if let Some(value) = value
                 && old_value.is_none_or(|old| old.as_ref() != Some(value))
                 && !value.trim().is_empty()
-                && let Err(err) = validate_image(value, kind, target.policy)
+                && let Err(err) = validate_image(
+                    value,
+                    kind,
+                    &server
+                        .core
+                        .network
+                        .tenant_trusted_destinations
+                        .access_for(target.policy, OutboundTarget::Url(value)),
+                )
             {
                 return Ok(Err(invalid(&target, property).with_description(err)));
             }

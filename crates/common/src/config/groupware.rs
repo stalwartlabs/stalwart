@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::storage::dav::canonical_calcard_segment;
+use crate::{config::scheduling::SchedulingConfig, storage::dav::canonical_calcard_segment};
 use calcard::vcard::VCardVersion;
 use registry::schema::{
     enums::VCardVersion as RegistryVCardVersion,
@@ -55,6 +55,7 @@ pub struct GroupwareConfig {
     pub itip_http_rsvp_expiration: u64,
     pub itip_inbox_auto_expunge: Option<u64>,
     pub itip_template: Template<CalendarTemplateVariable>,
+    pub scheduling: SchedulingConfig,
 
     // Addressbook settings
     pub max_vcard_size: usize,
@@ -115,6 +116,9 @@ pub enum CalendarTemplateVariable {
     LogoWide,
     LogoText,
     BrandHeader,
+    Code,
+    Note,
+    Quote,
 }
 
 impl GroupwareConfig {
@@ -128,6 +132,7 @@ impl GroupwareConfig {
         let share = bp.setting_infallible::<Sharing>().await;
         let dr = bp.setting_infallible::<DataRetention>().await;
         let system = bp.setting_infallible::<SystemSettings>().await;
+        let scheduling = SchedulingConfig::parse(bp, &sched, &dr, &system).await;
 
         GroupwareConfig {
             max_request_size: dav.max_request_size as usize,
@@ -185,20 +190,9 @@ impl GroupwareConfig {
             itip_inbox_auto_expunge: dr
                 .expunge_scheduling_inbox_after
                 .map(|d| d.into_inner().as_secs()),
-            itip_http_rsvp_url: if sched.http_rsvp_enable {
-                if let Some(url) = sched
-                    .http_rsvp_url
-                    .as_deref()
-                    .map(|v| v.trim().trim_end_matches('/'))
-                    .filter(|v| !v.is_empty())
-                {
-                    Some(url.to_string())
-                } else {
-                    Some(format!("https://{}/calendar/rsvp", system.default_hostname))
-                }
-            } else {
-                None
-            },
+            itip_http_rsvp_url: sched
+                .http_rsvp_enable
+                .then(|| format!("{}/rsvp", scheduling.public_url)),
             max_shares_per_item: share.max_shares as usize,
             allow_directory_query: share.allow_directory_queries,
             list_mailing_lists: share.allow_directory_queries && share.list_mailing_lists,
@@ -208,6 +202,7 @@ impl GroupwareConfig {
                 "/../../resources/html-templates/calendar-invite.html.min"
             ))))
             .expect("Failed to parse calendar template"),
+            scheduling,
         }
     }
 }
@@ -223,7 +218,7 @@ const EMAIL_ACCENT_COLORS: [(&str, &str); 8] = [
     ("45212d", "{{accent_tint_strong_dark}}"),
 ];
 
-fn email_template(source: &str) -> String {
+pub(crate) fn email_template(source: &str) -> String {
     let mut template = String::with_capacity(source.len() + 256);
     let mut rest = source;
     while let Some((head, tail)) = rest.split_once('#') {
@@ -297,6 +292,9 @@ impl FromStr for CalendarTemplateVariable {
             "logo_wide" => CalendarTemplateVariable::LogoWide,
             "logo_text" => CalendarTemplateVariable::LogoText,
             "brand_header" => CalendarTemplateVariable::BrandHeader,
+            "code" => CalendarTemplateVariable::Code,
+            "note" => CalendarTemplateVariable::Note,
+            "quote" => CalendarTemplateVariable::Quote,
         )
         .copied()
         .ok_or_else(|| format!("Unknown calendar template variable: {s}"))

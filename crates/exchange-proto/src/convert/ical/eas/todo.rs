@@ -26,7 +26,7 @@ use crate::{
     convert::{
         ConvertError,
         ical::{
-            patch::{TimeTarget, remove_other, set_text, set_value},
+            patch::{TimeTarget, remove_other, set_html_description, set_text, set_value},
             props::{
                 CDO_IMPORTANCE_NAME, PERSONAL_CLASS, REMINDER_DESCRIPTION, importance, sensitivity,
             },
@@ -53,6 +53,7 @@ pub enum TaskWrite {
 pub struct TaskUpdate<'x> {
     pub task: &'x Task<'x>,
     pub description: Option<&'x str>,
+    pub description_html: Option<&'x str>,
     pub write: TaskWrite,
     pub now: Timestamp,
 }
@@ -103,6 +104,7 @@ pub(super) struct RuleEdit {
 struct Plan {
     summary: Option<String>,
     description: Option<String>,
+    description_html: Option<String>,
     priority: Option<i64>,
     class: Option<Edit<ICalendarValue>>,
     categories: Option<Vec<String>>,
@@ -125,6 +127,7 @@ impl Plan {
         let EasTask {
             task: current,
             description,
+            description_html,
         } = todo_to_eas(ical).ok_or(ConvertError::Unsupported)?;
         let given = update.task;
         let mut plan = Plan::default();
@@ -137,6 +140,11 @@ impl Plan {
             && non_empty(Some(text)) != description
         {
             plan.description = Some(text.to_string());
+        }
+        if let Some(html) = update.description_html
+            && Some(html) != description_html
+        {
+            plan.description_html = Some(html.to_string());
         }
         plan.priority = given
             .importance
@@ -232,6 +240,7 @@ impl Plan {
     fn is_empty(&self) -> bool {
         self.summary.is_none()
             && self.description.is_none()
+            && self.description_html.is_none()
             && self.priority.is_none()
             && self.class.is_none()
             && self.categories.is_none()
@@ -251,8 +260,14 @@ impl Plan {
         if let Some(summary) = &self.summary {
             set_text(component, ICalendarProperty::Summary, summary);
         }
-        if let Some(description) = &self.description {
-            set_text(component, ICalendarProperty::Description, description);
+        match (&self.description_html, &self.description) {
+            (Some(html), description) => {
+                set_html_description(component, html, description.as_deref())
+            }
+            (None, Some(description)) => {
+                set_text(component, ICalendarProperty::Description, description)
+            }
+            (None, None) => {}
         }
         if let Some(priority) = self.priority {
             set_value(

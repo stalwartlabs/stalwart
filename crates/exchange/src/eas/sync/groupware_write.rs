@@ -11,7 +11,11 @@ use super::{
 };
 use crate::{
     access::{WriteOp, allows_write},
-    eas::{context::EasContext, convert::body::incoming_text, folder_sync::MAX_STATE_ATTEMPTS},
+    eas::{
+        context::EasContext,
+        convert::body::{incoming_html, incoming_text},
+        folder_sync::MAX_STATE_ATTEMPTS,
+    },
     groupware_write::{
         EventEdit, WriteFailure, assert_card_room, card_failure, card_name, card_size, ical_size,
         new_card, new_uid, store_failure,
@@ -611,6 +615,7 @@ impl<'x> GroupwareWriter<'x> {
         let update = TaskUpdate {
             task: &task,
             description: description.as_deref(),
+            description_html: task.body.as_ref().and_then(incoming_html),
             write: TaskWrite::Add,
             now,
         };
@@ -680,6 +685,7 @@ impl<'x> GroupwareWriter<'x> {
         let update = EventUpdate {
             calendar: &calendar,
             description: description.as_deref(),
+            description_html: calendar.body.as_ref().and_then(incoming_html),
             organizer: writer
                 .account_info
                 .addresses()
@@ -762,6 +768,7 @@ impl<'x> GroupwareWriter<'x> {
         let update = TaskUpdate {
             task: &task,
             description: description.as_deref(),
+            description_html: task.body.as_ref().and_then(incoming_html),
             write: TaskWrite::Change,
             now: Timestamp::now(),
         };
@@ -807,6 +814,7 @@ impl<'x> GroupwareWriter<'x> {
         let change = calendar.as_deref().map(|calendar| EventChange {
             calendar,
             description: description.as_deref(),
+            description_html: calendar.body.as_ref().and_then(incoming_html),
             owner: writer.account_info.addresses(),
             version: self.ctx.version,
             ghosting: self.ghosting,

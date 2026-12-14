@@ -10,7 +10,7 @@ use compact_str::ToCompactString;
 use http_proto::*;
 use hyper::StatusCode;
 use hyper_util::rt::TokioIo;
-use std::future::Future;
+use std::{future::Future, time::Instant};
 use tokio_tungstenite::WebSocketStream;
 use trc::JmapEvent;
 use tungstenite::{
@@ -24,6 +24,7 @@ pub trait WebSocketUpgrade: Sync + Send {
         req: HttpRequest,
         access_token: AccessToken,
         epoch: RevocationEpoch,
+        token_expiry: Option<Instant>,
         session: HttpSessionData,
     ) -> impl Future<Output = trc::Result<HttpResponse>> + Send;
 }
@@ -34,6 +35,7 @@ impl WebSocketUpgrade for Server {
         req: HttpRequest,
         access_token: AccessToken,
         epoch: RevocationEpoch,
+        token_expiry: Option<Instant>,
         session: HttpSessionData,
     ) -> trc::Result<HttpResponse> {
         let headers = req.headers();
@@ -99,6 +101,7 @@ impl WebSocketUpgrade for Server {
                         .await,
                         access_token,
                         epoch,
+                        token_expiry,
                         session,
                     )
                     .await;

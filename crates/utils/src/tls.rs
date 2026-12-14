@@ -54,7 +54,10 @@ impl Default for TlsClientMaterial {
 
 impl TlsClientMaterial {
     pub fn client_config(&self, allow_invalid_certs: bool) -> Result<ClientConfig, String> {
-        let builder = ClientConfig::builder();
+        let provider = Arc::new(default_provider());
+        let builder = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("Failed to build TLS client config: {err}"))?;
         let builder = match &self.trust {
             _ if allow_invalid_certs => builder
                 .dangerous()
@@ -67,7 +70,10 @@ impl TlsClientMaterial {
                 revocation_lists,
                 verify_hostname,
             } => {
-                let mut verifier = WebPkiServerVerifier::builder(root_store(ca_certificates)?);
+                let mut verifier = WebPkiServerVerifier::builder_with_provider(
+                    root_store(ca_certificates)?,
+                    provider,
+                );
                 if let Some(revocation_lists) = revocation_lists {
                     verifier = verifier
                         .with_crls(revocation_list(revocation_lists)?)

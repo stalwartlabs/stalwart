@@ -112,6 +112,7 @@ pub(crate) async fn admitted(
         .map(|(access, visible)| EwsContext {
             version: ctx.version,
             precision: ctx.precision,
+            time_zone: ctx.time_zone,
             account: EwsAccount {
                 account_id,
                 data_types: ctx.account.data_types,

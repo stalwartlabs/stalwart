@@ -16,33 +16,27 @@ use reqwest::Response;
 use std::time::Duration;
 use utils::{
     HttpLimitResponse,
-    outbound::{OutboundClient, OutboundPolicy, Redirects},
+    outbound::{OutboundAccess, OutboundClient, Redirects},
 };
 
 const MAX_ERROR_BODY_LEN: usize = 512;
 const MAX_RESPONSE_LEN: usize = 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
-#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
-pub(crate) fn acme_client(provider: &AcmeProvider) -> OutboundClient {
+#[cfg_attr(
+    not(any(feature = "dev_mode", stalwart_tests)),
+    allow(unused_variables)
+)]
+pub(crate) fn acme_client(provider: &AcmeProvider, access: OutboundAccess) -> OutboundClient {
     #[cfg(any(feature = "dev_mode", stalwart_tests))]
     let allow_invalid_certs = provider.directory.starts_with("https://localhost")
         || provider.directory.starts_with("https://127.0.0.1");
     #[cfg(not(any(feature = "dev_mode", stalwart_tests)))]
     let allow_invalid_certs = false;
 
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    let policy = OutboundPolicy::for_tenant(provider.member_tenant_id);
-    // SPDX-SnippetEnd
-    #[cfg(not(feature = "enterprise"))]
-    let policy = OutboundPolicy::Trusted;
-
     OutboundClient::new(
         utils::http::http1_client_builder(allow_invalid_certs).timeout(Duration::from_secs(30)),
-        policy,
+        access,
         Redirects::Limited(MAX_REDIRECTS),
     )
 }

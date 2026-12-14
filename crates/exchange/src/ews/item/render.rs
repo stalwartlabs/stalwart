@@ -76,7 +76,9 @@ use exchange_proto::{
     mapi::prop::{OwnedPropValue, PropType},
 };
 use jiff::Timestamp;
-use std::{borrow::Cow, ops::Deref};
+use mail_parser::{AddressList, HeaderForm};
+use memchr::memmem;
+use std::{borrow::Cow, fmt::Write, ops::Deref};
 use store::{ValueKey, roaring::RoaringBitmap};
 use trc::AddContext;
 use types::{
@@ -1220,12 +1222,75 @@ pub(super) fn internet_headers(headers: &[u8]) -> InternetHeaders<'_> {
             value.push(' ');
             value.push_str(&String::from_utf8_lossy(next.trim_ascii()));
         }
+        let name = name.trim_ascii();
         list.push(InternetHeader {
-            name: String::from_utf8_lossy(name.trim_ascii()),
-            value: Cow::Owned(value),
+            value: Cow::Owned(decoded_header(name, value)),
+            name: String::from_utf8_lossy(name),
         });
     }
     InternetHeaders(list)
+}
+
+fn decoded_header(name: &[u8], value: String) -> String {
+    let Some(form) = hashify::map_ignore_case!(name, HeaderForm,
+        "From" => HeaderForm::Addresses,
+        "To" => HeaderForm::Addresses,
+        "Cc" => HeaderForm::Addresses,
+        "Bcc" => HeaderForm::Addresses,
+        "Reply-To" => HeaderForm::Addresses,
+        "Sender" => HeaderForm::Addresses,
+        "Resent-From" => HeaderForm::Addresses,
+        "Resent-To" => HeaderForm::Addresses,
+        "Resent-Cc" => HeaderForm::Addresses,
+        "Resent-Bcc" => HeaderForm::Addresses,
+        "Resent-Sender" => HeaderForm::Addresses,
+        "Disposition-Notification-To" => HeaderForm::Addresses,
+        "Return-Receipt-To" => HeaderForm::Addresses,
+        "Subject" => HeaderForm::Text,
+        "Comments" => HeaderForm::Text,
+        "Keywords" => HeaderForm::Text,
+        "Content-Description" => HeaderForm::Text,
+        "Thread-Topic" => HeaderForm::Text,
+        "Organization" => HeaderForm::Text,
+        "Original-Subject" => HeaderForm::Text,
+    ) else {
+        return value;
+    };
+    if memmem::find(value.as_bytes(), b"=?").is_none() {
+        return value;
+    }
+    let decoded = {
+        let parsed = form.parse(value.as_bytes());
+        let parsed = parsed.value();
+        match form {
+            HeaderForm::Addresses => parsed.as_address().and_then(formatted_addresses),
+            _ => parsed.as_text().map(str::to_owned),
+        }
+    };
+    decoded.unwrap_or(value)
+}
+
+fn formatted_addresses(addresses: AddressList<'_>) -> Option<String> {
+    let mut out = String::new();
+    for mailbox in addresses.mailboxes() {
+        let Some(address) = mailbox.address() else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        match mailbox.name().filter(|name| !name.is_empty()) {
+            Some(name) => {
+                out.push('"');
+                out.extend(name.chars().filter(|ch| *ch != '"' && *ch != '\\'));
+                let _ = write!(out, "\" <{address}>");
+            }
+            None => {
+                let _ = write!(out, "<{address}>");
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn same_text_type(stored: PropType, requested: PropType) -> bool {

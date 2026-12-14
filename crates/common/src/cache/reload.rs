@@ -77,10 +77,12 @@ impl Server {
                 let mut certificates = AHashMap::new();
                 parse_certificates(&mut bootstrap, &mut certificates, &mut Default::default())
                     .await;
-                self.inner
-                    .data
-                    .tls_certificates
-                    .store(Arc::new(certificates));
+                if !bootstrap.has_fatal_errors {
+                    self.inner
+                        .data
+                        .tls_certificates
+                        .store(Arc::new(certificates));
+                }
             }
             ObjectType::MemoryLookupKey
             | ObjectType::MemoryLookupKeyValue
@@ -167,7 +169,17 @@ impl Server {
 
                         if bootstrap.errors.is_empty() {
                             // Update core
-                            self.inner.shared_core.store(core.into());
+                            let core = Arc::<Core>::from(core);
+                            let previous_core = self.inner.shared_core.swap(core.clone());
+                            if !previous_core
+                                .network
+                                .security
+                                .has_same_default_roles(&core.network.security)
+                            {
+                                let cache = &self.inner.cache;
+                                cache.access_tokens.clear();
+                                cache.http_auth.retain(|_| false);
+                            }
 
                             // Update tracers
 

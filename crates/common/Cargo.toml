@@ -1,6 +1,6 @@
 [package]
 name = "common"
-version = "1.2.4"
+version = "1.3.0"
 edition = "2024"
 build = "build.rs"
 
@@ -104,6 +104,10 @@ enterprise = ["store/enterprise", "utils/enterprise", "trc/enterprise", "telemet
 foundation = []
 redis = ["store/redis"]
 keep = ["store/keep"]
+
+[build-dependencies]
+flate2 = "1.1"
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 
 [dev-dependencies]
 tokio = { version = "1.54", features = ["full"] }

@@ -30,7 +30,6 @@ use jiff::{SignedDuration, Timestamp, civil::Date};
 use std::{
     borrow::Cow,
     ops::{BitOr, BitOrAssign},
-    str::FromStr,
 };
 
 pub use alarm::{OccurrenceReminder, set_occurrence_reminder};
@@ -364,11 +363,10 @@ pub fn meeting_to_itip(
     itip::to_itip(ical, message, content, sender, resolver)
 }
 
-pub fn zone_definition_blob(name: &str, year: i16) -> Option<Vec<u8>> {
-    let tz = Tz::from_str(name).ok()?;
+pub fn zone_definition_blob(tz: Tz, year: i16) -> Vec<u8> {
     let mut blob = Vec::new();
     to_message::tz_definition(tz, year..=year).encode(&mut blob);
-    Some(blob)
+    blob
 }
 
 pub fn task_to_message(

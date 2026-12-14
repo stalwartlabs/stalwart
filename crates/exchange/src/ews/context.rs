@@ -4,13 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use crate::{
-    access::restrict_data_types,
-    folders::{ExchangeFolders, FolderTree, access::ViewRights},
-};
+use crate::folders::{ExchangeFolders, FolderTree, access::ViewRights};
+use calcard::common::timezone::Tz;
 use common::{Server, auth::AccessToken};
 use exchange_proto::ews::{
-    ServerVersionInfo,
+    ServerVersionInfo, definition_zone,
     envelope::{EnvelopeWriter, XmlDecl},
     header::SoapHeader,
     schema::DateTimePrecision,
@@ -36,6 +34,7 @@ pub(crate) struct EwsCaller<'a> {
 pub(crate) struct EwsContext {
     pub version: ServerVersionInfo,
     pub precision: DateTimePrecision,
+    pub time_zone: Tz,
     pub account: EwsAccount,
     pub caller: AccessToken,
     pub access: ViewRights,
@@ -63,7 +62,7 @@ pub(crate) enum MailboxOwner {
 impl EwsAccount {
     pub fn new(access_token: &AccessToken) -> Self {
         let mut data_types = Bitmap::all();
-        restrict_data_types(access_token, &mut data_types);
+        access_token.restrict_data_types(&mut data_types);
         EwsAccount {
             account_id: access_token.account_id(),
             data_types,
@@ -88,6 +87,11 @@ impl EwsContext {
             precision: header
                 .date_time_precision
                 .unwrap_or(DateTimePrecision::Seconds),
+            time_zone: header
+                .time_zone
+                .as_ref()
+                .and_then(definition_zone)
+                .unwrap_or(Tz::UTC),
         }
     }
 

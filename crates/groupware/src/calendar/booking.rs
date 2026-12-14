@@ -34,6 +34,7 @@ use store::{
     roaring::RoaringBitmap,
     write::now,
 };
+use tokio::runtime::Handle;
 use trc::AddContext;
 use types::{
     OverlapRule, TimeRange,
@@ -50,8 +51,12 @@ pub struct BookingRequest<'x> {
     pub organizer_is_local: bool,
 }
 
-pub struct BookingLock {
+#[must_use]
+pub struct BookingLock<'x> {
+    store: &'x InMemoryStore,
     key: [u8; 4],
+    nonce: u64,
+    held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,9 +75,7 @@ pub trait ResourceBookingHandler: Sync + Send {
     fn lock_resource_booking(
         &self,
         account_id: u32,
-    ) -> impl Future<Output = trc::Result<BookingLock>> + Send;
-
-    fn release_resource_booking(&self, lock: BookingLock) -> impl Future<Output = ()> + Send;
+    ) -> impl Future<Output = trc::Result<BookingLock<'_>>> + Send;
 
     fn book_resource(
         &self,
@@ -105,16 +108,16 @@ impl ResourceBookingHandler for Server {
         }
     }
 
-    async fn lock_resource_booking(&self, account_id: u32) -> trc::Result<BookingLock> {
-        let lock = BookingLock {
-            key: account_id.to_be_bytes(),
-        };
+    async fn lock_resource_booking(&self, account_id: u32) -> trc::Result<BookingLock<'_>> {
+        let key = account_id.to_be_bytes();
+        let nonce = rand::rng().random::<u64>();
         let store = self.in_memory_store();
         let mut attempts = 1;
         while !store
-            .try_lock(
+            .try_lease(
                 KV_LOCK_RESOURCE_BOOKING,
-                &lock.key,
+                &key,
+                nonce,
                 BOOKING_LOCK_EXPIRY_SECS,
             )
             .await
@@ -131,20 +134,12 @@ impl ResourceBookingHandler for Server {
             let backoff = rand::rng().random_range(BOOKING_LOCK_RETRY_MS);
             tokio::time::sleep(Duration::from_millis(backoff)).await;
         }
-        Ok(lock)
-    }
-
-    async fn release_resource_booking(&self, lock: BookingLock) {
-        if let Err(err) = self
-            .in_memory_store()
-            .remove_lock(KV_LOCK_RESOURCE_BOOKING, &lock.key)
-            .await
-        {
-            trc::error!(
-                err.details("Failed to release resource booking lock")
-                    .caused_by(trc::location!())
-            );
-        }
+        Ok(BookingLock {
+            store,
+            key,
+            nonce,
+            held: true,
+        })
     }
 
     async fn book_resource(
@@ -195,6 +190,47 @@ impl ResourceBookingHandler for Server {
             Err(ItipError::NothingToSend) => Ok(None),
             Err(err) => Err(ItipIngestError::Message(err)),
         }
+    }
+}
+
+impl BookingLock<'_> {
+    pub async fn release(mut self) {
+        self.held = false;
+        if let Err(err) = self
+            .store
+            .release_lease(KV_LOCK_RESOURCE_BOOKING, &self.key, self.nonce)
+            .await
+        {
+            trc::error!(
+                err.details("Failed to release resource booking lock")
+                    .caused_by(trc::location!())
+            );
+        }
+    }
+}
+
+impl Drop for BookingLock<'_> {
+    fn drop(&mut self) {
+        if !self.held {
+            return;
+        }
+        let Ok(runtime) = Handle::try_current() else {
+            return;
+        };
+        let store = self.store.clone();
+        let key = self.key;
+        let nonce = self.nonce;
+        runtime.spawn(async move {
+            if let Err(err) = store
+                .release_lease(KV_LOCK_RESOURCE_BOOKING, &key, nonce)
+                .await
+            {
+                trc::error!(
+                    err.details("Failed to release resource booking lock")
+                        .caused_by(trc::location!())
+                );
+            }
+        });
     }
 }
 

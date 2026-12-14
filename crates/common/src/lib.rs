@@ -8,6 +8,7 @@
 
 use crate::auth::{AccessTokenInner, EmailAddress, TokenScope};
 use crate::brand::BrandCache;
+use crate::cache::video::VideoTokens;
 use crate::manager::application::WebApplications;
 use crate::network::asn::AsnGeoLookupData;
 use crate::network::memory::MemoryBudget;
@@ -174,6 +175,8 @@ pub const KV_EXCHANGE_SUBMIT: u8 = 25;
 pub const KV_LOCK_EXCHANGE_SUBMIT: u8 = 26;
 pub const KV_LOCK_CONFIG_MIGRATION: u8 = 27;
 pub const KV_RATE_LIMIT_GATEWAY: u8 = 28;
+pub const KV_SCHEDULING: u8 = 29;
+pub const KV_RATE_LIMIT_SCHEDULING: u8 = 30;
 
 #[derive(Clone)]
 pub struct Server {
@@ -216,6 +219,7 @@ pub struct Data {
     pub exchange_sessions: ExchangeSessions,
 
     pub harvest_tasks: Arc<Semaphore>,
+    pub video_tokens: VideoTokens,
 }
 
 pub struct Caches {

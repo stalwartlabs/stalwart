@@ -26,6 +26,7 @@ pub const SEND_RICH_INFO: PropTag = PropTag(0x3A40_000B);
 pub const SEND_INTERNET_ENCODING: PropTag = PropTag(0x3A71_0003);
 pub const MAPPING_SIGNATURE: PropTag = PropTag(0x0FF8_0102);
 pub const PROXY_ADDRESSES: PropTag = PropTag(0x800F_101F);
+pub const HOME_MESSAGE_DATABASE: PropTag = PropTag(0x8006_001F);
 pub const OBJECT_DISTINGUISHED_NAME: PropTag = PropTag(0x803C_001F);
 pub const IS_MASTER: PropTag = PropTag(0xFFFB_000B);
 pub const PARENT_ENTRY_ID: PropTag = PropTag(0xFFFC_0102);

@@ -15,7 +15,7 @@ pub mod diagnose;
 use crate::{
     api::diagnose::{DeliveryStage, DeliveryTarget, spawn_delivery_diagnose},
     auth::{
-        authenticate::{Authenticator, HttpAuthenticated},
+        authenticate::{Authenticator, HttpAuthenticated, HttpHeaders},
         oauth::{auth::OAuthApiHandler, request_origin},
         permissions::AccountApiHandler,
     },
@@ -25,10 +25,9 @@ use common::{
     auth::{AccessToken, oauth::GrantType},
     manager::application::Resource,
 };
-use groupware::calendar::itip::{ItipIngest, RsvpRequest};
 use http_body_util::{StreamBody, combinators::BoxBody};
 use http_proto::{
-    HttpRequest, HttpResponse, HttpSessionData, JsonResponse, ToHttpResponse,
+    HttpRequest, HttpResponse, HttpSessionData, ToHttpResponse,
     request::{decode_path_element, fetch_body},
 };
 use hyper::{
@@ -38,6 +37,7 @@ use hyper::{
 use jmap::api::{ToJmapHttpResponse, ToRequestError};
 use jmap_proto::error::request::RequestError;
 use registry::schema::enums::Permission;
+use scheduling::api::{ApiRequest, SchedulingApi, rate_limited_reply};
 use std::time::Duration;
 use utils::url_params::UrlParams;
 
@@ -69,6 +69,22 @@ impl ManagementApi for Server {
 
         match path.first().copied().unwrap_or_default() {
             "auth" if is_post => {
+                let is_json = req
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| {
+                        value
+                            .split_once(';')
+                            .map_or(value, |(media_type, _)| media_type)
+                            .trim()
+                            .eq_ignore_ascii_case("application/json")
+                    });
+                if !is_json || req.is_cross_origin() {
+                    return Err(trc::ResourceEvent::BadParameters
+                        .into_err()
+                        .details("Cross-origin or non-JSON sign-in requests are not accepted."));
+                }
                 self.is_http_anonymous_request_allowed(session.remote_ip)
                     .await?;
                 let body = fetch_body(req, MAX_ANONYMOUS_BODY_SIZE, session.session_id)
@@ -87,24 +103,48 @@ impl ManagementApi for Server {
                 )
                 .await
             }
-            "calendar"
-                if is_post
-                    && path.get(1).copied() == Some("rsvp")
-                    && self.core.groupware.itip_http_rsvp_url.is_some() =>
-            {
-                self.is_http_anonymous_request_allowed(session.remote_ip)
-                    .await?;
-
+            "booking" | "poll" | "pow" | "rsvp" | "signin" if is_post => {
+                if let Err(err) = self
+                    .is_http_anonymous_request_allowed(session.remote_ip)
+                    .await
+                {
+                    if !err.matches(trc::EventType::Limit(trc::LimitEvent::TooManyRequests)) {
+                        return Err(err);
+                    }
+                    let reply =
+                        rate_limited_reply(err.value_as_uint(trc::Key::Expires).unwrap_or(1));
+                    trc::error!(err.span_id(session.session_id));
+                    return Ok(HttpResponse::new(StatusCode::TOO_MANY_REQUESTS)
+                        .with_no_store()
+                        .with_content_type("application/json; charset=utf-8")
+                        .with_text_body(reply.body));
+                }
                 let body = fetch_body(req, MAX_ANONYMOUS_BODY_SIZE, session.session_id)
                     .await
                     .ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?;
-                let request = serde_json::from_slice::<RsvpRequest>(&body).map_err(|err| {
-                    trc::EventType::Resource(trc::ResourceEvent::BadParameters).from_json_error(err)
-                })?;
-
-                self.http_rsvp_handle(request, accept_language(req), session.remote_ip)
-                    .await
-                    .map(|response| JsonResponse::new(response).no_cache().into_http_response())
+                let endpoint = req.uri().path().strip_prefix("/api/").unwrap_or_default();
+                let bearer = req
+                    .headers()
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .map(str::trim);
+                let origin = request_origin(req, session);
+                let reply = Box::pin(self.handle_scheduling_api(ApiRequest {
+                    endpoint,
+                    body: &body,
+                    remote_ip: session.remote_ip,
+                    host: origin.authority,
+                    is_tls: origin.is_tls,
+                    bearer,
+                }))
+                .await;
+                Ok(
+                    HttpResponse::new(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK))
+                        .with_no_store()
+                        .with_content_type("application/json; charset=utf-8")
+                        .with_text_body(reply.body),
+                )
             }
             "discover" => {
                 if let Some(email) = path.get(1).copied() {

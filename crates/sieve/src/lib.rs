@@ -139,7 +139,7 @@ pub struct Context<'x> {
     pub(crate) dynamic_regexes: RefCell<AHashMap<&'x str, Option<fancy_regex::Regex>>>,
     pub(crate) num_redirects: usize,
     pub(crate) num_instructions: usize,
-    pub(crate) num_scanned_bytes: usize,
+    pub(crate) num_scanned_bytes: Cell<usize>,
     pub(crate) num_out_messages: usize,
     pub(crate) has_replied: bool,
 

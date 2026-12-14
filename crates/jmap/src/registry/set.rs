@@ -6,10 +6,12 @@
 
 use crate::registry::{
     EnterpriseRegistry,
+    get::created_value,
     mapping::{
         ObjectResponse, RegistrySetResponse,
         account::account_set,
         action::action_set,
+        booking_profile::booking_profile_set,
         bootstrap::bootstrap_set,
         branding::{BrandTarget, validate_brand},
         calendar_settings::calendar_settings_set,
@@ -49,7 +51,7 @@ use common::{
 use email::sieve::rules::SenderListKind;
 use http_proto::HttpSessionData;
 use jmap_proto::{
-    error::set::{SetError, SetErrorType},
+    error::set::{InvalidProperty, SetError, SetErrorType},
     method::set::{SetRequest, SetResponse},
     object::registry::Registry,
     references::resolve::ResolveCreatedReference,
@@ -57,7 +59,7 @@ use jmap_proto::{
 };
 use jmap_tools::{JsonPointer, JsonPointerItem, Key};
 use registry::{
-    jmap::{JmapValue, JsonPointerPatch, MaybeUnpatched, RegistryValue},
+    jmap::{JmapValue, JsonPointerPatch, MaybeUnpatched},
     schema::{
         enums::{DnsRecordType, Permission},
         prelude::{OBJ_FILTER_ACCOUNT, OBJ_SINGLETON, Object, ObjectInner, ObjectType, Property},
@@ -68,6 +70,10 @@ use registry::{
         },
     },
     types::{id::ObjectId, map::Map},
+};
+use scheduling::{
+    poll::PollRefusal,
+    registry::{SharedAccess, SharedAccessCache},
 };
 use services::task_manager::reconcile::schedule_replacing;
 use services::task_manager::tasks::rebuild_shares::RevokeAccountGrants;
@@ -81,14 +87,16 @@ use store::{
 };
 use trc::AddContext;
 use types::id::Id;
-use utils::{map::vec_map::VecMap, outbound::OutboundPolicy};
+use utils::{
+    map::vec_map::VecMap,
+    outbound::{OutboundPolicy, OutboundTarget},
+};
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::registry::mapping::{
     branding::{BrandLocks, OwnLocks},
-    oauth_client::is_superuser,
     principal::{tenant_object_quota, validate_tenant_quota},
 };
 #[cfg(feature = "enterprise")]
@@ -130,8 +138,18 @@ async fn registry_object_set(
     #[cfg(feature = "enterprise")]
     let can_set_tenant = access_token.tenant_id().is_none();
     // SPDX-SnippetEnd
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    let is_tenant_removed =
+        (object_flags & OBJ_FILTER_TENANT) != 0 && access_token.tenant_id().is_some();
+    // SPDX-SnippetEnd
+    #[cfg(not(feature = "enterprise"))]
+    let is_tenant_removed = false;
     let can_set_account = access_token.has_permission(Permission::Impersonate);
     let is_account_filtered = set.is_account_filtered;
+    let mut access = SharedAccessCache::new(access_token);
     // Bundle modifications together
     let mut modifications = Vec::with_capacity(set.create.len() + set.update.len());
     for (id, value) in set.create.drain() {
@@ -179,7 +197,11 @@ async fn registry_object_set(
             let is_tenant_mismatch = false;
             if is_tenant_mismatch
                 || (is_account_filtered
-                    && object.inner.account_id() != Some(Id::from(set.account_id)))
+                    && (object.inner.account_id() != Some(Id::from(set.account_id))
+                        || !access_token.is_member(set.account_id))
+                    && (!scheduling::registry::is_scheduling_object(&object.inner)
+                        || access.shared_access(server, &object.inner).await?
+                            < SharedAccess::HostReply))
             {
                 set.response.not_updated.append(id, SetError::not_found());
                 continue;
@@ -219,6 +241,19 @@ async fn registry_object_set(
         if let Err(err) = set.response.resolve_self_references(&mut value, 0, true) {
             set.failed(modification, err);
             continue 'outer;
+        };
+        let sent = if is_create {
+            value
+                .as_object()
+                .map(|object| {
+                    object
+                        .keys()
+                        .filter_map(|key| key.as_property().copied())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
 
         if is_create
@@ -350,6 +385,30 @@ async fn registry_object_set(
         }
         // SPDX-SnippetEnd
         let result = match &mut new_object.inner {
+            inner if scheduling::registry::is_scheduling_object(inner) => {
+                let old = match &modification {
+                    Modification::Update { id, object } => Some((*id, &object.inner)),
+                    Modification::Create { .. } => None,
+                };
+                let reminding = matches!(inner, ObjectInner::Poll(poll) if poll.remind);
+                let result = scheduling::registry::prepare_object(
+                    server,
+                    access_token,
+                    &mut access,
+                    set.account_id,
+                    inner,
+                    old,
+                )
+                .await?;
+                map_scheduling_hook(result).map(|mut response| {
+                    if reminding && let Some(count) = scheduling::registry::reminded_count(inner) {
+                        response
+                            .object
+                            .insert(Property::RemindedCount, JmapValue::Number(count.into()));
+                    }
+                    response
+                })
+            }
             ObjectInner::ExternalPublicKey(key) => {
                 let result = server
                     .validate_external_public_key(key, modification.as_external_public_key())
@@ -532,15 +591,6 @@ async fn registry_object_set(
                 .await?
                 .map(|()| ObjectResponse::default())
             }
-            #[cfg(feature = "enterprise")]
-            ObjectInner::Directory(directory)
-                if matches!(directory.as_ref(), Directory::Oidc(oidc) if oidc.trusted_provider)
-                    && !is_superuser(access_token) =>
-            {
-                Err(SetError::invalid_properties()
-                    .with_property(Property::TrustedProvider)
-                    .with_description("Only a superuser can save a trusted directory"))
-            }
             // SPDX-SnippetEnd
             ObjectInner::Directory(directory) => match directory.as_ref() {
                 Directory::Ldap(ldap) => validate_tls_settings(&ldap.tls_settings).await,
@@ -569,12 +619,17 @@ async fn registry_object_set(
                             .with_description(err))
                     },
                 ),
-            ObjectInner::AcmeProvider(provider) if is_create => {
-                validate_acme_provider(provider, unpatched_properties, outbound_policy).await?
-            }
             ObjectInner::AcmeProvider(provider) => {
-                validate_acme_directory(provider, outbound_policy)
-                    .map(|_| ObjectResponse::default())
+                let access = server
+                    .core
+                    .network
+                    .tenant_trusted_destinations
+                    .access_for(outbound_policy, OutboundTarget::Url(&provider.directory));
+                if is_create {
+                    validate_acme_provider(provider, unpatched_properties, access).await?
+                } else {
+                    validate_acme_directory(provider, &access).map(|_| ObjectResponse::default())
+                }
             }
             ObjectInner::Certificate(cert) => {
                 validate_certificate(cert, modification.as_certificate()).await?
@@ -605,7 +660,7 @@ async fn registry_object_set(
             _ => Ok(ObjectResponse::default()),
         };
 
-        let mut response = match result {
+        let response = match result {
             Ok(response) => response,
             Err(err) => {
                 set.failed(modification, err);
@@ -641,7 +696,16 @@ async fn registry_object_set(
                             .write(RegistryWrite::update(Id::singleton(), &new_object, object))
                             .await?
                     } else {
-                        set.response.created(client_id.to_string(), Id::singleton());
+                        let created = created_value(
+                            server,
+                            Id::singleton(),
+                            new_object,
+                            &sent,
+                            response.object,
+                            is_account_filtered,
+                            is_tenant_removed,
+                        );
+                        set.response.created.insert(client_id.to_string(), created);
                         continue;
                     }
                 } else {
@@ -677,6 +741,15 @@ async fn registry_object_set(
         let object_id = match (modification, result) {
             (Modification::Update { id, object }, RegistryWriteResult::Success(_)) => {
                 cache_invalidator.process_update(id, &object, &new_object);
+                if scheduling::registry::is_scheduling_object(&new_object.inner) {
+                    scheduling::registry::after_update(
+                        server,
+                        id,
+                        &object.inner,
+                        &new_object.inner,
+                    )
+                    .await;
+                }
                 if let (ObjectInner::SystemSettings(old), ObjectInner::SystemSettings(new)) =
                     (&object.inner, &new_object.inner)
                     && old.mail_exchangers != new.mail_exchangers
@@ -707,15 +780,24 @@ async fn registry_object_set(
             }
             (Modification::Create { client_id, .. }, RegistryWriteResult::Success(id)) => {
                 cache_invalidator.process_create(&new_object);
+                if scheduling::registry::is_scheduling_object(&new_object.inner) {
+                    scheduling::registry::after_create(server, id, &new_object.inner).await;
+                }
                 if let ObjectInner::Account(created) = &new_object.inner
                     && let Some(delegates) = ResourceDelegates::reconcile(id, created)
                 {
                     resource_delegates.push(delegates);
                 }
-                response.object.insert(Property::Id, RegistryValue::Id(id));
-                set.response
-                    .created
-                    .insert(client_id, JmapValue::Object(response.object));
+                let created = created_value(
+                    server,
+                    id,
+                    new_object,
+                    &sent,
+                    response.object,
+                    is_account_filtered,
+                    is_tenant_removed,
+                );
+                set.response.created.insert(client_id, created);
                 Some(id)
             }
             (Modification::Update { id, .. }, err) => {
@@ -753,6 +835,11 @@ async fn registry_object_set(
         ObjectType::PublicKey,
         ObjectType::MaskedEmail,
         ObjectType::OAuthGrant,
+        ObjectType::BookingProfile,
+        ObjectType::BookingPage,
+        ObjectType::Booking,
+        ObjectType::Poll,
+        ObjectType::PollResponse,
     ];
 
     // Process destroy
@@ -775,11 +862,28 @@ async fn registry_object_set(
                 let is_tenant_mismatch = false;
                 !(is_tenant_mismatch
                     || (is_account_filtered
-                        && object.inner.account_id() != Some(Id::from(set.account_id))))
+                        && object.inner.account_id() != Some(Id::from(set.account_id))
+                        && !scheduling::registry::is_scheduling_object(&object.inner)))
             })
         {
+            if is_account_filtered
+                && (object.inner.account_id() != Some(Id::from(set.account_id))
+                    || !access_token.is_member(set.account_id))
+                && access.shared_access(server, &object.inner).await? < SharedAccess::Destroy
+            {
+                set.response.not_destroyed.append(id, SetError::not_found());
+                continue;
+            }
             if let ObjectInner::Account(account) = &object.inner
                 && let Err(err) = validate_account_access(server, access_token, account).await?
+            {
+                set.response.not_destroyed.append(id, err);
+                continue;
+            }
+            if scheduling::registry::is_scheduling_object(&object.inner)
+                && let Err(err) = map_scheduling_hook(
+                    scheduling::registry::prepare_destroy(server, id, &object.inner).await?,
+                )
             {
                 set.response.not_destroyed.append(id, err);
                 continue;
@@ -790,10 +894,10 @@ async fn registry_object_set(
                 .write(RegistryWrite::Delete {
                     object_id,
                     object: Some(&object),
-                    allowed_orphan_types: if object_type == ObjectType::Account {
-                        ACCOUNT_ORPHAN_TYPES
-                    } else {
-                        &[]
+                    allowed_orphan_types: match object_type {
+                        ObjectType::Account => ACCOUNT_ORPHAN_TYPES,
+                        ObjectType::Poll => &[ObjectType::PollResponse],
+                        _ => &[],
                     },
                 })
                 .await?
@@ -817,6 +921,10 @@ async fn registry_object_set(
                         && let Err(err) = WebApplicationManager::delete_bundle(server, id).await
                     {
                         trc::error!(err.details("Failed to delete cached application bundle"));
+                    }
+
+                    if scheduling::registry::is_scheduling_object(&object.inner) {
+                        scheduling::registry::after_destroy(server, id, &object.inner).await;
                     }
 
                     cache_invalidator.process_delete(id, &object);
@@ -1091,6 +1199,12 @@ impl RegistrySet for Server {
             | ObjectType::OAuthGrant
             | ObjectType::Role
             | ObjectType::Domain
+            | ObjectType::VideoProvider
+            | ObjectType::PublicOptOut
+            | ObjectType::BookingPage
+            | ObjectType::Booking
+            | ObjectType::Poll
+            | ObjectType::PollResponse
             | ObjectType::MaskedEmail => registry_object_set(set).await,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -1124,6 +1238,10 @@ impl RegistrySet for Server {
             }
 
             ObjectType::CalendarSettings => calendar_settings_set(set)
+                .await
+                .map(|set| set.into_response()),
+
+            ObjectType::BookingProfile => booking_profile_set(set)
                 .await
                 .map(|set| set.into_response()),
 
@@ -1176,6 +1294,12 @@ impl RegistrySet for Server {
                 Ok(set.into_response())
             }
             // SPDX-SnippetEnd
+            ObjectType::BookingSlot => {
+                set.fail_all_create("Booking slots cannot be created");
+                set.fail_all_update("Booking slots cannot be modified");
+                set.fail_all_destroy("Booking slots cannot be deleted");
+                Ok(set.into_response())
+            }
             ObjectType::Log | ObjectType::ClusterNode => {
                 set.fail_all_create("Telemetry objects cannot be created");
                 set.fail_all_update("Telemetry objects cannot be modified");
@@ -1432,7 +1556,12 @@ pub(crate) fn map_write_error(err: RegistryWriteResult) -> SetError<Property> {
             property,
             existing_id,
         } => SetError::new(SetErrorType::PrimaryKeyViolation)
-            .with_property(property)
+            .with_property(match property {
+                Property::BookingSlug | Property::BookingPageSlug | Property::PollSlug => {
+                    Property::Slug
+                }
+                property => property,
+            })
             .with_object_id(existing_id),
         RegistryWriteResult::ValidationError { errors } => {
             SetError::new(SetErrorType::ValidationFailed).with_validation_errors(errors)
@@ -1457,3 +1586,57 @@ fn tenant_grants_impersonate(tenant: &Tenant) -> bool {
     }
 }
 // SPDX-SnippetEnd
+
+fn refusal_type(refusal: PollRefusal) -> SetErrorType {
+    match refusal {
+        PollRefusal::NotOpen => SetErrorType::PollNotOpen,
+        PollRefusal::TooSoon => SetErrorType::PollReminderTooSoon,
+        PollRefusal::AllAnswered => SetErrorType::PollAllAnswered,
+        PollRefusal::NoMail => SetErrorType::PollMailDisabled,
+        PollRefusal::Finalizing => SetErrorType::PollFinalizing,
+        PollRefusal::OutcomeChanged => SetErrorType::PollOutcomeChanged,
+        PollRefusal::DeadlinePassed => SetErrorType::PollDeadlinePassed,
+        PollRefusal::InviteLimit => SetErrorType::InvitationLimit,
+        PollRefusal::ChoicePassed => SetErrorType::PollChoicePassed,
+    }
+}
+
+pub(crate) fn map_scheduling_hook(
+    result: scheduling::registry::HookResult,
+) -> Result<ObjectResponse, SetError<Property>> {
+    use scheduling::registry::HookError;
+    result
+        .map(|_| ObjectResponse::default())
+        .map_err(|err| match err {
+            HookError::Forbidden(property) => {
+                let err = SetError::forbidden();
+                match property {
+                    Some(property) => err.with_property(property),
+                    None => err,
+                }
+            }
+            HookError::Blocked(description) => SetError::forbidden().with_description(description),
+            HookError::InvalidProperty(property, description) => SetError::invalid_properties()
+                .with_property(property)
+                .with_description(description),
+            HookError::Refused(description, refusal) => {
+                SetError::new(refusal_type(refusal)).with_description(description)
+            }
+            HookError::InvalidItem(property, index, item, description) => {
+                SetError::invalid_properties()
+                    .with_property(InvalidProperty::Path(vec![
+                        Key::Property(property),
+                        Key::Owned(index.to_string()),
+                        Key::Property(item),
+                    ]))
+                    .with_description(description)
+            }
+            HookError::InvalidForeignKey(property) => {
+                SetError::new(SetErrorType::InvalidForeignKey).with_property(property)
+            }
+            HookError::Duplicate(property, existing) => SetError::already_exists()
+                .with_property(property)
+                .with_existing_id(existing),
+            HookError::OverQuota => SetError::over_quota(),
+        })
+}

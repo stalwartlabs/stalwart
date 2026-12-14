@@ -17,7 +17,6 @@ use super::{
     table::RowCache,
 };
 use crate::{
-    access::restrict_data_types,
     cache::ExchangeCacheFetch,
     ews::delegate::Representing,
     folders::{ExchangeFolders, FolderNode, FolderTree},
@@ -490,7 +489,7 @@ pub async fn run(
         Err(err) => return Ok(Outcome::Error(err.error_code())),
     };
     let mut types = Bitmap::<DataType>::all();
-    restrict_data_types(request.access_token, &mut types);
+    request.access_token.restrict_data_types(&mut types);
     let at_max = execute.max_rop_out >= limits.output_budget_max;
     let account_id = state.account_id;
     let mut ctx = RopContext {

@@ -15,6 +15,7 @@ use crate::{
             props::{REMINDER_DELTA, REMINDER_SET, REMINDER_SIGNAL_TIME, REMINDER_TIME},
             task::{CLASS_TASK, keys, status},
         },
+        mime::stored_html,
         model::PropBag,
         tags::{BODY, IMPORTANCE, MESSAGE_CLASS, NORMALIZED_SUBJECT, SENSITIVITY},
     },
@@ -65,6 +66,7 @@ impl TaskFieldSet {
     pub const STATUS: u32 = 1 << 15;
     pub const RECURRENCE: u32 = 1 << 16;
     pub const BODY_HTML: u32 = 1 << 17;
+    pub const BODY_TEXT: u32 = 1 << 22;
     pub const REMINDER_IS_SET: u32 = 1 << 18;
     pub const REMINDER_MINUTES: u32 = 1 << 19;
     pub const REMINDER_DUE_BY: u32 = 1 << 20;
@@ -95,8 +97,10 @@ impl TaskFieldSet {
                 fields |= Self::of_field(*field);
             }
         }
-        if shape.body_type == Some(BodyTypeResponse::Html) {
-            fields |= Self::BODY_HTML;
+        match shape.body_type {
+            Some(BodyTypeResponse::Html) => fields |= Self::BODY_HTML,
+            Some(BodyTypeResponse::Text) => fields |= Self::BODY_TEXT,
+            Some(BodyTypeResponse::Best) | None => {}
         }
         TaskFieldSet(fields)
     }
@@ -118,7 +122,7 @@ impl TaskFieldSet {
     }
 
     pub const fn needs_content(self) -> bool {
-        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML) != 0
+        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::BODY_TEXT) != 0
     }
 
     fn of_field(field: UnindexedField) -> u32 {
@@ -224,7 +228,16 @@ impl<'p> TaskProps<'p> {
         }
         if fields.has(TaskFieldSet::BODY) {
             let text = self.str(PropKeyRef::Tag(BODY)).unwrap_or_default();
-            item.body = Some(if fields.has(TaskFieldSet::BODY_HTML) {
+            let html = (!fields.has(TaskFieldSet::BODY_TEXT))
+                .then(|| stored_html(self.0))
+                .flatten();
+            item.body = Some(if let Some(html) = html {
+                Body {
+                    body_type: BodyType::Html,
+                    is_truncated: None,
+                    text: html,
+                }
+            } else if fields.has(TaskFieldSet::BODY_HTML) {
                 Body {
                     body_type: BodyType::Html,
                     is_truncated: None,

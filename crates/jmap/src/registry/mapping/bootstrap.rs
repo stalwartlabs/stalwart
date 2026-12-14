@@ -45,7 +45,7 @@ use store::{
     write::{AnyKey, BatchBuilder, key::SystemKind},
 };
 use types::id::Id;
-use utils::{DomainPart, is_valid_domain};
+use utils::{DomainPart, is_valid_domain, outbound::OutboundPolicy};
 
 pub(crate) async fn bootstrap_get(
     mut get: RegistryGetResponse<'_>,
@@ -392,7 +392,9 @@ pub(crate) async fn bootstrap_set(
                 description: "Pebble".to_string(),
                 ..Default::default()
             };
-            if let Err(err) = acme_create_account(&mut acme_provider, None).await {
+            if let Err(err) =
+                acme_create_account(&mut acme_provider, None, OutboundPolicy::Trusted.into()).await
+            {
                 trc::error!(trc::ResourceEvent::Error.into_err().reason(err));
             } else {
                 match write_object(&registry, &acme_provider.into()).await {

@@ -23,6 +23,8 @@ pub fn strip_mailto_scheme(value: &str) -> &str {
         .map_or(value, |(_, address)| address)
 }
 
+const TEXT_MEDIA_PREFIX: &str = "text/";
+
 impl ICalendar {
     pub fn uids(&self) -> impl Iterator<Item = &str> {
         self.components
@@ -307,6 +309,24 @@ impl ICalendarEntry {
     pub fn is_derived(&self) -> bool {
         self.parameter(&ICalendarParameterName::Derived)
             .is_some_and(|v| matches!(v, ICalendarParameterValue::Bool(true)))
+    }
+
+    pub fn is_text_styled_description(&self) -> bool {
+        self.name == ICalendarProperty::StyledDescription
+            && matches!(self.values.first(), Some(ICalendarValue::Text(_)))
+            && self.is_underived_text_media()
+    }
+
+    pub fn is_underived_text_media(&self) -> bool {
+        !self.is_derived()
+            && self
+                .parameter(&ICalendarParameterName::Fmttype)
+                .is_none_or(|v| {
+                    v.as_text().is_some_and(|v| {
+                        v.get(..TEXT_MEDIA_PREFIX.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(TEXT_MEDIA_PREFIX))
+                    })
+                })
     }
 
     pub fn calendar_address(&self) -> Option<&str> {

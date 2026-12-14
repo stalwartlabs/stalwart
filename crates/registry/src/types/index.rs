@@ -6,7 +6,10 @@
 
 use crate::{
     schema::{
-        enums::{ExternalPublicKeyStatus, PublicKeyKind, ResourceKind},
+        enums::{
+            BookingStatus, ExternalPublicKeyStatus, PollResponseStatus, PollStatus, PublicKeyKind,
+            ResourceKind,
+        },
         prelude::{ObjectType, Property},
     },
     types::{EnumImpl, datetime::UTCDateTime, id::ObjectId, ipmask::IpAddrOrMask},
@@ -70,10 +73,19 @@ pub enum IndexSchemaValueType {
     Keyword,
     Text,
     Number,
+    Date,
     Enum,
     Boolean,
     Id,
     IpMask,
+}
+
+pub fn composite_u64(prefix: u64, value: u64) -> [u8; 16] {
+    let mut key = [0u8; 16];
+    let (high, low) = key.split_at_mut(8);
+    high.copy_from_slice(&prefix.to_be_bytes());
+    low.copy_from_slice(&value.to_be_bytes());
+    key
 }
 
 #[derive(Debug, Default)]
@@ -91,18 +103,40 @@ impl<'x> IndexBuilder<'x> {
     }
 
     pub fn unique(&mut self, property: Property, value: impl Into<IndexValue<'x>>) {
-        self.keys.insert(IndexKey::Unique {
-            property,
-            value_1: value.into(),
-            value_2: IndexValue::None,
-            global: false,
-        });
+        let value_1 = value.into();
+        if value_1 != IndexValue::None {
+            self.keys.insert(IndexKey::Unique {
+                property,
+                value_1,
+                value_2: IndexValue::None,
+                global: false,
+            });
+        }
     }
 
     pub fn search(&mut self, property: Property, value: impl Into<IndexValue<'x>>) {
         let value = value.into();
         if value != IndexValue::None {
             self.keys.insert(IndexKey::Search { property, value });
+        }
+    }
+
+    pub fn search_composite(
+        &mut self,
+        property: Property,
+        prefix: impl Into<IndexValue<'x>>,
+        value: impl Into<IndexValue<'x>>,
+    ) {
+        let value = match value.into() {
+            IndexValue::U64(value) => value,
+            IndexValue::U16(value) => u64::from(value),
+            _ => return,
+        };
+        if let IndexValue::U64(prefix) = prefix.into() {
+            self.keys.insert(IndexKey::Search {
+                property,
+                value: IndexValue::Bytes(composite_u64(prefix, value).to_vec()),
+            });
         }
     }
 
@@ -143,12 +177,15 @@ impl<'x> IndexBuilder<'x> {
         value: impl Into<IndexValue<'x>>,
         composite: impl Into<IndexValue<'x>>,
     ) {
-        self.keys.insert(IndexKey::Unique {
-            property,
-            value_1: value.into(),
-            value_2: composite.into(),
-            global: true,
-        });
+        let value_1 = value.into();
+        if value_1 != IndexValue::None {
+            self.keys.insert(IndexKey::Unique {
+                property,
+                value_1,
+                value_2: composite.into(),
+                global: true,
+            });
+        }
     }
 
     pub fn foreign_key(&mut self, object: ObjectType, id: Option<Id>, type_filter: Option<u16>) {
@@ -249,6 +286,24 @@ impl From<&ResourceKind> for IndexValue<'_> {
 
 impl From<&PublicKeyKind> for IndexValue<'_> {
     fn from(value: &PublicKeyKind) -> Self {
+        IndexValue::U16(value.to_id())
+    }
+}
+
+impl From<&BookingStatus> for IndexValue<'_> {
+    fn from(value: &BookingStatus) -> Self {
+        IndexValue::U16(value.to_id())
+    }
+}
+
+impl From<&PollStatus> for IndexValue<'_> {
+    fn from(value: &PollStatus) -> Self {
+        IndexValue::U16(value.to_id())
+    }
+}
+
+impl From<&PollResponseStatus> for IndexValue<'_> {
+    fn from(value: &PollResponseStatus) -> Self {
         IndexValue::U16(value.to_id())
     }
 }

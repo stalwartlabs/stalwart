@@ -142,9 +142,7 @@ impl TextFormatter {
                 match time.kind {
                     ItipTimeKind::DateTime => {
                         let _ = write!(out, "{}", date.format(&local));
-                        if let Some(name) = tz.name().filter(|name| !name.is_empty()) {
-                            let _ = write!(out, " ({name})");
-                        }
+                        write_zone(out, tz, time.start);
                     }
                     ItipTimeKind::Date => {
                         let _ = write!(out, "{}", day.format(&local_date));
@@ -154,6 +152,13 @@ impl TextFormatter {
             ItipValue::Rrule(rrule) => self.recurrence(out, rrule),
             ItipValue::Participants(_) => {}
         }
+    }
+
+    pub fn count(&self, forms: &PluralForms, value: u64) -> String {
+        let mut out = String::new();
+        let form = self.cardinal.category_for(value).plural_form(forms);
+        write_number(&mut out, form, "$n", value);
+        out
     }
 
     pub fn field_to_string(&self, value: &ItipValue, style: DateStyle) -> String {
@@ -486,6 +491,37 @@ impl PluralCategoryExt for PluralCategory {
             PluralCategory::Other => forms.other,
         }
     }
+}
+
+fn write_zone(out: &mut String, tz: Tz, at: i64) {
+    if tz.is_floating() {
+        return;
+    }
+    if tz.is_utc() {
+        out.push_str(" (UTC)");
+        return;
+    }
+    out.push_str(" (");
+    if let Some(name) = tz.iana_name() {
+        let city = name.rsplit_once('/').map_or(name, |(_, city)| city);
+        out.extend(city.chars().map(|ch| if ch == '_' { ' ' } else { ch }));
+        out.push_str(", ");
+    }
+    out.push_str("GMT");
+    let offset = tz.offset_at_unix(at);
+    if offset != 0 {
+        let minutes = offset.unsigned_abs() / 60;
+        let _ = write!(
+            out,
+            "{}{}",
+            if offset < 0 { '-' } else { '+' },
+            minutes / 60
+        );
+        if !minutes.is_multiple_of(60) {
+            let _ = write!(out, ":{:02}", minutes % 60);
+        }
+    }
+    out.push(')');
 }
 
 fn write_number(out: &mut String, template: &str, placeholder: &str, value: u64) {

@@ -53,6 +53,7 @@ use types::{
     field::{CalendarEventField, ContactField},
     type_state::DataType,
 };
+use utils::map::bitmap::Bitmap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupwareRoute {
@@ -108,11 +109,12 @@ impl GroupwareRoute {
 }
 
 impl Transfer {
-    fn source_acl(self) -> Acl {
-        match self {
-            Transfer::Move => Acl::RemoveItems,
-            Transfer::Copy => Acl::ReadItems,
-        }
+    fn source_allowed(self, grants: Bitmap<Acl>) -> bool {
+        grants.contains(Acl::ReadItems)
+            && match self {
+                Transfer::Move => grants.contains(Acl::RemoveItems),
+                Transfer::Copy => true,
+            }
     }
 
     fn write_op(self) -> WriteOp {
@@ -153,7 +155,7 @@ impl<'x> GroupwareMover<'x> {
             .caused_by(trc::location!())?;
         let (from, to) = route.containers();
         if !access_token.is_member(account_id)
-            && !(resources.has_access_to_container(access_token, from, transfer.source_acl())
+            && !(transfer.source_allowed(resources.container_acl(access_token, from))
                 && resources.has_access_to_container(access_token, to, Acl::AddItems))
         {
             return Ok(None);

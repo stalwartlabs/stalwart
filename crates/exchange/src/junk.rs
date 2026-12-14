@@ -13,7 +13,8 @@ use exchange_proto::{
     convert::model::PropBag,
     mapi::junk_rule::{JunkLists, JunkRule},
 };
-use std::{cmp::Ordering, iter::Peekable};
+use registry::schema::enums::Permission;
+use std::{cmp::Ordering, iter::Peekable, mem};
 use trc::AddContext;
 
 const MAX_SYNC_ATTEMPTS: usize = 3;
@@ -22,6 +23,12 @@ const MAX_SYNC_ATTEMPTS: usize = 3;
 struct SenderDelta {
     removed: Vec<u64>,
     added: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListGrant {
+    create: bool,
+    destroy: bool,
 }
 
 #[derive(Default)]
@@ -88,7 +95,7 @@ async fn sync_junk_rule(
             Total = lists.safe_recipients.len(),
         );
     }
-    let deltas = [
+    let mut deltas = [
         (
             SenderListKind::Blocked,
             SenderDelta::between(
@@ -104,6 +111,17 @@ async fn sync_junk_rule(
             ),
         ),
     ];
+    let mut denied = false;
+    for (kind, delta) in &mut deltas {
+        denied |= delta.restrict(ListGrant::of(access_token, *kind));
+    }
+    if denied {
+        trc::event!(
+            Security(trc::SecurityEvent::Unauthorized),
+            AccountId = account_id,
+            Details = "Junk e-mail list changes not permitted for this credential",
+        );
+    }
     if deltas.iter().all(|(_, delta)| delta.is_empty()) {
         return Ok(());
     }
@@ -183,6 +201,17 @@ impl SenderDelta {
         self.removed.is_empty() && self.added.is_empty()
     }
 
+    fn restrict(&mut self, grant: ListGrant) -> bool {
+        let mut denied = false;
+        if !grant.create {
+            denied |= !mem::take(&mut self.added).is_empty();
+        }
+        if !grant.destroy {
+            denied |= !mem::take(&mut self.removed).is_empty();
+        }
+        denied
+    }
+
     fn apply(&self, list: &mut SenderList, skipped: &mut Skipped) -> bool {
         let mut changed = false;
         for id in &self.removed {
@@ -196,6 +225,25 @@ impl SenderDelta {
             }
         }
         changed
+    }
+}
+
+impl ListGrant {
+    fn of(access_token: &AccessToken, kind: SenderListKind) -> Self {
+        let (create, destroy) = match kind {
+            SenderListKind::Blocked => (
+                Permission::SysBlockedSenderCreate,
+                Permission::SysBlockedSenderDestroy,
+            ),
+            SenderListKind::Safe => (
+                Permission::SysSafeSenderCreate,
+                Permission::SysSafeSenderDestroy,
+            ),
+        };
+        ListGrant {
+            create: access_token.has_permission(create),
+            destroy: access_token.has_permission(destroy),
+        }
     }
 }
 

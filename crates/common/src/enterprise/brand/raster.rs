@@ -41,6 +41,13 @@ const BOX_BLUR_WEIGHT: u64 = 16;
 const IIR_BLUR_WEIGHT: u64 = 64;
 const BOX_BLUR_SIGMA: f32 = 2.0;
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgText {
+    Absent,
+    Dropped,
+}
 
 #[derive(Debug)]
 pub enum RasterError {
@@ -58,7 +65,7 @@ pub enum RasterError {
     Encode,
 }
 
-pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, RasterError> {
+pub fn svg_to_png(svg: &[u8]) -> Result<(Vec<u8>, SvgText), RasterError> {
     let text = from_utf8(svg).map_err(|_| RasterError::NotUtf8)?;
     let document = Document::parse_with_options(
         text,
@@ -69,6 +76,14 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, RasterError> {
         },
     )
     .map_err(RasterError::Xml)?;
+    let svg_text = if document.descendants().any(|node| {
+        let tag = node.tag_name();
+        tag.name() == "text" && tag.namespace() == Some(SVG_NS)
+    }) {
+        SvgText::Dropped
+    } else {
+        SvgText::Absent
+    };
     ExpansionCounter::new(&document).check()?;
 
     let options = Options {
@@ -97,7 +112,10 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, RasterError> {
     if pixmap.pixels().iter().all(|pixel| pixel.alpha() == 0) {
         return Err(RasterError::Blank);
     }
-    pixmap.encode_png().map_err(|_| RasterError::Encode)
+    pixmap
+        .encode_png()
+        .map(|png| (png, svg_text))
+        .map_err(|_| RasterError::Encode)
 }
 
 pub fn webp_to_png(webp: &[u8]) -> Result<Vec<u8>, RasterError> {

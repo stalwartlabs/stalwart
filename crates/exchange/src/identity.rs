@@ -102,6 +102,11 @@ pub fn directory_dn(principal: DirectoryRef, primary_address: &str) -> Option<Le
     org_dn().map(|org| LegacyDn::for_principal(&org, DnKind::Recipient, principal.dn_id(), tail))
 }
 
+pub fn home_mdb_dn(principal: DirectoryRef, primary_address: &str) -> Option<LegacyDn> {
+    let (_, domain) = primary_address.rsplit_once('@')?;
+    LegacyDn::home_mdb(&org_dn()?, principal.dn_id(), domain)
+}
+
 pub fn principal_from_dn(dn: &[u8]) -> Option<u32> {
     directory_ref_from_dn(dn).and_then(DirectoryRef::account_id)
 }

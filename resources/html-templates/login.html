@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-l10n="L10N-HASH">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <meta name="color-scheme" content="light dark">
-    <title>Sign in</title>
+    <title></title>
     <link rel="stylesheet" href="/ui-HASH.css">
     <script src="/ui-HASH.js"></script>
     <style>
@@ -96,7 +96,7 @@
 
         .scopes li {
             position: relative;
-            padding-left: 1.875rem;
+            padding-inline-start: 1.875rem;
             font-size: 0.875rem;
             line-height: 1.4;
         }
@@ -105,7 +105,7 @@
         .scopes li::after {
             content: '';
             position: absolute;
-            left: 0;
+            inset-inline-start: 0;
             top: 0;
             width: 1.25rem;
             height: 1.25rem;
@@ -138,7 +138,7 @@
 </head>
 
 <body data-page="login">
-    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch theme">
+    <button type="button" class="theme-toggle" id="theme-toggle">
         <svg class="moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
@@ -150,15 +150,26 @@
         </svg>
     </button>
 
+    <label class="lang-picker" id="lang-picker" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="2" y1="12" x2="22" y2="12" />
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+        </svg>
+        <span class="sr-only" data-t="common_language"></span>
+        <select class="lang-select" id="lang-select"></select>
+    </label>
+
     <main class="card stack">
         <div class="logo-wrap" id="logo-wrap"></div>
 
         <div class="head">
             <div class="app-header">
                 <div class="app-tile" id="app-tile" hidden></div>
-                <h1 class="page-title" id="title">Sign in</h1>
+                <h1 class="page-title" id="title" data-t="common_sign_in"></h1>
             </div>
-            <p class="lead" id="subtitle">Enter your credentials to continue</p>
+            <p class="lead" id="subtitle" data-t="login_subtitle"></p>
         </div>
 
         <div class="alert" id="alert" role="alert" hidden>
@@ -173,26 +184,26 @@
 
         <form class="fields" id="login-form" novalidate>
             <div id="field-username">
-                <label class="label" for="username">Username</label>
-                <input class="input" id="username" name="username" type="text" placeholder="you@example.com"
+                <label class="label" for="username" data-t="login_username"></label>
+                <input class="input" id="username" name="username" type="text" dir="auto" placeholder="you@example.com"
                     autocomplete="username webauthn" autocapitalize="none" autocorrect="off" spellcheck="false" required>
             </div>
             <div id="field-password">
-                <label class="label" for="password">Password</label>
-                <input class="input" id="password" name="password" type="password" placeholder="••••••••"
+                <label class="label" for="password" data-t="login_password"></label>
+                <input class="input" id="password" name="password" type="password"
                     autocomplete="current-password" required>
             </div>
             <div id="field-device-code" hidden>
-                <label class="label" for="device-code">Device code</label>
-                <input class="input" id="device-code" name="device-code" type="text" placeholder="XXXX-XXXX"
+                <label class="label" for="device-code" data-t="login_device_code"></label>
+                <input class="input" id="device-code" name="device-code" type="text" dir="ltr" placeholder="XXXX-XXXX"
                     autocomplete="off" autocapitalize="characters" spellcheck="false">
             </div>
             <div id="field-otp" hidden>
-                <label class="label" for="otp">One-time code</label>
-                <input class="input" id="otp" name="otp" type="text" placeholder="000000" maxlength="6"
+                <label class="label" for="otp" data-t="login_otp"></label>
+                <input class="input" id="otp" name="otp" type="text" dir="ltr" placeholder="000000" maxlength="6"
                     inputmode="numeric" pattern="\d{6}" autocomplete="one-time-code">
             </div>
-            <button type="submit" class="btn" id="submit-btn">Sign in</button>
+            <button type="submit" class="btn" id="submit-btn" data-t="common_sign_in"></button>
             <button type="button" class="btn outline" id="passkey-btn" hidden>
                 <svg id="passkey-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -207,7 +218,7 @@
                     <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
                 </svg>
                 <span class="spinner" id="passkey-spinner" aria-hidden="true" hidden></span>
-                <span id="passkey-label">Sign in with a passkey</span>
+                <span id="passkey-label" data-t="login_passkey"></span>
             </button>
         </form>
 
@@ -217,19 +228,21 @@
                 <div class="client-info">
                     <div class="client-name" id="client-name"></div>
                     <div class="client-host" id="client-host" hidden></div>
-                    <span class="chip" id="client-unverified" hidden>Unverified application</span>
+                    <span class="chip" id="client-unverified" hidden data-t="login_unverified"></span>
                 </div>
             </div>
             <div>
-                <p class="section-title">If you allow it, this application will be able to</p>
+                <p class="section-title" data-t="login_consent_scopes"></p>
                 <ul class="scopes" id="client-scopes"></ul>
             </div>
             <p class="redirect-note" id="client-redirect" hidden></p>
             <div class="actions">
-                <button type="button" class="btn secondary" id="deny-btn">Deny</button>
-                <button type="button" class="btn" id="allow-btn">Allow</button>
+                <button type="button" class="btn secondary" id="deny-btn" data-t="login_deny"></button>
+                <button type="button" class="btn" id="allow-btn" data-t="login_allow"></button>
             </div>
         </div>
+
+        <button type="button" class="btn secondary" id="back-btn" hidden data-t="common_back"></button>
     </main>
 
 </body>

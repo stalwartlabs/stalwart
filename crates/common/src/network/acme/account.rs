@@ -13,7 +13,7 @@ use encodify::base64::URL_SAFE_NO_PAD;
 use registry::schema::{enums::AcmeChallengeType, structs::AcmeProvider};
 use registry::types::map::Map;
 use reqwest::Method;
-use utils::sanitize_email;
+use utils::{outbound::OutboundAccess, sanitize_email};
 
 static ALG: &EcdsaSigningAlgorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
 
@@ -36,6 +36,7 @@ pub struct NewAccountPayload<'x> {
 pub async fn acme_create_account(
     provider: &mut AcmeProvider,
     eab: Option<EabSettings>,
+    access: OutboundAccess,
 ) -> AcmeResult<()> {
     if provider.contact.is_empty() {
         return Err(AcmeError::Invalid(
@@ -51,7 +52,7 @@ pub async fn acme_create_account(
         *contact = email;
     }
 
-    let client = acme_client(provider);
+    let client = acme_client(provider, access);
     let directory = Directory::discover(&client, &provider.directory).await?;
     if provider.challenge_type == AcmeChallengeType::DnsPersist01 {
         directory.meta.require_persist_support()?;

@@ -8,7 +8,7 @@ use super::{ErrorType, PkceCodeChallenge};
 use common::{
     Server,
     auth::oauth::{
-        client::{RequestOrigin, ResolveContext, ResolvedClient},
+        client::{ClientRejection, RequestOrigin, ResolveContext, ResolvedClient, issuer_for},
         registration::redirect_display_host,
         scope::OAuthScopes,
     },
@@ -16,12 +16,13 @@ use common::{
 };
 use http_proto::form_urlencoded;
 use registry::schema::enums::OAuthGrantType;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 const MAX_QUERY_LEN: usize = 8 * 1024;
 const MAX_RESOURCES: usize = 16;
 const PKCE_S256_CHALLENGE_LEN: usize = 43;
-const LABEL_FULL_ACCESS: &str = "Full access to your account";
+const SCOPE_FULL_ACCESS: &str = "full";
 pub const PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
 
 #[derive(Debug)]
@@ -40,11 +41,25 @@ pub struct Authorization {
 pub enum AuthorizationError {
     Invalid {
         error: ErrorType,
-        description: &'static str,
+        reason: InvalidReason,
+        detail: Option<&'static str>,
     },
     Redirect {
         location: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InvalidReason {
+    RequestTooLarge,
+    RepeatedParameter,
+    ClientIdMissing,
+    ClientUnknown,
+    ClientExpired,
+    ClientMetadata,
+    RedirectUriMismatch,
+    SignInExpired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,7 +165,7 @@ pub async fn validate_authorization(
     if query.len() > MAX_QUERY_LEN {
         return Ok(Err(AuthorizationError::invalid(
             ErrorType::InvalidRequest,
-            "The authorization request is too large.",
+            InvalidReason::RequestTooLarge,
         )));
     }
 
@@ -158,22 +173,23 @@ pub async fn validate_authorization(
     if query.is_duplicate(Param::ClientId) || query.is_duplicate(Param::RedirectUri) {
         return Ok(Err(AuthorizationError::invalid(
             ErrorType::InvalidRequest,
-            "The client_id and redirect_uri parameters must not be repeated.",
+            InvalidReason::RepeatedParameter,
         )));
     }
     let Some(client_id) = query.client_id.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(Err(AuthorizationError::invalid(
             ErrorType::InvalidRequest,
-            "The client_id parameter is missing.",
+            InvalidReason::ClientIdMissing,
         )));
     };
     let client = match server.resolve_oauth_client(client_id, ctx).await? {
         Ok(client) => client,
         Err(rejection) => {
-            return Ok(Err(AuthorizationError::invalid(
-                ErrorType::InvalidClient,
-                rejection.as_str(),
-            )));
+            return Ok(Err(AuthorizationError::Invalid {
+                error: ErrorType::InvalidClient,
+                reason: InvalidReason::from(&rejection),
+                detail: Some(rejection.as_str()),
+            }));
         }
     };
     let Some(redirect_uri) = query
@@ -183,7 +199,7 @@ pub async fn validate_authorization(
     else {
         return Ok(Err(AuthorizationError::invalid(
             ErrorType::InvalidRequest,
-            "The redirect_uri parameter is missing or does not match the client registration.",
+            InvalidReason::RedirectUriMismatch,
         )));
     };
 
@@ -313,8 +329,8 @@ impl Authorization {
         }
     }
 
-    pub fn scope_labels(&self) -> Vec<&'static str> {
-        scope_labels(&self.client, self.scope.as_deref())
+    pub fn scope_codes(&self) -> Vec<&'static str> {
+        scope_codes(&self.client, self.scope.as_deref())
     }
 
     pub fn redirect_host(&self) -> Option<String> {
@@ -323,8 +339,22 @@ impl Authorization {
 }
 
 impl AuthorizationError {
-    fn invalid(error: ErrorType, description: &'static str) -> Self {
-        AuthorizationError::Invalid { error, description }
+    fn invalid(error: ErrorType, reason: InvalidReason) -> Self {
+        AuthorizationError::Invalid {
+            error,
+            reason,
+            detail: None,
+        }
+    }
+}
+
+impl From<&ClientRejection> for InvalidReason {
+    fn from(rejection: &ClientRejection) -> Self {
+        match rejection {
+            ClientRejection::TooLong | ClientRejection::Unknown => InvalidReason::ClientUnknown,
+            ClientRejection::Expired => InvalidReason::ClientExpired,
+            ClientRejection::Metadata(_) => InvalidReason::ClientMetadata,
+        }
     }
 }
 
@@ -351,52 +381,44 @@ pub fn granted_scope(
     Ok((!scope.is_empty()).then_some(scope))
 }
 
-pub fn scope_labels(client: &ResolvedClient, scope: Option<&str>) -> Vec<&'static str> {
+pub fn scope_codes(client: &ResolvedClient, scope: Option<&str>) -> Vec<&'static str> {
     if client.allowed_scopes().is_none() {
-        return vec![LABEL_FULL_ACCESS];
+        return vec![SCOPE_FULL_ACCESS];
     }
 
     let mut seen = OAuthScopes::NONE;
-    let mut labels = Vec::new();
+    let mut codes = Vec::new();
     for item in scope.unwrap_or_default().split_ascii_whitespace() {
         let bit = OAuthScopes::from_name(item);
         if !seen.intersects(bit)
-            && let Some(label) = scope_label(item)
+            && let Some(code) = scope_code(item)
         {
             seen |= bit;
-            labels.push(label);
+            codes.push(code);
         }
     }
-    labels
+    codes
 }
 
-fn scope_label(scope: &str) -> Option<&'static str> {
+fn scope_code(scope: &str) -> Option<&'static str> {
     hashify::map!(
         scope.as_bytes(),
         &'static str,
-        "openid" => "See your account name and email address",
-        "offline_access" => "Stay connected when you are not using it",
-        "urn:ietf:params:oauth:scope:mail" => "Read, send and manage your email",
-        "urn:ietf:params:oauth:scope:contacts" => "Read and manage your contacts",
-        "urn:ietf:params:oauth:scope:calendars" => "Read and manage your calendars",
-        "urn:ietf:params:oauth:scope:files" => "Read and manage your files",
-        "urn:stalwart:oauth:scope:security" => "Manage your passwords, passkeys, 2FA, API keys and connected apps",
-        "urn:stalwart:oauth:scope:settings" => "Manage your account settings and encryption keys",
-        "urn:stalwart:oauth:scope:full" => LABEL_FULL_ACCESS,
+        "openid" => "openid",
+        "offline_access" => "offlineAccess",
+        "urn:ietf:params:oauth:scope:mail" => "mail",
+        "urn:ietf:params:oauth:scope:contacts" => "contacts",
+        "urn:ietf:params:oauth:scope:calendars" => "calendars",
+        "urn:ietf:params:oauth:scope:files" => "files",
+        "urn:stalwart:oauth:scope:security" => "security",
+        "urn:stalwart:oauth:scope:settings" => "settings",
+        "urn:stalwart:oauth:scope:full" => SCOPE_FULL_ACCESS,
     )
     .copied()
 }
 
 pub fn issuer<'x>(server: &'x Server, origin: RequestOrigin<'_>) -> Cow<'x, str> {
     issuer_for(&server.core.network.http.url_https, origin)
-}
-
-fn issuer_for<'x>(url_https: &'x str, origin: RequestOrigin<'_>) -> Cow<'x, str> {
-    if !url_https.is_empty() && (origin.is_tls || !cfg!(feature = "dev_mode")) {
-        Cow::Borrowed(url_https)
-    } else {
-        Cow::Owned(format!("{}://{}", origin.scheme(), origin.authority))
-    }
 }
 
 pub fn resource_origin(server: &Server, origin: RequestOrigin<'_>) -> Option<String> {

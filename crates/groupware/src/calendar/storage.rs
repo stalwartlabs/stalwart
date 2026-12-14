@@ -463,6 +463,7 @@ impl DestroyArchive<Archive<&ArchivedCalendar>> {
                         &mut tasks,
                         None,
                         send_itip,
+                        &[],
                         &mut resolver,
                         cleanup,
                         Disposal::Archive,
@@ -571,6 +572,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
             &mut AlarmTasks::None,
             delete_path,
             send_itip,
+            &[],
             &mut DefaultAlertsResolver::default(),
             &ContainerCleanup::empty(Collection::CalendarEvent),
             Disposal::Archive,
@@ -604,6 +606,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
             tasks,
             delete_path,
             false,
+            &[],
             &mut DefaultAlertsResolver::default(),
             cleanup,
             disposal,
@@ -624,6 +627,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
         tasks: &mut AlarmTasks,
         delete_path: Option<String>,
         send_itip: bool,
+        skip: &[String],
         resolver: &mut DefaultAlertsResolver,
         cleanup: &ContainerCleanup,
         disposal: Disposal,
@@ -668,7 +672,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
                     .custom(update.into_builder(account_info.changed_by(), None))
                     .caused_by(trc::location!())?;
             } else {
-                self.remove_all(
+                self.remove_all_inner(
                     server,
                     account_info,
                     account_id,
@@ -676,6 +680,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
                     content,
                     tasks,
                     send_itip,
+                    skip,
                     cleanup,
                     disposal,
                     batch,
@@ -720,7 +725,7 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn remove_all(
+    pub fn remove_all(
         self,
         server: &Server,
         account_info: &AccountInfo,
@@ -729,6 +734,36 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
         content: Option<Archive<ArchiveBytes>>,
         tasks: &mut AlarmTasks,
         send_itip: bool,
+        cleanup: &ContainerCleanup,
+        disposal: Disposal,
+        batch: &mut BatchBuilder,
+    ) -> impl Future<Output = trc::Result<()>> {
+        self.remove_all_inner(
+            server,
+            account_info,
+            account_id,
+            document_id,
+            content,
+            tasks,
+            send_itip,
+            &[],
+            cleanup,
+            disposal,
+            batch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn remove_all_inner(
+        self,
+        server: &Server,
+        account_info: &AccountInfo,
+        account_id: u32,
+        document_id: u32,
+        content: Option<Archive<ArchiveBytes>>,
+        tasks: &mut AlarmTasks,
+        send_itip: bool,
+        skip: &[String],
         cleanup: &ContainerCleanup,
         disposal: Disposal,
         batch: &mut BatchBuilder,
@@ -810,10 +845,9 @@ impl DestroyArchive<Archive<&ArchivedCalendarEvent>> {
                 account_info.addresses(),
                 true,
                 RecipientPolicy::new(&server.core.groupware, event.inner.flags.to_native()),
-            ) {
-                ItipMessages::new(messages)
-                    .queue(batch)
-                    .caused_by(trc::location!())?;
+            ) && let Some(messages) = ItipMessages::new_except(messages, skip)
+            {
+                messages.queue(batch).caused_by(trc::location!())?;
             }
         }
 

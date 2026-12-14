@@ -100,7 +100,12 @@ impl<T: SessionStream> SessionData<T> {
                 }
                 _ => None,
             };
-            (shared, private, mailbox.role, Some(mailbox.id()))
+            let role = if mailbox.account_id == self.account_id {
+                mailbox.role
+            } else {
+                SpecialUse::None
+            };
+            (shared, private, role, Some(mailbox.id()))
         };
 
         let shared_source = match &shared {

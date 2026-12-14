@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{TestResult, glob::CompiledGlob};
+use super::{ScanMeter, TestResult, glob::CompiledGlob};
 use crate::{
     Context, Sieve,
     bytecode::ops,
@@ -51,6 +51,7 @@ impl<'x> Context<'x> {
                 .any(|key| rel_match.cmp(&Number::from(flag_count as i64), &key.to_number()))
         } else {
             let mut captured_values = Vec::new();
+            let mut meter = self.scan_meter(1);
             let result = self.tokenize_flags(script, test.flags, |check_flag| {
                 if use_global_flags {
                     self.global_flags().iter().any(|flag| {
@@ -60,6 +61,7 @@ impl<'x> Context<'x> {
                             flag,
                             check_flag,
                             &mut captured_values,
+                            &mut meter,
                         )
                     })
                 } else {
@@ -71,11 +73,13 @@ impl<'x> Context<'x> {
                                 flag,
                                 check_flag,
                                 &mut captured_values,
+                                &mut meter,
                             )
                         })
                     })
                 }
             })?;
+            self.settle_scan(meter)?;
             if !captured_values.is_empty() {
                 self.set_match_variables(captured_values);
             }
@@ -92,6 +96,7 @@ fn check_flag_matches(
     flag: &str,
     check_flag: &str,
     captured_values: &mut Vec<(usize, String)>,
+    meter: &mut ScanMeter,
 ) -> bool {
     match match_type {
         MatchType::Is => comparator.is(&flag, &check_flag),
@@ -100,9 +105,9 @@ fn check_flag_matches(
         MatchType::Matches(capture_positions) | MatchType::Regex(capture_positions) => {
             let glob = CompiledGlob::compile(check_flag, comparator.is_casemap());
             if *capture_positions == 0 {
-                glob.matches(flag)
+                glob.matches(flag, meter)
             } else {
-                glob.capture(flag, *capture_positions, captured_values)
+                glob.capture(flag, *capture_positions, captured_values, meter)
             }
         }
         MatchType::Count(_) | MatchType::List => false,

@@ -27,7 +27,7 @@ use serde_json::json;
 use std::time::Duration;
 use store::Serialize;
 use store::write::Archiver;
-use utils::outbound::OutboundClient;
+use utils::outbound::{OutboundAccess, OutboundClient};
 
 pub const ACME_TLS_ALPN_NAME: &[u8] = b"acme-tls/1";
 
@@ -49,8 +49,8 @@ pub struct AcmeResponse<L, B> {
 }
 
 impl AcmeRequestBuilder {
-    pub async fn new(provider: AcmeProvider) -> AcmeResult<Self> {
-        let client = acme_client(&provider);
+    pub async fn new(provider: AcmeProvider, access: OutboundAccess) -> AcmeResult<Self> {
+        let client = acme_client(&provider, access);
         let directory = Directory::discover(&client, &provider.directory).await?;
         let key_pair = decode_account_key(&provider.account_key)?;
 

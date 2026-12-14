@@ -18,10 +18,19 @@ use registry::schema::{
     enums::Permission,
     prelude::{OBJ_NO_CREATE, OBJ_NO_DESTROY, OBJ_NO_UPDATE, ObjectType},
 };
+use scheduling::registry::{
+    RegistryMethod, admits_calendar_delegate, defers_to_object_access, may_manage_bookings,
+};
 use types::{collection::Collection, id::Id};
 
 pub trait JmapAuthorization {
     fn assert_is_member(&self, account_id: Id) -> trc::Result<&Self>;
+    fn assert_registry_access(
+        &self,
+        account_id: Id,
+        object_type: ObjectType,
+        method: RegistryMethod,
+    ) -> trc::Result<&Self>;
     fn assert_has_jmap_permission(
         &self,
         request: &RequestMethod,
@@ -40,6 +49,24 @@ impl JmapAuthorization for AccessToken {
     fn assert_is_member(&self, account_id: Id) -> trc::Result<&Self> {
         let document_id = account_id.document_id();
         if self.is_member(document_id) {
+            Ok(self)
+        } else {
+            Err(account_error(self, document_id))
+        }
+    }
+
+    fn assert_registry_access(
+        &self,
+        account_id: Id,
+        object_type: ObjectType,
+        method: RegistryMethod,
+    ) -> trc::Result<&Self> {
+        let document_id = account_id.document_id();
+        if self.is_member(document_id)
+            || defers_to_object_access(object_type, method)
+            || (admits_calendar_delegate(object_type, method)
+                && may_manage_bookings(self, document_id))
+        {
             Ok(self)
         } else {
             Err(account_error(self, document_id))

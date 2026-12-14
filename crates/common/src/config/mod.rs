@@ -42,6 +42,7 @@ pub mod mailstore;
 pub mod metadata;
 pub mod network;
 pub mod resource;
+pub mod scheduling;
 pub mod server;
 pub mod smtp;
 pub mod storage;

@@ -111,6 +111,7 @@ async fn destroy_account(server: &Server, task: &TaskDestroyAccount) -> trc::Res
         .caused_by(trc::location!())?;
 
     destroy_calendar_alarms(server, account_id).await?;
+    scheduling::registry::purge_account(server, account_id).await?;
 
     // Destroy public keys, masked emails and OAuth grants
     for object in [

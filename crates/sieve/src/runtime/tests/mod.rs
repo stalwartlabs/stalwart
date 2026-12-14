@@ -46,6 +46,10 @@ impl ScanMeter {
         self.spent <= self.budget
     }
 
+    pub(crate) fn remaining(&self) -> usize {
+        self.budget.saturating_sub(self.spent)
+    }
+
     pub(crate) fn charge_visit(&mut self) -> bool {
         self.spent = self.spent.saturating_add(PART_VISIT_BYTES);
         self.spent <= self.budget
@@ -77,14 +81,15 @@ impl TestResult {
 impl<'x> Context<'x> {
     pub(crate) fn scan_meter(&self, keys: usize) -> ScanMeter {
         ScanMeter {
-            budget: MAX_SCAN_BYTES.saturating_sub(self.num_scanned_bytes),
+            budget: MAX_SCAN_BYTES.saturating_sub(self.num_scanned_bytes.get()),
             spent: 0,
             weight: keys.max(1),
         }
     }
 
-    pub(crate) fn settle_scan(&mut self, meter: ScanMeter) -> Result<(), RuntimeError> {
-        self.num_scanned_bytes = self.num_scanned_bytes.saturating_add(meter.spent);
+    pub(crate) fn settle_scan(&self, meter: ScanMeter) -> Result<(), RuntimeError> {
+        self.num_scanned_bytes
+            .set(self.num_scanned_bytes.get().saturating_add(meter.spent));
         if meter.spent <= meter.budget {
             Ok(())
         } else {

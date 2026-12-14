@@ -7,6 +7,7 @@
 #![warn(clippy::large_futures)]
 
 pub mod api;
+mod assets;
 pub mod auth;
 pub mod branding;
 pub mod form;

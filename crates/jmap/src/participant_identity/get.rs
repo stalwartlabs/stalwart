@@ -4,14 +4,15 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::participant_identity::set::identity_state;
+use crate::participant_identity::set::IdentityView;
 use common::{
     Server,
     auth::{AccessToken, AccountInfo},
     ipc::PushNotification,
 };
-use groupware::calendar::{
-    ParticipantIdentities, ParticipantIdentity, identity::CalendarAddresses,
+use groupware::{
+    cache::GroupwareCache,
+    calendar::{ParticipantIdentities, ParticipantIdentity, identity::CalendarAddresses},
 };
 use jmap_proto::{
     method::get::{GetRequest, GetResponse, all_ids},
@@ -25,7 +26,8 @@ use store::{
 };
 use trc::{AddContext, EventType, StoreEvent};
 use types::{
-    collection::Collection,
+    acl::Acl,
+    collection::{Collection, SyncCollection},
     field::PrincipalField,
     id::Id,
     type_state::{DataType, StateChange},
@@ -37,6 +39,12 @@ pub trait ParticipantIdentityGet: Sync + Send {
         request: GetRequest<participant_identity::ParticipantIdentity>,
         access_token: &AccessToken,
     ) -> impl Future<Output = trc::Result<GetResponse<participant_identity::ParticipantIdentity>>> + Send;
+
+    fn participant_identity_view(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+    ) -> impl Future<Output = trc::Result<IdentityView>> + Send;
 
     fn participant_identity_get_or_create(
         &self,
@@ -65,7 +73,10 @@ impl ParticipantIdentityGet for Server {
             ParticipantIdentityProperty::CalendarAddress,
             ParticipantIdentityProperty::IsDefault,
         ]);
-        let account_id = access_token.account_id();
+        let view = self
+            .participant_identity_view(access_token, request.account_id.document_id())
+            .await?;
+        let account_id = view.account_id();
         let account_info = self
             .account_info(account_id)
             .await
@@ -91,7 +102,7 @@ impl ParticipantIdentityGet for Server {
         let identities = identities
             .unarchive::<ParticipantIdentities>()
             .caused_by(trc::location!())?;
-        response.state = Some(identity_state(identities.change_id.to_native()));
+        response.state = Some(view.state(identities.change_id.to_native()));
 
         let ids = if let Some(ids) = ids {
             ids
@@ -141,6 +152,31 @@ impl ParticipantIdentityGet for Server {
         }
 
         Ok(response)
+    }
+
+    async fn participant_identity_view(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+    ) -> trc::Result<IdentityView> {
+        let own = IdentityView::Own(access_token.account_id());
+        if access_token.is_account_id(account_id) || !access_token.is_shared(account_id) {
+            return Ok(own);
+        }
+        let acts_for_owner = self
+            .fetch_groupware_resources(
+                access_token.account_id(),
+                account_id,
+                SyncCollection::Calendar,
+            )
+            .await
+            .caused_by(trc::location!())?
+            .has_container_grant(access_token, Acl::SchedulingReply);
+        Ok(if acts_for_owner {
+            IdentityView::Owner(account_id)
+        } else {
+            own
+        })
     }
 
     async fn participant_identity_get_or_create(

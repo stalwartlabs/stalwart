@@ -26,8 +26,8 @@ use registry::schema::{
         SystemSettings, TaskManager,
     },
 };
-use std::{str::FromStr, time::Duration};
-use utils::{map::vec_map::VecMap, memory::available_memory};
+use std::{str::FromStr, sync::Arc, time::Duration};
+use utils::{map::vec_map::VecMap, memory::available_memory, outbound::TrustedDestinations};
 
 const BUFFERED_MEMORY_SHARE: u64 = 4;
 const FALLBACK_BUFFERED_MEMORY: u64 = 1024 * 1024 * 1024;
@@ -49,6 +49,7 @@ pub struct Network {
     pub has_acme_http_challenge: bool,
     pub max_buffered_memory: u64,
     pub include_secrets: bool,
+    pub tenant_trusted_destinations: Arc<TrustedDestinations>,
     pub info: NetworkInfo,
     pub resources: ResourceIdentifiers,
 }
@@ -396,6 +397,22 @@ impl Network {
                 )
             }),
             include_secrets: system.include_secrets,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            tenant_trusted_destinations: Arc::new(TrustedDestinations::parse(
+                system.tenant_trusted_destinations.iter().map(String::as_str),
+                |entry| {
+                    bp.build_warning(
+                        ObjectType::SystemSettings.singleton(),
+                        format!("Ignoring invalid tenant trusted destination {entry:?}"),
+                    )
+                },
+            )),
+            // SPDX-SnippetEnd
+            #[cfg(not(feature = "enterprise"))]
+            tenant_trusted_destinations: Arc::default(),
             info: NetworkInfo {
                 mxs: system.mail_exchangers.into_iter().collect(),
                 services: system.services,

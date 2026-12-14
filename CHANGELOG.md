@@ -2,6 +2,71 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [1.3.0] - 2026-12-14
+
+Upgrade instructions:
+
+- **Add the new permissions to the default roles.** Booking pages, meeting polls and video providers need new permissions, which default roles created by an earlier version do not include. Restart the server once with `STALWART_UPDATE_ROLE_PERMISSIONS=true` to add them, then remove the variable.
+- **Upgrade the WebUI to version 2.3.0**, which is required to manage booking pages, polls and video providers.
+- **RSVP links** in invitations sent by earlier versions (`/calendar/rsvp`) no longer work.
+
+## Added
+- Booking pages:
+  - Public scheduling pages for one-on-one, collective, round-robin, group and resource bookings, with schedules, notice and buffer rules, daily caps, questions, guests, email verification, approval, reminders and self-service reschedule and cancel links.
+  - Page templates assigned to accounts, co-hosts, and booking management by calendar delegates.
+  - JMAP objects `x:BookingProfile`, `x:BookingPage`, `x:Booking` and the computed `x:BookingSlot` for querying offered times.
+- Meeting polls: date and availability polls with public voting pages, comments, reminders and manual or automatic finalising into a calendar event that invites the participants (`x:Poll`, `x:PollResponse`).
+- Video meetings: Zoom, BigBlueButton, Jitsi, Galène, MiroTalk, OpenVidu and URL template providers create rooms for bookings and polls, with separate host and guest links. Providers can be server-wide or per tenant.
+- Public booking, poll and RSVP pages follow the branding, are translated into 37 languages and are protected by rate limits and a proof-of-work challenge.
+- Tenants: the `tenantTrustedDestinations` system setting lists the private addresses, networks and host names that tenant-owned DNS servers, ACME providers, OpenID Connect directories, video providers and branding images may connect to.
+- LDAP: Active Directory `proxyAddresses` values with an `smtp:` prefix (any case) are read as addresses, so they can be used as email aliases.
+- Exchange: EWS serves contact photos as `IsContactPhoto` attachments (GetItem, GetAttachment) and sets or removes them with CreateAttachment and DeleteAttachment, so Apple Contacts can show them.
+
+## Changed
+- OpenID Connect: the `trustedProvider` directory setting is removed. List the issuer's host name or address in `tenantTrustedDestinations` instead.
+- Calendar: RSVP links use `/rsvp#i=...` and the `httpRsvpUrl` setting is removed. `book`, `poll`, `video` and `rsvp` are reserved application path prefixes.
+- Sign-in page: a language picker on the first step, and a `lang` URL parameter that overrides `ui_locales`.
+- ACME: new certificate keys use ECDSA P-384 instead of P-256, as Let's Encrypt now recommends.
+
+## Fixed
+- Authorization: changing the default role ids and reloading settings applies the new roles to accounts with cached sessions at once.
+- Calendar:
+  - A JSCalendar `sentBy` address converts to and from a `mailto:` SENT-BY URI.
+  - A cancelled instance of a recurring event keeps its duration and participants on the attendee's copy.
+  - An RSVP link only updates the attendee's copy organized by the link's organizer, not another event with the same UID.
+  - A JSCalendar description with `descriptionContentType` `text/plain` is stored as `DESCRIPTION`, and any other type adds a derived plain-text `DESCRIPTION` next to `STYLED-DESCRIPTION`, so invitations, CalDAV clients and Exchange show it (participant descriptions too).
+- DNSSEC: signed RRsets whose RDATA names contain uppercase letters, such as mixed-case MX host names, are put in canonical order before validation and no longer fail with "DNSSEC validation failed".
+- Exchange:
+  - EWS `InternetMessageHeaders` decodes RFC 2047 encoded-words in address headers and Subject, so Apple Mail no longer shows raw `=?UTF-8?...?=` sender names.
+  - The address book returns each mailbox's home database, so Outlook opens a room or equipment calendar for its delegates instead of showing only free/busy.
+  - HTML bodies of calendar items and tasks written over EWS, MAPI or ActiveSync are kept as HTML (`STYLED-DESCRIPTION` with a derived plain text) instead of being flattened, and are served back as HTML. Outlook shows task bodies as plain text.
+  - EWS calendar and task times without a UTC offset are read in the item's time zone, then the `TimeZoneContext`, then UTC, instead of being refused (Evolution can create events).
+  - ActiveSync 16.x sends `InstanceId` in calendar exceptions and Sync responses as a Compact DateTime, so Nine no longer loops on calendar sync.
+  - Moving mail, events or contacts out of a shared folder over MAPI or EWS requires read access to the source, and the Outlook Junk E-mail rule only changes the blocked and safe sender lists when the app password or API key has those permissions (Reported by v380).
+- HTTP:
+  - Cross-origin or non-JSON sign-in requests and client secrets sent by cross-origin browser requests are refused without counting as failed logins, so a web page can no longer get its visitors' IP addresses banned.
+  - Over-long request lines and headers (414 and 431) no longer count toward the scan ban.
+  - WebUI and other application pages send `X-Frame-Options: DENY` and `frame-ancestors 'none'` to prevent clickjacking.
+- IMAP: shared mailboxes no longer carry special-use attributes (`\Sent`, `\Trash`...) in `LIST` or `/private/specialuse`, so clients such as Samsung Mail no longer pick another account's Sent or Trash folder.
+- JMAP:
+  - `EmailSubmission` `smtpReply` is an SMTP reply string (`250 2.1.5 OK`), with a synthetic reply for non-SMTP outcomes.
+  - A WebSocket opened with an OAuth access token is closed when the token expires.
+  - EventSource, WebSocket and push subscription notifications only cover data types the app password or API key may read.
+  - A WebSocket is closed when the account's group memberships or permissions change, so a removed member stops receiving the group's push notifications.
+  - `ParticipantIdentity/get` and `/changes` honour `accountId`, so resource delegates and other users holding `schedulingReply` see the account owner's identities and can RSVP for them.
+- Sharing: a mailbox sharee can no longer grant rights it does not hold itself, over JMAP `Mailbox/set` or IMAP `SETACL`.
+- Sieve: `is_intersect`, `:matches` wildcards and case-insensitive `:contains` no longer take time quadratic in the message size; glob backtracking counts against the script's scan limit (Reported by v380).
+- SMTP:
+  - The DELIVERBY and FUTURERELEASE expiry is no longer reset to the schedule default after a temporary failure.
+  - DMARC uses the author domain a mail client shows: a control character in a `From` address makes it invalid, a comment or folded line inside the domain no longer cuts it short, and unauthenticated messages whose `From` gives no valid author domain are rejected.
+- Spam filter: text under an element with `font-size:0` (as in MJML templates) is visible again when a descendant sets a size, so the AI classifier no longer skips such mail as having no content.
+- TLS: a certificate reload that cannot read the registry keeps the loaded certificates instead of falling back to the self-signed one until restart.
+- WebDAV (Reported by v380):
+  - COPY of a whole calendar and MOVE of an event into another account apply the hidden attendees view, as a single event COPY already did.
+  - An ACL grant naming a principal by account id (`/dav/pal/_<id>/`) is refused unless the caller may already see that principal or it already holds a grant.
+  - The `acl-principal-prop-set` REPORT requires the collection's PROPFIND permission.
+  - A PUT that fails with 412 only returns the stored resource for `Prefer: return=representation` when the caller may read it.
+
 ## [1.2.4] - 2026-12-07
 
 Upgrade instructions:

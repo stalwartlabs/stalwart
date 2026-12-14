@@ -44,7 +44,7 @@ use exchange_proto::{
             patch_task_from_message, recipients_changed, set_attendees_from_recipients,
             set_participation,
         },
-        mime::{BodySource, source_text},
+        mime::{BodySource, source_html, source_text},
         model::{AttachData, MessageContent, PropBag as ContentBag},
         vcard::{
             DISTLIST_CLASS, distlist_name, is_distlist_member_key, is_distlist_name_key,
@@ -565,11 +565,8 @@ impl RopContext<'_, '_> {
             let uid = uid.unwrap_or_else(|| item.uid(&content.props));
             let mut ical = item.skeleton(&uid);
             item.patch(&mut ical, &content.props, &opts)?;
-            if let Some(body) =
-                body_change(&content.props, |key| content.props.get_any(key).is_some())?
-            {
-                let mut changes = ContentBag::new();
-                changes.set(PropKey::tag(tags::BODY.id()), body);
+            let changes = created_body_changes(&content.props)?;
+            if !changes.is_empty() {
                 item.patch(&mut ical, &changes, &opts)?;
             }
             if item == CalendarItem::Event {
@@ -660,7 +657,10 @@ impl RopContext<'_, '_> {
             return Err(RopError::Code(ErrorCode::OBJECT_MODIFIED));
         }
         let stored = self.stored_content(message).await?;
-        let changes = edited.changes(&content.props, &stored.props)?;
+        let mut changes = edited.changes(&content.props, &stored.props)?;
+        if let Some(html) = html_change(&content.props, |key| changes.get_any(key).is_some())? {
+            changes.set(PropKey::tag(tags::HTML.id()), html);
+        }
         let adopted_uid = (item == CalendarItem::Event)
             .then(|| meeting_uid(&changes))
             .flatten()
@@ -766,6 +766,39 @@ fn body_change(
     Ok(Some(OwnedPropValue::Unicode(
         text.unwrap_or_default().into(),
     )))
+}
+
+fn created_body_changes(props: &ContentBag) -> Result<ContentBag, RopError> {
+    let present = |key: PropKeyRef<'_>| props.get_any(key).is_some();
+    let mut changes = ContentBag::new();
+    if let Some(body) = body_change(props, present)? {
+        changes.set(PropKey::tag(tags::BODY.id()), body);
+    }
+    if let Some(html) = html_change(props, present)? {
+        if changes.get_any(PropKeyRef::Tag(tags::BODY.id())).is_none()
+            && let Some(body) = props.get_any(PropKeyRef::Tag(tags::BODY.id()))
+        {
+            changes.set(PropKey::tag(tags::BODY.id()), body.clone());
+        }
+        changes.set(PropKey::tag(tags::HTML.id()), html);
+    }
+    Ok(changes)
+}
+
+fn html_change(
+    props: &ContentBag,
+    changed: impl Fn(PropKeyRef<'_>) -> bool,
+) -> Result<Option<OwnedPropValue>, RopError> {
+    let source = if changed(PropKeyRef::Tag(tags::HTML.id())) {
+        BodySource::Html
+    } else if changed(PropKeyRef::Tag(tags::RTF_COMPRESSED.id())) {
+        BodySource::Rtf
+    } else {
+        return Ok(None);
+    };
+    Ok(source_html(props, source, MAX_DECODED)
+        .map_err(convert_error)?
+        .map(|html| OwnedPropValue::Unicode(html.into())))
 }
 
 fn group_notes(props: &ContentBag) -> ContentBag {

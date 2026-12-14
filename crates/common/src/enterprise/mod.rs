@@ -339,6 +339,9 @@ impl Server {
             TenantStorageQuota::MaxAcmeProviders => {
                 (ObjectType::AcmeProvider, &[][..], "ACME providers")
             }
+            TenantStorageQuota::MaxVideoProviders => {
+                (ObjectType::VideoProvider, &[][..], "video providers")
+            }
             TenantStorageQuota::MaxDiskQuota => return Ok(None),
         };
 

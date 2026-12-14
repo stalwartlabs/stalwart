@@ -19,7 +19,8 @@ use crate::{
     ews::{
         calendar::rule::{RuleError, SeriesRule, rule_of},
         item_edit::{
-            CommonField, cleared_value, common_field, extended_value, with_appended_categories,
+            CommonField, cleared_value, common_field, extended_value, utc_in,
+            with_appended_categories,
         },
         schema::{TaskStatus, UnindexedField},
         types::{
@@ -33,7 +34,10 @@ use crate::{
     },
     mapi::prop::{OwnedPropValue, PropKey, PropKeyRef, PropType},
 };
-use calcard::icalendar::{ICalendar, ICalendarComponent, ICalendarComponentType};
+use calcard::{
+    common::timezone::Tz,
+    icalendar::{ICalendar, ICalendarComponent, ICalendarComponentType},
+};
 
 const MAX_PERCENT: f64 = 100.0;
 
@@ -67,10 +71,11 @@ pub enum TaskEditError {
     Conversion,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TaskEdit {
     props: PropBag,
     appended_categories: Vec<Box<str>>,
+    request_zone: Tz,
 }
 
 enum Source<'v, 'x> {
@@ -79,7 +84,15 @@ enum Source<'v, 'x> {
 }
 
 impl TaskEdit {
-    pub fn from_item(item: &TaskItem<'_>) -> Result<Self, TaskEditError> {
+    pub fn new(request_zone: Tz) -> Self {
+        TaskEdit {
+            props: PropBag::default(),
+            appended_categories: Vec::new(),
+            request_zone,
+        }
+    }
+
+    pub fn from_item(item: &TaskItem<'_>, request_zone: Tz) -> Result<Self, TaskEditError> {
         let task = &item.task;
         if task.assigned_time.is_some()
             || task.change_count.is_some()
@@ -93,7 +106,7 @@ impl TaskEdit {
         {
             return Err(TaskEditError::InvalidPropertySet);
         }
-        let mut edit = TaskEdit::default();
+        let mut edit = TaskEdit::new(request_zone);
         let source = Source::Set(item);
         for field in CREATE_FIELDS {
             edit.field(field, &source)?;
@@ -217,7 +230,7 @@ impl TaskEdit {
                     Some(Some(date)) => (
                         REMINDER_TIME.prop(),
                         OwnedPropValue::Time(
-                            date.to_utc()
+                            utc_in(date, self.request_zone)
                                 .map(|seconds| FileTime::from_utc(seconds, 0))
                                 .ok_or(TaskEditError::InvalidPropertySet)?,
                         ),
@@ -261,7 +274,7 @@ impl TaskEdit {
                     Some(Some(date)) => (
                         keys::DATE_COMPLETED,
                         OwnedPropValue::Time(
-                            date.to_utc()
+                            utc_in(date, self.request_zone)
                                 .map(|seconds| FileTime::from_utc(seconds, 0))
                                 .ok_or(TaskEditError::InvalidPropertySet)?,
                         ),

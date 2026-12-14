@@ -12,6 +12,7 @@ use crate::{
     store::FolderRef,
 };
 use bytes::Bytes;
+use calcard::common::timezone::Tz;
 use common::{
     GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
@@ -73,6 +74,7 @@ struct HiddenAttendees {
 pub(crate) struct GroupwareItems<F> {
     pub account_id: u32,
     pub resources: Arc<GroupwareResources>,
+    pub request_zone: Tz,
     view: ViewRights,
     hidden_attendees: Option<HiddenAttendees>,
     account_info: OnceCell<AccountInfo>,
@@ -118,6 +120,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         Ok(Ok(GroupwareItems {
             account_id,
             resources,
+            request_zone: ctx.time_zone,
             hidden_attendees,
             view: ctx.access.clone(),
             account_info: OnceCell::new(),

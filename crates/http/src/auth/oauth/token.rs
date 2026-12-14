@@ -582,7 +582,9 @@ impl TokenHandler for Server {
             id_token,
         })
         .map(|mut response| {
-            if grant_id == RECOVERY_ADMIN_GRANT_ID {
+            if grant_id == RECOVERY_ADMIN_GRANT_ID
+                || matches!(request.client, ResolvedClient::Pages(_))
+            {
                 response.refresh_token = None;
             }
             TokenResponse::Granted(response)
@@ -684,11 +686,15 @@ pub struct ClientCredentials<'x> {
 
 impl<'x> ClientCredentials<'x> {
     pub fn new(req: &'x HttpRequest, params: &'x FormData) -> Self {
-        Self::parse(
+        let mut credentials = Self::parse(
             params.get("client_id"),
             params.get("client_secret"),
             req.authorization_basic(),
-        )
+        );
+        if req.is_cross_origin() {
+            credentials.client_secret = None;
+        }
+        credentials
     }
 
     fn parse(body_id: Option<&'x str>, body_secret: Option<&'x str>, basic: Option<&str>) -> Self {

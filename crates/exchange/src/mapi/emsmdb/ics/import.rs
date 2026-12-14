@@ -554,16 +554,16 @@ impl RopContext<'_, '_> {
         to: u32,
         alias: Option<u32>,
     ) -> Result<(u32, Option<u64>), RopError> {
+        let node = |id| {
+            FolderNode::Stored(FolderRef {
+                kind: FolderKind::Mailbox,
+                id,
+            })
+        };
+        self.require_items(account_id, node(from)).await?;
         for (folder, write) in [(from, ItemWrite::MoveOut), (to, ItemWrite::MoveIn)] {
-            self.require_node_write(
-                account_id,
-                FolderNode::Stored(FolderRef {
-                    kind: FolderKind::Mailbox,
-                    id: folder,
-                }),
-                write,
-            )
-            .await?;
+            self.require_node_write(account_id, node(folder), write)
+                .await?;
         }
         let server = self.request.server;
         let access_token = self.request.access_token;

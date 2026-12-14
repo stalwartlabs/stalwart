@@ -16,7 +16,8 @@ use calcard::icalendar::ICalendarMethod;
 use mail_parser::Message;
 
 pub use body::{
-    BodyKindRequest, BodySelection, BodySource, is_native_rtf, native_rtf, select_body, source_text,
+    BodyKindRequest, BodySelection, BodySource, is_native_rtf, is_plain_text_echo, native_rtf,
+    plain_text_html, select_body, source_html, source_text, stored_html,
 };
 pub use export::{export_html, is_inline_part, reference_ids};
 pub use fingerprint::{AttachmentOrder, AttachmentSlot, attachment_slots};

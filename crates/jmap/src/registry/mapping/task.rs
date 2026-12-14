@@ -108,7 +108,10 @@ pub(crate) async fn task_set(
             | TaskType::DmarcReportWindow
             | TaskType::TlsReportWindow
             | TaskType::DestroyAccount
-            | TaskType::ShareRevokeCleanup => false,
+            | TaskType::ShareRevokeCleanup
+            | TaskType::BookingMessage
+            | TaskType::BookingTimeout
+            | TaskType::PollMessage => false,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL

@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     fmt::{self, Formatter},
+    io,
     sync::Arc,
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -179,10 +180,11 @@ impl TcpAcceptor {
                                     }
                                 };
 
-                                match start_handshake
-                                    .into_stream(build_acme_static_resolver(key))
-                                    .await
-                                {
+                                let result = match build_acme_static_resolver(key) {
+                                    Ok(config) => start_handshake.into_stream(config).await,
+                                    Err(err) => Err(io::Error::other(err)),
+                                };
+                                match result {
                                     Ok(mut tls) => {
                                         trc::event!(
                                             Acme(trc::AcmeEvent::TlsAlpnReceived),

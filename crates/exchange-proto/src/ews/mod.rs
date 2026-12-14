@@ -32,6 +32,8 @@ pub use envelope::{
 };
 pub use fault::{Fault, write_fault};
 pub use header::{ConnectingSid, SoapHeader};
+#[cfg(feature = "convert")]
+pub use item_edit::definition_zone;
 pub use operation::{Operation, ResponseShape};
 pub use parser::{EwsLimits, ParseError, ParseErrorKind, ParseOutcome};
 pub use requests::EwsRequest;

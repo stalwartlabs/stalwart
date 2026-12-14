@@ -20,7 +20,6 @@ use super::{
     text::decode_text,
 };
 use crate::{
-    access::restrict_data_types,
     autodiscover::{Endpoints, MailboxAddress, resolve_mailbox},
     identity::{deployment_guid, directory_ref_from_dn},
 };
@@ -234,7 +233,7 @@ impl NspiRequestHandler<'_> {
             self.end_session(previous).await?;
         }
         let mut types = Bitmap::<DataType>::all();
-        restrict_data_types(self.access_token, &mut types);
+        self.access_token.restrict_data_types(&mut types);
         if !types.contains(DataType::Principal) {
             self.error_body(&mut body, NspiStatus::LOGON_FAILED);
             return Ok(self.reply(body, None, false));

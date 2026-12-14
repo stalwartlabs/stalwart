@@ -4,13 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use crate::{
-    access::restrict_data_types,
-    folders::{
-        FolderNode,
-        access::LogonAccess,
-        shared::{FolderOwner, ScopedNode},
-    },
+use crate::folders::{
+    FolderNode,
+    access::LogonAccess,
+    shared::{FolderOwner, ScopedNode},
 };
 use common::{auth::AccessToken, cache::exchange::ExchangeDevice};
 use exchange_proto::{
@@ -83,7 +80,7 @@ impl<'x> EasContext<'x> {
             DataType::ContactCard,
             DataType::Principal,
         ]);
-        restrict_data_types(&access_token, &mut data_types);
+        access_token.restrict_data_types(&mut data_types);
         EasContext {
             account_id: access_token.account_id(),
             device_account: access_token.account_id(),

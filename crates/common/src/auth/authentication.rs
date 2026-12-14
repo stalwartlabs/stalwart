@@ -11,6 +11,7 @@ use crate::{
         credential::{ApiKey, AppPassword},
         oauth::{
             GrantType,
+            pages::PagesClientId,
             scope::OAuthScopes,
             token::{TOKEN_HEADER, assert_credential_version},
         },
@@ -19,12 +20,12 @@ use crate::{
 use compact_str::CompactString;
 use directory::{
     Credentials, Directory, Recipient,
-    backend::oidc::{ExternalToken, TokenAccess, TokenContext},
+    backend::oidc::{ExternalScopes, ExternalToken, TokenAccess, TokenContext},
     core::secret::{SecretVerificationResult, verify_mfa_secret_hash, verify_secret_hash},
 };
 use encodify::base64::URL_SAFE_NO_PAD;
 use registry::schema::{
-    enums::Permission,
+    enums::{OAuthClientKind, Permission},
     structs::{self, Credential},
 };
 use serde::Deserialize;
@@ -416,16 +417,26 @@ impl Server {
         if let Some(directory) = directory
             && directory.has_bearer_token_support()
         {
-            match self.authenticate_external_token(directory, token).await {
-                Ok(external) => {
-                    self.assert_account_directory(&external.account.email, directory)
-                        .await?;
+            match self
+                .authenticate_external_token(directory, token)
+                .await
+                .and_then(|external| {
                     let token_scope = match external.access {
                         TokenAccess::Unrestricted => None,
                         TokenAccess::Scoped(scopes) => Some(TokenScope::External {
                             scopes: OAuthScopes::from_external(scopes),
                         }),
+                        TokenAccess::Identity => {
+                            return Err(trc::AuthEvent::Failed.into_err().reason(
+                                "Token was issued to the booking and poll pages and only identifies the visitor there",
+                            ));
+                        }
                     };
+                    Ok((external, token_scope))
+                }) {
+                Ok((external, token_scope)) => {
+                    self.assert_account_directory(&external.account.email, directory)
+                        .await?;
                     let expires_in = external.expires_at.map(|exp| exp.saturating_sub(now()));
                     let account_name = CompactString::from(external.account.email.as_str());
                     let access_token = self
@@ -484,6 +495,7 @@ impl Server {
                     is_first_party: &|client_id| {
                         applications.is_first_party_client(client_id, app_policy)
                     },
+                    is_pages_client: &|client_id| PagesClientId::parse(client_id).is_some(),
                 },
             )
             .await
@@ -552,6 +564,113 @@ impl Server {
             access_token,
             expires_in: Some(token_info.expires_in),
         })
+    }
+
+    pub async fn authenticate_visitor(
+        &self,
+        token: &str,
+        remote_ip: IpAddr,
+    ) -> trc::Result<Option<u32>> {
+        if !token.starts_with(TOKEN_HEADER) {
+            return self.authenticate_external_visitor(token, remote_ip).await;
+        }
+        let Some(token_info) = self
+            .decode_access_token(GrantType::AccessToken.into(), token)
+            .ok()
+        else {
+            return Ok(None);
+        };
+        let Some(grant) = token_info.grant else {
+            return Ok(None);
+        };
+        let Some(stored) = self
+            .oauth_grant(grant.id)
+            .await?
+            .filter(|stored| stored.account_id() == token_info.account_id)
+        else {
+            return Ok(None);
+        };
+        let scopes = OAuthScopes::from_grant(&stored.grant);
+        if !scopes.intersects(OAuthScopes::CALENDARS | OAuthScopes::FULL)
+            && (stored.grant.client_kind != OAuthClientKind::MetadataDocument
+                || !self.is_pages_grant(&stored.grant.client_id).await?)
+        {
+            return Ok(None);
+        }
+        let inner = match self.access_token(token_info.account_id).await {
+            Ok(inner) => inner,
+            Err(err) => return visitor_failure(err),
+        };
+        if assert_credential_version(token_info.credential_version, inner.credential_version())
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(AccessToken::renew(
+            inner,
+            None,
+            Some(TokenScope::Grant {
+                grant_id: stored.id,
+                scopes,
+            }),
+            remote_ip,
+        )
+        .ok()
+        .filter(|access_token| access_token.has_permission(Permission::Authenticate))
+        .map(|access_token| access_token.account_id()))
+    }
+
+    async fn authenticate_external_visitor(
+        &self,
+        token: &str,
+        remote_ip: IpAddr,
+    ) -> trc::Result<Option<u32>> {
+        let Some(directory) = self.visitor_directory(token) else {
+            return Ok(None);
+        };
+        let external = match self.authenticate_external_token(directory, token).await {
+            Ok(external) => external,
+            Err(err) => return visitor_failure(err),
+        };
+        let is_allowed = match external.access {
+            TokenAccess::Unrestricted => true,
+            TokenAccess::Scoped(scopes) => {
+                scopes.contains(ExternalScopes::CALENDARS) || scopes.contains(ExternalScopes::FULL)
+            }
+            TokenAccess::Identity => match external.pages_client.as_deref() {
+                Some(client_id) => self.is_pages_grant(client_id).await?,
+                None => false,
+            },
+        };
+        if !is_allowed {
+            return Ok(None);
+        }
+        if let Err(err) = self
+            .assert_account_directory(&external.account.email, directory)
+            .await
+        {
+            return visitor_failure(err);
+        }
+        match self
+            .build_directory_token(external.account, remote_ip)
+            .await
+        {
+            Ok(access_token) => Ok(access_token
+                .has_permission(Permission::Authenticate)
+                .then(|| access_token.account_id())),
+            Err(err) => visitor_failure(err),
+        }
+    }
+
+    pub(crate) fn visitor_directory(&self, token: &str) -> Option<&Arc<Directory>> {
+        let payload = JwtClaims::decode_payload(token)?;
+        let issuer = JwtClaims::parse(&payload)?.iss?;
+        self.get_directory_for_issuer(&issuer)
+            .or_else(|| {
+                self.get_default_directory()
+                    .filter(|directory| directory.accepts_oidc_issuer(&issuer))
+            })
+            .filter(|directory| directory.has_bearer_token_support())
     }
 
     pub async fn impersonated_account_id(&self, username: &Username) -> trc::Result<Option<u32>> {
@@ -973,6 +1092,13 @@ impl AuthRequest {
             Credentials::Basic { username, .. } => Some(username.as_str()),
             Credentials::Bearer { username, .. } => username.as_deref(),
         }
+    }
+}
+
+fn visitor_failure(err: trc::Error) -> trc::Result<Option<u32>> {
+    match err.event_type() {
+        trc::EventType::Store(_) | trc::EventType::Auth(trc::AuthEvent::Unavailable) => Err(err),
+        _ => Ok(None),
     }
 }
 

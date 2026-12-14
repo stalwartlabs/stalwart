@@ -15,11 +15,13 @@ use calcard::{
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::DateTime, tz::TimeZone};
+use mail_parser::decoders::html::html_to_text;
 
 use super::{
     EventParts, RecurrenceId,
     alarm::{AlarmState, SIGNAL_NEVER, current_state, is_reminder, occurrence_state},
     method_class,
+    patch::{HTML_CONTENT_TYPE, PLAIN_CONTENT_TYPE},
     props::*,
     series::{Series, Span},
     signal::series_signal,
@@ -36,7 +38,10 @@ use crate::{
         },
         context::AddressResolver,
         model::{AttachData, Attachment, MessageContent, PropBag},
-        tags::{self, KEYWORDS_NAME, RECIPIENT_FLAG_SENDABLE, attach_method, recipient_type},
+        tags::{
+            self, KEYWORDS_NAME, RECIPIENT_FLAG_SENDABLE, attach_method, native_body,
+            recipient_type,
+        },
     },
     mapi::prop::{OwnedPropValue, PropId, PropKey, sets::PS_PUBLIC_STRINGS},
 };
@@ -56,6 +61,7 @@ enum View {
 struct Fields<'c> {
     subject: Option<&'c str>,
     body: Option<&'c str>,
+    html: Option<&'c str>,
     location: Option<&'c str>,
     busy: i32,
     reminder: Option<u32>,
@@ -217,7 +223,8 @@ impl<'c> Writer<'_, 'c> {
     fn fields(&self, index: usize, component: &'c ICalendarComponent, span: &Span) -> Fields<'c> {
         Fields {
             subject: first_text(component, &ICalendarProperty::Summary),
-            body: first_text(component, &ICalendarProperty::Description),
+            body: description_text(component),
+            html: html_description(component),
             location: first_text(component, &ICalendarProperty::Location),
             busy: if self.parts.has(EventParts::NO_DATA) {
                 busy_status(component)
@@ -238,8 +245,18 @@ impl<'c> Writer<'_, 'c> {
         if let Some(body) = fields.body.filter(|_| self.parts.has(EventParts::BODY)) {
             text(bag, tags::BODY, body);
         }
+        if let Some(html) = fields.html.filter(|_| self.parts.has(EventParts::BODY)) {
+            if fields.body.is_none() {
+                text(bag, tags::BODY, html_to_text(html).trim_end());
+            }
+            html_body(bag, html, native_body::HTML);
+        }
         if let View::Exception { .. } = view {
-            set_bool(bag, F_EXCEPTIONAL_BODY, fields.body.is_some());
+            set_bool(
+                bag,
+                F_EXCEPTIONAL_BODY,
+                fields.body.is_some() || fields.html.is_some(),
+            );
         }
         if let Some(location) = fields.location {
             bag.set(LOCATION.key(), OwnedPropValue::Unicode(location.into()));
@@ -626,7 +643,7 @@ impl<'c> Writer<'_, 'c> {
         if fields.all_day != master.all_day {
             info.sub_type = Some(u32::from(fields.all_day));
         }
-        info.exceptional_body = fields.body != master.body;
+        info.exceptional_body = fields.body != master.body || fields.html != master.html;
         let embedded = self.message(index, span, View::Exception { id });
         let mut props = PropBag::new();
         props.set(
@@ -882,6 +899,50 @@ pub(super) fn address(entry: &ICalendarEntry) -> Option<&str> {
     }?;
     let smtp = strip_mailto_scheme(value);
     (smtp.contains('@') && !smtp.eq_ignore_ascii_case("invalid:nomail")).then_some(smtp)
+}
+
+pub(super) fn html_description(component: &ICalendarComponent) -> Option<&str> {
+    styled_description(component, HTML_CONTENT_TYPE)
+}
+
+pub(super) fn description_text(component: &ICalendarComponent) -> Option<&str> {
+    first_text(component, &ICalendarProperty::Description)
+        .or_else(|| styled_description(component, PLAIN_CONTENT_TYPE))
+}
+
+fn styled_description<'c>(component: &'c ICalendarComponent, wanted: &str) -> Option<&'c str> {
+    component
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.name == ICalendarProperty::StyledDescription
+                && !entry.is_derived()
+                && entry
+                    .parameter(&ICalendarParameterName::Fmttype)
+                    .and_then(|value| value.as_text())
+                    .map_or(wanted == PLAIN_CONTENT_TYPE, |content_type| {
+                        content_type
+                            .split_once(';')
+                            .map_or(content_type, |(essence, _)| essence)
+                            .trim()
+                            .eq_ignore_ascii_case(wanted)
+                    })
+        })
+        .and_then(|entry| entry.values.first())
+        .and_then(ICalendarValue::as_text)
+        .filter(|text| !text.trim().is_empty())
+}
+
+pub(super) fn html_body(bag: &mut PropBag, html: &str, native: i32) {
+    bag.set(
+        PropKey::tag(tags::HTML),
+        OwnedPropValue::Binary(Bytes::copy_from_slice(html.as_bytes())),
+    );
+    bag.set(
+        PropKey::tag(tags::INTERNET_CODEPAGE),
+        OwnedPropValue::I32(tags::UTF8_CODE_PAGE),
+    );
+    bag.set(PropKey::tag(tags::NATIVE_BODY), OwnedPropValue::I32(native));
 }
 
 pub(super) fn first_text<'c>(

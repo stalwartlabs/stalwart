@@ -8290,6 +8290,7 @@ impl RegistryJsonPropertyPatch for Authentication {
 }
 
 impl AutomaticBooking {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -10436,6 +10437,6043 @@ impl RegistryJsonPropertyPatch for BlockedSender {
                     .with_validators(&[StringValidator::Trim, StringValidator::Lowercase]),
                 value,
             ),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for Booking {
+    const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::Booking;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        let value = &self.end;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::End, value));
+        }
+        let value = &self.host_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::HostIds));
+            }
+        }
+        let value = &self.resource_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::ResourceIds));
+            }
+        }
+        if let Some(value) = &self.private_link {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PrivateLink));
+            }
+        }
+        let value = &self.guests;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Guests));
+            }
+            if value.len() > 254 {
+                errors.push(ValidationError::max_length(Property::Guests, 254));
+            }
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Guests, 50));
+        }
+        if let Some(value) = &self.location {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.conference {
+            value.validate(errors);
+        }
+        let value = &self.answers;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Answers, 50));
+        }
+        if let Some(value) = &self.note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Note));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::Note, 4000));
+            }
+        }
+        if let Some(value) = &self.host_note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HostNote));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::HostNote, 4000));
+            }
+        }
+        if let Some(value) = &self.calendar_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::CalendarId, value));
+            }
+        }
+        if let Some(value) = &self.event_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::EventId, value));
+            }
+        }
+        if let Some(value) = &self.event_uid {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::EventUid));
+            }
+        }
+        if let Some(value) = &self.event_account_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::EventAccountId, value));
+            }
+        }
+        if let Some(value) = &self.event_etag {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::EventEtag));
+            }
+        }
+        if let Some(value) = &self.host_message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HostMessage));
+            }
+            if value.len() > 1000 {
+                errors.push(ValidationError::max_length(Property::HostMessage, 1000));
+            }
+        }
+        let value = &self.suggested_times;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::SuggestedTimes, 10));
+        }
+        if let Some(value) = &self.previous_start {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::PreviousStart, value));
+            }
+        }
+        if let Some(value) = &self.reschedule_reason {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RescheduleReason));
+            }
+            if value.len() > 1000 {
+                errors.push(ValidationError::max_length(
+                    Property::RescheduleReason,
+                    1000,
+                ));
+            }
+        }
+        if let Some(value) = &self.cancellation {
+            value.validate(errors);
+        }
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        if let Some(value) = &self.page_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::PageId, value));
+            }
+        }
+        let value = &self.booker_name;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BookerName));
+        }
+        if value.len() > 128 {
+            errors.push(ValidationError::max_length(Property::BookerName, 128));
+        }
+        let value = &self.booker_email;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BookerEmail));
+        }
+        if value.len() > 254 {
+            errors.push(ValidationError::max_length(Property::BookerEmail, 254));
+        }
+        if let Some(value) = &self.booker_phone {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::BookerPhone));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::BookerPhone, 32));
+            }
+        }
+        if let Some(value) = &self.verified_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::VerifiedAt, value));
+            }
+        }
+        if let Some(value) = &self.consent_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::ConsentAt, value));
+            }
+        }
+        let value = &self.history;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 100 {
+            errors.push(ValidationError::max_items(Property::History, 100));
+        }
+        if let Some(value) = &self.purge_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::PurgeAt, value));
+            }
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.search(Property::Status, &self.status);
+        for prefix in self.host_ids.iter() {
+            i.search_composite(Property::BookingStatusByHost, prefix, &self.status);
+        }
+        for prefix in self.resource_ids.iter() {
+            i.search_composite(Property::BookingStatusByResource, prefix, &self.status);
+        }
+        if let Some(prefix) = &self.page_id {
+            i.search_composite(Property::BookingStatusByPage, prefix, &self.status);
+        }
+        i.search_composite(
+            Property::BookingStatusByAccount,
+            &self.account_id,
+            &self.status,
+        );
+        i.search(Property::Start, &self.start);
+        if let Some(prefix) = &self.page_id {
+            i.search_composite(Property::BookingPageStart, prefix, &self.start);
+        }
+        i.search_composite(Property::BookingAccountStart, &self.account_id, &self.start);
+        for prefix in self.host_ids.iter() {
+            i.search_composite(Property::BookingHostStart, prefix, &self.start);
+        }
+        for id in self.host_ids.iter() {
+            i.foreign_key(
+                ObjectType::Account,
+                Some(*id),
+                Some(AccountType::User.to_id()),
+            );
+        }
+        for value in self.host_ids.iter() {
+            i.search(Property::HostIds, value);
+        }
+        for id in self.resource_ids.iter() {
+            i.foreign_key(
+                ObjectType::Account,
+                Some(*id),
+                Some(AccountType::Resource.to_id()),
+            );
+        }
+        for value in self.resource_ids.iter() {
+            i.search(Property::ResourceIds, value);
+        }
+        if let Some(value) = &self.private_link {
+            i.search(Property::PrivateLink, value);
+        }
+        if let Some(value) = &self.conference {
+            value.index(i);
+        }
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+        i.search(Property::AccountId, &self.account_id);
+        if let Some(value) = &self.page_id {
+            i.search(Property::PageId, value);
+        }
+        i.text(Property::Text, &self.booker_name);
+        i.search(Property::BookerEmail, &self.booker_email);
+        i.text(Property::Text, &self.booker_email);
+        if let Some(value) = &self.purge_at {
+            i.search(Property::PurgeAt, value);
+        }
+        i.search(Property::CreatedAt, &self.created_at);
+    }
+}
+
+impl Pickle for Booking {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.private_link.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.location.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.conference.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.note.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.host_note.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.calendar_id.is_some() {
+            bitmap |= 1 << 5;
+        }
+        if self.event_id.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.event_uid.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.host_message.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.previous_start.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.reschedule_reason.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.cancellation.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.email_reminders {
+            bitmap |= 1 << 12;
+        }
+        if self.page_id.is_some() {
+            bitmap |= 1 << 13;
+        }
+        if self.booker_phone.is_some() {
+            bitmap |= 1 << 14;
+        }
+        if self.locale.is_some() {
+            bitmap |= 1 << 15;
+        }
+        if self.time_zone.is_some() {
+            bitmap |= 1 << 16;
+        }
+        if self.verified_at.is_some() {
+            bitmap |= 1 << 17;
+        }
+        if self.consent_at.is_some() {
+            bitmap |= 1 << 18;
+        }
+        if self.purge_at.is_some() {
+            bitmap |= 1 << 19;
+        }
+        if self.event_account_id.is_some() {
+            bitmap |= 1 << 20;
+        }
+        if self.event_etag.is_some() {
+            bitmap |= 1 << 21;
+        }
+        if self.notify_booker {
+            bitmap |= 1 << 22;
+        }
+        let block = crate::pickle::begin_block(out, 38, 23, bitmap);
+        self.status.pickle(out);
+        self.start.pickle(out);
+        self.end.pickle(out);
+        self.host_ids.pickle(out);
+        self.resource_ids.pickle(out);
+        if let Some(value) = &self.private_link {
+            value.pickle(out);
+        }
+        self.guests.pickle(out);
+        if let Some(value) = &self.location {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.conference {
+            value.pickle(out);
+        }
+        self.answers.pickle(out);
+        if let Some(value) = &self.note {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.host_note {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.calendar_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.event_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.event_uid {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.host_message {
+            value.pickle(out);
+        }
+        self.suggested_times.pickle(out);
+        if let Some(value) = &self.previous_start {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.reschedule_reason {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.cancellation {
+            value.pickle(out);
+        }
+        self.account_id.pickle(out);
+        if let Some(value) = &self.page_id {
+            value.pickle(out);
+        }
+        self.booker_name.pickle(out);
+        self.booker_email.pickle(out);
+        if let Some(value) = &self.booker_phone {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.locale {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.time_zone {
+            value.pickle(out);
+        }
+        self.source.pickle(out);
+        if let Some(value) = &self.verified_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.consent_at {
+            value.pickle(out);
+        }
+        self.history.pickle(out);
+        if let Some(value) = &self.purge_at {
+            value.pickle(out);
+        }
+        self.generation.pickle(out);
+        self.created_at.pickle(out);
+        if let Some(value) = &self.event_account_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.event_etag {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: BookingStatus = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: UTCDateTime = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: UTCDateTime = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Map<Id> = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: Map<Id> = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: Map<String> = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: Option<BookingLocationChoice> = if block.has(7) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: Option<ConferenceRoom> = if block.has(8) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: List<FormAnswer> = if block.has(9) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field10: Option<String> = if block.has(10) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: Option<String> = if block.has(11) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field12: Option<Id> = if block.has(12) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field13: Option<Id> = if block.has(13) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field14: Option<String> = if block.has(14) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field15: Option<String> = if block.has(15) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field16: List<BookingTime> = if block.has(16) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field17: Option<UTCDateTime> = if block.has(17) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field18: Option<String> = if block.has(18) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field19: Option<BookingCancellation> = if block.has(19) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field20: bool = if block.has(20) { block.flag(12) } else { true };
+        let field21: Id = if block.has(21) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field22: Option<Id> = if block.has(22) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field23: String = if block.has(23) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field24: String = if block.has(24) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field25: Option<String> = if block.has(25) {
+            if block.flag(14) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field26: Option<Locale> = if block.has(26) {
+            if block.flag(15) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field27: Option<TimeZone> = if block.has(27) {
+            if block.flag(16) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field28: BookingActor = if block.has(28) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingActor::Booker
+        };
+        let field29: Option<UTCDateTime> = if block.has(29) {
+            if block.flag(17) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field30: Option<UTCDateTime> = if block.has(30) {
+            if block.flag(18) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field31: List<BookingHistoryEntry> = if block.has(31) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field32: Option<UTCDateTime> = if block.has(32) {
+            if block.flag(19) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field33: u64 = if block.has(33) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field34: UTCDateTime = if block.has(34) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field35: Option<Id> = if block.has(35) {
+            if block.flag(20) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field36: Option<String> = if block.has(36) {
+            if block.flag(21) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field37: bool = if block.has(37) { block.flag(22) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            status: field0,
+            start: field1,
+            end: field2,
+            host_ids: field3,
+            resource_ids: field4,
+            private_link: field5,
+            guests: field6,
+            location: field7,
+            conference: field8,
+            answers: field9,
+            note: field10,
+            host_note: field11,
+            calendar_id: field12,
+            event_id: field13,
+            event_uid: field14,
+            host_message: field15,
+            suggested_times: field16,
+            previous_start: field17,
+            reschedule_reason: field18,
+            cancellation: field19,
+            email_reminders: field20,
+            account_id: field21,
+            page_id: field22,
+            booker_name: field23,
+            booker_email: field24,
+            booker_phone: field25,
+            locale: field26,
+            time_zone: field27,
+            source: field28,
+            verified_at: field29,
+            consent_at: field30,
+            history: field31,
+            purge_at: field32,
+            generation: field33,
+            created_at: field34,
+            event_account_id: field35,
+            event_etag: field36,
+            notify_booker: field37,
+        })
+    }
+}
+
+impl Default for Booking {
+    fn default() -> Self {
+        Self {
+            status: Default::default(),
+            start: Default::default(),
+            end: Default::default(),
+            host_ids: Default::default(),
+            resource_ids: Default::default(),
+            private_link: Default::default(),
+            guests: Default::default(),
+            location: Default::default(),
+            conference: Default::default(),
+            answers: Default::default(),
+            note: Default::default(),
+            host_note: Default::default(),
+            calendar_id: Default::default(),
+            event_id: Default::default(),
+            event_uid: Default::default(),
+            event_account_id: Default::default(),
+            event_etag: Default::default(),
+            host_message: Default::default(),
+            suggested_times: Default::default(),
+            previous_start: Default::default(),
+            reschedule_reason: Default::default(),
+            cancellation: Default::default(),
+            email_reminders: true,
+            notify_booker: true,
+            account_id: Default::default(),
+            page_id: Default::default(),
+            booker_name: Default::default(),
+            booker_email: Default::default(),
+            booker_phone: Default::default(),
+            locale: Default::default(),
+            time_zone: Default::default(),
+            source: BookingActor::Booker,
+            verified_at: Default::default(),
+            consent_at: Default::default(),
+            history: Default::default(),
+            purge_at: Default::default(),
+            generation: 0u64,
+            created_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for Booking {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(40);
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::End, self.end.into_value_with(opts));
+        map.insert_unchecked(Property::HostIds, self.host_ids.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ResourceIds,
+            self.resource_ids.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PrivateLink,
+            self.private_link.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Guests, self.guests.into_value_with(opts));
+        map.insert_unchecked(Property::Location, self.location.into_value_with(opts));
+        map.insert_unchecked(Property::Conference, self.conference.into_value_with(opts));
+        map.insert_unchecked(Property::Answers, self.answers.into_value_with(opts));
+        map.insert_unchecked(Property::Note, self.note.into_value_with(opts));
+        map.insert_unchecked(Property::HostNote, self.host_note.into_value_with(opts));
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        map.insert_unchecked(Property::EventId, self.event_id.into_value_with(opts));
+        map.insert_unchecked(Property::EventUid, self.event_uid.into_value_with(opts));
+        map.insert_unchecked(
+            Property::EventAccountId,
+            self.event_account_id.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::EventEtag, self.event_etag.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HostMessage,
+            self.host_message.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::SuggestedTimes,
+            self.suggested_times.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PreviousStart,
+            self.previous_start.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::RescheduleReason,
+            self.reschedule_reason.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Cancellation,
+            self.cancellation.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::EmailReminders,
+            self.email_reminders.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::NotifyBooker,
+            self.notify_booker.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::PageId, self.page_id.into_value_with(opts));
+        map.insert_unchecked(Property::BookerName, self.booker_name.into_value_with(opts));
+        map.insert_unchecked(
+            Property::BookerEmail,
+            self.booker_email.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookerPhone,
+            self.booker_phone.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Locale, self.locale.into_value_with(opts));
+        map.insert_unchecked(Property::TimeZone, self.time_zone.into_value_with(opts));
+        map.insert_unchecked(Property::Source, self.source.into_value_with(opts));
+        map.insert_unchecked(Property::VerifiedAt, self.verified_at.into_value_with(opts));
+        map.insert_unchecked(Property::ConsentAt, self.consent_at.into_value_with(opts));
+        map.insert_unchecked(Property::History, self.history.into_value_with(opts));
+        map.insert_unchecked(Property::PurgeAt, self.purge_at.into_value_with(opts));
+        map.insert_unchecked(Property::Generation, self.generation.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for Booking {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::MyRights) => pointer.assert_server_set(),
+            Some(Property::Status) => self.status.patch(pointer, value),
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::End) => self.end.patch(pointer, value),
+            Some(Property::HostIds) => self.host_ids.patch(pointer, value),
+            Some(Property::ResourceIds) => self.resource_ids.patch(pointer, value),
+            Some(Property::PrivateLink) => {
+                self.private_link.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Guests) => self
+                .guests
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::Location) => self.location.patch(pointer, value),
+            Some(Property::Conference) => pointer.assert_server_set(),
+            Some(Property::Answers) => self.answers.patch(pointer, value),
+            Some(Property::Note) => self.note.patch(pointer, value),
+            Some(Property::HostNote) => self.host_note.patch(pointer, value),
+            Some(Property::CalendarId) => pointer.assert_server_set(),
+            Some(Property::EventId) => pointer.assert_server_set(),
+            Some(Property::EventUid) => pointer.assert_server_set(),
+            Some(Property::EventAccountId) => pointer.assert_server_set(),
+            Some(Property::EventEtag) => pointer.assert_server_set(),
+            Some(Property::HostMessage) => self.host_message.patch(pointer, value),
+            Some(Property::SuggestedTimes) => self.suggested_times.patch(pointer, value),
+            Some(Property::PreviousStart) => pointer.assert_server_set(),
+            Some(Property::RescheduleReason) => pointer.assert_server_set(),
+            Some(Property::Cancellation) => pointer.assert_server_set(),
+            Some(Property::EmailReminders) => self.email_reminders.patch(pointer, value),
+            Some(Property::NotifyBooker) => self.notify_booker.patch(pointer, value),
+            Some(Property::EffectiveTimeZone) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::PageId) => self.page_id.patch(pointer.assert_read_only()?, value),
+            Some(Property::BookerName) => self.booker_name.patch(pointer, value),
+            Some(Property::BookerEmail) => self.booker_email.patch(
+                pointer.with_validators(&[StringValidator::Email, StringValidator::Lowercase]),
+                value,
+            ),
+            Some(Property::BookerPhone) => self
+                .booker_phone
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Locale) => self.locale.patch(pointer, value),
+            Some(Property::TimeZone) => self.time_zone.patch(pointer, value),
+            Some(Property::Source) => self.source.patch(pointer.assert_read_only()?, value),
+            Some(Property::VerifiedAt) => pointer.assert_server_set(),
+            Some(Property::ConsentAt) => pointer.assert_server_set(),
+            Some(Property::History) => pointer.assert_server_set(),
+            Some(Property::PurgeAt) => pointer.assert_server_set(),
+            Some(Property::Generation) => pointer.assert_server_set(),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingAvailability {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.schedule {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Schedule));
+            }
+        }
+        if let Some(value) = &self.target_calendar_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::TargetCalendarId, value));
+            }
+        }
+        if let Some(value) = &self.start_date {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::StartDate, value));
+            }
+        }
+        if let Some(value) = &self.end_date {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::EndDate, value));
+            }
+        }
+        if let Some(value) = &self.max_per_day {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxPerDay, 1));
+            }
+        }
+        if let Some(value) = &self.max_per_week {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxPerWeek, 1));
+            }
+        }
+        if let Some(value) = &self.max_per_month {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxPerMonth, 1));
+            }
+        }
+        let value = &self.book_over_patterns;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::BookOverPatterns));
+            }
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::BookOverPatterns, 20));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingAvailability {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.schedule.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.target_calendar_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.buffer_before.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.buffer_after.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.minimum_notice.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.horizon.is_some() {
+            bitmap |= 1 << 5;
+        }
+        if self.start_date.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.end_date.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.slot_interval.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.max_per_day.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.max_per_week.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.max_per_month.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.lock_time_zone.is_some() {
+            bitmap |= 1 << 12;
+        }
+        if self.show_preferred_times {
+            bitmap |= 1 << 13;
+        }
+        let block = crate::pickle::begin_block(out, 15, 14, bitmap);
+        if let Some(value) = &self.schedule {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.target_calendar_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.buffer_before {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.buffer_after {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.minimum_notice {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.horizon {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.start_date {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.end_date {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.slot_interval {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_per_day {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_per_week {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_per_month {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.lock_time_zone {
+            value.pickle(out);
+        }
+        self.book_over_patterns.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<Id> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<Duration> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<Duration> = if block.has(3) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Option<Duration> = if block.has(4) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Duration::from_millis(14400000))
+        };
+        let field5: Option<Duration> = if block.has(5) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Duration::from_millis(5184000000))
+        };
+        let field6: Option<LocalDate> = if block.has(6) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: Option<LocalDate> = if block.has(7) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: Option<Duration> = if block.has(8) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: Option<u64> = if block.has(9) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: Option<u64> = if block.has(10) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: Option<u64> = if block.has(11) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field12: Option<TimeZone> = if block.has(12) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field13: bool = if block.has(13) { block.flag(13) } else { false };
+        let field14: Map<String> = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            schedule: field0,
+            target_calendar_id: field1,
+            buffer_before: field2,
+            buffer_after: field3,
+            minimum_notice: field4,
+            horizon: field5,
+            start_date: field6,
+            end_date: field7,
+            slot_interval: field8,
+            max_per_day: field9,
+            max_per_week: field10,
+            max_per_month: field11,
+            lock_time_zone: field12,
+            show_preferred_times: field13,
+            book_over_patterns: field14,
+        })
+    }
+}
+
+impl Default for BookingAvailability {
+    fn default() -> Self {
+        Self {
+            schedule: Default::default(),
+            target_calendar_id: Default::default(),
+            buffer_before: Default::default(),
+            buffer_after: Default::default(),
+            minimum_notice: Some(Duration::from_millis(14400000)),
+            horizon: Some(Duration::from_millis(5184000000)),
+            start_date: Default::default(),
+            end_date: Default::default(),
+            slot_interval: Default::default(),
+            max_per_day: Default::default(),
+            max_per_week: Default::default(),
+            max_per_month: Default::default(),
+            lock_time_zone: Default::default(),
+            show_preferred_times: false,
+            book_over_patterns: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingAvailability {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(17);
+        map.insert_unchecked(Property::Schedule, self.schedule.into_value_with(opts));
+        map.insert_unchecked(
+            Property::TargetCalendarId,
+            self.target_calendar_id.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BufferBefore,
+            self.buffer_before.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BufferAfter,
+            self.buffer_after.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MinimumNotice,
+            self.minimum_notice.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Horizon, self.horizon.into_value_with(opts));
+        map.insert_unchecked(Property::StartDate, self.start_date.into_value_with(opts));
+        map.insert_unchecked(Property::EndDate, self.end_date.into_value_with(opts));
+        map.insert_unchecked(
+            Property::SlotInterval,
+            self.slot_interval.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::MaxPerDay, self.max_per_day.into_value_with(opts));
+        map.insert_unchecked(
+            Property::MaxPerWeek,
+            self.max_per_week.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxPerMonth,
+            self.max_per_month.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::LockTimeZone,
+            self.lock_time_zone.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ShowPreferredTimes,
+            self.show_preferred_times.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookOverPatterns,
+            self.book_over_patterns.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingAvailability {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Schedule) => self
+                .schedule
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::TargetCalendarId) => self.target_calendar_id.patch(pointer, value),
+            Some(Property::BufferBefore) => self.buffer_before.patch(pointer, value),
+            Some(Property::BufferAfter) => self.buffer_after.patch(pointer, value),
+            Some(Property::MinimumNotice) => self.minimum_notice.patch(pointer, value),
+            Some(Property::Horizon) => self.horizon.patch(pointer, value),
+            Some(Property::StartDate) => self.start_date.patch(pointer, value),
+            Some(Property::EndDate) => self.end_date.patch(pointer, value),
+            Some(Property::SlotInterval) => self.slot_interval.patch(pointer, value),
+            Some(Property::MaxPerDay) => self.max_per_day.patch(pointer, value),
+            Some(Property::MaxPerWeek) => self.max_per_week.patch(pointer, value),
+            Some(Property::MaxPerMonth) => self.max_per_month.patch(pointer, value),
+            Some(Property::LockTimeZone) => self.lock_time_zone.patch(pointer, value),
+            Some(Property::ShowPreferredTimes) => self.show_preferred_times.patch(pointer, value),
+            Some(Property::BookOverPatterns) => self
+                .book_over_patterns
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingCancellation {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::At, value));
+        }
+        if let Some(value) = &self.message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Message));
+            }
+            if value.len() > 1000 {
+                errors.push(ValidationError::max_length(Property::Message, 1000));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingCancellation {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.reason.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.message.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.at.pickle(out);
+        self.by.pickle(out);
+        if let Some(value) = &self.reason {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.message {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: BookingActor = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<BookingCancelReason> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            at: field0,
+            by: field1,
+            reason: field2,
+            message: field3,
+        })
+    }
+}
+
+impl Default for BookingCancellation {
+    fn default() -> Self {
+        Self {
+            at: Default::default(),
+            by: Default::default(),
+            reason: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingCancellation {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::At, self.at.into_value_with(opts));
+        map.insert_unchecked(Property::By, self.by.into_value_with(opts));
+        map.insert_unchecked(Property::Reason, self.reason.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingCancellation {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::At) => self.at.patch(pointer, value),
+            Some(Property::By) => self.by.patch(pointer, value),
+            Some(Property::Reason) => self.reason.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingChanges {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for BookingChanges {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.allow_reschedule {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_cancel {
+            bitmap |= 1 << 1;
+        }
+        if self.change_cutoff.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 4, 3, bitmap);
+        self.cancel_reason.pickle(out);
+        if let Some(value) = &self.change_cutoff {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: bool = if block.has(0) { block.flag(0) } else { true };
+        let field1: bool = if block.has(1) { block.flag(1) } else { true };
+        let field2: BookingReasonMode = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingReasonMode::Optional
+        };
+        let field3: Option<Duration> = if block.has(3) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            allow_reschedule: field0,
+            allow_cancel: field1,
+            cancel_reason: field2,
+            change_cutoff: field3,
+        })
+    }
+}
+
+impl Default for BookingChanges {
+    fn default() -> Self {
+        Self {
+            allow_reschedule: true,
+            allow_cancel: true,
+            cancel_reason: BookingReasonMode::Optional,
+            change_cutoff: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingChanges {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(
+            Property::AllowReschedule,
+            self.allow_reschedule.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AllowCancel,
+            self.allow_cancel.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::CancelReason,
+            self.cancel_reason.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ChangeCutoff,
+            self.change_cutoff.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingChanges {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AllowReschedule) => self.allow_reschedule.patch(pointer, value),
+            Some(Property::AllowCancel) => self.allow_cancel.patch(pointer, value),
+            Some(Property::CancelReason) => self.cancel_reason.patch(pointer, value),
+            Some(Property::ChangeCutoff) => self.change_cutoff.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingConfirmation {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.reply_to {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ReplyTo));
+            }
+        }
+        let value = &self.links;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::Links, 10));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingConfirmation {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.require_approval {
+            bitmap |= 1 << 0;
+        }
+        if self.approval_window.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.block_while_pending {
+            bitmap |= 1 << 2;
+        }
+        if self.reply_to.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.hide_host_email {
+            bitmap |= 1 << 4;
+        }
+        let block = crate::pickle::begin_block(out, 7, 5, bitmap);
+        if let Some(value) = &self.approval_window {
+            value.pickle(out);
+        }
+        self.invitation_mode.pickle(out);
+        if let Some(value) = &self.reply_to {
+            value.pickle(out);
+        }
+        self.links.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: bool = if block.has(0) { block.flag(0) } else { false };
+        let field1: Option<Duration> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: bool = if block.has(2) { block.flag(2) } else { true };
+        let field3: BookingInvitationMode = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingInvitationMode::Invitation
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: bool = if block.has(5) { block.flag(4) } else { false };
+        let field6: List<BookingExtraLink> = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            require_approval: field0,
+            approval_window: field1,
+            block_while_pending: field2,
+            invitation_mode: field3,
+            reply_to: field4,
+            hide_host_email: field5,
+            links: field6,
+        })
+    }
+}
+
+impl Default for BookingConfirmation {
+    fn default() -> Self {
+        Self {
+            require_approval: false,
+            approval_window: Default::default(),
+            block_while_pending: true,
+            invitation_mode: BookingInvitationMode::Invitation,
+            reply_to: Default::default(),
+            hide_host_email: false,
+            links: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingConfirmation {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(9);
+        map.insert_unchecked(
+            Property::RequireApproval,
+            self.require_approval.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ApprovalWindow,
+            self.approval_window.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BlockWhilePending,
+            self.block_while_pending.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::InvitationMode,
+            self.invitation_mode.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ReplyTo, self.reply_to.into_value_with(opts));
+        map.insert_unchecked(
+            Property::HideHostEmail,
+            self.hide_host_email.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Links, self.links.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingConfirmation {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::RequireApproval) => self.require_approval.patch(pointer, value),
+            Some(Property::ApprovalWindow) => self.approval_window.patch(pointer, value),
+            Some(Property::BlockWhilePending) => self.block_while_pending.patch(pointer, value),
+            Some(Property::InvitationMode) => self.invitation_mode.patch(pointer, value),
+            Some(Property::ReplyTo) => self
+                .reply_to
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::HideHostEmail) => self.hide_host_email.patch(pointer, value),
+            Some(Property::Links) => self.links.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingDateOverride {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.date;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Date, value));
+        }
+        let value = &self.intervals;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::Intervals, 10));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingDateOverride {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.date.pickle(out);
+        self.intervals.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: LocalDate = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: List<BookingTimeInterval> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            date: field0,
+            intervals: field1,
+        })
+    }
+}
+
+impl Default for BookingDateOverride {
+    fn default() -> Self {
+        Self {
+            date: Default::default(),
+            intervals: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingDateOverride {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Date, self.date.into_value_with(opts));
+        map.insert_unchecked(Property::Intervals, self.intervals.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingDateOverride {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Date) => self.date.patch(pointer, value),
+            Some(Property::Intervals) => self.intervals.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingDuration {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for BookingDuration {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Duration = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(1800000)
+        };
+        stream.close_block(block);
+        Some(Self { length: field0 })
+    }
+}
+
+impl Default for BookingDuration {
+    fn default() -> Self {
+        Self {
+            length: Duration::from_millis(1800000),
+        }
+    }
+}
+
+impl IntoValue for BookingDuration {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::Length, self.length.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingDuration {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Length) => self.length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingExtraLink {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.label;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Label));
+        }
+        if value.len() > 100 {
+            errors.push(ValidationError::max_length(Property::Label, 100));
+        }
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingExtraLink {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.label.pickle(out);
+        self.url.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            label: field0,
+            url: field1,
+        })
+    }
+}
+
+impl Default for BookingExtraLink {
+    fn default() -> Self {
+        Self {
+            label: Default::default(),
+            url: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingExtraLink {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingExtraLink {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Url) => self.url.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingForm {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.questions;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Questions, 50));
+        }
+        let value = &self.max_guests;
+        if *value > 50 {
+            errors.push(ValidationError::max_value(Property::MaxGuests, 50));
+        }
+        let value = &self.allowed_domains;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::AllowedDomains));
+            }
+        }
+        if value.len() > 100 {
+            errors.push(ValidationError::max_items(Property::AllowedDomains, 100));
+        }
+        if let Some(value) = &self.consent_text {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ConsentText));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::ConsentText, 2000));
+            }
+        }
+        if let Some(value) = &self.cancellation_policy {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::CancellationPolicy));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(
+                    Property::CancellationPolicy,
+                    2000,
+                ));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingForm {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.allow_guests {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_note {
+            bitmap |= 1 << 1;
+        }
+        if self.consent_text.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.require_terms {
+            bitmap |= 1 << 3;
+        }
+        if self.cancellation_policy.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.allow_prefill {
+            bitmap |= 1 << 5;
+        }
+        let block = crate::pickle::begin_block(out, 10, 6, bitmap);
+        self.questions.pickle(out);
+        self.max_guests.pickle(out);
+        self.allowed_domains.pickle(out);
+        self.verify_email.pickle(out);
+        if let Some(value) = &self.consent_text {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.cancellation_policy {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: List<FormQuestion> = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: bool = if block.has(1) { block.flag(0) } else { true };
+        let field2: u64 = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            5u64
+        };
+        let field3: bool = if block.has(3) { block.flag(1) } else { true };
+        let field4: Map<String> = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: BookingEmailVerification = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingEmailVerification::Off
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: bool = if block.has(7) { block.flag(3) } else { false };
+        let field8: Option<String> = if block.has(8) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: bool = if block.has(9) { block.flag(5) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            questions: field0,
+            allow_guests: field1,
+            max_guests: field2,
+            allow_note: field3,
+            allowed_domains: field4,
+            verify_email: field5,
+            consent_text: field6,
+            require_terms: field7,
+            cancellation_policy: field8,
+            allow_prefill: field9,
+        })
+    }
+}
+
+impl Default for BookingForm {
+    fn default() -> Self {
+        Self {
+            questions: Default::default(),
+            allow_guests: true,
+            max_guests: 5u64,
+            allow_note: true,
+            allowed_domains: Default::default(),
+            verify_email: BookingEmailVerification::Off,
+            consent_text: Default::default(),
+            require_terms: false,
+            cancellation_policy: Default::default(),
+            allow_prefill: true,
+        }
+    }
+}
+
+impl IntoValue for BookingForm {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(12);
+        map.insert_unchecked(Property::Questions, self.questions.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowGuests,
+            self.allow_guests.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::MaxGuests, self.max_guests.into_value_with(opts));
+        map.insert_unchecked(Property::AllowNote, self.allow_note.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowedDomains,
+            self.allowed_domains.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::VerifyEmail,
+            self.verify_email.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ConsentText,
+            self.consent_text.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::RequireTerms,
+            self.require_terms.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::CancellationPolicy,
+            self.cancellation_policy.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AllowPrefill,
+            self.allow_prefill.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingForm {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Questions) => self.questions.patch(pointer, value),
+            Some(Property::AllowGuests) => self.allow_guests.patch(pointer, value),
+            Some(Property::MaxGuests) => self.max_guests.patch(pointer, value),
+            Some(Property::AllowNote) => self.allow_note.patch(pointer, value),
+            Some(Property::AllowedDomains) => self
+                .allowed_domains
+                .patch(pointer.with_validators(&[StringValidator::Domain]), value),
+            Some(Property::VerifyEmail) => self.verify_email.patch(pointer, value),
+            Some(Property::ConsentText) => self.consent_text.patch(pointer, value),
+            Some(Property::RequireTerms) => self.require_terms.patch(pointer, value),
+            Some(Property::CancellationPolicy) => self.cancellation_policy.patch(pointer, value),
+            Some(Property::AllowPrefill) => self.allow_prefill.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingHistoryEntry {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::At, value));
+        }
+        if let Some(value) = &self.account_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::AccountId, value));
+            }
+        }
+        if let Some(value) = &self.note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Note));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Note, 500));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingHistoryEntry {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.account_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.note.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        self.at.pickle(out);
+        self.actor.pickle(out);
+        self.action.pickle(out);
+        if let Some(value) = &self.account_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.note {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: BookingActor = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: BookingHistoryAction = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<Id> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            at: field0,
+            actor: field1,
+            action: field2,
+            account_id: field3,
+            note: field4,
+        })
+    }
+}
+
+impl Default for BookingHistoryEntry {
+    fn default() -> Self {
+        Self {
+            at: Default::default(),
+            actor: Default::default(),
+            action: Default::default(),
+            account_id: Default::default(),
+            note: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingHistoryEntry {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::At, self.at.into_value_with(opts));
+        map.insert_unchecked(Property::Actor, self.actor.into_value_with(opts));
+        map.insert_unchecked(Property::Action, self.action.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Note, self.note.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingHistoryEntry {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::At) => self.at.patch(pointer, value),
+            Some(Property::Actor) => self.actor.patch(pointer, value),
+            Some(Property::Action) => self.action.patch(pointer, value),
+            Some(Property::AccountId) => self.account_id.patch(pointer, value),
+            Some(Property::Note) => self.note.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingHost {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        if let Some(value) = &self.schedule {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Schedule));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::Account,
+            self.account_id.into(),
+            Some(AccountType::User.to_id()),
+        );
+    }
+}
+
+impl Pickle for BookingHost {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.check_availability {
+            bitmap |= 1 << 0;
+        }
+        if self.schedule.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        self.account_id.pickle(out);
+        self.status.pickle(out);
+        self.role.pickle(out);
+        if let Some(value) = &self.schedule {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: BookingHostStatus = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingHostStatus::Pending
+        };
+        let field2: BookingHostRole = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingHostRole::Required
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { true };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            account_id: field0,
+            status: field1,
+            role: field2,
+            check_availability: field3,
+            schedule: field4,
+        })
+    }
+}
+
+impl Default for BookingHost {
+    fn default() -> Self {
+        Self {
+            account_id: Default::default(),
+            status: BookingHostStatus::Pending,
+            role: BookingHostRole::Required,
+            check_availability: true,
+            schedule: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingHost {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        map.insert_unchecked(Property::Role, self.role.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CheckAvailability,
+            self.check_availability.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Schedule, self.schedule.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingHost {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AccountId) => self.account_id.patch(pointer, value),
+            Some(Property::Status) => pointer.assert_server_set(),
+            Some(Property::Role) => self.role.patch(pointer, value),
+            Some(Property::CheckAvailability) => self.check_availability.patch(pointer, value),
+            Some(Property::Schedule) => self
+                .schedule
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingKind {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            BookingKind::OneOnOne => true,
+            BookingKind::Group(inner) => inner.validate(errors),
+            BookingKind::Collective => true,
+            BookingKind::RoundRobin(inner) => inner.validate(errors),
+            BookingKind::Resource(inner) => inner.validate(errors),
+        }
+    }
+}
+
+impl Default for BookingKind {
+    fn default() -> Self {
+        BookingKind::OneOnOne
+    }
+}
+
+impl Pickle for BookingKind {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            BookingKind::OneOnOne => {
+                0u16.pickle(out);
+            }
+            BookingKind::Group(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingKind::Collective => {
+                2u16.pickle(out);
+            }
+            BookingKind::RoundRobin(inner) => {
+                3u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingKind::Resource(inner) => {
+                4u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Some(BookingKind::OneOnOne),
+            1 => Pickle::unpickle(stream).map(BookingKind::Group),
+            2 => Some(BookingKind::Collective),
+            3 => Pickle::unpickle(stream).map(BookingKind::RoundRobin),
+            4 => Pickle::unpickle(stream).map(BookingKind::Resource),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for BookingKind {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            BookingKind::OneOnOne => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("OneOnOne".into()));
+                JmapValue::Object(obj)
+            }
+            BookingKind::Group(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Group".into()));
+                obj
+            }
+            BookingKind::Collective => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("Collective".into()));
+                JmapValue::Object(obj)
+            }
+            BookingKind::RoundRobin(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("RoundRobin".into()));
+                obj
+            }
+            BookingKind::Resource(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Resource".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for BookingKind {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                BookingKindType::OneOnOne => *self = BookingKind::OneOnOne,
+                BookingKindType::Group => *self = BookingKind::Group(Default::default()),
+                BookingKindType::Collective => *self = BookingKind::Collective,
+                BookingKindType::RoundRobin => *self = BookingKind::RoundRobin(Default::default()),
+                BookingKindType::Resource => *self = BookingKind::Resource(Default::default()),
+            }
+        }
+        match self {
+            BookingKind::OneOnOne => pointer.assert_eof(),
+            BookingKind::Group(inner) => inner.patch(pointer, value),
+            BookingKind::Collective => pointer.assert_eof(),
+            BookingKind::RoundRobin(inner) => inner.patch(pointer, value),
+            BookingKind::Resource(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl BookingKind {
+    pub fn object_type(&self) -> BookingKindType {
+        match self {
+            BookingKind::OneOnOne => BookingKindType::OneOnOne,
+            BookingKind::Group(_) => BookingKindType::Group,
+            BookingKind::Collective => BookingKindType::Collective,
+            BookingKind::RoundRobin(_) => BookingKindType::RoundRobin,
+            BookingKind::Resource(_) => BookingKindType::Resource,
+        }
+    }
+}
+
+impl BookingKindGroup {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.max_seats;
+        if *value < 2 {
+            errors.push(ValidationError::min_value(Property::MaxSeats, 2));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingKindGroup {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.show_remaining_seats {
+            bitmap |= 1 << 0;
+        }
+        if self.last_seats_threshold.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.show_attendees {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 4, 3, bitmap);
+        self.max_seats.pickle(out);
+        if let Some(value) = &self.last_seats_threshold {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: u64 = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            10u64
+        };
+        let field1: bool = if block.has(1) { block.flag(0) } else { true };
+        let field2: Option<u64> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(2) } else { false };
+        stream.close_block(block);
+        Some(Self {
+            max_seats: field0,
+            show_remaining_seats: field1,
+            last_seats_threshold: field2,
+            show_attendees: field3,
+        })
+    }
+}
+
+impl Default for BookingKindGroup {
+    fn default() -> Self {
+        Self {
+            max_seats: 10u64,
+            show_remaining_seats: true,
+            last_seats_threshold: Default::default(),
+            show_attendees: false,
+        }
+    }
+}
+
+impl IntoValue for BookingKindGroup {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::MaxSeats, self.max_seats.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ShowRemainingSeats,
+            self.show_remaining_seats.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::LastSeatsThreshold,
+            self.last_seats_threshold.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ShowAttendees,
+            self.show_attendees.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingKindGroup {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::MaxSeats) => self.max_seats.patch(pointer, value),
+            Some(Property::ShowRemainingSeats) => self.show_remaining_seats.patch(pointer, value),
+            Some(Property::LastSeatsThreshold) => self.last_seats_threshold.patch(pointer, value),
+            Some(Property::ShowAttendees) => self.show_attendees.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingKindResource {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for BookingKindResource {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.allow_resource_choice {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 1, 1, bitmap);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: bool = if block.has(0) { block.flag(0) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            allow_resource_choice: field0,
+        })
+    }
+}
+
+impl Default for BookingKindResource {
+    fn default() -> Self {
+        Self {
+            allow_resource_choice: true,
+        }
+    }
+}
+
+impl IntoValue for BookingKindResource {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(
+            Property::AllowResourceChoice,
+            self.allow_resource_choice.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingKindResource {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AllowResourceChoice) => self.allow_resource_choice.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingKindRoundRobin {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for BookingKindRoundRobin {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.reschedule_same_host {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 1, 1, bitmap);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: bool = if block.has(0) { block.flag(0) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            reschedule_same_host: field0,
+        })
+    }
+}
+
+impl Default for BookingKindRoundRobin {
+    fn default() -> Self {
+        Self {
+            reschedule_same_host: true,
+        }
+    }
+}
+
+impl IntoValue for BookingKindRoundRobin {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(
+            Property::RescheduleSameHost,
+            self.reschedule_same_host.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingKindRoundRobin {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::RescheduleSameHost) => self.reschedule_same_host.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocation {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            BookingLocation::InPerson(inner) => inner.validate(errors),
+            BookingLocation::AttendeeAddress(inner) => inner.validate(errors),
+            BookingLocation::PhoneHostCalls(inner) => inner.validate(errors),
+            BookingLocation::PhoneBookerCalls(inner) => inner.validate(errors),
+            BookingLocation::Video(inner) => inner.validate(errors),
+            BookingLocation::Custom(inner) => inner.validate(errors),
+        }
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        match self {
+            BookingLocation::InPerson(_) => {}
+            BookingLocation::AttendeeAddress(_) => {}
+            BookingLocation::PhoneHostCalls(_) => {}
+            BookingLocation::PhoneBookerCalls(_) => {}
+            BookingLocation::Video(object) => {
+                object.index(i);
+            }
+            BookingLocation::Custom(_) => {}
+        }
+    }
+}
+
+impl Default for BookingLocation {
+    fn default() -> Self {
+        BookingLocation::InPerson(Default::default())
+    }
+}
+
+impl Pickle for BookingLocation {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            BookingLocation::InPerson(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingLocation::AttendeeAddress(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingLocation::PhoneHostCalls(inner) => {
+                2u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingLocation::PhoneBookerCalls(inner) => {
+                3u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingLocation::Video(inner) => {
+                4u16.pickle(out);
+                inner.pickle(out);
+            }
+            BookingLocation::Custom(inner) => {
+                5u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(BookingLocation::InPerson),
+            1 => Pickle::unpickle(stream).map(BookingLocation::AttendeeAddress),
+            2 => Pickle::unpickle(stream).map(BookingLocation::PhoneHostCalls),
+            3 => Pickle::unpickle(stream).map(BookingLocation::PhoneBookerCalls),
+            4 => Pickle::unpickle(stream).map(BookingLocation::Video),
+            5 => Pickle::unpickle(stream).map(BookingLocation::Custom),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for BookingLocation {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            BookingLocation::InPerson(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("InPerson".into()));
+                obj
+            }
+            BookingLocation::AttendeeAddress(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("AttendeeAddress".into()));
+                obj
+            }
+            BookingLocation::PhoneHostCalls(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("PhoneHostCalls".into()));
+                obj
+            }
+            BookingLocation::PhoneBookerCalls(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("PhoneBookerCalls".into()));
+                obj
+            }
+            BookingLocation::Video(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Video".into()));
+                obj
+            }
+            BookingLocation::Custom(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Custom".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for BookingLocation {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                BookingLocationType::InPerson => {
+                    *self = BookingLocation::InPerson(Default::default())
+                }
+                BookingLocationType::AttendeeAddress => {
+                    *self = BookingLocation::AttendeeAddress(Default::default())
+                }
+                BookingLocationType::PhoneHostCalls => {
+                    *self = BookingLocation::PhoneHostCalls(Default::default())
+                }
+                BookingLocationType::PhoneBookerCalls => {
+                    *self = BookingLocation::PhoneBookerCalls(Default::default())
+                }
+                BookingLocationType::Video => *self = BookingLocation::Video(Default::default()),
+                BookingLocationType::Custom => *self = BookingLocation::Custom(Default::default()),
+            }
+        }
+        match self {
+            BookingLocation::InPerson(inner) => inner.patch(pointer, value),
+            BookingLocation::AttendeeAddress(inner) => inner.patch(pointer, value),
+            BookingLocation::PhoneHostCalls(inner) => inner.patch(pointer, value),
+            BookingLocation::PhoneBookerCalls(inner) => inner.patch(pointer, value),
+            BookingLocation::Video(inner) => inner.patch(pointer, value),
+            BookingLocation::Custom(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl BookingLocation {
+    pub fn object_type(&self) -> BookingLocationType {
+        match self {
+            BookingLocation::InPerson(_) => BookingLocationType::InPerson,
+            BookingLocation::AttendeeAddress(_) => BookingLocationType::AttendeeAddress,
+            BookingLocation::PhoneHostCalls(_) => BookingLocationType::PhoneHostCalls,
+            BookingLocation::PhoneBookerCalls(_) => BookingLocationType::PhoneBookerCalls,
+            BookingLocation::Video(_) => BookingLocationType::Video,
+            BookingLocation::Custom(_) => BookingLocationType::Custom,
+        }
+    }
+}
+
+impl BookingLocationAddress {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.address;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Address));
+        }
+        if value.len() > 500 {
+            errors.push(ValidationError::max_length(Property::Address, 500));
+        }
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationAddress {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.show_before_booking {
+            bitmap |= 1 << 0;
+        }
+        if self.label.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.address.pickle(out);
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: bool = if block.has(1) { block.flag(0) } else { true };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            address: field0,
+            show_before_booking: field1,
+            key: field2,
+            label: field3,
+        })
+    }
+}
+
+impl Default for BookingLocationAddress {
+    fn default() -> Self {
+        Self {
+            address: Default::default(),
+            show_before_booking: true,
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationAddress {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::Address, self.address.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ShowBeforeBooking,
+            self.show_before_booking.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationAddress {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Address) => self.address.patch(pointer, value),
+            Some(Property::ShowBeforeBooking) => self.show_before_booking.patch(pointer, value),
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationAttendee {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.area {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Area));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Area, 200));
+            }
+        }
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationAttendee {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.area.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.label.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 3, 2, bitmap);
+        if let Some(value) = &self.area {
+            value.pickle(out);
+        }
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            area: field0,
+            key: field1,
+            label: field2,
+        })
+    }
+}
+
+impl Default for BookingLocationAttendee {
+    fn default() -> Self {
+        Self {
+            area: Default::default(),
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationAttendee {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::Area, self.area.into_value_with(opts));
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationAttendee {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Area) => self.area.patch(pointer, value),
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationChoice {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.value {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Value));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Value, 500));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationChoice {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.value.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 2, 1, bitmap);
+        self.key.pickle(out);
+        if let Some(value) = &self.value {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key: field0,
+            value: field1,
+        })
+    }
+}
+
+impl Default for BookingLocationChoice {
+    fn default() -> Self {
+        Self {
+            key: Default::default(),
+            value: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationChoice {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Value, self.value.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationChoice {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Key) => self.key.patch(pointer, value),
+            Some(Property::Value) => self.value.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationCustom {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.text;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Text));
+        }
+        if value.len() > 500 {
+            errors.push(ValidationError::max_length(Property::Text, 500));
+        }
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationCustom {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.show_before_booking {
+            bitmap |= 1 << 0;
+        }
+        if self.label.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.text.pickle(out);
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: bool = if block.has(1) { block.flag(0) } else { true };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            text: field0,
+            show_before_booking: field1,
+            key: field2,
+            label: field3,
+        })
+    }
+}
+
+impl Default for BookingLocationCustom {
+    fn default() -> Self {
+        Self {
+            text: Default::default(),
+            show_before_booking: true,
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationCustom {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::Text, self.text.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ShowBeforeBooking,
+            self.show_before_booking.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationCustom {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Text) => self.text.patch(pointer, value),
+            Some(Property::ShowBeforeBooking) => self.show_before_booking.patch(pointer, value),
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationLabel {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationLabel {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 2, 1, bitmap);
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key: field0,
+            label: field1,
+        })
+    }
+}
+
+impl Default for BookingLocationLabel {
+    fn default() -> Self {
+        Self {
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationLabel {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationLabel {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationPhone {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.phone;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Phone));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Phone, 32));
+        }
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingLocationPhone {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 3, 1, bitmap);
+        self.phone.pickle(out);
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            phone: field0,
+            key: field1,
+            label: field2,
+        })
+    }
+}
+
+impl Default for BookingLocationPhone {
+    fn default() -> Self {
+        Self {
+            phone: Default::default(),
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationPhone {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::Phone, self.phone.into_value_with(opts));
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationPhone {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Phone) => self
+                .phone
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingLocationVideo {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.conference;
+        value.validate(errors);
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 100 {
+                errors.push(ValidationError::max_length(Property::Label, 100));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        self.conference.index(i);
+    }
+}
+
+impl Pickle for BookingLocationVideo {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 3, 1, bitmap);
+        self.conference.pickle(out);
+        self.key.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: ConferenceSetting = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            ConferenceSetting::Default
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            conference: field0,
+            key: field1,
+            label: field2,
+        })
+    }
+}
+
+impl Default for BookingLocationVideo {
+    fn default() -> Self {
+        Self {
+            conference: ConferenceSetting::Default,
+            key: Default::default(),
+            label: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingLocationVideo {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::Conference, self.conference.into_value_with(opts));
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingLocationVideo {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Conference) => self.conference.patch(pointer, value),
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for BookingPage {
+    const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::BookingPage;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.name;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Name));
+        }
+        if value.len() > 200 {
+            errors.push(ValidationError::max_length(Property::Name, 200));
+        }
+        let value = &self.slug;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Slug));
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_length(Property::Slug, 1));
+        }
+        if value.len() > 64 {
+            errors.push(ValidationError::max_length(Property::Slug, 64));
+        }
+        if let Some(value) = &self.description {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Description));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::Description, 4000));
+            }
+        }
+        if let Some(value) = &self.internal_note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::InternalNote));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::InternalNote, 2000));
+            }
+        }
+        if let Some(value) = &self.category {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Category));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::Category, 64));
+            }
+        }
+        let value = &self.kind;
+        value.validate(errors);
+        let value = &self.hosts;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Hosts, 50));
+        }
+        let value = &self.host_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::HostIds));
+            }
+        }
+        let value = &self.resource_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::ResourceIds));
+            }
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::ResourceIds, 50));
+        }
+        let value = &self.durations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::Durations, 1));
+        }
+        if value.len() > 8 {
+            errors.push(ValidationError::max_items(Property::Durations, 8));
+        }
+        let value = &self.availability;
+        value.validate(errors);
+        let value = &self.locations;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 8 {
+            errors.push(ValidationError::max_items(Property::Locations, 8));
+        }
+        let value = &self.form;
+        value.validate(errors);
+        let value = &self.confirmation;
+        value.validate(errors);
+        let value = &self.changes;
+        value.validate(errors);
+        let value = &self.reminders;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::Reminders, 20));
+        }
+        let value = &self.private_links;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 200 {
+            errors.push(ValidationError::max_items(Property::PrivateLinks, 200));
+        }
+        let value = &self.assigned_account_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::AssignedAccountIds));
+            }
+        }
+        if let Some(value) = &self.template_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::TemplateId, value));
+            }
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+        i.search(Property::AccountId, &self.account_id);
+        i.text(Property::Text, &self.name);
+        i.unique_global_composite(
+            Property::BookingPageSlug,
+            &self.slug,
+            IndexValue::U32(self.account_id.document_id()),
+        );
+        for item in self.hosts.values() {
+            item.index(i);
+        }
+        for id in self.host_ids.iter() {
+            i.foreign_key(ObjectType::Account, Some(*id), None);
+        }
+        for value in self.host_ids.iter() {
+            i.search(Property::HostIds, value);
+        }
+        for id in self.resource_ids.iter() {
+            i.foreign_key(
+                ObjectType::Account,
+                Some(*id),
+                Some(AccountType::Resource.to_id()),
+            );
+        }
+        for value in self.resource_ids.iter() {
+            i.search(Property::ResourceIds, value);
+        }
+        for item in self.locations.values() {
+            item.index(i);
+        }
+        for id in self.assigned_account_ids.iter() {
+            i.foreign_key(ObjectType::Account, Some(*id), None);
+        }
+        for value in self.assigned_account_ids.iter() {
+            i.search(Property::AssignedAccountIds, value);
+        }
+        if let Some(value) = &self.template_id {
+            i.search(Property::TemplateId, value);
+        }
+    }
+}
+
+impl Pickle for BookingPage {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.description.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.internal_note.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.category.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.enable {
+            bitmap |= 1 << 3;
+        }
+        if self.retention.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.is_template {
+            bitmap |= 1 << 5;
+        }
+        if self.template_id.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.host_reply.is_some() {
+            bitmap |= 1 << 7;
+        }
+        let block = crate::pickle::begin_block(out, 29, 8, bitmap);
+        self.account_id.pickle(out);
+        self.name.pickle(out);
+        self.slug.pickle(out);
+        if let Some(value) = &self.description {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.internal_note {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.category {
+            value.pickle(out);
+        }
+        self.sort_order.pickle(out);
+        self.visibility.pickle(out);
+        self.audience.pickle(out);
+        self.kind.pickle(out);
+        self.hosts.pickle(out);
+        self.resource_ids.pickle(out);
+        self.durations.pickle(out);
+        self.availability.pickle(out);
+        self.locations.pickle(out);
+        self.form.pickle(out);
+        self.confirmation.pickle(out);
+        self.changes.pickle(out);
+        self.reminders.pickle(out);
+        self.private_links.pickle(out);
+        if let Some(value) = &self.retention {
+            value.pickle(out);
+        }
+        self.assigned_account_ids.pickle(out);
+        self.locked_sections.pickle(out);
+        if let Some(value) = &self.template_id {
+            value.pickle(out);
+        }
+        self.created_at.pickle(out);
+        self.host_ids.pickle(out);
+        if let Some(value) = &self.host_reply {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: u64 = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field7: bool = if block.has(7) { block.flag(3) } else { true };
+        let field8: BookingVisibility = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingVisibility::Listed
+        };
+        let field9: BookingAudience = if block.has(9) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingAudience::Anyone
+        };
+        let field10: BookingKind = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingKind::OneOnOne
+        };
+        let field11: List<BookingHost> = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field12: Map<Id> = if block.has(12) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field13: List<BookingDuration> = if block.has(13) {
+            Pickle::unpickle(stream)?
+        } else {
+            List::from_iter([BookingDuration {
+                length: Duration::from_millis(1800000),
+            }])
+        };
+        let field14: BookingAvailability = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingAvailability {
+                ..Default::default()
+            }
+        };
+        let field15: List<BookingLocation> = if block.has(15) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field16: BookingForm = if block.has(16) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingForm {
+                ..Default::default()
+            }
+        };
+        let field17: BookingConfirmation = if block.has(17) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingConfirmation {
+                ..Default::default()
+            }
+        };
+        let field18: BookingChanges = if block.has(18) {
+            Pickle::unpickle(stream)?
+        } else {
+            BookingChanges {
+                ..Default::default()
+            }
+        };
+        let field19: List<BookingReminder> = if block.has(19) {
+            Pickle::unpickle(stream)?
+        } else {
+            List::from_iter([
+                BookingReminder {
+                    key: "reminder-24h".to_string(),
+                    offset: Duration::from_millis(86400000),
+                    recipients: Map::new(vec![BookingRecipient::Booker]),
+                    ..Default::default()
+                },
+                BookingReminder {
+                    key: "reminder-1h".to_string(),
+                    offset: Duration::from_millis(3600000),
+                    recipients: Map::new(vec![BookingRecipient::Booker]),
+                    ..Default::default()
+                },
+            ])
+        };
+        let field20: VecMap<String, BookingPrivateLink> = if block.has(20) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field21: Option<Duration> = if block.has(21) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field22: bool = if block.has(22) { block.flag(5) } else { false };
+        let field23: Map<Id> = if block.has(23) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field24: Map<BookingSection> = if block.has(24) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field25: Option<Id> = if block.has(25) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field26: UTCDateTime = if block.has(26) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field27: Map<Id> = if block.has(27) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field28: Option<BookingHostStatus> = if block.has(28) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            account_id: field0,
+            name: field1,
+            slug: field2,
+            description: field3,
+            internal_note: field4,
+            category: field5,
+            sort_order: field6,
+            enable: field7,
+            visibility: field8,
+            audience: field9,
+            kind: field10,
+            hosts: field11,
+            resource_ids: field12,
+            durations: field13,
+            availability: field14,
+            locations: field15,
+            form: field16,
+            confirmation: field17,
+            changes: field18,
+            reminders: field19,
+            private_links: field20,
+            retention: field21,
+            is_template: field22,
+            assigned_account_ids: field23,
+            locked_sections: field24,
+            template_id: field25,
+            created_at: field26,
+            host_ids: field27,
+            host_reply: field28,
+        })
+    }
+}
+
+impl Default for BookingPage {
+    fn default() -> Self {
+        Self {
+            account_id: Default::default(),
+            name: Default::default(),
+            slug: Default::default(),
+            description: Default::default(),
+            internal_note: Default::default(),
+            category: Default::default(),
+            sort_order: 0u64,
+            enable: true,
+            visibility: BookingVisibility::Listed,
+            audience: BookingAudience::Anyone,
+            kind: BookingKind::OneOnOne,
+            hosts: Default::default(),
+            host_ids: Default::default(),
+            host_reply: Default::default(),
+            resource_ids: Default::default(),
+            durations: List::from_iter([BookingDuration {
+                length: Duration::from_millis(1800000),
+            }]),
+            availability: BookingAvailability {
+                ..Default::default()
+            },
+            locations: Default::default(),
+            form: BookingForm {
+                ..Default::default()
+            },
+            confirmation: BookingConfirmation {
+                ..Default::default()
+            },
+            changes: BookingChanges {
+                ..Default::default()
+            },
+            reminders: List::from_iter([
+                BookingReminder {
+                    key: "reminder-24h".to_string(),
+                    offset: Duration::from_millis(86400000),
+                    recipients: Map::new(vec![BookingRecipient::Booker]),
+                    ..Default::default()
+                },
+                BookingReminder {
+                    key: "reminder-1h".to_string(),
+                    offset: Duration::from_millis(3600000),
+                    recipients: Map::new(vec![BookingRecipient::Booker]),
+                    ..Default::default()
+                },
+            ]),
+            private_links: Default::default(),
+            retention: Default::default(),
+            is_template: false,
+            assigned_account_ids: Default::default(),
+            locked_sections: Default::default(),
+            template_id: Default::default(),
+            created_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingPage {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(31);
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
+        map.insert_unchecked(Property::Slug, self.slug.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::InternalNote,
+            self.internal_note.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Category, self.category.into_value_with(opts));
+        map.insert_unchecked(Property::SortOrder, self.sort_order.into_value_with(opts));
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::Visibility, self.visibility.into_value_with(opts));
+        map.insert_unchecked(Property::Audience, self.audience.into_value_with(opts));
+        map.insert_unchecked(Property::Kind, self.kind.into_value_with(opts));
+        map.insert_unchecked(Property::Hosts, self.hosts.into_value_with(opts));
+        map.insert_unchecked(Property::HostIds, self.host_ids.into_value_with(opts));
+        map.insert_unchecked(Property::HostReply, self.host_reply.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ResourceIds,
+            self.resource_ids.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Durations, self.durations.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Availability,
+            self.availability.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Locations, self.locations.into_value_with(opts));
+        map.insert_unchecked(Property::Form, self.form.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Confirmation,
+            self.confirmation.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Changes, self.changes.into_value_with(opts));
+        map.insert_unchecked(Property::Reminders, self.reminders.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PrivateLinks,
+            self.private_links.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Retention, self.retention.into_value_with(opts));
+        map.insert_unchecked(Property::IsTemplate, self.is_template.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AssignedAccountIds,
+            self.assigned_account_ids.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::LockedSections,
+            self.locked_sections.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::TemplateId, self.template_id.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingPage {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::Name) => self
+                .name
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Slug) => self.slug.patch(
+                pointer.with_validators(&[
+                    StringValidator::Trim,
+                    StringValidator::Lowercase,
+                    StringValidator::RemoveSpaces,
+                ]),
+                value,
+            ),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::EffectiveTimeZone) => pointer.assert_server_set(),
+            Some(Property::ScheduleNames) => pointer.assert_server_set(),
+            Some(Property::MyRights) => pointer.assert_server_set(),
+            Some(Property::Description) => self.description.patch(pointer, value),
+            Some(Property::InternalNote) => self.internal_note.patch(pointer, value),
+            Some(Property::Category) => self
+                .category
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::SortOrder) => self.sort_order.patch(pointer, value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::Visibility) => self.visibility.patch(pointer, value),
+            Some(Property::Audience) => self.audience.patch(pointer, value),
+            Some(Property::Kind) => self.kind.patch(pointer, value),
+            Some(Property::Hosts) => self.hosts.patch(pointer, value),
+            Some(Property::HostIds) => pointer.assert_server_set(),
+            Some(Property::HostReply) => self.host_reply.patch(pointer, value),
+            Some(Property::ResourceIds) => self.resource_ids.patch(pointer, value),
+            Some(Property::Durations) => self.durations.patch(pointer, value),
+            Some(Property::Availability) => self.availability.patch(pointer, value),
+            Some(Property::Locations) => self.locations.patch(pointer, value),
+            Some(Property::Form) => self.form.patch(pointer, value),
+            Some(Property::Confirmation) => self.confirmation.patch(pointer, value),
+            Some(Property::Changes) => self.changes.patch(pointer, value),
+            Some(Property::Reminders) => self.reminders.patch(pointer, value),
+            Some(Property::PrivateLinks) => self.private_links.patch(pointer, value),
+            Some(Property::Retention) => self.retention.patch(pointer, value),
+            Some(Property::IsTemplate) => self.is_template.patch(pointer, value),
+            Some(Property::AssignedAccountIds) => self.assigned_account_ids.patch(pointer, value),
+            Some(Property::LockedSections) => self.locked_sections.patch(pointer, value),
+            Some(Property::TemplateId) => pointer.assert_server_set(),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingPrivateLink {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.recipient_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RecipientName));
+            }
+            if value.len() > 128 {
+                errors.push(ValidationError::max_length(Property::RecipientName, 128));
+            }
+        }
+        if let Some(value) = &self.recipient_email {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RecipientEmail));
+            }
+        }
+        let value = &self.max_uses;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(Property::MaxUses, 1));
+        }
+        if let Some(value) = &self.expires_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::ExpiresAt, value));
+            }
+        }
+        let value = &self.offered_times;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 20 {
+            errors.push(ValidationError::max_items(Property::OfferedTimes, 20));
+        }
+        if let Some(value) = &self.message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Message));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::Message, 2000));
+            }
+        }
+        let value = &self.prefill;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Prefill, 50));
+        }
+        if let Some(value) = &self.url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Url));
+            }
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingPrivateLink {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.recipient_name.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.recipient_email.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.expires_at.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.duration.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.message.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.url.is_some() {
+            bitmap |= 1 << 5;
+        }
+        let block = crate::pickle::begin_block(out, 12, 6, bitmap);
+        if let Some(value) = &self.recipient_name {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.recipient_email {
+            value.pickle(out);
+        }
+        self.max_uses.pickle(out);
+        self.uses.pickle(out);
+        if let Some(value) = &self.expires_at {
+            value.pickle(out);
+        }
+        self.offered_times.pickle(out);
+        if let Some(value) = &self.duration {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.message {
+            value.pickle(out);
+        }
+        self.prefill.pickle(out);
+        self.generation.pickle(out);
+        self.created_at.pickle(out);
+        if let Some(value) = &self.url {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: u64 = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            1u64
+        };
+        let field3: u64 = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field4: Option<UTCDateTime> = if block.has(4) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: List<BookingTime> = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field6: Option<Duration> = if block.has(6) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: Option<String> = if block.has(7) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: List<FormAnswer> = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field9: u64 = if block.has(9) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field10: UTCDateTime = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field11: Option<String> = if block.has(11) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            recipient_name: field0,
+            recipient_email: field1,
+            max_uses: field2,
+            uses: field3,
+            expires_at: field4,
+            offered_times: field5,
+            duration: field6,
+            message: field7,
+            prefill: field8,
+            generation: field9,
+            created_at: field10,
+            url: field11,
+        })
+    }
+}
+
+impl Default for BookingPrivateLink {
+    fn default() -> Self {
+        Self {
+            recipient_name: Default::default(),
+            recipient_email: Default::default(),
+            max_uses: 1u64,
+            uses: 0u64,
+            expires_at: Default::default(),
+            offered_times: Default::default(),
+            duration: Default::default(),
+            message: Default::default(),
+            prefill: Default::default(),
+            generation: 0u64,
+            url: Default::default(),
+            created_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingPrivateLink {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(14);
+        map.insert_unchecked(
+            Property::RecipientName,
+            self.recipient_name.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::RecipientEmail,
+            self.recipient_email.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::MaxUses, self.max_uses.into_value_with(opts));
+        map.insert_unchecked(Property::Uses, self.uses.into_value_with(opts));
+        map.insert_unchecked(Property::ExpiresAt, self.expires_at.into_value_with(opts));
+        map.insert_unchecked(
+            Property::OfferedTimes,
+            self.offered_times.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Duration, self.duration.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        map.insert_unchecked(Property::Prefill, self.prefill.into_value_with(opts));
+        map.insert_unchecked(Property::Generation, self.generation.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingPrivateLink {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::RecipientName) => self.recipient_name.patch(pointer, value),
+            Some(Property::RecipientEmail) => self
+                .recipient_email
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::MaxUses) => self.max_uses.patch(pointer, value),
+            Some(Property::Uses) => pointer.assert_server_set(),
+            Some(Property::ExpiresAt) => self.expires_at.patch(pointer, value),
+            Some(Property::OfferedTimes) => self.offered_times.patch(pointer, value),
+            Some(Property::Duration) => self.duration.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Prefill) => self.prefill.patch(pointer, value),
+            Some(Property::Generation) => pointer.assert_server_set(),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for BookingProfile {
+    const FLAGS: u64 = OBJ_SINGLETON | OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::BookingProfile;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.domain_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::DomainId));
+        }
+        if let Some(value) = &self.slug {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Slug));
+            }
+            if value.len() < 2 {
+                errors.push(ValidationError::min_length(Property::Slug, 2));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::Slug, 64));
+            }
+        }
+        let value = &self.previous_slugs;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PreviousSlugs));
+            }
+        }
+        if let Some(value) = &self.slug_changed_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::SlugChangedAt, value));
+            }
+        }
+        if let Some(value) = &self.display_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DisplayName));
+            }
+            if value.len() > 128 {
+                errors.push(ValidationError::max_length(Property::DisplayName, 128));
+            }
+        }
+        if let Some(value) = &self.avatar {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Avatar));
+            }
+            if value.len() > 65536 {
+                errors.push(ValidationError::max_length(Property::Avatar, 65536));
+            }
+        }
+        if let Some(value) = &self.contact_email {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ContactEmail));
+            }
+        }
+        if let Some(value) = &self.contact_phone {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ContactPhone));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::ContactPhone, 32));
+            }
+        }
+        if let Some(value) = &self.paused_until {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::PausedUntil, value));
+            }
+        }
+        if let Some(value) = &self.pause_message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PauseMessage));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::PauseMessage, 500));
+            }
+        }
+        let value = &self.notify_addresses;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::NotifyAddresses));
+            }
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::NotifyAddresses, 10));
+        }
+        if let Some(value) = &self.calendar_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::CalendarId, value));
+            }
+        }
+        let value = &self.schedules;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::Schedules, 10));
+        }
+        if let Some(value) = &self.default_schedule {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::DefaultSchedule));
+            }
+        }
+        if let Some(value) = &self.max_bookings_per_day {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxBookingsPerDay, 1));
+            }
+        }
+        if let Some(value) = &self.max_bookings_per_week {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxBookingsPerWeek, 1));
+            }
+        }
+        if let Some(value) = &self.max_bookings_per_month {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxBookingsPerMonth, 1));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Domain, self.domain_id.into(), None);
+        i.search(Property::DomainId, &self.domain_id);
+        i.unique_global_composite(
+            Property::BookingSlug,
+            &self.slug,
+            IndexValue::U32(self.domain_id.document_id()),
+        );
+        for value in self.previous_slugs.iter() {
+            i.search(Property::PreviousSlugs, value);
+        }
+    }
+}
+
+impl Pickle for BookingProfile {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.slug.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.slug_changed_at.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.enable {
+            bitmap |= 1 << 2;
+        }
+        if self.display_name.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.avatar.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.contact_email.is_some() {
+            bitmap |= 1 << 5;
+        }
+        if self.contact_phone.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.paused {
+            bitmap |= 1 << 7;
+        }
+        if self.paused_until.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.pause_message.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.default_schedule.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.max_bookings_per_day.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.max_bookings_per_week.is_some() {
+            bitmap |= 1 << 12;
+        }
+        if self.max_bookings_per_month.is_some() {
+            bitmap |= 1 << 13;
+        }
+        if self.calendar_id.is_some() {
+            bitmap |= 1 << 14;
+        }
+        if self.calendar_delegation {
+            bitmap |= 1 << 15;
+        }
+        let block = crate::pickle::begin_block(out, 21, 16, bitmap);
+        self.domain_id.pickle(out);
+        if let Some(value) = &self.slug {
+            value.pickle(out);
+        }
+        self.previous_slugs.pickle(out);
+        if let Some(value) = &self.slug_changed_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.display_name {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.avatar {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.contact_email {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.contact_phone {
+            value.pickle(out);
+        }
+        self.languages.pickle(out);
+        if let Some(value) = &self.paused_until {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.pause_message {
+            value.pickle(out);
+        }
+        self.notify_addresses.pickle(out);
+        self.schedules.pickle(out);
+        if let Some(value) = &self.default_schedule {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_bookings_per_day {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_bookings_per_week {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_bookings_per_month {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.calendar_id {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Map<String> = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<UTCDateTime> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: bool = if block.has(4) { block.flag(2) } else { false };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: Option<String> = if block.has(7) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: Option<String> = if block.has(8) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: Map<Locale> = if block.has(9) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field10: bool = if block.has(10) { block.flag(7) } else { false };
+        let field11: Option<UTCDateTime> = if block.has(11) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field12: Option<String> = if block.has(12) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field13: Map<String> = if block.has(13) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field14: VecMap<String, BookingSchedule> = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field15: Option<String> = if block.has(15) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field16: Option<u64> = if block.has(16) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field17: Option<u64> = if block.has(17) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field18: Option<u64> = if block.has(18) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field19: Option<Id> = if block.has(19) {
+            if block.flag(14) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field20: bool = if block.has(20) { block.flag(15) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            domain_id: field0,
+            slug: field1,
+            previous_slugs: field2,
+            slug_changed_at: field3,
+            enable: field4,
+            display_name: field5,
+            avatar: field6,
+            contact_email: field7,
+            contact_phone: field8,
+            languages: field9,
+            paused: field10,
+            paused_until: field11,
+            pause_message: field12,
+            notify_addresses: field13,
+            schedules: field14,
+            default_schedule: field15,
+            max_bookings_per_day: field16,
+            max_bookings_per_week: field17,
+            max_bookings_per_month: field18,
+            calendar_id: field19,
+            calendar_delegation: field20,
+        })
+    }
+}
+
+impl Default for BookingProfile {
+    fn default() -> Self {
+        Self {
+            domain_id: Default::default(),
+            slug: Default::default(),
+            previous_slugs: Default::default(),
+            slug_changed_at: Default::default(),
+            enable: false,
+            display_name: Default::default(),
+            avatar: Default::default(),
+            contact_email: Default::default(),
+            contact_phone: Default::default(),
+            languages: Default::default(),
+            paused: false,
+            paused_until: Default::default(),
+            pause_message: Default::default(),
+            notify_addresses: Default::default(),
+            calendar_id: Default::default(),
+            calendar_delegation: true,
+            schedules: Default::default(),
+            default_schedule: Default::default(),
+            max_bookings_per_day: Default::default(),
+            max_bookings_per_week: Default::default(),
+            max_bookings_per_month: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingProfile {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(23);
+        map.insert_unchecked(Property::DomainId, self.domain_id.into_value_with(opts));
+        map.insert_unchecked(Property::Slug, self.slug.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PreviousSlugs,
+            self.previous_slugs.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::SlugChangedAt,
+            self.slug_changed_at.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(
+            Property::DisplayName,
+            self.display_name.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Avatar, self.avatar.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ContactEmail,
+            self.contact_email.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ContactPhone,
+            self.contact_phone.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Languages, self.languages.into_value_with(opts));
+        map.insert_unchecked(Property::Paused, self.paused.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PausedUntil,
+            self.paused_until.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PauseMessage,
+            self.pause_message.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::NotifyAddresses,
+            self.notify_addresses.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CalendarDelegation,
+            self.calendar_delegation.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Schedules, self.schedules.into_value_with(opts));
+        map.insert_unchecked(
+            Property::DefaultSchedule,
+            self.default_schedule.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxBookingsPerDay,
+            self.max_bookings_per_day.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxBookingsPerWeek,
+            self.max_bookings_per_week.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxBookingsPerMonth,
+            self.max_bookings_per_month.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingProfile {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::DomainId) => pointer.assert_server_set(),
+            Some(Property::Slug) => self.slug.patch(
+                pointer.with_validators(&[
+                    StringValidator::Trim,
+                    StringValidator::Lowercase,
+                    StringValidator::RemoveSpaces,
+                ]),
+                value,
+            ),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::ScheduleNames) => pointer.assert_server_set(),
+            Some(Property::SlugRedirectsUntil) => pointer.assert_server_set(),
+            Some(Property::PreviousSlugs) => pointer.assert_server_set(),
+            Some(Property::SlugChangedAt) => pointer.assert_server_set(),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::DisplayName) => self
+                .display_name
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Avatar) => self.avatar.patch(pointer, value),
+            Some(Property::ContactEmail) => self
+                .contact_email
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::ContactPhone) => self
+                .contact_phone
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Languages) => self.languages.patch(pointer, value),
+            Some(Property::Paused) => self.paused.patch(pointer, value),
+            Some(Property::PausedUntil) => self.paused_until.patch(pointer, value),
+            Some(Property::PauseMessage) => self.pause_message.patch(pointer, value),
+            Some(Property::NotifyAddresses) => self
+                .notify_addresses
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::CalendarId) => self.calendar_id.patch(pointer, value),
+            Some(Property::CalendarDelegation) => self.calendar_delegation.patch(pointer, value),
+            Some(Property::Schedules) => self.schedules.patch(pointer, value),
+            Some(Property::DefaultSchedule) => self
+                .default_schedule
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::MaxBookingsPerDay) => self.max_bookings_per_day.patch(pointer, value),
+            Some(Property::MaxBookingsPerWeek) => self.max_bookings_per_week.patch(pointer, value),
+            Some(Property::MaxBookingsPerMonth) => {
+                self.max_bookings_per_month.patch(pointer, value)
+            }
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingReminder {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 32 {
+            errors.push(ValidationError::max_length(Property::Key, 32));
+        }
+        let value = &self.recipients;
+        if value.len() < 1 {
+            errors.push(ValidationError::min_items(Property::Recipients, 1));
+        }
+        let value = &self.extra_recipients;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ExtraRecipients));
+            }
+        }
+        if value.len() > 4 {
+            errors.push(ValidationError::max_items(Property::ExtraRecipients, 4));
+        }
+        if let Some(value) = &self.subject {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Subject));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Subject, 200));
+            }
+        }
+        if let Some(value) = &self.message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Message));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::Message, 4000));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingReminder {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.subject.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.message.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 6, 2, bitmap);
+        self.key.pickle(out);
+        self.offset.pickle(out);
+        self.recipients.pickle(out);
+        self.extra_recipients.pickle(out);
+        if let Some(value) = &self.subject {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.message {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Duration = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(86400000)
+        };
+        let field2: Map<BookingRecipient> = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Map::new(vec![BookingRecipient::Booker])
+        };
+        let field3: Map<String> = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key: field0,
+            offset: field1,
+            recipients: field2,
+            extra_recipients: field3,
+            subject: field4,
+            message: field5,
+        })
+    }
+}
+
+impl Default for BookingReminder {
+    fn default() -> Self {
+        Self {
+            key: Default::default(),
+            offset: Duration::from_millis(86400000),
+            recipients: Map::new(vec![BookingRecipient::Booker]),
+            extra_recipients: Default::default(),
+            subject: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingReminder {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(8);
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Offset, self.offset.into_value_with(opts));
+        map.insert_unchecked(Property::Recipients, self.recipients.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ExtraRecipients,
+            self.extra_recipients.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Subject, self.subject.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingReminder {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Offset) => self.offset.patch(pointer, value),
+            Some(Property::Recipients) => self.recipients.patch(pointer, value),
+            Some(Property::ExtraRecipients) => self
+                .extra_recipients
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::Subject) => self.subject.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingSchedule {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.weekly_hours;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 28 {
+            errors.push(ValidationError::max_items(Property::WeeklyHours, 28));
+        }
+        let value = &self.date_overrides;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 100 {
+            errors.push(ValidationError::max_items(Property::DateOverrides, 100));
+        }
+        let value = &self.time_off;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::TimeOff, 50));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingSchedule {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.time_zone.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 4, 1, bitmap);
+        if let Some(value) = &self.time_zone {
+            value.pickle(out);
+        }
+        self.weekly_hours.pickle(out);
+        self.date_overrides.pickle(out);
+        self.time_off.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<TimeZone> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: List<WorkingHoursSlot> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: List<BookingDateOverride> = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: List<BookingTimeOff> = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            time_zone: field0,
+            weekly_hours: field1,
+            date_overrides: field2,
+            time_off: field3,
+        })
+    }
+}
+
+impl Default for BookingSchedule {
+    fn default() -> Self {
+        Self {
+            time_zone: Default::default(),
+            weekly_hours: Default::default(),
+            date_overrides: Default::default(),
+            time_off: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingSchedule {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::TimeZone, self.time_zone.into_value_with(opts));
+        map.insert_unchecked(
+            Property::WeeklyHours,
+            self.weekly_hours.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::DateOverrides,
+            self.date_overrides.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::TimeOff, self.time_off.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingSchedule {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::TimeZone) => self.time_zone.patch(pointer, value),
+            Some(Property::WeeklyHours) => self.weekly_hours.patch(pointer, value),
+            Some(Property::DateOverrides) => self.date_overrides.patch(pointer, value),
+            Some(Property::TimeOff) => self.time_off.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for BookingSlot {
+    const FLAGS: u64 =
+        OBJ_FILTER_ACCOUNT | OBJ_NOT_STORED | OBJ_NO_CREATE | OBJ_NO_UPDATE | OBJ_NO_DESTROY;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::BookingSlot;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        let value = &self.end;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::End, value));
+        }
+        if let Some(value) = &self.page_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::PageId));
+            }
+        }
+        if let Some(value) = &self.exclude_booking_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::ExcludeBookingId));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::BookingPage, self.page_id, None);
+        i.foreign_key(ObjectType::Booking, self.exclude_booking_id, None);
+    }
+}
+
+impl Default for BookingSlot {
+    fn default() -> Self {
+        Self {
+            start: Default::default(),
+            end: Default::default(),
+            seats_left: Default::default(),
+            page_id: Default::default(),
+            duration: Default::default(),
+            exclude_booking_id: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingSlot {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(8);
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::End, self.end.into_value_with(opts));
+        map.insert_unchecked(Property::SeatsLeft, self.seats_left.into_value_with(opts));
+        map.insert_unchecked(Property::PageId, self.page_id.into_value_with(opts));
+        map.insert_unchecked(Property::Duration, self.duration.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ExcludeBookingId,
+            self.exclude_booking_id.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingSlot {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Start) => pointer.assert_server_set(),
+            Some(Property::End) => pointer.assert_server_set(),
+            Some(Property::SeatsLeft) => pointer.assert_server_set(),
+            Some(Property::PageId) => pointer.assert_server_set(),
+            Some(Property::Duration) => pointer.assert_server_set(),
+            Some(Property::ExcludeBookingId) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingTime {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingTime {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.start.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self { start: field0 })
+    }
+}
+
+impl Default for BookingTime {
+    fn default() -> Self {
+        Self {
+            start: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingTime {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingTime {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingTimeInterval {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        let value = &self.end;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::End, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingTimeInterval {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.start.pickle(out);
+        self.end.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: LocalTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: LocalTime = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            start: field0,
+            end: field1,
+        })
+    }
+}
+
+impl Default for BookingTimeInterval {
+    fn default() -> Self {
+        Self {
+            start: Default::default(),
+            end: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingTimeInterval {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::End, self.end.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingTimeInterval {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::End) => self.end.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl BookingTimeOff {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        let value = &self.end;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::End, value));
+        }
+        if let Some(value) = &self.note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Note));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Note, 200));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for BookingTimeOff {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.note.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 3, 1, bitmap);
+        self.start.pickle(out);
+        self.end.pickle(out);
+        if let Some(value) = &self.note {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: UTCDateTime = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            start: field0,
+            end: field1,
+            note: field2,
+        })
+    }
+}
+
+impl Default for BookingTimeOff {
+    fn default() -> Self {
+        Self {
+            start: Default::default(),
+            end: Default::default(),
+            note: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for BookingTimeOff {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::End, self.end.into_value_with(opts));
+        map.insert_unchecked(Property::Note, self.note.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for BookingTimeOff {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::End) => self.end.patch(pointer, value),
+            Some(Property::Note) => self.note.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -12804,6 +18842,16 @@ impl ObjectImpl for Calendar {
         if let Some(value) = &self.availability_rate_limit {
             value.validate(errors);
         }
+        if let Some(value) = &self.max_booking_pages {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxBookingPages, 1));
+            }
+        }
+        if let Some(value) = &self.max_polls {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxPolls, 1));
+            }
+        }
         errors.len() == neb
     }
 
@@ -12837,7 +18885,13 @@ impl Pickle for Calendar {
         if self.share_free_busy {
             bitmap |= 1 << 7;
         }
-        let block = crate::pickle::begin_block(out, 15, 8, bitmap);
+        if self.max_booking_pages.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.max_polls.is_some() {
+            bitmap |= 1 << 9;
+        }
+        let block = crate::pickle::begin_block(out, 17, 10, bitmap);
         if let Some(value) = &self.default_display_name {
             value.pickle(out);
         }
@@ -12866,6 +18920,12 @@ impl Pickle for Calendar {
             value.pickle(out);
         }
         self.max_attachments_size.pickle(out);
+        if let Some(value) = &self.max_booking_pages {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_polls {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -12976,6 +19036,24 @@ impl Pickle for Calendar {
             5242880
         };
         let field14: bool = if block.has(14) { block.flag(7) } else { true };
+        let field15: Option<u64> = if block.has(15) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(25u64)
+        };
+        let field16: Option<u64> = if block.has(16) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(100u64)
+        };
         stream.close_block(block);
         Some(Self {
             default_display_name: field0,
@@ -12993,6 +19071,8 @@ impl Pickle for Calendar {
             availability_rate_limit: field12,
             max_attachments_size: field13,
             share_free_busy: field14,
+            max_booking_pages: field15,
+            max_polls: field16,
         })
     }
 }
@@ -13018,6 +19098,8 @@ impl Default for Calendar {
             }),
             max_attachments_size: 5242880,
             share_free_busy: true,
+            max_booking_pages: Some(25u64),
+            max_polls: Some(100u64),
         }
     }
 }
@@ -13028,7 +19110,7 @@ impl IntoValue for Calendar {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(17);
+        let mut map = jmap_tools::Map::with_capacity(19);
         map.insert_unchecked(
             Property::DefaultDisplayName,
             self.default_display_name.into_value_with(opts),
@@ -13086,6 +19168,11 @@ impl IntoValue for Calendar {
             Property::ShareFreeBusy,
             self.share_free_busy.into_value_with(opts),
         );
+        map.insert_unchecked(
+            Property::MaxBookingPages,
+            self.max_booking_pages.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::MaxPolls, self.max_polls.into_value_with(opts));
         JmapValue::Object(map)
     }
 }
@@ -13130,6 +19217,8 @@ impl RegistryJsonPropertyPatch for Calendar {
             }
             Some(Property::MaxAttachmentsSize) => self.max_attachments_size.patch(pointer, value),
             Some(Property::ShareFreeBusy) => self.share_free_busy.patch(pointer, value),
+            Some(Property::MaxBookingPages) => self.max_booking_pages.patch(pointer, value),
+            Some(Property::MaxPolls) => self.max_polls.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -13299,11 +19388,6 @@ impl ObjectImpl for CalendarScheduling {
 
     fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
         let neb = errors.len();
-        if let Some(value) = &self.http_rsvp_url {
-            if value.is_empty() {
-                errors.push(ValidationError::required(Property::HttpRsvpUrl));
-            }
-        }
         let value = &self.max_itip_size;
         if *value < 100 {
             errors.push(ValidationError::min_value(Property::MaxItipSize, 100));
@@ -13312,10 +19396,133 @@ impl ObjectImpl for CalendarScheduling {
         if *value < 1 {
             errors.push(ValidationError::min_value(Property::MaxRecipients, 1));
         }
+        let value = &self.booking_code_attempts;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(Property::BookingCodeAttempts, 1));
+        }
+        if *value > 10 {
+            errors.push(ValidationError::max_value(
+                Property::BookingCodeAttempts,
+                10,
+            ));
+        }
+        let value = &self.booking_max_seats;
+        if *value < 2 {
+            errors.push(ValidationError::min_value(Property::BookingMaxSeats, 2));
+        }
+        let value = &self.booking_max_questions;
+        if *value > 50 {
+            errors.push(ValidationError::max_value(
+                Property::BookingMaxQuestions,
+                50,
+            ));
+        }
+        let value = &self.booking_from_local_part;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BookingFromLocalPart));
+        }
+        if let Some(value) = &self.booking_from_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::BookingFromName));
+            }
+        }
+        let value = &self.poll_max_options;
+        if *value < 2 {
+            errors.push(ValidationError::min_value(Property::PollMaxOptions, 2));
+        }
+        if *value > 1000 {
+            errors.push(ValidationError::max_value(Property::PollMaxOptions, 1000));
+        }
+        let value = &self.poll_max_participants;
+        if *value < 2 {
+            errors.push(ValidationError::min_value(Property::PollMaxParticipants, 2));
+        }
+        let value = &self.poll_max_invitations_per_poll;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(
+                Property::PollMaxInvitationsPerPoll,
+                1,
+            ));
+        }
+        let value = &self.poll_max_invitations_per_day;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(
+                Property::PollMaxInvitationsPerDay,
+                1,
+            ));
+        }
+        let value = &self.poll_max_comments;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(Property::PollMaxComments, 1));
+        }
+        if *value > 50 {
+            errors.push(ValidationError::max_value(Property::PollMaxComments, 50));
+        }
+        let value = &self.poll_code_attempts;
+        if *value < 1 {
+            errors.push(ValidationError::min_value(Property::PollCodeAttempts, 1));
+        }
+        if *value > 10 {
+            errors.push(ValidationError::max_value(Property::PollCodeAttempts, 10));
+        }
+        let value = &self.poll_from_local_part;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::PollFromLocalPart));
+        }
+        if let Some(value) = &self.poll_from_name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PollFromName));
+            }
+        }
+        if let Some(value) = &self.public_url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PublicUrl));
+            }
+        }
+        let value = &self.captcha_difficulty;
+        if *value < 8 {
+            errors.push(ValidationError::min_value(Property::CaptchaDifficulty, 8));
+        }
+        if *value > 32 {
+            errors.push(ValidationError::max_value(Property::CaptchaDifficulty, 32));
+        }
+        if let Some(value) = &self.read_rate_limit {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.write_rate_limit {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.page_write_rate_limit {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.default_video_provider_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::DefaultVideoProviderId));
+            }
+        }
+        let value = &self.public_link_key;
+        value.validate(errors);
         errors.len() == neb
     }
 
-    fn index<'x>(&'x self, _: &mut IndexBuilder<'x>) {}
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::VideoProvider,
+            self.default_video_provider_id,
+            None,
+        );
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.public_link_key.external_source() {
+            errors.push(ValidationError::invalid(Property::PublicLinkKey, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
 }
 
 impl Pickle for CalendarScheduling {
@@ -13327,19 +19534,88 @@ impl Pickle for CalendarScheduling {
         if self.http_rsvp_enable {
             bitmap |= 1 << 1;
         }
-        if self.http_rsvp_url.is_some() {
-            bitmap |= 1 << 2;
-        }
         if self.auto_add_invitations {
             bitmap |= 1 << 3;
         }
-        let block = crate::pickle::begin_block(out, 9, 6, bitmap);
-        self.http_rsvp_link_expiry.pickle(out);
-        if let Some(value) = &self.http_rsvp_url {
-            value.pickle(out);
+        if self.booking_enable {
+            bitmap |= 1 << 6;
         }
+        if self.booking_from_name.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.poll_enable {
+            bitmap |= 1 << 8;
+        }
+        if self.poll_from_name.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.public_url.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.read_rate_limit.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.write_rate_limit.is_some() {
+            bitmap |= 1 << 12;
+        }
+        if self.page_write_rate_limit.is_some() {
+            bitmap |= 1 << 13;
+        }
+        if self.default_video_provider_id.is_some() {
+            bitmap |= 1 << 14;
+        }
+        let block = crate::pickle::begin_block(out, 45, 15, bitmap);
+        self.http_rsvp_link_expiry.pickle(out);
         self.max_itip_size.pickle(out);
         self.max_recipients.pickle(out);
+        self.booking_hold_duration.pickle(out);
+        self.booking_code_expiry.pickle(out);
+        self.booking_code_attempts.pickle(out);
+        self.booking_link_expiry.pickle(out);
+        self.booking_approval_window.pickle(out);
+        self.booking_reschedule_request_expiry.pickle(out);
+        self.booking_max_horizon.pickle(out);
+        self.booking_max_slot_range.pickle(out);
+        self.booking_max_seats.pickle(out);
+        self.booking_max_guests.pickle(out);
+        self.booking_max_questions.pickle(out);
+        self.booking_slug_grace_period.pickle(out);
+        self.booking_from_local_part.pickle(out);
+        if let Some(value) = &self.booking_from_name {
+            value.pickle(out);
+        }
+        self.poll_max_options.pickle(out);
+        self.poll_max_participants.pickle(out);
+        self.poll_max_invitations_per_poll.pickle(out);
+        self.poll_max_invitations_per_day.pickle(out);
+        self.poll_max_comments.pickle(out);
+        self.poll_max_grid_range.pickle(out);
+        self.poll_code_expiry.pickle(out);
+        self.poll_code_attempts.pickle(out);
+        self.poll_pending_vote_expiry.pickle(out);
+        self.poll_follow_interval.pickle(out);
+        self.poll_from_local_part.pickle(out);
+        if let Some(value) = &self.poll_from_name {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.public_url {
+            value.pickle(out);
+        }
+        self.captcha_mode.pickle(out);
+        self.captcha_difficulty.pickle(out);
+        if let Some(value) = &self.read_rate_limit {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.write_rate_limit {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.page_write_rate_limit {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.default_video_provider_id {
+            value.pickle(out);
+        }
+        self.public_link_key.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -13355,15 +19631,9 @@ impl Pickle for CalendarScheduling {
         } else {
             Duration::from_millis(7776000000)
         };
-        let field3: Option<String> = if block.has(3) {
-            if block.flag(2) {
-                Some(Pickle::unpickle(stream)?)
-            } else {
-                None
-            }
-        } else {
-            Default::default()
-        };
+        if block.has(3) && block.flag(2) {
+            let _: String = Pickle::unpickle(stream)?;
+        }
         let field4: bool = if block.has(4) { block.flag(3) } else { false };
         let field5: u64 = if block.has(5) {
             Pickle::unpickle(stream)?
@@ -13381,15 +19651,259 @@ impl Pickle for CalendarScheduling {
         if block.has(8) && block.flag(5) {
             let _: String = Pickle::unpickle(stream)?;
         }
+        let field9: bool = if block.has(9) { block.flag(6) } else { true };
+        let field10: Duration = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(600000)
+        };
+        let field11: Duration = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(600000)
+        };
+        let field12: u64 = if block.has(12) {
+            Pickle::unpickle(stream)?
+        } else {
+            3u64
+        };
+        let field13: Duration = if block.has(13) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(86400000)
+        };
+        let field14: Duration = if block.has(14) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(86400000)
+        };
+        let field15: Duration = if block.has(15) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(259200000)
+        };
+        let field16: Duration = if block.has(16) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(31536000000)
+        };
+        let field17: Duration = if block.has(17) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3628800000)
+        };
+        let field18: u64 = if block.has(18) {
+            Pickle::unpickle(stream)?
+        } else {
+            1000u64
+        };
+        let field19: u64 = if block.has(19) {
+            Pickle::unpickle(stream)?
+        } else {
+            10u64
+        };
+        let field20: u64 = if block.has(20) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        let field21: Duration = if block.has(21) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(7776000000)
+        };
+        let field22: String = if block.has(22) {
+            Pickle::unpickle(stream)?
+        } else {
+            "bookings".to_string()
+        };
+        let field23: Option<String> = if block.has(23) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field24: bool = if block.has(24) { block.flag(8) } else { true };
+        let field25: u64 = if block.has(25) {
+            Pickle::unpickle(stream)?
+        } else {
+            100u64
+        };
+        let field26: u64 = if block.has(26) {
+            Pickle::unpickle(stream)?
+        } else {
+            1000u64
+        };
+        let field27: u64 = if block.has(27) {
+            Pickle::unpickle(stream)?
+        } else {
+            200u64
+        };
+        let field28: u64 = if block.has(28) {
+            Pickle::unpickle(stream)?
+        } else {
+            100u64
+        };
+        let field29: u64 = if block.has(29) {
+            Pickle::unpickle(stream)?
+        } else {
+            50u64
+        };
+        let field30: Duration = if block.has(30) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(2678400000)
+        };
+        let field31: Duration = if block.has(31) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(900000)
+        };
+        let field32: u64 = if block.has(32) {
+            Pickle::unpickle(stream)?
+        } else {
+            3u64
+        };
+        let field33: Duration = if block.has(33) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(86400000)
+        };
+        let field34: Duration = if block.has(34) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        let field35: String = if block.has(35) {
+            Pickle::unpickle(stream)?
+        } else {
+            "polls".to_string()
+        };
+        let field36: Option<String> = if block.has(36) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field37: Option<String> = if block.has(37) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field38: CaptchaMode = if block.has(38) {
+            Pickle::unpickle(stream)?
+        } else {
+            CaptchaMode::Adaptive
+        };
+        let field39: u64 = if block.has(39) {
+            Pickle::unpickle(stream)?
+        } else {
+            18u64
+        };
+        let field40: Option<Rate> = if block.has(40) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Rate {
+                count: 120u64,
+                period: Duration::from_millis(60000),
+            })
+        };
+        let field41: Option<Rate> = if block.has(41) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Rate {
+                count: 10u64,
+                period: Duration::from_millis(60000),
+            })
+        };
+        let field42: Option<Rate> = if block.has(42) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Rate {
+                count: 60u64,
+                period: Duration::from_millis(60000),
+            })
+        };
+        let field43: Option<Id> = if block.has(43) {
+            if block.flag(14) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field44: SecretTextOptional = if block.has(44) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
         stream.close_block(block);
         Some(Self {
             enable: field0,
             http_rsvp_enable: field1,
             http_rsvp_link_expiry: field2,
-            http_rsvp_url: field3,
             auto_add_invitations: field4,
             max_itip_size: field5,
             max_recipients: field6,
+            booking_enable: field9,
+            booking_hold_duration: field10,
+            booking_code_expiry: field11,
+            booking_code_attempts: field12,
+            booking_link_expiry: field13,
+            booking_approval_window: field14,
+            booking_reschedule_request_expiry: field15,
+            booking_max_horizon: field16,
+            booking_max_slot_range: field17,
+            booking_max_seats: field18,
+            booking_max_guests: field19,
+            booking_max_questions: field20,
+            booking_slug_grace_period: field21,
+            booking_from_local_part: field22,
+            booking_from_name: field23,
+            poll_enable: field24,
+            poll_max_options: field25,
+            poll_max_participants: field26,
+            poll_max_invitations_per_poll: field27,
+            poll_max_invitations_per_day: field28,
+            poll_max_comments: field29,
+            poll_max_grid_range: field30,
+            poll_code_expiry: field31,
+            poll_code_attempts: field32,
+            poll_pending_vote_expiry: field33,
+            poll_follow_interval: field34,
+            poll_from_local_part: field35,
+            poll_from_name: field36,
+            public_url: field37,
+            captcha_mode: field38,
+            captcha_difficulty: field39,
+            read_rate_limit: field40,
+            write_rate_limit: field41,
+            page_write_rate_limit: field42,
+            default_video_provider_id: field43,
+            public_link_key: field44,
         })
     }
 }
@@ -13400,10 +19914,54 @@ impl Default for CalendarScheduling {
             enable: true,
             http_rsvp_enable: true,
             http_rsvp_link_expiry: Duration::from_millis(7776000000),
-            http_rsvp_url: Default::default(),
             auto_add_invitations: false,
             max_itip_size: 524288,
             max_recipients: 100u64,
+            booking_enable: true,
+            booking_hold_duration: Duration::from_millis(600000),
+            booking_code_expiry: Duration::from_millis(600000),
+            booking_code_attempts: 3u64,
+            booking_link_expiry: Duration::from_millis(86400000),
+            booking_approval_window: Duration::from_millis(86400000),
+            booking_reschedule_request_expiry: Duration::from_millis(259200000),
+            booking_max_horizon: Duration::from_millis(31536000000),
+            booking_max_slot_range: Duration::from_millis(3628800000),
+            booking_max_seats: 1000u64,
+            booking_max_guests: 10u64,
+            booking_max_questions: 20u64,
+            booking_slug_grace_period: Duration::from_millis(7776000000),
+            booking_from_local_part: "bookings".to_string(),
+            booking_from_name: Default::default(),
+            poll_enable: true,
+            poll_max_options: 100u64,
+            poll_max_participants: 1000u64,
+            poll_max_invitations_per_poll: 200u64,
+            poll_max_invitations_per_day: 100u64,
+            poll_max_comments: 50u64,
+            poll_max_grid_range: Duration::from_millis(2678400000),
+            poll_code_expiry: Duration::from_millis(900000),
+            poll_code_attempts: 3u64,
+            poll_pending_vote_expiry: Duration::from_millis(86400000),
+            poll_follow_interval: Duration::from_millis(3600000),
+            poll_from_local_part: "polls".to_string(),
+            poll_from_name: Default::default(),
+            public_url: Default::default(),
+            captcha_mode: CaptchaMode::Adaptive,
+            captcha_difficulty: 18u64,
+            read_rate_limit: Some(Rate {
+                count: 120u64,
+                period: Duration::from_millis(60000),
+            }),
+            write_rate_limit: Some(Rate {
+                count: 10u64,
+                period: Duration::from_millis(60000),
+            }),
+            page_write_rate_limit: Some(Rate {
+                count: 60u64,
+                period: Duration::from_millis(60000),
+            }),
+            default_video_provider_id: Default::default(),
+            public_link_key: Default::default(),
         }
     }
 }
@@ -13414,7 +19972,7 @@ impl IntoValue for CalendarScheduling {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(9);
+        let mut map = jmap_tools::Map::with_capacity(44);
         map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
         map.insert_unchecked(
             Property::HttpRsvpEnable,
@@ -13423,10 +19981,6 @@ impl IntoValue for CalendarScheduling {
         map.insert_unchecked(
             Property::HttpRsvpLinkExpiry,
             self.http_rsvp_link_expiry.into_value_with(opts),
-        );
-        map.insert_unchecked(
-            Property::HttpRsvpUrl,
-            self.http_rsvp_url.into_value_with(opts),
         );
         map.insert_unchecked(
             Property::AutoAddInvitations,
@@ -13439,6 +19993,144 @@ impl IntoValue for CalendarScheduling {
         map.insert_unchecked(
             Property::MaxRecipients,
             self.max_recipients.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingEnable,
+            self.booking_enable.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingHoldDuration,
+            self.booking_hold_duration.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingCodeExpiry,
+            self.booking_code_expiry.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingCodeAttempts,
+            self.booking_code_attempts.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingLinkExpiry,
+            self.booking_link_expiry.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingApprovalWindow,
+            self.booking_approval_window.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingRescheduleRequestExpiry,
+            self.booking_reschedule_request_expiry.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingMaxHorizon,
+            self.booking_max_horizon.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingMaxSlotRange,
+            self.booking_max_slot_range.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingMaxSeats,
+            self.booking_max_seats.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingMaxGuests,
+            self.booking_max_guests.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingMaxQuestions,
+            self.booking_max_questions.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingSlugGracePeriod,
+            self.booking_slug_grace_period.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingFromLocalPart,
+            self.booking_from_local_part.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::BookingFromName,
+            self.booking_from_name.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::PollEnable, self.poll_enable.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PollMaxOptions,
+            self.poll_max_options.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollMaxParticipants,
+            self.poll_max_participants.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollMaxInvitationsPerPoll,
+            self.poll_max_invitations_per_poll.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollMaxInvitationsPerDay,
+            self.poll_max_invitations_per_day.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollMaxComments,
+            self.poll_max_comments.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollMaxGridRange,
+            self.poll_max_grid_range.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollCodeExpiry,
+            self.poll_code_expiry.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollCodeAttempts,
+            self.poll_code_attempts.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollPendingVoteExpiry,
+            self.poll_pending_vote_expiry.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollFollowInterval,
+            self.poll_follow_interval.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollFromLocalPart,
+            self.poll_from_local_part.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollFromName,
+            self.poll_from_name.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::PublicUrl, self.public_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CaptchaMode,
+            self.captcha_mode.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::CaptchaDifficulty,
+            self.captcha_difficulty.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ReadRateLimit,
+            self.read_rate_limit.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::WriteRateLimit,
+            self.write_rate_limit.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PageWriteRateLimit,
+            self.page_write_rate_limit.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::DefaultVideoProviderId,
+            self.default_video_provider_id.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PublicLinkKey,
+            self.public_link_key.into_value_with(opts),
         );
         JmapValue::Object(map)
     }
@@ -13454,9 +20146,9 @@ impl RegistryJsonPropertyPatch for CalendarScheduling {
             Some(Property::Enable) => self.enable.patch(pointer, value),
             Some(Property::HttpRsvpEnable) => self.http_rsvp_enable.patch(pointer, value),
             Some(Property::HttpRsvpLinkExpiry) => self.http_rsvp_link_expiry.patch(pointer, value),
-            Some(Property::HttpRsvpUrl) => self
-                .http_rsvp_url
-                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(property @ Property::HttpRsvpUrl) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
             Some(Property::AutoAddInvitations) => self.auto_add_invitations.patch(pointer, value),
             Some(Property::MaxItipSize) => self.max_itip_size.patch(pointer, value),
             Some(Property::MaxRecipients) => self.max_recipients.patch(pointer, value),
@@ -13472,6 +20164,70 @@ impl RegistryJsonPropertyPatch for CalendarScheduling {
                 Ok(MaybeUnpatched::Unpatched { property, value })
             }
             // SPDX-SnippetEnd
+            Some(Property::BookingEnable) => self.booking_enable.patch(pointer, value),
+            Some(Property::BookingHoldDuration) => self.booking_hold_duration.patch(pointer, value),
+            Some(Property::BookingCodeExpiry) => self.booking_code_expiry.patch(pointer, value),
+            Some(Property::BookingCodeAttempts) => self.booking_code_attempts.patch(pointer, value),
+            Some(Property::BookingLinkExpiry) => self.booking_link_expiry.patch(pointer, value),
+            Some(Property::BookingApprovalWindow) => {
+                self.booking_approval_window.patch(pointer, value)
+            }
+            Some(Property::BookingRescheduleRequestExpiry) => {
+                self.booking_reschedule_request_expiry.patch(pointer, value)
+            }
+            Some(Property::BookingMaxHorizon) => self.booking_max_horizon.patch(pointer, value),
+            Some(Property::BookingMaxSlotRange) => {
+                self.booking_max_slot_range.patch(pointer, value)
+            }
+            Some(Property::BookingMaxSeats) => self.booking_max_seats.patch(pointer, value),
+            Some(Property::BookingMaxGuests) => self.booking_max_guests.patch(pointer, value),
+            Some(Property::BookingMaxQuestions) => self.booking_max_questions.patch(pointer, value),
+            Some(Property::BookingSlugGracePeriod) => {
+                self.booking_slug_grace_period.patch(pointer, value)
+            }
+            Some(Property::BookingFromLocalPart) => self.booking_from_local_part.patch(
+                pointer.with_validators(&[StringValidator::EmailLocalPart]),
+                value,
+            ),
+            Some(Property::BookingFromName) => self
+                .booking_from_name
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::PollEnable) => self.poll_enable.patch(pointer, value),
+            Some(Property::PollMaxOptions) => self.poll_max_options.patch(pointer, value),
+            Some(Property::PollMaxParticipants) => self.poll_max_participants.patch(pointer, value),
+            Some(Property::PollMaxInvitationsPerPoll) => {
+                self.poll_max_invitations_per_poll.patch(pointer, value)
+            }
+            Some(Property::PollMaxInvitationsPerDay) => {
+                self.poll_max_invitations_per_day.patch(pointer, value)
+            }
+            Some(Property::PollMaxComments) => self.poll_max_comments.patch(pointer, value),
+            Some(Property::PollMaxGridRange) => self.poll_max_grid_range.patch(pointer, value),
+            Some(Property::PollCodeExpiry) => self.poll_code_expiry.patch(pointer, value),
+            Some(Property::PollCodeAttempts) => self.poll_code_attempts.patch(pointer, value),
+            Some(Property::PollPendingVoteExpiry) => {
+                self.poll_pending_vote_expiry.patch(pointer, value)
+            }
+            Some(Property::PollFollowInterval) => self.poll_follow_interval.patch(pointer, value),
+            Some(Property::PollFromLocalPart) => self.poll_from_local_part.patch(
+                pointer.with_validators(&[StringValidator::EmailLocalPart]),
+                value,
+            ),
+            Some(Property::PollFromName) => self
+                .poll_from_name
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::PublicUrl) => self
+                .public_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::CaptchaMode) => self.captcha_mode.patch(pointer, value),
+            Some(Property::CaptchaDifficulty) => self.captcha_difficulty.patch(pointer, value),
+            Some(Property::ReadRateLimit) => self.read_rate_limit.patch(pointer, value),
+            Some(Property::WriteRateLimit) => self.write_rate_limit.patch(pointer, value),
+            Some(Property::PageWriteRateLimit) => self.page_write_rate_limit.patch(pointer, value),
+            Some(Property::DefaultVideoProviderId) => {
+                self.default_video_provider_id.patch(pointer, value)
+            }
+            Some(Property::PublicLinkKey) => self.public_link_key.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -13490,16 +20246,37 @@ impl ObjectImpl for CalendarSettings {
         let neb = errors.len();
         let value = &self.working_hours;
         value.validate(errors);
+        if let Some(value) = &self.default_video_provider_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::DefaultVideoProviderId));
+            }
+        }
+        let value = &self.poll_defaults;
+        value.validate(errors);
         errors.len() == neb
     }
 
-    fn index<'x>(&'x self, _: &mut IndexBuilder<'x>) {}
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(
+            ObjectType::VideoProvider,
+            self.default_video_provider_id,
+            None,
+        );
+    }
 }
 
 impl Pickle for CalendarSettings {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        let mut bitmap = 0u64;
+        if self.default_video_provider_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 3, 1, bitmap);
         self.working_hours.pickle(out);
+        if let Some(value) = &self.default_video_provider_id {
+            value.pickle(out);
+        }
+        self.poll_defaults.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -13515,9 +20292,27 @@ impl Pickle for CalendarSettings {
                 ..Default::default()
             }
         };
+        let field1: Option<Id> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: PollDefaults = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollDefaults {
+                ..Default::default()
+            }
+        };
         stream.close_block(block);
         Some(Self {
             working_hours: field0,
+            default_video_provider_id: field1,
+            poll_defaults: field2,
         })
     }
 }
@@ -13526,6 +20321,10 @@ impl Default for CalendarSettings {
     fn default() -> Self {
         Self {
             working_hours: WorkingHours {
+                ..Default::default()
+            },
+            default_video_provider_id: Default::default(),
+            poll_defaults: PollDefaults {
                 ..Default::default()
             },
         }
@@ -13538,10 +20337,18 @@ impl IntoValue for CalendarSettings {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(3);
+        let mut map = jmap_tools::Map::with_capacity(5);
         map.insert_unchecked(
             Property::WorkingHours,
             self.working_hours.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::DefaultVideoProviderId,
+            self.default_video_provider_id.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PollDefaults,
+            self.poll_defaults.into_value_with(opts),
         );
         JmapValue::Object(map)
     }
@@ -13555,6 +20362,10 @@ impl RegistryJsonPropertyPatch for CalendarSettings {
     ) -> PatchResult<'x> {
         match pointer.next_property() {
             Some(Property::WorkingHours) => self.working_hours.patch(pointer, value),
+            Some(Property::DefaultVideoProviderId) => {
+                self.default_video_provider_id.patch(pointer, value)
+            }
+            Some(Property::PollDefaults) => self.poll_defaults.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -14475,6 +21286,7 @@ impl ClusterTaskGroup {
 }
 
 impl ClusterTaskGroupProperties {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -14532,6 +21344,490 @@ impl RegistryJsonPropertyPatch for ClusterTaskGroupProperties {
                 value,
             }),
             _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ConferenceLink {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Url));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for ConferenceLink {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.url.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self { url: field0 })
+    }
+}
+
+impl Default for ConferenceLink {
+    fn default() -> Self {
+        Self {
+            url: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for ConferenceLink {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for ConferenceLink {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Url) => self.url.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ConferenceProvider {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.provider_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::ProviderId));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::VideoProvider, self.provider_id.into(), None);
+    }
+}
+
+impl Pickle for ConferenceProvider {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.provider_id.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            provider_id: field0,
+        })
+    }
+}
+
+impl Default for ConferenceProvider {
+    fn default() -> Self {
+        Self {
+            provider_id: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for ConferenceProvider {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::ProviderId, self.provider_id.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for ConferenceProvider {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ProviderId) => self.provider_id.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ConferenceRoom {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.provider_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::ProviderId));
+            }
+        }
+        if let Some(value) = &self.room_id {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomId));
+            }
+        }
+        if let Some(value) = &self.url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Url));
+            }
+        }
+        if let Some(value) = &self.join_url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::JoinUrl));
+            }
+        }
+        if let Some(value) = &self.host_url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HostUrl));
+            }
+        }
+        if let Some(value) = &self.external_id {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ExternalId));
+            }
+        }
+        if let Some(value) = &self.passcode {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Passcode));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::VideoProvider, self.provider_id, None);
+    }
+}
+
+impl Pickle for ConferenceRoom {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.provider_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.room_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.url.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.join_url.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.host_url.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.external_id.is_some() {
+            bitmap |= 1 << 5;
+        }
+        if self.passcode.is_some() {
+            bitmap |= 1 << 6;
+        }
+        let block = crate::pickle::begin_block(out, 7, 7, bitmap);
+        if let Some(value) = &self.provider_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.room_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.url {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.join_url {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.host_url {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.external_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.passcode {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<Id> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            provider_id: field0,
+            room_id: field1,
+            url: field2,
+            join_url: field3,
+            host_url: field4,
+            external_id: field5,
+            passcode: field6,
+        })
+    }
+}
+
+impl Default for ConferenceRoom {
+    fn default() -> Self {
+        Self {
+            provider_id: Default::default(),
+            room_id: Default::default(),
+            url: Default::default(),
+            join_url: Default::default(),
+            host_url: Default::default(),
+            external_id: Default::default(),
+            passcode: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for ConferenceRoom {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(9);
+        map.insert_unchecked(Property::ProviderId, self.provider_id.into_value_with(opts));
+        map.insert_unchecked(Property::RoomId, self.room_id.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        map.insert_unchecked(Property::JoinUrl, self.join_url.into_value_with(opts));
+        map.insert_unchecked(Property::HostUrl, self.host_url.into_value_with(opts));
+        map.insert_unchecked(Property::ExternalId, self.external_id.into_value_with(opts));
+        map.insert_unchecked(Property::Passcode, self.passcode.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for ConferenceRoom {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ProviderId) => self.provider_id.patch(pointer, value),
+            Some(Property::RoomId) => self.room_id.patch(pointer, value),
+            Some(Property::Url) => self.url.patch(pointer, value),
+            Some(Property::JoinUrl) => pointer.assert_server_set(),
+            Some(Property::HostUrl) => pointer.assert_server_set(),
+            Some(Property::ExternalId) => pointer.assert_server_set(),
+            Some(Property::Passcode) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ConferenceSetting {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            ConferenceSetting::Default => true,
+            ConferenceSetting::Provider(inner) => inner.validate(errors),
+            ConferenceSetting::Link(inner) => inner.validate(errors),
+        }
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        match self {
+            ConferenceSetting::Default => {}
+            ConferenceSetting::Provider(object) => {
+                object.index(i);
+            }
+            ConferenceSetting::Link(_) => {}
+        }
+    }
+}
+
+impl Default for ConferenceSetting {
+    fn default() -> Self {
+        ConferenceSetting::Default
+    }
+}
+
+impl Pickle for ConferenceSetting {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            ConferenceSetting::Default => {
+                0u16.pickle(out);
+            }
+            ConferenceSetting::Provider(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+            ConferenceSetting::Link(inner) => {
+                2u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Some(ConferenceSetting::Default),
+            1 => Pickle::unpickle(stream).map(ConferenceSetting::Provider),
+            2 => Pickle::unpickle(stream).map(ConferenceSetting::Link),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for ConferenceSetting {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            ConferenceSetting::Default => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("Default".into()));
+                JmapValue::Object(obj)
+            }
+            ConferenceSetting::Provider(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Provider".into()));
+                obj
+            }
+            ConferenceSetting::Link(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Link".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for ConferenceSetting {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                ConferenceSettingType::Default => *self = ConferenceSetting::Default,
+                ConferenceSettingType::Provider => {
+                    *self = ConferenceSetting::Provider(Default::default())
+                }
+                ConferenceSettingType::Link => *self = ConferenceSetting::Link(Default::default()),
+            }
+        }
+        match self {
+            ConferenceSetting::Default => pointer.assert_eof(),
+            ConferenceSetting::Provider(inner) => inner.patch(pointer, value),
+            ConferenceSetting::Link(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl ConferenceSetting {
+    pub fn object_type(&self) -> ConferenceSettingType {
+        match self {
+            ConferenceSetting::Default => ConferenceSettingType::Default,
+            ConferenceSetting::Provider(_) => ConferenceSettingType::Provider,
+            ConferenceSetting::Link(_) => ConferenceSettingType::Link,
         }
     }
 }
@@ -14994,6 +22290,7 @@ impl CredentialPermissions {
 }
 
 impl CredentialPermissionsList {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -15602,7 +22899,13 @@ impl Pickle for DataRetention {
             bitmap |= 1 << 14;
         }
         // SPDX-SnippetEnd
-        let block = crate::pickle::begin_block(out, 23, 15, bitmap);
+        if self.hold_bookings_for.is_some() {
+            bitmap |= 1 << 15;
+        }
+        if self.hold_polls_for.is_some() {
+            bitmap |= 1 << 16;
+        }
+        let block = crate::pickle::begin_block(out, 25, 17, bitmap);
         if let Some(value) = &self.expunge_trash_after {
             value.pickle(out);
         }
@@ -15682,6 +22985,12 @@ impl Pickle for DataRetention {
             value.pickle(out);
         }
         // SPDX-SnippetEnd
+        if let Some(value) = &self.hold_bookings_for {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.hold_polls_for {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -15927,6 +23236,24 @@ impl Pickle for DataRetention {
             Default::default()
         };
         // SPDX-SnippetEnd
+        let field23: Option<Duration> = if block.has(23) {
+            if block.flag(15) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Duration::from_millis(2678400000))
+        };
+        let field24: Option<Duration> = if block.has(24) {
+            if block.flag(16) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Duration::from_millis(2592000000))
+        };
         stream.close_block(block);
         Some(Self {
             expunge_trash_after: field0,
@@ -15973,6 +23300,8 @@ impl Pickle for DataRetention {
             #[cfg(feature = "enterprise")]
             archive_deleted_scripts_for: field22,
             // SPDX-SnippetEnd
+            hold_bookings_for: field23,
+            hold_polls_for: field24,
         })
     }
 }
@@ -16030,6 +23359,8 @@ impl Default for DataRetention {
                 minute: 0u64,
             }),
             backup_verify: BackupVerifyMode::Size,
+            hold_bookings_for: Some(Duration::from_millis(2678400000)),
+            hold_polls_for: Some(Duration::from_millis(2592000000)),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -16046,7 +23377,7 @@ impl IntoValue for DataRetention {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(25);
+        let mut map = jmap_tools::Map::with_capacity(27);
         map.insert_unchecked(
             Property::ExpungeTrashAfter,
             self.expunge_trash_after.into_value_with(opts),
@@ -16151,6 +23482,14 @@ impl IntoValue for DataRetention {
             Property::BackupVerify,
             self.backup_verify.into_value_with(opts),
         );
+        map.insert_unchecked(
+            Property::HoldBookingsFor,
+            self.hold_bookings_for.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::HoldPollsFor,
+            self.hold_polls_for.into_value_with(opts),
+        );
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
@@ -16227,6 +23566,8 @@ impl RegistryJsonPropertyPatch for DataRetention {
             Some(Property::BackupEncryptionKey) => self.backup_encryption_key.patch(pointer, value),
             Some(Property::BackupSchedule) => self.backup_schedule.patch(pointer, value),
             Some(Property::BackupVerify) => self.backup_verify.patch(pointer, value),
+            Some(Property::HoldBookingsFor) => self.hold_bookings_for.patch(pointer, value),
+            Some(Property::HoldPollsFor) => self.hold_polls_for.patch(pointer, value),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -20858,6 +28199,7 @@ impl DnsResolver {
 }
 
 impl DnsResolverCommon {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -21120,6 +28462,7 @@ impl RegistryJsonPropertyPatch for DnsResolverCustom {
 }
 
 impl DnsResolverTls {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -37393,6 +44736,11 @@ impl ObjectImpl for Domain {
                 errors.push(ValidationError::required(Property::ReportAddressUri));
             }
         }
+        if let Some(value) = &self.public_hostname {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PublicHostname));
+            }
+        }
         let value = &self.branding;
         value.validate(errors);
         errors.len() == neb
@@ -37424,6 +44772,9 @@ impl ObjectImpl for Domain {
         #[cfg(feature = "enterprise")]
         i.foreign_key(ObjectType::Directory, self.directory_id, None);
         // SPDX-SnippetEnd
+        if let Some(value) = &self.public_hostname {
+            i.unique(Property::PublicHostname, value);
+        }
     }
 }
 
@@ -37465,7 +44816,10 @@ impl Pickle for Domain {
             bitmap |= 1 << 8;
         }
         // SPDX-SnippetEnd
-        let block = crate::pickle::begin_block(out, 17, 9, bitmap);
+        if self.public_hostname.is_some() {
+            bitmap |= 1 << 9;
+        }
+        let block = crate::pickle::begin_block(out, 18, 10, bitmap);
         self.name.pickle(out);
         self.aliases.pickle(out);
         self.created_at.pickle(out);
@@ -37495,6 +44849,9 @@ impl Pickle for Domain {
             value.pickle(out);
         }
         self.branding.pickle(out);
+        if let Some(value) = &self.public_hostname {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -37611,6 +44968,15 @@ impl Pickle for Domain {
                 ..Default::default()
             }
         };
+        let field17: Option<String> = if block.has(17) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
         stream.close_block(block);
         Some(Self {
             name: field0,
@@ -37640,6 +45006,7 @@ impl Pickle for Domain {
             allow_scim_provisioning: field15,
             // SPDX-SnippetEnd
             branding: field16,
+            public_hostname: field17,
         })
     }
 }
@@ -37667,6 +45034,7 @@ impl Default for Domain {
             sub_addressing: Default::default(),
             allow_relaying: false,
             report_address_uri: Some("mailto:postmaster".to_string()),
+            public_hostname: Default::default(),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -37686,7 +45054,7 @@ impl IntoValue for Domain {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(18);
+        let mut map = jmap_tools::Map::with_capacity(19);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::Aliases, self.aliases.into_value_with(opts));
         map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
@@ -37736,6 +45104,10 @@ impl IntoValue for Domain {
         map.insert_unchecked(
             Property::ReportAddressUri,
             self.report_address_uri.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PublicHostname,
+            self.public_hostname.into_value_with(opts),
         );
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
@@ -37797,6 +45169,10 @@ impl RegistryJsonPropertyPatch for Domain {
             Some(Property::ReportAddressUri) => self
                 .report_address_uri
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::PublicHostname) => self.public_hostname.patch(
+                pointer.with_validators(&[StringValidator::Hostname, StringValidator::Lowercase]),
+                value,
+            ),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -40792,6 +48168,305 @@ impl RegistryJsonPropertyPatch for FileSystemStore {
                 .path
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
             Some(Property::Depth) => self.depth.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl FormAnswer {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() > 64 {
+            errors.push(ValidationError::max_length(Property::Key, 64));
+        }
+        let value = &self.values;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Values));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::Values, 4000));
+            }
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Values, 50));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for FormAnswer {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.key.pickle(out);
+        self.values.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<String> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key: field0,
+            values: field1,
+        })
+    }
+}
+
+impl Default for FormAnswer {
+    fn default() -> Self {
+        Self {
+            key: Default::default(),
+            values: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for FormAnswer {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Values, self.values.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for FormAnswer {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Key) => self.key.patch(pointer, value),
+            Some(Property::Values) => self.values.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl FormQuestion {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.key;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Key));
+        }
+        if value.len() < 1 {
+            errors.push(ValidationError::min_length(Property::Key, 1));
+        }
+        if value.len() > 64 {
+            errors.push(ValidationError::max_length(Property::Key, 64));
+        }
+        let value = &self.label;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Label));
+        }
+        if value.len() > 500 {
+            errors.push(ValidationError::max_length(Property::Label, 500));
+        }
+        let value = &self.options;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Options));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Options, 200));
+            }
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Options, 50));
+        }
+        if let Some(value) = &self.placeholder {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Placeholder));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Placeholder, 200));
+            }
+        }
+        if let Some(value) = &self.help {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Help));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Help, 500));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for FormQuestion {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.required {
+            bitmap |= 1 << 0;
+        }
+        if self.placeholder.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.help.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.hosts_only {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 8, 4, bitmap);
+        self.key.pickle(out);
+        self.label.pickle(out);
+        self.kind.pickle(out);
+        self.options.pickle(out);
+        if let Some(value) = &self.placeholder {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.help {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: FormQuestionKind = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            FormQuestionKind::ShortText
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { false };
+        let field4: Map<String> = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: bool = if block.has(7) { block.flag(3) } else { true };
+        stream.close_block(block);
+        Some(Self {
+            key: field0,
+            label: field1,
+            kind: field2,
+            required: field3,
+            options: field4,
+            placeholder: field5,
+            help: field6,
+            hosts_only: field7,
+        })
+    }
+}
+
+impl Default for FormQuestion {
+    fn default() -> Self {
+        Self {
+            key: Default::default(),
+            label: Default::default(),
+            kind: FormQuestionKind::ShortText,
+            required: false,
+            options: Default::default(),
+            placeholder: Default::default(),
+            help: Default::default(),
+            hosts_only: true,
+        }
+    }
+}
+
+impl IntoValue for FormQuestion {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(10);
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        map.insert_unchecked(Property::Kind, self.kind.into_value_with(opts));
+        map.insert_unchecked(Property::Required, self.required.into_value_with(opts));
+        map.insert_unchecked(Property::Options, self.options.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Placeholder,
+            self.placeholder.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Help, self.help.into_value_with(opts));
+        map.insert_unchecked(Property::HostsOnly, self.hosts_only.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for FormQuestion {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Key) => self.key.patch(
+                pointer.with_validators(&[
+                    StringValidator::Trim,
+                    StringValidator::RemoveSpaces,
+                    StringValidator::Lowercase,
+                ]),
+                value,
+            ),
+            Some(Property::Label) => self.label.patch(pointer, value),
+            Some(Property::Kind) => self.kind.patch(pointer, value),
+            Some(Property::Required) => self.required.patch(pointer, value),
+            Some(Property::Options) => self.options.patch(pointer, value),
+            Some(Property::Placeholder) => self.placeholder.patch(pointer, value),
+            Some(Property::Help) => self.help.patch(pointer, value),
+            Some(Property::HostsOnly) => self.hosts_only.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -46437,6 +54112,7 @@ impl KeySource {
 }
 
 impl KeySourceAutomatic {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -48610,6 +56286,7 @@ impl RegistryJsonPropertyPatch for MailRuleHeaderTest {
 }
 
 impl MailRuleImportance {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -48712,6 +56389,7 @@ impl RegistryJsonPropertyPatch for MailRuleKeywordTest {
 }
 
 impl MailRuleMessageType {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -49004,6 +56682,7 @@ impl RegistryJsonPropertyPatch for MailRuleSchedule {
 }
 
 impl MailRuleSensitivity {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -49047,6 +56726,7 @@ impl RegistryJsonPropertyPatch for MailRuleSensitivity {
 }
 
 impl MailRuleSentToMe {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -52270,6 +59950,7 @@ impl Metric {
 
 #[cfg(feature = "enterprise")]
 impl MetricCount {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -52346,6 +60027,7 @@ impl RegistryJsonPropertyPatch for MetricCount {
 
 #[cfg(feature = "enterprise")]
 impl MetricSum {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -54101,6 +61783,7 @@ impl RegistryJsonPropertyPatch for MtaDeliveryExpirationAttempts {
 }
 
 impl MtaDeliveryExpirationTtl {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -54322,6 +62005,7 @@ impl RegistryJsonPropertyPatch for MtaDeliverySchedule {
 }
 
 impl MtaDeliveryScheduleInterval {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -61575,14 +69259,6 @@ impl Pickle for OidcDirectory {
         if self.lenient_issuer_match {
             bitmap |= 1 << 8;
         }
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        if self.trusted_provider {
-            bitmap |= 1 << 9;
-        }
-        // SPDX-SnippetEnd
         let block = crate::pickle::begin_block(out, 18, 10, bitmap);
         self.description.pickle(out);
         self.issuer_url.pickle(out);
@@ -61711,12 +69387,6 @@ impl Pickle for OidcDirectory {
         let field14: bool = if block.has(14) { block.flag(6) } else { false };
         let field15: bool = if block.has(15) { block.flag(7) } else { false };
         let field16: bool = if block.has(16) { block.flag(8) } else { false };
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        let field17: bool = if block.has(17) { block.flag(9) } else { false };
-        // SPDX-SnippetEnd
         stream.close_block(block);
         Some(Self {
             description: field0,
@@ -61741,12 +69411,6 @@ impl Pickle for OidcDirectory {
             skip_audience_validation: field14,
             allow_id_token_claims: field15,
             lenient_issuer_match: field16,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            trusted_provider: field17,
-            // SPDX-SnippetEnd
         })
     }
 }
@@ -61776,12 +69440,6 @@ impl Default for OidcDirectory {
             skip_audience_validation: false,
             allow_id_token_claims: false,
             lenient_issuer_match: false,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(feature = "enterprise")]
-            trusted_provider: false,
-            // SPDX-SnippetEnd
         }
     }
 }
@@ -61792,7 +69450,7 @@ impl IntoValue for OidcDirectory {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(20);
+        let mut map = jmap_tools::Map::with_capacity(19);
         map.insert_unchecked(
             Property::Description,
             self.description.into_value_with(opts),
@@ -61860,15 +69518,6 @@ impl IntoValue for OidcDirectory {
             Property::LenientIssuerMatch,
             self.lenient_issuer_match.into_value_with(opts),
         );
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        map.insert_unchecked(
-            Property::TrustedProvider,
-            self.trusted_provider.into_value_with(opts),
-        );
-        // SPDX-SnippetEnd
         JmapValue::Object(map)
     }
 }
@@ -61930,7 +69579,9 @@ impl RegistryJsonPropertyPatch for OidcDirectory {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(Property::TrustedProvider) => self.trusted_provider.patch(pointer, value),
+            Some(property @ Property::TrustedProvider) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
             // SPDX-SnippetEnd
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -62807,6 +70458,7 @@ impl Permissions {
 }
 
 impl PermissionsList {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -62877,6 +70529,3257 @@ impl RegistryJsonPropertyPatch for PermissionsList {
         match pointer.next_property() {
             Some(Property::EnabledPermissions) => self.enabled_permissions.patch(pointer, value),
             Some(Property::DisabledPermissions) => self.disabled_permissions.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for Poll {
+    const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::Poll;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.co_host_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::CoHostIds));
+            }
+        }
+        if value.len() > 10 {
+            errors.push(ValidationError::max_items(Property::CoHostIds, 10));
+        }
+        let value = &self.domain_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::DomainId));
+        }
+        let value = &self.link_id;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::LinkId));
+        }
+        if let Some(value) = &self.slug {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Slug));
+            }
+            if value.len() < 8 {
+                errors.push(ValidationError::min_length(Property::Slug, 8));
+            }
+            if value.len() > 64 {
+                errors.push(ValidationError::max_length(Property::Slug, 64));
+            }
+        }
+        let value = &self.title;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Title));
+        }
+        if value.len() > 200 {
+            errors.push(ValidationError::max_length(Property::Title, 200));
+        }
+        if let Some(value) = &self.description {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Description));
+            }
+            if value.len() > 4000 {
+                errors.push(ValidationError::max_length(Property::Description, 4000));
+            }
+        }
+        if let Some(value) = &self.location {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Location));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Location, 500));
+            }
+        }
+        if let Some(value) = &self.conference {
+            value.validate(errors);
+        }
+        let value = &self.kind;
+        value.validate(errors);
+        if let Some(value) = &self.max_votes_per_voter {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxVotesPerVoter, 1));
+            }
+        }
+        if let Some(value) = &self.max_participants {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxParticipants, 1));
+            }
+        }
+        if let Some(value) = &self.deadline {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::Deadline, value));
+            }
+        }
+        if let Some(value) = &self.status_message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::StatusMessage));
+            }
+            if value.len() > 1000 {
+                errors.push(ValidationError::max_length(Property::StatusMessage, 1000));
+            }
+        }
+        if let Some(value) = &self.outcome {
+            value.validate(errors);
+        }
+        let value = &self.comments;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 50 {
+            errors.push(ValidationError::max_items(Property::Comments, 50));
+        }
+        let value = &self.activity;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 200 {
+            errors.push(ValidationError::max_items(Property::Activity, 200));
+        }
+        if let Some(value) = &self.purge_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::PurgeAt, value));
+            }
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        if let Some(value) = &self.closed_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::ClosedAt, value));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+        i.search(Property::AccountId, &self.account_id);
+        for id in self.co_host_ids.iter() {
+            i.foreign_key(
+                ObjectType::Account,
+                Some(*id),
+                Some(AccountType::User.to_id()),
+            );
+        }
+        for value in self.co_host_ids.iter() {
+            i.search(Property::CoHostIds, value);
+        }
+        i.foreign_key(ObjectType::Domain, self.domain_id.into(), None);
+        i.search(Property::DomainId, &self.domain_id);
+        i.unique(Property::LinkId, &self.link_id);
+        i.unique_global_composite(
+            Property::PollSlug,
+            &self.slug,
+            IndexValue::U32(self.domain_id.document_id()),
+        );
+        i.text(Property::Text, &self.title);
+        if let Some(value) = &self.conference {
+            value.index(i);
+        }
+        i.search(Property::Status, &self.status);
+        if let Some(value) = &self.outcome {
+            value.index(i);
+        }
+        if let Some(value) = &self.purge_at {
+            i.search(Property::PurgeAt, value);
+        }
+        i.search(Property::CreatedAt, &self.created_at);
+    }
+}
+
+impl Pickle for Poll {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.slug.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.description.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.location.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.conference.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.verify_email {
+            bitmap |= 1 << 4;
+        }
+        if self.allow_if_need_be {
+            bitmap |= 1 << 5;
+        }
+        if self.blank_is_no {
+            bitmap |= 1 << 6;
+        }
+        if self.max_votes_per_voter.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.max_participants.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.time_zone.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.lock_time_zone {
+            bitmap |= 1 << 10;
+        }
+        if self.deadline.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.auto_close_past {
+            bitmap |= 1 << 12;
+        }
+        if self.allow_comments {
+            bitmap |= 1 << 13;
+        }
+        if self.tentative_holds {
+            bitmap |= 1 << 14;
+        }
+        if self.reminder_before.is_some() {
+            bitmap |= 1 << 15;
+        }
+        if self.language.is_some() {
+            bitmap |= 1 << 16;
+        }
+        if self.notify_comments {
+            bitmap |= 1 << 17;
+        }
+        if self.retention.is_some() {
+            bitmap |= 1 << 18;
+        }
+        if self.close_reason.is_some() {
+            bitmap |= 1 << 19;
+        }
+        if self.status_message.is_some() {
+            bitmap |= 1 << 20;
+        }
+        if self.outcome.is_some() {
+            bitmap |= 1 << 21;
+        }
+        if self.purge_at.is_some() {
+            bitmap |= 1 << 22;
+        }
+        if self.closed_at.is_some() {
+            bitmap |= 1 << 23;
+        }
+        if self.remind {
+            bitmap |= 1 << 24;
+        }
+        let block = crate::pickle::begin_block(out, 41, 25, bitmap);
+        self.account_id.pickle(out);
+        self.co_host_ids.pickle(out);
+        self.domain_id.pickle(out);
+        self.link_id.pickle(out);
+        if let Some(value) = &self.slug {
+            value.pickle(out);
+        }
+        self.title.pickle(out);
+        if let Some(value) = &self.description {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.location {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.conference {
+            value.pickle(out);
+        }
+        self.kind.pickle(out);
+        self.participation.pickle(out);
+        self.voter_email.pickle(out);
+        self.edit_policy.pickle(out);
+        if let Some(value) = &self.max_votes_per_voter {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_participants {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.time_zone {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.deadline {
+            value.pickle(out);
+        }
+        self.auto_finalize.pickle(out);
+        if let Some(value) = &self.reminder_before {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.language {
+            value.pickle(out);
+        }
+        self.notify_votes.pickle(out);
+        if let Some(value) = &self.retention {
+            value.pickle(out);
+        }
+        self.status.pickle(out);
+        if let Some(value) = &self.close_reason {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.status_message {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.outcome {
+            value.pickle(out);
+        }
+        self.comments.pickle(out);
+        self.option_revision.pickle(out);
+        self.activity.pickle(out);
+        if let Some(value) = &self.purge_at {
+            value.pickle(out);
+        }
+        self.created_at.pickle(out);
+        if let Some(value) = &self.closed_at {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Map<Id> = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Id = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: String = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: String = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field6: Option<String> = if block.has(6) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field7: Option<String> = if block.has(7) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: Option<ConferenceSetting> = if block.has(8) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field9: PollKind = if block.has(9) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollKind::Times(Default::default())
+        };
+        let field10: PollParticipation = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollParticipation::OpenLink
+        };
+        let field11: PollEmailMode = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollEmailMode::Optional
+        };
+        let field12: bool = if block.has(12) { block.flag(4) } else { false };
+        let field13: PollEditPolicy = if block.has(13) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollEditPolicy::Own
+        };
+        let field14: bool = if block.has(14) { block.flag(5) } else { true };
+        let field15: bool = if block.has(15) { block.flag(6) } else { true };
+        let field16: Option<u64> = if block.has(16) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field17: Option<u64> = if block.has(17) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field18: Option<TimeZone> = if block.has(18) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field19: bool = if block.has(19) { block.flag(10) } else { false };
+        let field20: Option<UTCDateTime> = if block.has(20) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field21: bool = if block.has(21) { block.flag(12) } else { true };
+        let field22: PollAutoFinalize = if block.has(22) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollAutoFinalize::Off
+        };
+        let field23: bool = if block.has(23) { block.flag(13) } else { false };
+        let field24: bool = if block.has(24) { block.flag(14) } else { false };
+        let field25: Option<Duration> = if block.has(25) {
+            if block.flag(15) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field26: Option<Locale> = if block.has(26) {
+            if block.flag(16) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field27: PollNotifyMode = if block.has(27) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollNotifyMode::Each
+        };
+        let field28: bool = if block.has(28) { block.flag(17) } else { false };
+        let field29: Option<Duration> = if block.has(29) {
+            if block.flag(18) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field30: PollStatus = if block.has(30) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollStatus::Open
+        };
+        let field31: Option<PollCloseReason> = if block.has(31) {
+            if block.flag(19) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field32: Option<String> = if block.has(32) {
+            if block.flag(20) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field33: Option<PollFinal> = if block.has(33) {
+            if block.flag(21) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field34: List<PollComment> = if block.has(34) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field35: u64 = if block.has(35) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field36: List<PollActivity> = if block.has(36) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field37: Option<UTCDateTime> = if block.has(37) {
+            if block.flag(22) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field38: UTCDateTime = if block.has(38) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field39: Option<UTCDateTime> = if block.has(39) {
+            if block.flag(23) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field40: bool = if block.has(40) { block.flag(24) } else { false };
+        stream.close_block(block);
+        Some(Self {
+            account_id: field0,
+            co_host_ids: field1,
+            domain_id: field2,
+            link_id: field3,
+            slug: field4,
+            title: field5,
+            description: field6,
+            location: field7,
+            conference: field8,
+            kind: field9,
+            participation: field10,
+            voter_email: field11,
+            verify_email: field12,
+            edit_policy: field13,
+            allow_if_need_be: field14,
+            blank_is_no: field15,
+            max_votes_per_voter: field16,
+            max_participants: field17,
+            time_zone: field18,
+            lock_time_zone: field19,
+            deadline: field20,
+            auto_close_past: field21,
+            auto_finalize: field22,
+            allow_comments: field23,
+            tentative_holds: field24,
+            reminder_before: field25,
+            language: field26,
+            notify_votes: field27,
+            notify_comments: field28,
+            retention: field29,
+            status: field30,
+            close_reason: field31,
+            status_message: field32,
+            outcome: field33,
+            comments: field34,
+            option_revision: field35,
+            activity: field36,
+            purge_at: field37,
+            created_at: field38,
+            closed_at: field39,
+            remind: field40,
+        })
+    }
+}
+
+impl Default for Poll {
+    fn default() -> Self {
+        Self {
+            account_id: Default::default(),
+            co_host_ids: Default::default(),
+            domain_id: Default::default(),
+            link_id: Default::default(),
+            slug: Default::default(),
+            title: Default::default(),
+            description: Default::default(),
+            location: Default::default(),
+            conference: Default::default(),
+            kind: PollKind::Times(Default::default()),
+            participation: PollParticipation::OpenLink,
+            voter_email: PollEmailMode::Optional,
+            verify_email: false,
+            edit_policy: PollEditPolicy::Own,
+            allow_if_need_be: true,
+            blank_is_no: true,
+            max_votes_per_voter: Default::default(),
+            max_participants: Default::default(),
+            time_zone: Default::default(),
+            lock_time_zone: false,
+            deadline: Default::default(),
+            auto_close_past: true,
+            auto_finalize: PollAutoFinalize::Off,
+            allow_comments: false,
+            tentative_holds: false,
+            reminder_before: Default::default(),
+            language: Default::default(),
+            notify_votes: PollNotifyMode::Each,
+            notify_comments: false,
+            retention: Default::default(),
+            status: PollStatus::Open,
+            remind: false,
+            close_reason: Default::default(),
+            status_message: Default::default(),
+            outcome: Default::default(),
+            comments: Default::default(),
+            option_revision: 0u64,
+            activity: Default::default(),
+            purge_at: Default::default(),
+            created_at: Default::default(),
+            closed_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for Poll {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(43);
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::CoHostIds, self.co_host_ids.into_value_with(opts));
+        map.insert_unchecked(Property::DomainId, self.domain_id.into_value_with(opts));
+        map.insert_unchecked(Property::LinkId, self.link_id.into_value_with(opts));
+        map.insert_unchecked(Property::Slug, self.slug.into_value_with(opts));
+        map.insert_unchecked(Property::Title, self.title.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Location, self.location.into_value_with(opts));
+        map.insert_unchecked(Property::Conference, self.conference.into_value_with(opts));
+        map.insert_unchecked(Property::Kind, self.kind.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Participation,
+            self.participation.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::VoterEmail, self.voter_email.into_value_with(opts));
+        map.insert_unchecked(
+            Property::VerifyEmail,
+            self.verify_email.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::EditPolicy, self.edit_policy.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowIfNeedBe,
+            self.allow_if_need_be.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::BlankIsNo, self.blank_is_no.into_value_with(opts));
+        map.insert_unchecked(
+            Property::MaxVotesPerVoter,
+            self.max_votes_per_voter.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxParticipants,
+            self.max_participants.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::TimeZone, self.time_zone.into_value_with(opts));
+        map.insert_unchecked(
+            Property::LockTimeZone,
+            self.lock_time_zone.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Deadline, self.deadline.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AutoClosePast,
+            self.auto_close_past.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AutoFinalize,
+            self.auto_finalize.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AllowComments,
+            self.allow_comments.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::TentativeHolds,
+            self.tentative_holds.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ReminderBefore,
+            self.reminder_before.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Language, self.language.into_value_with(opts));
+        map.insert_unchecked(
+            Property::NotifyVotes,
+            self.notify_votes.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::NotifyComments,
+            self.notify_comments.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Retention, self.retention.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        map.insert_unchecked(Property::Remind, self.remind.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CloseReason,
+            self.close_reason.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::StatusMessage,
+            self.status_message.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Outcome, self.outcome.into_value_with(opts));
+        map.insert_unchecked(Property::Comments, self.comments.into_value_with(opts));
+        map.insert_unchecked(
+            Property::OptionRevision,
+            self.option_revision.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Activity, self.activity.into_value_with(opts));
+        map.insert_unchecked(Property::PurgeAt, self.purge_at.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        map.insert_unchecked(Property::ClosedAt, self.closed_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for Poll {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::MyRights) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::CoHostIds) => self.co_host_ids.patch(pointer, value),
+            Some(Property::DomainId) => pointer.assert_server_set(),
+            Some(Property::LinkId) => pointer.assert_server_set(),
+            Some(Property::Slug) => self.slug.patch(
+                pointer.with_validators(&[
+                    StringValidator::Trim,
+                    StringValidator::Lowercase,
+                    StringValidator::RemoveSpaces,
+                ]),
+                value,
+            ),
+            Some(Property::Title) => self
+                .title
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self.description.patch(pointer, value),
+            Some(Property::Location) => self.location.patch(pointer, value),
+            Some(Property::Conference) => self.conference.patch(pointer, value),
+            Some(Property::Kind) => self.kind.patch(pointer, value),
+            Some(Property::Participation) => self.participation.patch(pointer, value),
+            Some(Property::VoterEmail) => self.voter_email.patch(pointer, value),
+            Some(Property::VerifyEmail) => self.verify_email.patch(pointer, value),
+            Some(Property::EditPolicy) => self.edit_policy.patch(pointer, value),
+            Some(Property::AllowIfNeedBe) => self.allow_if_need_be.patch(pointer, value),
+            Some(Property::BlankIsNo) => self.blank_is_no.patch(pointer, value),
+            Some(Property::MaxVotesPerVoter) => self.max_votes_per_voter.patch(pointer, value),
+            Some(Property::MaxParticipants) => self.max_participants.patch(pointer, value),
+            Some(Property::TimeZone) => self.time_zone.patch(pointer, value),
+            Some(Property::LockTimeZone) => self.lock_time_zone.patch(pointer, value),
+            Some(Property::Deadline) => self.deadline.patch(pointer, value),
+            Some(Property::AutoClosePast) => self.auto_close_past.patch(pointer, value),
+            Some(Property::AutoFinalize) => self.auto_finalize.patch(pointer, value),
+            Some(Property::AllowComments) => self.allow_comments.patch(pointer, value),
+            Some(Property::TentativeHolds) => self.tentative_holds.patch(pointer, value),
+            Some(Property::ReminderBefore) => self.reminder_before.patch(pointer, value),
+            Some(Property::Language) => self.language.patch(pointer, value),
+            Some(Property::NotifyVotes) => self.notify_votes.patch(pointer, value),
+            Some(Property::NotifyComments) => self.notify_comments.patch(pointer, value),
+            Some(Property::Retention) => self.retention.patch(pointer, value),
+            Some(Property::Status) => self.status.patch(pointer, value),
+            Some(Property::Remind) => self.remind.patch(pointer, value),
+            Some(Property::RemindedCount) => pointer.assert_server_set(),
+            Some(Property::CloseReason) => pointer.assert_server_set(),
+            Some(Property::StatusMessage) => self.status_message.patch(pointer, value),
+            Some(Property::Outcome) => self.outcome.patch(pointer, value),
+            Some(Property::Comments) => pointer.assert_server_set(),
+            Some(Property::OptionRevision) => pointer.assert_server_set(),
+            Some(Property::Activity) => pointer.assert_server_set(),
+            Some(Property::PurgeAt) => pointer.assert_server_set(),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::ClosedAt) => pointer.assert_server_set(),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::EffectiveTimeZone) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollActivity {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::At, value));
+        }
+        if let Some(value) = &self.account_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::AccountId, value));
+            }
+        }
+        if let Some(value) = &self.note {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Note));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Note, 500));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollActivity {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.account_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.note.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.at.pickle(out);
+        if let Some(value) = &self.account_id {
+            value.pickle(out);
+        }
+        self.action.pickle(out);
+        if let Some(value) = &self.note {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<Id> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: PollActivityAction = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            at: field0,
+            account_id: field1,
+            action: field2,
+            note: field3,
+        })
+    }
+}
+
+impl Default for PollActivity {
+    fn default() -> Self {
+        Self {
+            at: Default::default(),
+            account_id: Default::default(),
+            action: Default::default(),
+            note: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollActivity {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::At, self.at.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Action, self.action.into_value_with(opts));
+        map.insert_unchecked(Property::Note, self.note.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollActivity {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::At) => self.at.patch(pointer, value),
+            Some(Property::AccountId) => self.account_id.patch(pointer, value),
+            Some(Property::Action) => self.action.patch(pointer, value),
+            Some(Property::Note) => self.note.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollComment {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.response_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::ResponseId, value));
+            }
+        }
+        if let Some(value) = &self.author_account_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::AuthorAccountId, value));
+            }
+        }
+        let value = &self.author;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Author));
+        }
+        if value.len() > 128 {
+            errors.push(ValidationError::max_length(Property::Author, 128));
+        }
+        let value = &self.text;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Text));
+        }
+        if value.len() > 2000 {
+            errors.push(ValidationError::max_length(Property::Text, 2000));
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollComment {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.response_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.author_account_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 5, 2, bitmap);
+        if let Some(value) = &self.response_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.author_account_id {
+            value.pickle(out);
+        }
+        self.author.pickle(out);
+        self.text.pickle(out);
+        self.created_at.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<Id> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<Id> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: String = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: UTCDateTime = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            response_id: field0,
+            author_account_id: field1,
+            author: field2,
+            text: field3,
+            created_at: field4,
+        })
+    }
+}
+
+impl Default for PollComment {
+    fn default() -> Self {
+        Self {
+            response_id: Default::default(),
+            author_account_id: Default::default(),
+            author: Default::default(),
+            text: Default::default(),
+            created_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollComment {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::ResponseId, self.response_id.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AuthorAccountId,
+            self.author_account_id.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Author, self.author.into_value_with(opts));
+        map.insert_unchecked(Property::Text, self.text.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollComment {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ResponseId) => self.response_id.patch(pointer, value),
+            Some(Property::AuthorAccountId) => self.author_account_id.patch(pointer, value),
+            Some(Property::Author) => self.author.patch(pointer, value),
+            Some(Property::Text) => self.text.patch(pointer, value),
+            Some(Property::CreatedAt) => self.created_at.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollDefaults {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.calendar_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::CalendarId, value));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollDefaults {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.verify_email {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_if_need_be {
+            bitmap |= 1 << 1;
+        }
+        if self.blank_is_no {
+            bitmap |= 1 << 2;
+        }
+        if self.allow_comments {
+            bitmap |= 1 << 3;
+        }
+        if self.reminder_before.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.notify_comments {
+            bitmap |= 1 << 5;
+        }
+        if self.calendar_id.is_some() {
+            bitmap |= 1 << 6;
+        }
+        let block = crate::pickle::begin_block(out, 11, 7, bitmap);
+        self.participation.pickle(out);
+        self.voter_email.pickle(out);
+        self.edit_policy.pickle(out);
+        if let Some(value) = &self.reminder_before {
+            value.pickle(out);
+        }
+        self.notify_votes.pickle(out);
+        if let Some(value) = &self.calendar_id {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: PollParticipation = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollParticipation::OpenLink
+        };
+        let field1: PollEmailMode = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollEmailMode::Optional
+        };
+        let field2: bool = if block.has(2) { block.flag(0) } else { false };
+        let field3: PollEditPolicy = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollEditPolicy::Own
+        };
+        let field4: bool = if block.has(4) { block.flag(1) } else { true };
+        let field5: bool = if block.has(5) { block.flag(2) } else { true };
+        let field6: bool = if block.has(6) { block.flag(3) } else { false };
+        let field7: Option<Duration> = if block.has(7) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: PollNotifyMode = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollNotifyMode::Each
+        };
+        let field9: bool = if block.has(9) { block.flag(5) } else { false };
+        let field10: Option<Id> = if block.has(10) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            participation: field0,
+            voter_email: field1,
+            verify_email: field2,
+            edit_policy: field3,
+            allow_if_need_be: field4,
+            blank_is_no: field5,
+            allow_comments: field6,
+            reminder_before: field7,
+            notify_votes: field8,
+            notify_comments: field9,
+            calendar_id: field10,
+        })
+    }
+}
+
+impl Default for PollDefaults {
+    fn default() -> Self {
+        Self {
+            participation: PollParticipation::OpenLink,
+            voter_email: PollEmailMode::Optional,
+            verify_email: false,
+            edit_policy: PollEditPolicy::Own,
+            allow_if_need_be: true,
+            blank_is_no: true,
+            allow_comments: false,
+            reminder_before: Default::default(),
+            notify_votes: PollNotifyMode::Each,
+            notify_comments: false,
+            calendar_id: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollDefaults {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(13);
+        map.insert_unchecked(
+            Property::Participation,
+            self.participation.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::VoterEmail, self.voter_email.into_value_with(opts));
+        map.insert_unchecked(
+            Property::VerifyEmail,
+            self.verify_email.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::EditPolicy, self.edit_policy.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowIfNeedBe,
+            self.allow_if_need_be.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::BlankIsNo, self.blank_is_no.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowComments,
+            self.allow_comments.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ReminderBefore,
+            self.reminder_before.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::NotifyVotes,
+            self.notify_votes.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::NotifyComments,
+            self.notify_comments.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollDefaults {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Participation) => self.participation.patch(pointer, value),
+            Some(Property::VoterEmail) => self.voter_email.patch(pointer, value),
+            Some(Property::VerifyEmail) => self.verify_email.patch(pointer, value),
+            Some(Property::EditPolicy) => self.edit_policy.patch(pointer, value),
+            Some(Property::AllowIfNeedBe) => self.allow_if_need_be.patch(pointer, value),
+            Some(Property::BlankIsNo) => self.blank_is_no.patch(pointer, value),
+            Some(Property::AllowComments) => self.allow_comments.patch(pointer, value),
+            Some(Property::ReminderBefore) => self.reminder_before.patch(pointer, value),
+            Some(Property::NotifyVotes) => self.notify_votes.patch(pointer, value),
+            Some(Property::NotifyComments) => self.notify_comments.patch(pointer, value),
+            Some(Property::CalendarId) => self.calendar_id.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollFinal {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.option {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Option));
+            }
+        }
+        if let Some(value) = &self.start {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::Start, value));
+            }
+        }
+        if let Some(value) = &self.calendar_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::CalendarId, value));
+            }
+        }
+        let value = &self.invitee_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::InviteeIds, value));
+            }
+        }
+        let value = &self.extra_invitees;
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::ExtraInvitees));
+            }
+        }
+        if value.len() > 100 {
+            errors.push(ValidationError::max_items(Property::ExtraInvitees, 100));
+        }
+        let value = &self.optional_invitee_ids;
+        for value in value.iter() {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(
+                    Property::OptionalInviteeIds,
+                    value,
+                ));
+            }
+        }
+        if let Some(value) = &self.message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Message));
+            }
+            if value.len() > 2000 {
+                errors.push(ValidationError::max_length(Property::Message, 2000));
+            }
+        }
+        if let Some(value) = &self.conference {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.event_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::EventId, value));
+            }
+        }
+        if let Some(value) = &self.event_uid {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::EventUid));
+            }
+        }
+        if let Some(value) = &self.finalized_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::FinalizedAt, value));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        if let Some(value) = &self.conference {
+            value.index(i);
+        }
+    }
+}
+
+impl Pickle for PollFinal {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.option.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.start.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.duration.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.calendar_id.is_some() {
+            bitmap |= 1 << 3;
+        }
+        if self.preset_rsvp {
+            bitmap |= 1 << 4;
+        }
+        if self.notify_others {
+            bitmap |= 1 << 5;
+        }
+        if self.message.is_some() {
+            bitmap |= 1 << 6;
+        }
+        if self.conference.is_some() {
+            bitmap |= 1 << 7;
+        }
+        if self.event_id.is_some() {
+            bitmap |= 1 << 8;
+        }
+        if self.event_uid.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.automatic {
+            bitmap |= 1 << 10;
+        }
+        if self.finalized_at.is_some() {
+            bitmap |= 1 << 11;
+        }
+        let block = crate::pickle::begin_block(out, 15, 12, bitmap);
+        if let Some(value) = &self.option {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.start {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.duration {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.calendar_id {
+            value.pickle(out);
+        }
+        self.invitee_ids.pickle(out);
+        self.extra_invitees.pickle(out);
+        self.optional_invitee_ids.pickle(out);
+        if let Some(value) = &self.message {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.conference {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.event_id {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.event_uid {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.finalized_at {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: Option<UTCDateTime> = if block.has(1) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<Duration> = if block.has(2) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: Option<Id> = if block.has(3) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: Map<Id> = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: Map<String> = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field6: Map<Id> = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: bool = if block.has(7) { block.flag(4) } else { true };
+        let field8: bool = if block.has(8) { block.flag(5) } else { true };
+        let field9: Option<String> = if block.has(9) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: Option<ConferenceRoom> = if block.has(10) {
+            if block.flag(7) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: Option<Id> = if block.has(11) {
+            if block.flag(8) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field12: Option<String> = if block.has(12) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field13: bool = if block.has(13) { block.flag(10) } else { false };
+        let field14: Option<UTCDateTime> = if block.has(14) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            option: field0,
+            start: field1,
+            duration: field2,
+            calendar_id: field3,
+            invitee_ids: field4,
+            extra_invitees: field5,
+            optional_invitee_ids: field6,
+            preset_rsvp: field7,
+            notify_others: field8,
+            message: field9,
+            conference: field10,
+            event_id: field11,
+            event_uid: field12,
+            automatic: field13,
+            finalized_at: field14,
+        })
+    }
+}
+
+impl Default for PollFinal {
+    fn default() -> Self {
+        Self {
+            option: Default::default(),
+            start: Default::default(),
+            duration: Default::default(),
+            calendar_id: Default::default(),
+            invitee_ids: Default::default(),
+            extra_invitees: Default::default(),
+            optional_invitee_ids: Default::default(),
+            preset_rsvp: true,
+            notify_others: true,
+            message: Default::default(),
+            conference: Default::default(),
+            event_id: Default::default(),
+            event_uid: Default::default(),
+            automatic: false,
+            finalized_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollFinal {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(17);
+        map.insert_unchecked(Property::Option, self.option.into_value_with(opts));
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::Duration, self.duration.into_value_with(opts));
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        map.insert_unchecked(Property::InviteeIds, self.invitee_ids.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ExtraInvitees,
+            self.extra_invitees.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::OptionalInviteeIds,
+            self.optional_invitee_ids.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::PresetRsvp, self.preset_rsvp.into_value_with(opts));
+        map.insert_unchecked(
+            Property::NotifyOthers,
+            self.notify_others.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        map.insert_unchecked(Property::Conference, self.conference.into_value_with(opts));
+        map.insert_unchecked(Property::EventId, self.event_id.into_value_with(opts));
+        map.insert_unchecked(Property::EventUid, self.event_uid.into_value_with(opts));
+        map.insert_unchecked(Property::Automatic, self.automatic.into_value_with(opts));
+        map.insert_unchecked(
+            Property::FinalizedAt,
+            self.finalized_at.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollFinal {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Option) => self.option.patch(pointer, value),
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::Duration) => self.duration.patch(pointer, value),
+            Some(Property::CalendarId) => self.calendar_id.patch(pointer, value),
+            Some(Property::InviteeIds) => self.invitee_ids.patch(pointer, value),
+            Some(Property::ExtraInvitees) => self
+                .extra_invitees
+                .patch(pointer.with_validators(&[StringValidator::Email]), value),
+            Some(Property::OptionalInviteeIds) => self.optional_invitee_ids.patch(pointer, value),
+            Some(Property::PresetRsvp) => self.preset_rsvp.patch(pointer, value),
+            Some(Property::NotifyOthers) => self.notify_others.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Conference) => pointer.assert_server_set(),
+            Some(Property::EventId) => pointer.assert_server_set(),
+            Some(Property::EventUid) => pointer.assert_server_set(),
+            Some(Property::Automatic) => pointer.assert_server_set(),
+            Some(Property::FinalizedAt) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollGrid {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start_date;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::StartDate, value));
+        }
+        let value = &self.end_date;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::EndDate, value));
+        }
+        let value = &self.day_start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::DayStart, value));
+        }
+        let value = &self.day_end;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::DayEnd, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollGrid {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.meeting_duration.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 6, 1, bitmap);
+        self.start_date.pickle(out);
+        self.end_date.pickle(out);
+        self.day_start.pickle(out);
+        self.day_end.pickle(out);
+        self.cell_duration.pickle(out);
+        if let Some(value) = &self.meeting_duration {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: LocalDate = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: LocalDate = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: LocalTime = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            LocalTime::from_minutes(540)
+        };
+        let field3: LocalTime = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            LocalTime::from_minutes(1020)
+        };
+        let field4: Duration = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(900000)
+        };
+        let field5: Option<Duration> = if block.has(5) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            start_date: field0,
+            end_date: field1,
+            day_start: field2,
+            day_end: field3,
+            cell_duration: field4,
+            meeting_duration: field5,
+        })
+    }
+}
+
+impl Default for PollGrid {
+    fn default() -> Self {
+        Self {
+            start_date: Default::default(),
+            end_date: Default::default(),
+            day_start: LocalTime::from_minutes(540),
+            day_end: LocalTime::from_minutes(1020),
+            cell_duration: Duration::from_millis(900000),
+            meeting_duration: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollGrid {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(8);
+        map.insert_unchecked(Property::StartDate, self.start_date.into_value_with(opts));
+        map.insert_unchecked(Property::EndDate, self.end_date.into_value_with(opts));
+        map.insert_unchecked(Property::DayStart, self.day_start.into_value_with(opts));
+        map.insert_unchecked(Property::DayEnd, self.day_end.into_value_with(opts));
+        map.insert_unchecked(
+            Property::CellDuration,
+            self.cell_duration.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MeetingDuration,
+            self.meeting_duration.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollGrid {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::StartDate) => self.start_date.patch(pointer, value),
+            Some(Property::EndDate) => self.end_date.patch(pointer, value),
+            Some(Property::DayStart) => self.day_start.patch(pointer, value),
+            Some(Property::DayEnd) => self.day_end.patch(pointer, value),
+            Some(Property::CellDuration) => self.cell_duration.patch(pointer, value),
+            Some(Property::MeetingDuration) => self.meeting_duration.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollHold {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.option;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Option));
+        }
+        let value = &self.calendar_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CalendarId, value));
+        }
+        let value = &self.event_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::EventId, value));
+        }
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollHold {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 5, 0, 0);
+        self.option.pickle(out);
+        self.calendar_id.pickle(out);
+        self.event_id.pickle(out);
+        self.start.pickle(out);
+        self.duration.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Id = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: UTCDateTime = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: Duration = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        stream.close_block(block);
+        Some(Self {
+            option: field0,
+            calendar_id: field1,
+            event_id: field2,
+            start: field3,
+            duration: field4,
+        })
+    }
+}
+
+impl Default for PollHold {
+    fn default() -> Self {
+        Self {
+            option: Default::default(),
+            calendar_id: Default::default(),
+            event_id: Default::default(),
+            start: Default::default(),
+            duration: Duration::from_millis(3600000),
+        }
+    }
+}
+
+impl IntoValue for PollHold {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::Option, self.option.into_value_with(opts));
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        map.insert_unchecked(Property::EventId, self.event_id.into_value_with(opts));
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::Duration, self.duration.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollHold {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Option) => self.option.patch(pointer, value),
+            Some(Property::CalendarId) => self.calendar_id.patch(pointer, value),
+            Some(Property::EventId) => self.event_id.patch(pointer, value),
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::Duration) => self.duration.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollKind {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            PollKind::Times(inner) => inner.validate(errors),
+            PollKind::Grid(inner) => inner.validate(errors),
+        }
+    }
+}
+
+impl Default for PollKind {
+    fn default() -> Self {
+        PollKind::Times(Default::default())
+    }
+}
+
+impl Pickle for PollKind {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            PollKind::Times(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            PollKind::Grid(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(PollKind::Times),
+            1 => Pickle::unpickle(stream).map(PollKind::Grid),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for PollKind {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            PollKind::Times(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Times".into()));
+                obj
+            }
+            PollKind::Grid(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Grid".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for PollKind {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                PollKindType::Times => *self = PollKind::Times(Default::default()),
+                PollKindType::Grid => *self = PollKind::Grid(Default::default()),
+            }
+        }
+        match self {
+            PollKind::Times(inner) => inner.patch(pointer, value),
+            PollKind::Grid(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl PollKind {
+    pub fn object_type(&self) -> PollKindType {
+        match self {
+            PollKind::Times(_) => PollKindType::Times,
+            PollKind::Grid(_) => PollKindType::Grid,
+        }
+    }
+}
+
+impl PollOption {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.when;
+        value.validate(errors);
+        if let Some(value) = &self.description {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Description));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Description, 500));
+            }
+        }
+        if let Some(value) = &self.location {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Location));
+            }
+            if value.len() > 200 {
+                errors.push(ValidationError::max_length(Property::Location, 200));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollOption {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.description.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.location.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.when.pickle(out);
+        if let Some(value) = &self.description {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.location {
+            value.pickle(out);
+        }
+        self.revision.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: PollOptionTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Option<String> = if block.has(1) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: u64 = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            when: field0,
+            description: field1,
+            location: field2,
+            revision: field3,
+        })
+    }
+}
+
+impl Default for PollOption {
+    fn default() -> Self {
+        Self {
+            when: Default::default(),
+            description: Default::default(),
+            location: Default::default(),
+            revision: 0u64,
+        }
+    }
+}
+
+impl IntoValue for PollOption {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::When, self.when.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Location, self.location.into_value_with(opts));
+        map.insert_unchecked(Property::Revision, self.revision.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollOption {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::When) => self.when.patch(pointer, value),
+            Some(Property::Description) => self.description.patch(pointer, value),
+            Some(Property::Location) => self.location.patch(pointer, value),
+            Some(Property::Revision) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollOptionDate {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.date;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Date, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollOptionDate {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.date.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: LocalDate = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self { date: field0 })
+    }
+}
+
+impl Default for PollOptionDate {
+    fn default() -> Self {
+        Self {
+            date: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollOptionDate {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::Date, self.date.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollOptionDate {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Date) => self.date.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollOptionSlot {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollOptionSlot {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.start.pickle(out);
+        self.duration.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Duration = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        stream.close_block(block);
+        Some(Self {
+            start: field0,
+            duration: field1,
+        })
+    }
+}
+
+impl Default for PollOptionSlot {
+    fn default() -> Self {
+        Self {
+            start: Default::default(),
+            duration: Duration::from_millis(3600000),
+        }
+    }
+}
+
+impl IntoValue for PollOptionSlot {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::Duration, self.duration.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollOptionSlot {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Start) => self.start.patch(pointer, value),
+            Some(Property::Duration) => self.duration.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollOptionTime {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            PollOptionTime::Slot(inner) => inner.validate(errors),
+            PollOptionTime::AllDay(inner) => inner.validate(errors),
+        }
+    }
+}
+
+impl Default for PollOptionTime {
+    fn default() -> Self {
+        PollOptionTime::Slot(Default::default())
+    }
+}
+
+impl Pickle for PollOptionTime {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            PollOptionTime::Slot(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            PollOptionTime::AllDay(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(PollOptionTime::Slot),
+            1 => Pickle::unpickle(stream).map(PollOptionTime::AllDay),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for PollOptionTime {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            PollOptionTime::Slot(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Slot".into()));
+                obj
+            }
+            PollOptionTime::AllDay(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("AllDay".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for PollOptionTime {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                PollOptionTimeType::Slot => *self = PollOptionTime::Slot(Default::default()),
+                PollOptionTimeType::AllDay => *self = PollOptionTime::AllDay(Default::default()),
+            }
+        }
+        match self {
+            PollOptionTime::Slot(inner) => inner.patch(pointer, value),
+            PollOptionTime::AllDay(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl PollOptionTime {
+    pub fn object_type(&self) -> PollOptionTimeType {
+        match self {
+            PollOptionTime::Slot(_) => PollOptionTimeType::Slot,
+            PollOptionTime::AllDay(_) => PollOptionTimeType::AllDay,
+        }
+    }
+}
+
+impl PollOptions {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.options;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 1000 {
+            errors.push(ValidationError::max_items(Property::Options, 1000));
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollOptions {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 1, 0, 0);
+        self.options.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: VecMap<String, PollOption> = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self { options: field0 })
+    }
+}
+
+impl Default for PollOptions {
+    fn default() -> Self {
+        Self {
+            options: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollOptions {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(3);
+        map.insert_unchecked(Property::Options, self.options.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollOptions {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Options) => self.options.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollOrganizerChange {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::At, value));
+        }
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::AccountId, value));
+        }
+        if let Some(value) = &self.message {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Message));
+            }
+            if value.len() > 500 {
+                errors.push(ValidationError::max_length(Property::Message, 500));
+            }
+        }
+        errors.len() == neb
+    }
+}
+
+impl Pickle for PollOrganizerChange {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.message.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 3, 1, bitmap);
+        self.at.pickle(out);
+        self.account_id.pickle(out);
+        if let Some(value) = &self.message {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: UTCDateTime = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            at: field0,
+            account_id: field1,
+            message: field2,
+        })
+    }
+}
+
+impl Default for PollOrganizerChange {
+    fn default() -> Self {
+        Self {
+            at: Default::default(),
+            account_id: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollOrganizerChange {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::At, self.at.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::Message, self.message.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollOrganizerChange {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::At) => self.at.patch(pointer, value),
+            Some(Property::AccountId) => self.account_id.patch(pointer, value),
+            Some(Property::Message) => self.message.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for PollResponse {
+    const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::PollResponse;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.poll_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::PollId));
+        }
+        if let Some(value) = &self.principal_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::PrincipalId));
+            }
+        }
+        if let Some(value) = &self.name {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Name));
+            }
+            if value.len() > 128 {
+                errors.push(ValidationError::max_length(Property::Name, 128));
+            }
+        }
+        if let Some(value) = &self.email {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Email));
+            }
+            if value.len() > 254 {
+                errors.push(ValidationError::max_length(Property::Email, 254));
+            }
+        }
+        let value = &self.votes;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 1000 {
+            errors.push(ValidationError::max_items(Property::Votes, 1000));
+        }
+        if let Some(value) = &self.availability {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Availability));
+            }
+            if value.len() > 8192 {
+                errors.push(ValidationError::max_length(Property::Availability, 8192));
+            }
+        }
+        let value = &self.held_events;
+        for value in value.values() {
+            value.validate(errors);
+        }
+        if value.len() > 1000 {
+            errors.push(ValidationError::max_items(Property::HeldEvents, 1000));
+        }
+        if let Some(value) = &self.pending_email {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::PendingEmail));
+            }
+            if value.len() > 254 {
+                errors.push(ValidationError::max_length(Property::PendingEmail, 254));
+            }
+        }
+        if let Some(value) = &self.invited_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::InvitedAt, value));
+            }
+        }
+        if let Some(value) = &self.opened_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::OpenedAt, value));
+            }
+        }
+        if let Some(value) = &self.responded_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::RespondedAt, value));
+            }
+        }
+        if let Some(value) = &self.updated_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::UpdatedAt, value));
+            }
+        }
+        if let Some(value) = &self.verified_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::VerifiedAt, value));
+            }
+        }
+        if let Some(value) = &self.organizer_change {
+            value.validate(errors);
+        }
+        if let Some(value) = &self.url {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Url));
+            }
+            if value.len() > 2048 {
+                errors.push(ValidationError::max_length(Property::Url, 2048));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+        i.search(Property::AccountId, &self.account_id);
+        i.foreign_key(ObjectType::Poll, self.poll_id.into(), None);
+        i.search(Property::PollId, &self.poll_id);
+        i.foreign_key(ObjectType::Account, self.principal_id, None);
+        if let Some(value) = &self.principal_id {
+            i.search(Property::PrincipalId, value);
+        }
+        if let Some(value) = &self.name {
+            i.text(Property::Text, value);
+        }
+        if let Some(value) = &self.email {
+            i.search(Property::Email, value);
+        }
+        if let Some(value) = &self.email {
+            i.text(Property::Text, value);
+        }
+        i.search(Property::Status, &self.status);
+        i.search_composite(
+            Property::PollResponseStatusByPoll,
+            &self.poll_id,
+            &self.status,
+        );
+    }
+}
+
+impl Pickle for PollResponse {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.principal_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.name.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.email.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.required {
+            bitmap |= 1 << 3;
+        }
+        if self.availability.is_some() {
+            bitmap |= 1 << 4;
+        }
+        if self.follow_votes {
+            bitmap |= 1 << 5;
+        }
+        if self.wants_reminders {
+            bitmap |= 1 << 6;
+        }
+        if self.wants_final {
+            bitmap |= 1 << 7;
+        }
+        if self.holds {
+            bitmap |= 1 << 8;
+        }
+        if self.locale.is_some() {
+            bitmap |= 1 << 9;
+        }
+        if self.invited_at.is_some() {
+            bitmap |= 1 << 10;
+        }
+        if self.opened_at.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.responded_at.is_some() {
+            bitmap |= 1 << 12;
+        }
+        if self.updated_at.is_some() {
+            bitmap |= 1 << 13;
+        }
+        if self.verified_at.is_some() {
+            bitmap |= 1 << 14;
+        }
+        if self.organizer_change.is_some() {
+            bitmap |= 1 << 15;
+        }
+        if self.url.is_some() {
+            bitmap |= 1 << 16;
+        }
+        if self.pending_email.is_some() {
+            bitmap |= 1 << 17;
+        }
+        let block = crate::pickle::begin_block(out, 27, 18, bitmap);
+        self.account_id.pickle(out);
+        self.poll_id.pickle(out);
+        if let Some(value) = &self.principal_id {
+            value.pickle(out);
+        }
+        self.source.pickle(out);
+        if let Some(value) = &self.name {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.email {
+            value.pickle(out);
+        }
+        self.status.pickle(out);
+        self.votes.pickle(out);
+        if let Some(value) = &self.availability {
+            value.pickle(out);
+        }
+        self.availability_revision.pickle(out);
+        if let Some(value) = &self.locale {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.invited_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.opened_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.responded_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.updated_at {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.verified_at {
+            value.pickle(out);
+        }
+        self.reminders_sent.pickle(out);
+        if let Some(value) = &self.organizer_change {
+            value.pickle(out);
+        }
+        self.generation.pickle(out);
+        if let Some(value) = &self.url {
+            value.pickle(out);
+        }
+        self.held_events.pickle(out);
+        if let Some(value) = &self.pending_email {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<Id> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: PollResponseSource = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollResponseSource::Invited
+        };
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: bool = if block.has(6) { block.flag(3) } else { true };
+        let field7: PollResponseStatus = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: VecMap<String, PollVote> = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field9: Option<String> = if block.has(9) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: u64 = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field11: bool = if block.has(11) { block.flag(5) } else { false };
+        let field12: bool = if block.has(12) { block.flag(6) } else { true };
+        let field13: bool = if block.has(13) { block.flag(7) } else { true };
+        let field14: bool = if block.has(14) { block.flag(8) } else { false };
+        let field15: Option<Locale> = if block.has(15) {
+            if block.flag(9) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field16: Option<UTCDateTime> = if block.has(16) {
+            if block.flag(10) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field17: Option<UTCDateTime> = if block.has(17) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field18: Option<UTCDateTime> = if block.has(18) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field19: Option<UTCDateTime> = if block.has(19) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field20: Option<UTCDateTime> = if block.has(20) {
+            if block.flag(14) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field21: u64 = if block.has(21) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field22: Option<PollOrganizerChange> = if block.has(22) {
+            if block.flag(15) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field23: u64 = if block.has(23) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        let field24: Option<String> = if block.has(24) {
+            if block.flag(16) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field25: List<PollHold> = if block.has(25) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field26: Option<String> = if block.has(26) {
+            if block.flag(17) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            account_id: field0,
+            poll_id: field1,
+            principal_id: field2,
+            source: field3,
+            name: field4,
+            email: field5,
+            required: field6,
+            status: field7,
+            votes: field8,
+            availability: field9,
+            availability_revision: field10,
+            follow_votes: field11,
+            wants_reminders: field12,
+            wants_final: field13,
+            holds: field14,
+            locale: field15,
+            invited_at: field16,
+            opened_at: field17,
+            responded_at: field18,
+            updated_at: field19,
+            verified_at: field20,
+            reminders_sent: field21,
+            organizer_change: field22,
+            generation: field23,
+            url: field24,
+            held_events: field25,
+            pending_email: field26,
+        })
+    }
+}
+
+impl Default for PollResponse {
+    fn default() -> Self {
+        Self {
+            account_id: Default::default(),
+            poll_id: Default::default(),
+            principal_id: Default::default(),
+            source: PollResponseSource::Invited,
+            name: Default::default(),
+            email: Default::default(),
+            required: true,
+            status: Default::default(),
+            votes: Default::default(),
+            availability: Default::default(),
+            availability_revision: 0u64,
+            follow_votes: false,
+            wants_reminders: true,
+            wants_final: true,
+            holds: false,
+            held_events: Default::default(),
+            pending_email: Default::default(),
+            locale: Default::default(),
+            invited_at: Default::default(),
+            opened_at: Default::default(),
+            responded_at: Default::default(),
+            updated_at: Default::default(),
+            verified_at: Default::default(),
+            reminders_sent: 0u64,
+            organizer_change: Default::default(),
+            generation: 0u64,
+            url: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PollResponse {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(29);
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::PollId, self.poll_id.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PrincipalId,
+            self.principal_id.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Source, self.source.into_value_with(opts));
+        map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
+        map.insert_unchecked(Property::Email, self.email.into_value_with(opts));
+        map.insert_unchecked(Property::Required, self.required.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        map.insert_unchecked(Property::Votes, self.votes.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Availability,
+            self.availability.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AvailabilityRevision,
+            self.availability_revision.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::FollowVotes,
+            self.follow_votes.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::WantsReminders,
+            self.wants_reminders.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::WantsFinal, self.wants_final.into_value_with(opts));
+        map.insert_unchecked(Property::Holds, self.holds.into_value_with(opts));
+        map.insert_unchecked(Property::HeldEvents, self.held_events.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PendingEmail,
+            self.pending_email.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Locale, self.locale.into_value_with(opts));
+        map.insert_unchecked(Property::InvitedAt, self.invited_at.into_value_with(opts));
+        map.insert_unchecked(Property::OpenedAt, self.opened_at.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RespondedAt,
+            self.responded_at.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::UpdatedAt, self.updated_at.into_value_with(opts));
+        map.insert_unchecked(Property::VerifiedAt, self.verified_at.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RemindersSent,
+            self.reminders_sent.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::OrganizerChange,
+            self.organizer_change.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Generation, self.generation.into_value_with(opts));
+        map.insert_unchecked(Property::Url, self.url.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollResponse {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::MyRights) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::PollId) => self.poll_id.patch(pointer.assert_read_only()?, value),
+            Some(Property::PrincipalId) => {
+                self.principal_id.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Source) => self.source.patch(pointer.assert_read_only()?, value),
+            Some(Property::Name) => self.name.patch(pointer, value),
+            Some(Property::Email) => self.email.patch(
+                pointer.with_validators(&[StringValidator::Email, StringValidator::Lowercase]),
+                value,
+            ),
+            Some(Property::Required) => self.required.patch(pointer, value),
+            Some(Property::Status) => pointer.assert_server_set(),
+            Some(Property::Votes) => self.votes.patch(pointer, value),
+            Some(Property::Availability) => self.availability.patch(pointer, value),
+            Some(Property::AvailabilityRevision) => {
+                self.availability_revision.patch(pointer, value)
+            }
+            Some(Property::FollowVotes) => self.follow_votes.patch(pointer, value),
+            Some(Property::WantsReminders) => self.wants_reminders.patch(pointer, value),
+            Some(Property::WantsFinal) => self.wants_final.patch(pointer, value),
+            Some(Property::Holds) => self.holds.patch(pointer, value),
+            Some(Property::HeldEvents) => pointer.assert_server_set(),
+            Some(Property::PendingEmail) => pointer.assert_server_set(),
+            Some(Property::Locale) => self.locale.patch(pointer, value),
+            Some(Property::InvitedAt) => pointer.assert_server_set(),
+            Some(Property::OpenedAt) => pointer.assert_server_set(),
+            Some(Property::RespondedAt) => pointer.assert_server_set(),
+            Some(Property::UpdatedAt) => pointer.assert_server_set(),
+            Some(Property::VerifiedAt) => pointer.assert_server_set(),
+            Some(Property::RemindersSent) => pointer.assert_server_set(),
+            Some(Property::OrganizerChange) => pointer.assert_server_set(),
+            Some(Property::Generation) => pointer.assert_server_set(),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl PollVote {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for PollVote {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.answer.pickle(out);
+        self.revision.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: PollAnswer = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            PollAnswer::Yes
+        };
+        let field1: u64 = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            0u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            answer: field0,
+            revision: field1,
+        })
+    }
+}
+
+impl Default for PollVote {
+    fn default() -> Self {
+        Self {
+            answer: PollAnswer::Yes,
+            revision: 0u64,
+        }
+    }
+}
+
+impl IntoValue for PollVote {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Answer, self.answer.into_value_with(opts));
+        map.insert_unchecked(Property::Revision, self.revision.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PollVote {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Answer) => self.answer.patch(pointer, value),
+            Some(Property::Revision) => self.revision.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -63955,6 +74858,124 @@ impl RegistryJsonPropertyPatch for PublicLinkText {
     }
 }
 
+impl ObjectImpl for PublicOptOut {
+    const FLAGS: u64 = 0;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::PublicOptOut;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.email;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Email));
+        }
+        if value.len() > 254 {
+            errors.push(ValidationError::max_length(Property::Email, 254));
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.unique(Property::Email, &self.email);
+        i.text(Property::Text, &self.email);
+    }
+}
+
+impl Pickle for PublicOptOut {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.polls {
+            bitmap |= 1 << 0;
+        }
+        if self.bookings {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 4, 2, bitmap);
+        self.email.pickle(out);
+        self.created_at.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: bool = if block.has(1) { block.flag(0) } else { true };
+        let field2: bool = if block.has(2) { block.flag(1) } else { false };
+        let field3: UTCDateTime = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            email: field0,
+            polls: field1,
+            bookings: field2,
+            created_at: field3,
+        })
+    }
+}
+
+impl Default for PublicOptOut {
+    fn default() -> Self {
+        Self {
+            email: Default::default(),
+            polls: true,
+            bookings: false,
+            created_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for PublicOptOut {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::Email, self.email.into_value_with(opts));
+        map.insert_unchecked(Property::Polls, self.polls.into_value_with(opts));
+        map.insert_unchecked(Property::Bookings, self.bookings.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for PublicOptOut {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Email) => self.email.patch(
+                pointer.with_validators(&[StringValidator::Email, StringValidator::Lowercase]),
+                value,
+            ),
+            Some(Property::Polls) => self.polls.patch(pointer, value),
+            Some(Property::Bookings) => self.bookings.patch(pointer, value),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
 impl PublicStringOptional {
     fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
         match self {
@@ -64569,6 +75590,7 @@ impl QueueExpiry {
 }
 
 impl QueueExpiryAttempts {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -68178,6 +79200,86 @@ impl RegistryJsonPropertyPatch for SafeSender {
                     .with_validators(&[StringValidator::Trim, StringValidator::Lowercase]),
                 value,
             ),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl SchedulingRights {
+    #[allow(dead_code)]
+    fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
+        true
+    }
+}
+
+impl Pickle for SchedulingRights {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.may_update {
+            bitmap |= 1 << 0;
+        }
+        if self.may_destroy {
+            bitmap |= 1 << 1;
+        }
+        if self.may_reply {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 3, 3, bitmap);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: bool = if block.has(0) { block.flag(0) } else { false };
+        let field1: bool = if block.has(1) { block.flag(1) } else { false };
+        let field2: bool = if block.has(2) { block.flag(2) } else { false };
+        stream.close_block(block);
+        Some(Self {
+            may_update: field0,
+            may_destroy: field1,
+            may_reply: field2,
+        })
+    }
+}
+
+impl Default for SchedulingRights {
+    fn default() -> Self {
+        Self {
+            may_update: false,
+            may_destroy: false,
+            may_reply: false,
+        }
+    }
+}
+
+impl IntoValue for SchedulingRights {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(5);
+        map.insert_unchecked(Property::MayUpdate, self.may_update.into_value_with(opts));
+        map.insert_unchecked(Property::MayDestroy, self.may_destroy.into_value_with(opts));
+        map.insert_unchecked(Property::MayReply, self.may_reply.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for SchedulingRights {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::MayUpdate) => self.may_update.patch(pointer, value),
+            Some(Property::MayDestroy) => self.may_destroy.patch(pointer, value),
+            Some(Property::MayReply) => self.may_reply.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -74114,6 +85216,7 @@ impl RegistryJsonPropertyPatch for SpamClassify {
 }
 
 impl SpamClassifyTag {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -79479,6 +90582,20 @@ impl ObjectImpl for SystemSettings {
                 ));
             }
         }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let value = &self.tenant_trusted_destinations;
+        #[cfg(feature = "enterprise")]
+        for value in value.iter() {
+            if value.is_empty() {
+                errors.push(ValidationError::required(
+                    Property::TenantTrustedDestinations,
+                ));
+            }
+        }
+        // SPDX-SnippetEnd
         let value = &self.mail_exchangers;
         for value in value.values() {
             value.validate(errors);
@@ -79514,7 +90631,7 @@ impl Pickle for SystemSettings {
         if self.include_secrets {
             bitmap |= 1 << 2;
         }
-        let block = crate::pickle::begin_block(out, 10, 3, bitmap);
+        let block = crate::pickle::begin_block(out, 11, 3, bitmap);
         self.default_hostname.pickle(out);
         self.default_domain_id.pickle(out);
         if let Some(value) = &self.default_certificate_id {
@@ -79528,6 +90645,17 @@ impl Pickle for SystemSettings {
         self.mail_exchangers.pickle(out);
         self.services.pickle(out);
         self.provider_info.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        self.tenant_trusted_destinations.pickle(out);
+        // SPDX-SnippetEnd
+        #[cfg(not(feature = "enterprise"))]
+        {
+            let block = crate::pickle::begin_block(out, 0, 0, 0);
+            crate::pickle::end_block(out, block);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -79650,6 +90778,21 @@ impl Pickle for SystemSettings {
             Default::default()
         };
         let field9: bool = if block.has(9) { block.flag(2) } else { false };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field10: Map<String> = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        #[cfg(not(feature = "enterprise"))]
+        if block.has(10) {
+            let block = stream.open_block()?;
+            stream.close_block(block);
+        }
         stream.close_block(block);
         Some(Self {
             default_hostname: field0,
@@ -79662,6 +90805,12 @@ impl Pickle for SystemSettings {
             services: field7,
             provider_info: field8,
             include_secrets: field9,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            tenant_trusted_destinations: field10,
+            // SPDX-SnippetEnd
         })
     }
 }
@@ -79675,6 +90824,12 @@ impl Default for SystemSettings {
             max_connections: 8192u64,
             max_buffered_memory: Default::default(),
             proxy_trusted_networks: Default::default(),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            tenant_trusted_destinations: Default::default(),
+            // SPDX-SnippetEnd
             mail_exchangers: List::from_iter([MailExchanger {
                 priority: 10u64,
                 ..Default::default()
@@ -79749,7 +90904,7 @@ impl IntoValue for SystemSettings {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(12);
+        let mut map = jmap_tools::Map::with_capacity(13);
         map.insert_unchecked(
             Property::DefaultHostname,
             self.default_hostname.into_value_with(opts),
@@ -79774,6 +90929,15 @@ impl IntoValue for SystemSettings {
             Property::ProxyTrustedNetworks,
             self.proxy_trusted_networks.into_value_with(opts),
         );
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::TenantTrustedDestinations,
+            self.tenant_trusted_destinations.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
         map.insert_unchecked(
             Property::MailExchangers,
             self.mail_exchangers.into_value_with(opts),
@@ -79810,6 +90974,14 @@ impl RegistryJsonPropertyPatch for SystemSettings {
             Some(Property::ProxyTrustedNetworks) => self
                 .proxy_trusted_networks
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::TenantTrustedDestinations) => self
+                .tenant_trusted_destinations
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            // SPDX-SnippetEnd
             Some(Property::MailExchangers) => self.mail_exchangers.patch(pointer, value),
             Some(Property::Services) => self.services.patch(pointer, value),
             Some(Property::ProviderInfo) => self.provider_info.patch(pointer, value),
@@ -79860,6 +91032,9 @@ impl ObjectImpl for Task {
             Task::TlsReportWindow(inner) => inner.validate(errors),
             Task::ExternalPublicKeyMaintenance(inner) => inner.validate(errors),
             Task::BlobRecode(inner) => inner.validate(errors),
+            Task::BookingMessage(inner) => inner.validate(errors),
+            Task::BookingTimeout(inner) => inner.validate(errors),
+            Task::PollMessage(inner) => inner.validate(errors),
         }
     }
 
@@ -79923,6 +91098,15 @@ impl ObjectImpl for Task {
             Task::TlsReportWindow(_) => {}
             Task::ExternalPublicKeyMaintenance(_) => {}
             Task::BlobRecode(object) => {
+                object.index(i);
+            }
+            Task::BookingMessage(object) => {
+                object.index(i);
+            }
+            Task::BookingTimeout(object) => {
+                object.index(i);
+            }
+            Task::PollMessage(object) => {
                 object.index(i);
             }
         }
@@ -80028,6 +91212,18 @@ impl Pickle for Task {
                 19u16.pickle(out);
                 inner.pickle(out);
             }
+            Task::BookingMessage(inner) => {
+                20u16.pickle(out);
+                inner.pickle(out);
+            }
+            Task::BookingTimeout(inner) => {
+                21u16.pickle(out);
+                inner.pickle(out);
+            }
+            Task::PollMessage(inner) => {
+                22u16.pickle(out);
+                inner.pickle(out);
+            }
         }
     }
 
@@ -80066,6 +91262,9 @@ impl Pickle for Task {
             17 => Pickle::unpickle(stream).map(Task::TlsReportWindow),
             18 => Pickle::unpickle(stream).map(Task::ExternalPublicKeyMaintenance),
             19 => Pickle::unpickle(stream).map(Task::BlobRecode),
+            20 => Pickle::unpickle(stream).map(Task::BookingMessage),
+            21 => Pickle::unpickle(stream).map(Task::BookingTimeout),
+            22 => Pickle::unpickle(stream).map(Task::PollMessage),
             _ => None,
         }
     }
@@ -80231,6 +91430,27 @@ impl IntoValue for Task {
                     .insert_unchecked(Property::Type, JmapValue::Str("BlobRecode".into()));
                 obj
             }
+            Task::BookingMessage(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("BookingMessage".into()));
+                obj
+            }
+            Task::BookingTimeout(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("BookingTimeout".into()));
+                obj
+            }
+            Task::PollMessage(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("PollMessage".into()));
+                obj
+            }
         }
     }
 }
@@ -80289,6 +91509,9 @@ impl RegistryJsonPatch for Task {
                     *self = Task::ExternalPublicKeyMaintenance(Default::default())
                 }
                 TaskType::BlobRecode => *self = Task::BlobRecode(Default::default()),
+                TaskType::BookingMessage => *self = Task::BookingMessage(Default::default()),
+                TaskType::BookingTimeout => *self = Task::BookingTimeout(Default::default()),
+                TaskType::PollMessage => *self = Task::PollMessage(Default::default()),
             }
         }
         match self {
@@ -80322,6 +91545,9 @@ impl RegistryJsonPatch for Task {
             Task::TlsReportWindow(inner) => inner.patch(pointer, value),
             Task::ExternalPublicKeyMaintenance(inner) => inner.patch(pointer, value),
             Task::BlobRecode(inner) => inner.patch(pointer, value),
+            Task::BookingMessage(inner) => inner.patch(pointer, value),
+            Task::BookingTimeout(inner) => inner.patch(pointer, value),
+            Task::PollMessage(inner) => inner.patch(pointer, value),
         }
     }
 }
@@ -80359,6 +91585,9 @@ impl Task {
             Task::TlsReportWindow(_) => TaskType::TlsReportWindow,
             Task::ExternalPublicKeyMaintenance(_) => TaskType::ExternalPublicKeyMaintenance,
             Task::BlobRecode(_) => TaskType::BlobRecode,
+            Task::BookingMessage(_) => TaskType::BookingMessage,
+            Task::BookingTimeout(_) => TaskType::BookingTimeout,
+            Task::PollMessage(_) => TaskType::PollMessage,
         }
     }
 }
@@ -80760,6 +91989,252 @@ impl RegistryJsonPropertyPatch for TaskBlobRecodeKey {
     ) -> PatchResult<'x> {
         match pointer.next_property() {
             Some(Property::KeyId) => self.key_id.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl TaskBookingMessage {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.reminder;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Reminder));
+        }
+        let value = &self.start;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::Start, value));
+        }
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.document_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::DocumentId, value));
+        }
+        let value = &self.status;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+    }
+}
+
+impl Pickle for TaskBookingMessage {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 5, 0, 0);
+        self.reminder.pickle(out);
+        self.account_id.pickle(out);
+        self.document_id.pickle(out);
+        self.status.pickle(out);
+        self.start.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Id = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: TaskStatus = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field4: UTCDateTime = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            reminder: field0,
+            account_id: field1,
+            document_id: field2,
+            status: field3,
+            start: field4,
+        })
+    }
+}
+
+impl Default for TaskBookingMessage {
+    fn default() -> Self {
+        Self {
+            reminder: Default::default(),
+            start: Default::default(),
+            account_id: Default::default(),
+            document_id: Default::default(),
+            status: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for TaskBookingMessage {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(7);
+        map.insert_unchecked(Property::Reminder, self.reminder.into_value_with(opts));
+        map.insert_unchecked(Property::Start, self.start.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::DocumentId, self.document_id.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for TaskBookingMessage {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Reminder) => pointer.assert_server_set(),
+            Some(Property::Start) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::DocumentId) => {
+                self.document_id.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Status) => self.status.patch(pointer, value),
+            Some(Property::Due) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl TaskBookingTimeout {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.document_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::DocumentId, value));
+        }
+        let value = &self.status;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+    }
+}
+
+impl Pickle for TaskBookingTimeout {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 4, 0, 0);
+        self.timeout.pickle(out);
+        self.account_id.pickle(out);
+        self.document_id.pickle(out);
+        self.status.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: TaskBookingTimeoutKind = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Id = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: TaskStatus = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            timeout: field0,
+            account_id: field1,
+            document_id: field2,
+            status: field3,
+        })
+    }
+}
+
+impl Default for TaskBookingTimeout {
+    fn default() -> Self {
+        Self {
+            timeout: Default::default(),
+            account_id: Default::default(),
+            document_id: Default::default(),
+            status: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for TaskBookingTimeout {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::Timeout, self.timeout.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::DocumentId, self.document_id.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for TaskBookingTimeout {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Timeout) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::DocumentId) => {
+                self.document_id.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Status) => self.status.patch(pointer, value),
+            Some(Property::Due) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -82156,6 +93631,120 @@ impl RegistryJsonPropertyPatch for TaskMergeThreads {
     }
 }
 
+impl TaskPollMessage {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.document_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::DocumentId, value));
+        }
+        let value = &self.status;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+    }
+}
+
+impl Pickle for TaskPollMessage {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 4, 0, 0);
+        self.action.pickle(out);
+        self.account_id.pickle(out);
+        self.document_id.pickle(out);
+        self.status.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: TaskPollAction = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Id = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: TaskStatus = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            action: field0,
+            account_id: field1,
+            document_id: field2,
+            status: field3,
+        })
+    }
+}
+
+impl Default for TaskPollMessage {
+    fn default() -> Self {
+        Self {
+            action: Default::default(),
+            account_id: Default::default(),
+            document_id: Default::default(),
+            status: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for TaskPollMessage {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(6);
+        map.insert_unchecked(Property::Action, self.action.into_value_with(opts));
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::DocumentId, self.document_id.into_value_with(opts));
+        map.insert_unchecked(Property::Status, self.status.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for TaskPollMessage {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Action) => pointer.assert_server_set(),
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::DocumentId) => {
+                self.document_id.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Status) => self.status.patch(pointer, value),
+            Some(Property::Due) => pointer.assert_server_set(),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
 impl TaskReportWindow {
     fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
         let neb = errors.len();
@@ -82613,6 +94202,7 @@ impl RegistryJsonPropertyPatch for TaskRetryStrategyBackoff {
 }
 
 impl TaskRetryStrategyFixed {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -83644,6 +95234,11 @@ impl ObjectImpl for Tenant {
         value.validate(errors);
         let value = &self.branding;
         value.validate(errors);
+        if let Some(value) = &self.default_video_provider_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::DefaultVideoProviderId));
+            }
+        }
         errors.len() == neb
     }
 
@@ -83651,20 +95246,31 @@ impl ObjectImpl for Tenant {
         i.unique(Property::Name, &self.name);
         i.text(Property::Text, &self.name);
         self.roles.index(i);
+        i.foreign_key(
+            ObjectType::VideoProvider,
+            self.default_video_provider_id,
+            None,
+        );
     }
 }
 
 #[cfg(feature = "enterprise")]
 impl Pickle for Tenant {
     fn pickle(&self, out: &mut Vec<u8>) {
-        let bitmap = 0u64;
-        let block = crate::pickle::begin_block(out, 7, 1, bitmap);
+        let mut bitmap = 0u64;
+        if self.default_video_provider_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        let block = crate::pickle::begin_block(out, 8, 2, bitmap);
         self.name.pickle(out);
         self.created_at.pickle(out);
         self.roles.pickle(out);
         self.permissions.pickle(out);
         self.quotas.pickle(out);
         self.branding.pickle(out);
+        if let Some(value) = &self.default_video_provider_id {
+            value.pickle(out);
+        }
         crate::pickle::end_block(out, block);
     }
 
@@ -83708,6 +95314,15 @@ impl Pickle for Tenant {
                 ..Default::default()
             }
         };
+        let field7: Option<Id> = if block.has(7) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
         stream.close_block(block);
         Some(Self {
             name: field0,
@@ -83716,6 +95331,7 @@ impl Pickle for Tenant {
             permissions: field4,
             quotas: field5,
             branding: field6,
+            default_video_provider_id: field7,
         })
     }
 }
@@ -83732,6 +95348,7 @@ impl Default for Tenant {
                 ..Default::default()
             },
             quotas: Default::default(),
+            default_video_provider_id: Default::default(),
         }
     }
 }
@@ -83743,7 +95360,7 @@ impl IntoValue for Tenant {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(8);
+        let mut map = jmap_tools::Map::with_capacity(9);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
         map.insert_unchecked(Property::Roles, self.roles.into_value_with(opts));
@@ -83753,6 +95370,10 @@ impl IntoValue for Tenant {
         );
         map.insert_unchecked(Property::Branding, self.branding.into_value_with(opts));
         map.insert_unchecked(Property::Quotas, self.quotas.into_value_with(opts));
+        map.insert_unchecked(
+            Property::DefaultVideoProviderId,
+            self.default_video_provider_id.into_value_with(opts),
+        );
         JmapValue::Object(map)
     }
 }
@@ -83774,6 +95395,9 @@ impl RegistryJsonPropertyPatch for Tenant {
             Some(Property::Permissions) => self.permissions.patch(pointer, value),
             Some(Property::Branding) => self.branding.patch(pointer, value),
             Some(Property::Quotas) => self.quotas.patch(pointer, value),
+            Some(Property::DefaultVideoProviderId) => {
+                self.default_video_provider_id.patch(pointer, value)
+            }
             Some(Property::UsedDiskQuota) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -85991,6 +97615,7 @@ impl TraceValue {
 
 #[cfg(feature = "enterprise")]
 impl TraceValueBoolean {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -86053,6 +97678,7 @@ impl RegistryJsonPropertyPatch for TraceValueBoolean {
 
 #[cfg(feature = "enterprise")]
 impl TraceValueDuration {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -86182,6 +97808,7 @@ impl RegistryJsonPropertyPatch for TraceValueEvent {
 
 #[cfg(feature = "enterprise")]
 impl TraceValueFloat {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -86241,6 +97868,7 @@ impl RegistryJsonPropertyPatch for TraceValueFloat {
 
 #[cfg(feature = "enterprise")]
 impl TraceValueInteger {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -86554,6 +98182,7 @@ impl RegistryJsonPropertyPatch for TraceValueUTCDateTime {
 
 #[cfg(feature = "enterprise")]
 impl TraceValueUnsignedInt {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -86773,6 +98402,7 @@ impl Tracer {
 }
 
 impl TracerCommon {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -87484,6 +99114,7 @@ impl RegistryJsonPropertyPatch for TracerOtelHttp {
 }
 
 impl TracerStdout {
+    #[allow(dead_code)]
     fn validate(&self, _: &mut Vec<ValidationError>) -> bool {
         true
     }
@@ -88512,6 +100143,3071 @@ impl UserRoles {
             UserRoles::User => UserRolesType::User,
             UserRoles::Admin => UserRolesType::Admin,
             UserRoles::Custom(_) => UserRolesType::Custom,
+        }
+    }
+}
+
+impl VideoGaleneKey {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            VideoGaleneKey::Hs256(inner) => inner.validate(errors),
+            VideoGaleneKey::Es256(inner) => inner.validate(errors),
+        }
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        match self {
+            VideoGaleneKey::Hs256(inner) => inner.validate_inline_secrets(errors),
+            VideoGaleneKey::Es256(inner) => inner.validate_inline_secrets(errors),
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Default for VideoGaleneKey {
+    fn default() -> Self {
+        VideoGaleneKey::Hs256(Default::default())
+    }
+}
+
+impl Pickle for VideoGaleneKey {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            VideoGaleneKey::Hs256(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoGaleneKey::Es256(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(VideoGaleneKey::Hs256),
+            1 => Pickle::unpickle(stream).map(VideoGaleneKey::Es256),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for VideoGaleneKey {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            VideoGaleneKey::Hs256(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Hs256".into()));
+                obj
+            }
+            VideoGaleneKey::Es256(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Es256".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for VideoGaleneKey {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                VideoGaleneKeyType::Hs256 => *self = VideoGaleneKey::Hs256(Default::default()),
+                VideoGaleneKeyType::Es256 => *self = VideoGaleneKey::Es256(Default::default()),
+            }
+        }
+        match self {
+            VideoGaleneKey::Hs256(inner) => inner.patch(pointer, value),
+            VideoGaleneKey::Es256(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl VideoGaleneKey {
+    pub fn object_type(&self) -> VideoGaleneKeyType {
+        match self {
+            VideoGaleneKey::Hs256(_) => VideoGaleneKeyType::Hs256,
+            VideoGaleneKey::Es256(_) => VideoGaleneKeyType::Es256,
+        }
+    }
+}
+
+impl VideoGalenePrivateKey {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.key_id {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::KeyId));
+            }
+        }
+        let value = &self.private_key_pem;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.private_key_pem.external_source() {
+            errors.push(ValidationError::invalid(Property::PrivateKeyPem, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoGalenePrivateKey {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.key_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 2, 1, bitmap);
+        if let Some(value) = &self.key_id {
+            value.pickle(out);
+        }
+        self.private_key_pem.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: SecretText = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key_id: field0,
+            private_key_pem: field1,
+        })
+    }
+}
+
+impl Default for VideoGalenePrivateKey {
+    fn default() -> Self {
+        Self {
+            key_id: Default::default(),
+            private_key_pem: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for VideoGalenePrivateKey {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::KeyId, self.key_id.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PrivateKeyPem,
+            self.private_key_pem.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoGalenePrivateKey {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::KeyId) => self
+                .key_id
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::PrivateKeyPem) => self.private_key_pem.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoGaleneSharedKey {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        if let Some(value) = &self.key_id {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::KeyId));
+            }
+        }
+        let value = &self.secret;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.secret.external_source() {
+            errors.push(ValidationError::invalid(Property::Secret, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoGaleneSharedKey {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.key_id.is_some() {
+            bitmap |= 1 << 0;
+        }
+        let block = crate::pickle::begin_block(out, 2, 1, bitmap);
+        if let Some(value) = &self.key_id {
+            value.pickle(out);
+        }
+        self.secret.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: Option<String> = if block.has(0) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            key_id: field0,
+            secret: field1,
+        })
+    }
+}
+
+impl Default for VideoGaleneSharedKey {
+    fn default() -> Self {
+        Self {
+            key_id: Default::default(),
+            secret: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for VideoGaleneSharedKey {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::KeyId, self.key_id.into_value_with(opts));
+        map.insert_unchecked(Property::Secret, self.secret.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoGaleneSharedKey {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::KeyId) => self
+                .key_id
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Secret) => self.secret.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoJitsiAuth {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            VideoJitsiAuth::None => true,
+            VideoJitsiAuth::Token(inner) => inner.validate(errors),
+        }
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let VideoJitsiAuth::Token(inner) = self {
+            inner.validate_inline_secrets(errors);
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Default for VideoJitsiAuth {
+    fn default() -> Self {
+        VideoJitsiAuth::None
+    }
+}
+
+impl Pickle for VideoJitsiAuth {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            VideoJitsiAuth::None => {
+                0u16.pickle(out);
+            }
+            VideoJitsiAuth::Token(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Some(VideoJitsiAuth::None),
+            1 => Pickle::unpickle(stream).map(VideoJitsiAuth::Token),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for VideoJitsiAuth {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            VideoJitsiAuth::None => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("None".into()));
+                JmapValue::Object(obj)
+            }
+            VideoJitsiAuth::Token(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Token".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for VideoJitsiAuth {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                VideoJitsiAuthType::None => *self = VideoJitsiAuth::None,
+                VideoJitsiAuthType::Token => *self = VideoJitsiAuth::Token(Default::default()),
+            }
+        }
+        match self {
+            VideoJitsiAuth::None => pointer.assert_eof(),
+            VideoJitsiAuth::Token(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl VideoJitsiAuth {
+    pub fn object_type(&self) -> VideoJitsiAuthType {
+        match self {
+            VideoJitsiAuth::None => VideoJitsiAuthType::None,
+            VideoJitsiAuth::Token(_) => VideoJitsiAuthType::Token,
+        }
+    }
+}
+
+impl VideoJitsiToken {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.app_id;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::AppId));
+        }
+        let value = &self.app_secret;
+        value.validate(errors);
+        let value = &self.audience;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Audience));
+        }
+        let value = &self.subject;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Subject));
+        }
+        errors.len() == neb
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.app_secret.external_source() {
+            errors.push(ValidationError::invalid(Property::AppSecret, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoJitsiToken {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 6, 0, 0);
+        self.app_id.pickle(out);
+        self.app_secret.pickle(out);
+        self.audience.pickle(out);
+        self.subject.pickle(out);
+        self.valid_before.pickle(out);
+        self.valid_after.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            "jitsi".to_string()
+        };
+        let field3: String = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            "*".to_string()
+        };
+        let field4: Duration = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        let field5: Duration = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        stream.close_block(block);
+        Some(Self {
+            app_id: field0,
+            app_secret: field1,
+            audience: field2,
+            subject: field3,
+            valid_before: field4,
+            valid_after: field5,
+        })
+    }
+}
+
+impl Default for VideoJitsiToken {
+    fn default() -> Self {
+        Self {
+            app_id: Default::default(),
+            app_secret: Default::default(),
+            audience: "jitsi".to_string(),
+            subject: "*".to_string(),
+            valid_before: Duration::from_millis(3600000),
+            valid_after: Duration::from_millis(3600000),
+        }
+    }
+}
+
+impl IntoValue for VideoJitsiToken {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(8);
+        map.insert_unchecked(Property::AppId, self.app_id.into_value_with(opts));
+        map.insert_unchecked(Property::AppSecret, self.app_secret.into_value_with(opts));
+        map.insert_unchecked(Property::Audience, self.audience.into_value_with(opts));
+        map.insert_unchecked(Property::Subject, self.subject.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ValidBefore,
+            self.valid_before.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ValidAfter, self.valid_after.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoJitsiToken {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AppId) => self
+                .app_id
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::AppSecret) => self.app_secret.patch(pointer, value),
+            Some(Property::Audience) => self
+                .audience
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Subject) => self
+                .subject
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::ValidBefore) => self.valid_before.patch(pointer, value),
+            Some(Property::ValidAfter) => self.valid_after.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoMiroTalkHostUser {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.username;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Username));
+        }
+        let value = &self.password;
+        value.validate(errors);
+        errors.len() == neb
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.password.external_source() {
+            errors.push(ValidationError::invalid(Property::Password, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoMiroTalkHostUser {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let block = crate::pickle::begin_block(out, 2, 0, 0);
+        self.username.pickle(out);
+        self.password.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            username: field0,
+            password: field1,
+        })
+    }
+}
+
+impl Default for VideoMiroTalkHostUser {
+    fn default() -> Self {
+        Self {
+            username: Default::default(),
+            password: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for VideoMiroTalkHostUser {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(4);
+        map.insert_unchecked(Property::Username, self.username.into_value_with(opts));
+        map.insert_unchecked(Property::Password, self.password.into_value_with(opts));
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoMiroTalkHostUser {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Username) => self
+                .username
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Password) => self.password.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoMiroTalkPresenter {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            VideoMiroTalkPresenter::FirstToJoin => true,
+            VideoMiroTalkPresenter::HostUser(inner) => inner.validate(errors),
+        }
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let VideoMiroTalkPresenter::HostUser(inner) = self {
+            inner.validate_inline_secrets(errors);
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Default for VideoMiroTalkPresenter {
+    fn default() -> Self {
+        VideoMiroTalkPresenter::FirstToJoin
+    }
+}
+
+impl Pickle for VideoMiroTalkPresenter {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            VideoMiroTalkPresenter::FirstToJoin => {
+                0u16.pickle(out);
+            }
+            VideoMiroTalkPresenter::HostUser(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        match u16::unpickle(stream)? {
+            0 => Some(VideoMiroTalkPresenter::FirstToJoin),
+            1 => Pickle::unpickle(stream).map(VideoMiroTalkPresenter::HostUser),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for VideoMiroTalkPresenter {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            VideoMiroTalkPresenter::FirstToJoin => {
+                let mut obj = jmap_tools::Map::new();
+                obj.insert_unchecked(Property::Type, JmapValue::Str("FirstToJoin".into()));
+                JmapValue::Object(obj)
+            }
+            VideoMiroTalkPresenter::HostUser(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("HostUser".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for VideoMiroTalkPresenter {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                VideoMiroTalkPresenterType::FirstToJoin => {
+                    *self = VideoMiroTalkPresenter::FirstToJoin
+                }
+                VideoMiroTalkPresenterType::HostUser => {
+                    *self = VideoMiroTalkPresenter::HostUser(Default::default())
+                }
+            }
+        }
+        match self {
+            VideoMiroTalkPresenter::FirstToJoin => pointer.assert_eof(),
+            VideoMiroTalkPresenter::HostUser(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl VideoMiroTalkPresenter {
+    pub fn object_type(&self) -> VideoMiroTalkPresenterType {
+        match self {
+            VideoMiroTalkPresenter::FirstToJoin => VideoMiroTalkPresenterType::FirstToJoin,
+            VideoMiroTalkPresenter::HostUser(_) => VideoMiroTalkPresenterType::HostUser,
+        }
+    }
+}
+
+impl ObjectImpl for VideoProvider {
+    const FLAGS: u64 = OBJ_FILTER_TENANT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::VideoProvider;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        match self {
+            VideoProvider::Jitsi(inner) => inner.validate(errors),
+            VideoProvider::Galene(inner) => inner.validate(errors),
+            VideoProvider::Zoom(inner) => inner.validate(errors),
+            VideoProvider::BigBlueButton(inner) => inner.validate(errors),
+            VideoProvider::OpenVidu(inner) => inner.validate(errors),
+            VideoProvider::MiroTalk(inner) => inner.validate(errors),
+            VideoProvider::UrlTemplate(inner) => inner.validate(errors),
+        }
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        match self {
+            VideoProvider::Jitsi(object) => {
+                object.index(i);
+            }
+            VideoProvider::Galene(object) => {
+                object.index(i);
+            }
+            VideoProvider::Zoom(object) => {
+                object.index(i);
+            }
+            VideoProvider::BigBlueButton(object) => {
+                object.index(i);
+            }
+            VideoProvider::OpenVidu(object) => {
+                object.index(i);
+            }
+            VideoProvider::MiroTalk(object) => {
+                object.index(i);
+            }
+            VideoProvider::UrlTemplate(object) => {
+                object.index(i);
+            }
+        }
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        match self {
+            VideoProvider::Jitsi(inner) => inner.validate_inline_secrets(errors),
+            VideoProvider::Galene(inner) => inner.validate_inline_secrets(errors),
+            VideoProvider::Zoom(inner) => inner.validate_inline_secrets(errors),
+            VideoProvider::BigBlueButton(inner) => inner.validate_inline_secrets(errors),
+            VideoProvider::OpenVidu(inner) => inner.validate_inline_secrets(errors),
+            VideoProvider::MiroTalk(inner) => inner.validate_inline_secrets(errors),
+            _ => {}
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Default for VideoProvider {
+    fn default() -> Self {
+        VideoProvider::Jitsi(Default::default())
+    }
+}
+
+impl Pickle for VideoProvider {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        match self {
+            VideoProvider::Jitsi(inner) => {
+                0u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::Galene(inner) => {
+                1u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::Zoom(inner) => {
+                2u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::BigBlueButton(inner) => {
+                3u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::OpenVidu(inner) => {
+                4u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::MiroTalk(inner) => {
+                5u16.pickle(out);
+                inner.pickle(out);
+            }
+            VideoProvider::UrlTemplate(inner) => {
+                6u16.pickle(out);
+                inner.pickle(out);
+            }
+        }
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        match u16::unpickle(stream)? {
+            0 => Pickle::unpickle(stream).map(VideoProvider::Jitsi),
+            1 => Pickle::unpickle(stream).map(VideoProvider::Galene),
+            2 => Pickle::unpickle(stream).map(VideoProvider::Zoom),
+            3 => Pickle::unpickle(stream).map(VideoProvider::BigBlueButton),
+            4 => Pickle::unpickle(stream).map(VideoProvider::OpenVidu),
+            5 => Pickle::unpickle(stream).map(VideoProvider::MiroTalk),
+            6 => Pickle::unpickle(stream).map(VideoProvider::UrlTemplate),
+            _ => None,
+        }
+    }
+}
+
+impl IntoValue for VideoProvider {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        match self {
+            VideoProvider::Jitsi(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Jitsi".into()));
+                obj
+            }
+            VideoProvider::Galene(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Galene".into()));
+                obj
+            }
+            VideoProvider::Zoom(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("Zoom".into()));
+                obj
+            }
+            VideoProvider::BigBlueButton(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("BigBlueButton".into()));
+                obj
+            }
+            VideoProvider::OpenVidu(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("OpenVidu".into()));
+                obj
+            }
+            VideoProvider::MiroTalk(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("MiroTalk".into()));
+                obj
+            }
+            VideoProvider::UrlTemplate(obj) => {
+                let mut obj = obj.into_value_with(opts);
+                obj.as_object_mut()
+                    .unwrap()
+                    .insert_unchecked(Property::Type, JmapValue::Str("UrlTemplate".into()));
+                obj
+            }
+        }
+    }
+}
+
+impl RegistryJsonPatch for VideoProvider {
+    fn patch<'x>(
+        &mut self,
+        pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        if !pointer.has_next() {
+            match object_type(&pointer, &value)? {
+                VideoProviderType::Jitsi => *self = VideoProvider::Jitsi(Default::default()),
+                VideoProviderType::Galene => *self = VideoProvider::Galene(Default::default()),
+                VideoProviderType::Zoom => *self = VideoProvider::Zoom(Default::default()),
+                VideoProviderType::BigBlueButton => {
+                    *self = VideoProvider::BigBlueButton(Default::default())
+                }
+                VideoProviderType::OpenVidu => *self = VideoProvider::OpenVidu(Default::default()),
+                VideoProviderType::MiroTalk => *self = VideoProvider::MiroTalk(Default::default()),
+                VideoProviderType::UrlTemplate => {
+                    *self = VideoProvider::UrlTemplate(Default::default())
+                }
+            }
+        }
+        match self {
+            VideoProvider::Jitsi(inner) => inner.patch(pointer, value),
+            VideoProvider::Galene(inner) => inner.patch(pointer, value),
+            VideoProvider::Zoom(inner) => inner.patch(pointer, value),
+            VideoProvider::BigBlueButton(inner) => inner.patch(pointer, value),
+            VideoProvider::OpenVidu(inner) => inner.patch(pointer, value),
+            VideoProvider::MiroTalk(inner) => inner.patch(pointer, value),
+            VideoProvider::UrlTemplate(inner) => inner.patch(pointer, value),
+        }
+    }
+}
+
+impl VideoProvider {
+    pub fn object_type(&self) -> VideoProviderType {
+        match self {
+            VideoProvider::Jitsi(_) => VideoProviderType::Jitsi,
+            VideoProvider::Galene(_) => VideoProviderType::Galene,
+            VideoProvider::Zoom(_) => VideoProviderType::Zoom,
+            VideoProvider::BigBlueButton(_) => VideoProviderType::BigBlueButton,
+            VideoProvider::OpenVidu(_) => VideoProviderType::OpenVidu,
+            VideoProvider::MiroTalk(_) => VideoProviderType::MiroTalk,
+            VideoProvider::UrlTemplate(_) => VideoProviderType::UrlTemplate,
+        }
+    }
+}
+
+impl VideoProviderBigBlueButton {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.shared_secret;
+        value.validate(errors);
+        if let Some(value) = &self.max_participants {
+            if *value < 2 {
+                errors.push(ValidationError::min_value(Property::MaxParticipants, 2));
+            }
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.shared_secret.external_source() {
+            errors.push(ValidationError::invalid(Property::SharedSecret, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderBigBlueButton {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.max_participants.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.allow_recording {
+            bitmap |= 1 << 1;
+        }
+        if self.end_on_cancel {
+            bitmap |= 1 << 2;
+        }
+        if self.enable {
+            bitmap |= 1 << 3;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 4;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 5;
+        }
+        let block = crate::pickle::begin_block(out, 12, 6, bitmap);
+        self.api_url.pickle(out);
+        self.shared_secret.pickle(out);
+        self.checksum_algorithm.pickle(out);
+        self.guest_policy.pickle(out);
+        if let Some(value) = &self.max_participants {
+            value.pickle(out);
+        }
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: VideoChecksumAlgorithm = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            VideoChecksumAlgorithm::Sha256
+        };
+        let field3: VideoGuestPolicy = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            VideoGuestPolicy::AlwaysAccept
+        };
+        let field4: Option<u64> = if block.has(4) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: bool = if block.has(5) { block.flag(1) } else { false };
+        let field6: bool = if block.has(6) { block.flag(2) } else { true };
+        let field7: String = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: bool = if block.has(8) { block.flag(3) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field9: Option<Id> = if block.has(9) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field10: Option<String> = if block.has(10) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field11: u64 = if block.has(11) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            api_url: field0,
+            shared_secret: field1,
+            checksum_algorithm: field2,
+            guest_policy: field3,
+            max_participants: field4,
+            allow_recording: field5,
+            end_on_cancel: field6,
+            description: field7,
+            enable: field8,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field9,
+            // SPDX-SnippetEnd
+            room_prefix: field10,
+            room_name_length: field11,
+        })
+    }
+}
+
+impl Default for VideoProviderBigBlueButton {
+    fn default() -> Self {
+        Self {
+            api_url: Default::default(),
+            shared_secret: Default::default(),
+            checksum_algorithm: VideoChecksumAlgorithm::Sha256,
+            guest_policy: VideoGuestPolicy::AlwaysAccept,
+            max_participants: Default::default(),
+            allow_recording: false,
+            end_on_cancel: true,
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderBigBlueButton {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(14);
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::SharedSecret,
+            self.shared_secret.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::ChecksumAlgorithm,
+            self.checksum_algorithm.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::GuestPolicy,
+            self.guest_policy.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxParticipants,
+            self.max_participants.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AllowRecording,
+            self.allow_recording.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::EndOnCancel,
+            self.end_on_cancel.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderBigBlueButton {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::SharedSecret) => self.shared_secret.patch(pointer, value),
+            Some(Property::ChecksumAlgorithm) => self.checksum_algorithm.patch(pointer, value),
+            Some(Property::GuestPolicy) => self.guest_policy.patch(pointer, value),
+            Some(Property::MaxParticipants) => self.max_participants.patch(pointer, value),
+            Some(Property::AllowRecording) => self.allow_recording.patch(pointer, value),
+            Some(Property::EndOnCancel) => self.end_on_cancel.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderGalene {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.base_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BaseUrl));
+        }
+        let value = &self.group;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Group));
+        }
+        let value = &self.key;
+        value.validate(errors);
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        self.key.validate_inline_secrets(errors);
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderGalene {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.allow_recording {
+            bitmap |= 1 << 0;
+        }
+        if self.enable {
+            bitmap |= 1 << 1;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 2;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 11, 4, bitmap);
+        self.base_url.pickle(out);
+        self.group.pickle(out);
+        self.key.pickle(out);
+        self.valid_before.pickle(out);
+        self.valid_after.pickle(out);
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: VideoGaleneKey = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Duration = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        let field4: Duration = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Duration::from_millis(3600000)
+        };
+        let field5: bool = if block.has(5) { block.flag(0) } else { false };
+        let field6: String = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: bool = if block.has(7) { block.flag(1) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field8: Option<Id> = if block.has(8) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field9: Option<String> = if block.has(9) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: u64 = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            base_url: field0,
+            group: field1,
+            key: field2,
+            valid_before: field3,
+            valid_after: field4,
+            allow_recording: field5,
+            description: field6,
+            enable: field7,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field8,
+            // SPDX-SnippetEnd
+            room_prefix: field9,
+            room_name_length: field10,
+        })
+    }
+}
+
+impl Default for VideoProviderGalene {
+    fn default() -> Self {
+        Self {
+            base_url: Default::default(),
+            group: Default::default(),
+            key: Default::default(),
+            valid_before: Duration::from_millis(3600000),
+            valid_after: Duration::from_millis(3600000),
+            allow_recording: false,
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderGalene {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(13);
+        map.insert_unchecked(Property::BaseUrl, self.base_url.into_value_with(opts));
+        map.insert_unchecked(Property::Group, self.group.into_value_with(opts));
+        map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ValidBefore,
+            self.valid_before.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ValidAfter, self.valid_after.into_value_with(opts));
+        map.insert_unchecked(
+            Property::AllowRecording,
+            self.allow_recording.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderGalene {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::BaseUrl) => self
+                .base_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Group) => self.group.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::Key) => self.key.patch(pointer, value),
+            Some(Property::ValidBefore) => self.valid_before.patch(pointer, value),
+            Some(Property::ValidAfter) => self.valid_after.patch(pointer, value),
+            Some(Property::AllowRecording) => self.allow_recording.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderJitsi {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.base_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BaseUrl));
+        }
+        let value = &self.auth;
+        value.validate(errors);
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        self.auth.validate_inline_secrets(errors);
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderJitsi {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 7, 3, bitmap);
+        self.base_url.pickle(out);
+        self.auth.pickle(out);
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://meet.jit.si".to_string()
+        };
+        let field1: VideoJitsiAuth = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            VideoJitsiAuth::None
+        };
+        let field2: String = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field4: Option<Id> = if block.has(4) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field5: Option<String> = if block.has(5) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: u64 = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            base_url: field0,
+            auth: field1,
+            description: field2,
+            enable: field3,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field4,
+            // SPDX-SnippetEnd
+            room_prefix: field5,
+            room_name_length: field6,
+        })
+    }
+}
+
+impl Default for VideoProviderJitsi {
+    fn default() -> Self {
+        Self {
+            base_url: "https://meet.jit.si".to_string(),
+            auth: VideoJitsiAuth::None,
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderJitsi {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(9);
+        map.insert_unchecked(Property::BaseUrl, self.base_url.into_value_with(opts));
+        map.insert_unchecked(Property::Auth, self.auth.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderJitsi {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::BaseUrl) => self
+                .base_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Auth) => self.auth.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderMiroTalk {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.base_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::BaseUrl));
+        }
+        let value = &self.api_key;
+        value.validate(errors);
+        let value = &self.presenter;
+        value.validate(errors);
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.api_key.external_source() {
+            errors.push(ValidationError::invalid(Property::ApiKey, source));
+        }
+        self.presenter.validate_inline_secrets(errors);
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderMiroTalk {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.end_on_cancel {
+            bitmap |= 1 << 0;
+        }
+        if self.enable {
+            bitmap |= 1 << 1;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 2;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 9, 4, bitmap);
+        self.base_url.pickle(out);
+        self.api_key.pickle(out);
+        self.presenter.pickle(out);
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: VideoMiroTalkPresenter = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: bool = if block.has(3) { block.flag(0) } else { false };
+        let field4: String = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field5: bool = if block.has(5) { block.flag(1) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field6: Option<Id> = if block.has(6) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field7: Option<String> = if block.has(7) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field8: u64 = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            base_url: field0,
+            api_key: field1,
+            presenter: field2,
+            end_on_cancel: field3,
+            description: field4,
+            enable: field5,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field6,
+            // SPDX-SnippetEnd
+            room_prefix: field7,
+            room_name_length: field8,
+        })
+    }
+}
+
+impl Default for VideoProviderMiroTalk {
+    fn default() -> Self {
+        Self {
+            base_url: Default::default(),
+            api_key: Default::default(),
+            presenter: Default::default(),
+            end_on_cancel: false,
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderMiroTalk {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(11);
+        map.insert_unchecked(Property::BaseUrl, self.base_url.into_value_with(opts));
+        map.insert_unchecked(Property::ApiKey, self.api_key.into_value_with(opts));
+        map.insert_unchecked(Property::Presenter, self.presenter.into_value_with(opts));
+        map.insert_unchecked(
+            Property::EndOnCancel,
+            self.end_on_cancel.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderMiroTalk {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::BaseUrl) => self
+                .base_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::ApiKey) => self.api_key.patch(pointer, value),
+            Some(Property::Presenter) => self.presenter.patch(pointer, value),
+            Some(Property::EndOnCancel) => self.end_on_cancel.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderOpenVidu {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.api_key;
+        value.validate(errors);
+        if let Some(value) = &self.max_participants {
+            if *value < 2 {
+                errors.push(ValidationError::min_value(Property::MaxParticipants, 2));
+            }
+            if *value > 30 {
+                errors.push(ValidationError::max_value(Property::MaxParticipants, 30));
+            }
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.api_key.external_source() {
+            errors.push(ValidationError::invalid(Property::ApiKey, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderOpenVidu {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.lock_room {
+            bitmap |= 1 << 0;
+        }
+        if self.max_participants.is_some() {
+            bitmap |= 1 << 1;
+        }
+        if self.allow_recording {
+            bitmap |= 1 << 2;
+        }
+        if self.delete_on_cancel {
+            bitmap |= 1 << 3;
+        }
+        if self.enable {
+            bitmap |= 1 << 4;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 5;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 6;
+        }
+        let block = crate::pickle::begin_block(out, 11, 7, bitmap);
+        self.api_url.pickle(out);
+        self.api_key.pickle(out);
+        if let Some(value) = &self.max_participants {
+            value.pickle(out);
+        }
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: SecretKey = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: bool = if block.has(2) { block.flag(0) } else { false };
+        let field3: Option<u64> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: bool = if block.has(4) { block.flag(2) } else { false };
+        let field5: bool = if block.has(5) { block.flag(3) } else { true };
+        let field6: String = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: bool = if block.has(7) { block.flag(4) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field8: Option<Id> = if block.has(8) {
+            if block.flag(5) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field9: Option<String> = if block.has(9) {
+            if block.flag(6) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field10: u64 = if block.has(10) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            api_url: field0,
+            api_key: field1,
+            lock_room: field2,
+            max_participants: field3,
+            allow_recording: field4,
+            delete_on_cancel: field5,
+            description: field6,
+            enable: field7,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field8,
+            // SPDX-SnippetEnd
+            room_prefix: field9,
+            room_name_length: field10,
+        })
+    }
+}
+
+impl Default for VideoProviderOpenVidu {
+    fn default() -> Self {
+        Self {
+            api_url: Default::default(),
+            api_key: Default::default(),
+            lock_room: false,
+            max_participants: Default::default(),
+            allow_recording: false,
+            delete_on_cancel: true,
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderOpenVidu {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(13);
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(Property::ApiKey, self.api_key.into_value_with(opts));
+        map.insert_unchecked(Property::LockRoom, self.lock_room.into_value_with(opts));
+        map.insert_unchecked(
+            Property::MaxParticipants,
+            self.max_participants.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::AllowRecording,
+            self.allow_recording.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::DeleteOnCancel,
+            self.delete_on_cancel.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderOpenVidu {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::ApiKey) => self.api_key.patch(pointer, value),
+            Some(Property::LockRoom) => self.lock_room.patch(pointer, value),
+            Some(Property::MaxParticipants) => self.max_participants.patch(pointer, value),
+            Some(Property::AllowRecording) => self.allow_recording.patch(pointer, value),
+            Some(Property::DeleteOnCancel) => self.delete_on_cancel.patch(pointer, value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderUrlTemplate {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.template;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Template));
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+}
+
+impl Pickle for VideoProviderUrlTemplate {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.enable {
+            bitmap |= 1 << 0;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 1;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 2;
+        }
+        let block = crate::pickle::begin_block(out, 6, 3, bitmap);
+        self.template.pickle(out);
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://meet.example.com/{room}".to_string()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: bool = if block.has(2) { block.flag(0) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field3: Option<Id> = if block.has(3) {
+            if block.flag(1) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field4: Option<String> = if block.has(4) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field5: u64 = if block.has(5) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            template: field0,
+            description: field1,
+            enable: field2,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field3,
+            // SPDX-SnippetEnd
+            room_prefix: field4,
+            room_name_length: field5,
+        })
+    }
+}
+
+impl Default for VideoProviderUrlTemplate {
+    fn default() -> Self {
+        Self {
+            template: "https://meet.example.com/{room}".to_string(),
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderUrlTemplate {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(8);
+        map.insert_unchecked(Property::Template, self.template.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderUrlTemplate {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::Template) => self
+                .template
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl VideoProviderZoom {
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.zoom_account_id;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ZoomAccountId));
+        }
+        let value = &self.client_id;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ClientId));
+        }
+        let value = &self.client_secret;
+        value.validate(errors);
+        if let Some(value) = &self.host_user {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::HostUser));
+            }
+        }
+        let value = &self.api_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::ApiUrl));
+        }
+        let value = &self.token_url;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::TokenUrl));
+        }
+        let value = &self.description;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Description));
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            if !value.is_valid() {
+                errors.push(ValidationError::required(Property::MemberTenantId));
+            }
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::RoomPrefix));
+            }
+            if value.len() > 32 {
+                errors.push(ValidationError::max_length(Property::RoomPrefix, 32));
+            }
+        }
+        let value = &self.room_name_length;
+        if *value < 12 {
+            errors.push(ValidationError::min_value(Property::RoomNameLength, 12));
+        }
+        if *value > 64 {
+            errors.push(ValidationError::max_value(Property::RoomNameLength, 64));
+        }
+        errors.len() == neb
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        i.foreign_key(ObjectType::Tenant, self.member_tenant_id, None);
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            i.search(Property::MemberTenantId, value);
+        }
+        // SPDX-SnippetEnd
+    }
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn validate_inline_secrets(&self, errors: &mut Vec<ValidationError>) {
+        if let Some(source) = self.client_secret.external_source() {
+            errors.push(ValidationError::invalid(Property::ClientSecret, source));
+        }
+    }
+
+    // SPDX-SnippetEnd
+}
+
+impl Pickle for VideoProviderZoom {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.host_user.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.delete_on_cancel {
+            bitmap |= 1 << 1;
+        }
+        if self.enable {
+            bitmap |= 1 << 2;
+        }
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.member_tenant_id.is_some() {
+            bitmap |= 1 << 3;
+        }
+        // SPDX-SnippetEnd
+        if self.room_prefix.is_some() {
+            bitmap |= 1 << 4;
+        }
+        let block = crate::pickle::begin_block(out, 13, 5, bitmap);
+        self.zoom_account_id.pickle(out);
+        self.client_id.pickle(out);
+        self.client_secret.pickle(out);
+        if let Some(value) = &self.host_user {
+            value.pickle(out);
+        }
+        self.guest_entry.pickle(out);
+        self.api_url.pickle(out);
+        self.token_url.pickle(out);
+        self.description.pickle(out);
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(value) = &self.member_tenant_id {
+            value.pickle(out);
+        }
+        // SPDX-SnippetEnd
+        if let Some(value) = &self.room_prefix {
+            value.pickle(out);
+        }
+        self.room_name_length.pickle(out);
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        let block = stream.open_block()?;
+        let field0: String = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: String = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: SecretKey = if block.has(2) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field3: Option<String> = if block.has(3) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field4: VideoZoomGuestEntry = if block.has(4) {
+            Pickle::unpickle(stream)?
+        } else {
+            VideoZoomGuestEntry::AfterHost
+        };
+        let field5: bool = if block.has(5) { block.flag(1) } else { true };
+        let field6: String = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://api.zoom.us/v2".to_string()
+        };
+        let field7: String = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            "https://zoom.us/oauth/token".to_string()
+        };
+        let field8: String = if block.has(8) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field9: bool = if block.has(9) { block.flag(2) } else { true };
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        let field10: Option<Id> = if block.has(10) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        // SPDX-SnippetEnd
+        let field11: Option<String> = if block.has(11) {
+            if block.flag(4) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field12: u64 = if block.has(12) {
+            Pickle::unpickle(stream)?
+        } else {
+            20u64
+        };
+        stream.close_block(block);
+        Some(Self {
+            zoom_account_id: field0,
+            client_id: field1,
+            client_secret: field2,
+            host_user: field3,
+            guest_entry: field4,
+            delete_on_cancel: field5,
+            api_url: field6,
+            token_url: field7,
+            description: field8,
+            enable: field9,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: field10,
+            // SPDX-SnippetEnd
+            room_prefix: field11,
+            room_name_length: field12,
+        })
+    }
+}
+
+impl Default for VideoProviderZoom {
+    fn default() -> Self {
+        Self {
+            zoom_account_id: Default::default(),
+            client_id: Default::default(),
+            client_secret: Default::default(),
+            host_user: Default::default(),
+            guest_entry: VideoZoomGuestEntry::AfterHost,
+            delete_on_cancel: true,
+            api_url: "https://api.zoom.us/v2".to_string(),
+            token_url: "https://zoom.us/oauth/token".to_string(),
+            description: Default::default(),
+            enable: true,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            member_tenant_id: Default::default(),
+            // SPDX-SnippetEnd
+            room_prefix: Default::default(),
+            room_name_length: 20u64,
+        }
+    }
+}
+
+impl IntoValue for VideoProviderZoom {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(15);
+        map.insert_unchecked(
+            Property::ZoomAccountId,
+            self.zoom_account_id.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ClientId, self.client_id.into_value_with(opts));
+        map.insert_unchecked(
+            Property::ClientSecret,
+            self.client_secret.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::HostUser, self.host_user.into_value_with(opts));
+        map.insert_unchecked(Property::GuestEntry, self.guest_entry.into_value_with(opts));
+        map.insert_unchecked(
+            Property::DeleteOnCancel,
+            self.delete_on_cancel.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::ApiUrl, self.api_url.into_value_with(opts));
+        map.insert_unchecked(Property::TokenUrl, self.token_url.into_value_with(opts));
+        map.insert_unchecked(
+            Property::Description,
+            self.description.into_value_with(opts),
+        );
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        map.insert_unchecked(
+            Property::MemberTenantId,
+            self.member_tenant_id.into_value_with(opts),
+        );
+        // SPDX-SnippetEnd
+        map.insert_unchecked(Property::RoomPrefix, self.room_prefix.into_value_with(opts));
+        map.insert_unchecked(
+            Property::RoomNameLength,
+            self.room_name_length.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for VideoProviderZoom {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::ZoomAccountId) => self
+                .zoom_account_id
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::ClientId) => self
+                .client_id
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::ClientSecret) => self.client_secret.patch(pointer, value),
+            Some(Property::HostUser) => self
+                .host_user
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::GuestEntry) => self.guest_entry.patch(pointer, value),
+            Some(Property::DeleteOnCancel) => self.delete_on_cancel.patch(pointer, value),
+            Some(Property::ApiUrl) => self
+                .api_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::TokenUrl) => self
+                .token_url
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Description) => self
+                .description
+                .patch(pointer.with_validators(&[StringValidator::Trim]), value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            Some(Property::MemberTenantId) => self
+                .member_tenant_id
+                .patch(pointer.assert_can_set_tenant()?, value),
+            // SPDX-SnippetEnd
+            Some(Property::RoomPrefix) => self.room_prefix.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::RemoveSpaces]),
+                value,
+            ),
+            Some(Property::RoomNameLength) => self.room_name_length.patch(pointer, value),
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
         }
     }
 }

@@ -128,6 +128,8 @@ pub mod attach_flags {
     pub const RENDERED_IN_BODY: i32 = 0x4;
 }
 
+pub const UTF8_CODE_PAGE: i32 = 65001;
+
 pub mod native_body {
     pub const UNDEFINED: i32 = 0;
     pub const PLAIN: i32 = 1;

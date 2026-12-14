@@ -21,7 +21,10 @@ use crate::{
     access::{WriteOp, allows_write},
     eas::{
         context::{EasContext, EasDataKind},
-        convert::{body::BodyChoice, email::NATIVE_PLAIN},
+        convert::{
+            body::BodyChoice,
+            email::{NATIVE_HTML, NATIVE_PLAIN},
+        },
     },
     folders::{ContainerClass, ExchangeFolders, FolderNode, FolderTree, FolderWrites},
     identity::org_dn,
@@ -302,7 +305,13 @@ impl GroupwareItem {
                 {
                     calendar.organizer_name = Some(Cow::Borrowed(&context.name));
                 }
-                calendar.body = event.description.map(|text| self.body.render_text(text));
+                calendar.body = (event.description.is_some() || event.description_html.is_some())
+                    .then(|| {
+                        self.body.render_body(
+                            event.description.unwrap_or_default(),
+                            event.description_html,
+                        )
+                    });
                 if let Some(exceptions) = &mut calendar.exceptions {
                     for (position, text) in event.exception_bodies {
                         if let Some(exception) = exceptions.0.get_mut(position) {
@@ -310,13 +319,27 @@ impl GroupwareItem {
                         }
                     }
                 }
-                calendar.native_body_type = calendar.body.is_some().then_some(NATIVE_PLAIN);
+                calendar.native_body_type =
+                    calendar
+                        .body
+                        .is_some()
+                        .then_some(if event.description_html.is_some() {
+                            NATIVE_HTML
+                        } else {
+                            NATIVE_PLAIN
+                        });
                 Some(ApplicationData::Calendar(Box::new(calendar)))
             }
             (ItemContent::Event(ical), GroupwareKind::Tasks) => {
                 let todo = todo_to_eas(ical)?;
                 let mut task = todo.task;
-                task.body = todo.description.map(|text| self.body.render_text(text));
+                task.body =
+                    (todo.description.is_some() || todo.description_html.is_some()).then(|| {
+                        self.body.render_body(
+                            todo.description.unwrap_or_default(),
+                            todo.description_html,
+                        )
+                    });
                 Some(ApplicationData::Task(Box::new(task)))
             }
             (ItemContent::Card(card), GroupwareKind::Contacts) => {

@@ -8,19 +8,21 @@ use crate::task_manager::{
     outcome::{Failure, Outcome, RetryClass},
     tasks::{SmtpRejection, append_error, logo_part},
 };
-use calcard::icalendar::{ICalendarParticipationStatus, ICalendarProperty};
+use calcard::icalendar::{
+    ICalendar, ICalendarParameterName, ICalendarParticipationStatus, ICalendarProperty,
+};
 use common::{
     Server,
     auth::AccountInfo,
     brand::{BrandScope, email::EmailBrand},
     config::groupware::CalendarTemplateVariable,
-    i18n::Locale,
+    i18n::{Locale, find_locale},
     network::{ServerInstance, stream::NullIo},
 };
 use groupware::{
     calendar::itip::ItipIngest,
     scheduling::{
-        ItipSummary, ItipValue,
+        Email, ItipSummary, ItipValue,
         format::{DateStyle, TextFormatter, hyperlink},
     },
 };
@@ -30,6 +32,7 @@ use mail_builder::{
     mime::{BodyPart, MimePart},
 };
 use mail_parser::decoders::html::html_to_text;
+use memchr::memchr2_iter;
 use registry::{
     schema::structs::{Task, TaskCalendarItipContents, TaskCalendarItipMessage},
     types::{EnumImpl, list::List, map::Map},
@@ -39,8 +42,11 @@ use smtp::{
     inbound::data::MessageOrigin,
 };
 use smtp_proto::{MailFrom, RcptTo};
-use std::{sync::Arc, time::Duration};
-use store::{ahash::AHashMap, write::now};
+use std::{collections::hash_map::Entry, ptr, sync::Arc, time::Duration};
+use store::{
+    ahash::{AHashMap, AHashSet},
+    write::now,
+};
 use trc::AddContext;
 use utils::template::{Template, Variable, Variables};
 
@@ -103,7 +109,8 @@ async fn send_imip(
         .await
         .caused_by(trc::location!())?;
     let language = account_info.locale().as_str();
-    let formatter = TextFormatter::new(language)?;
+    let default_formatter = TextFormatter::new(language)?;
+    let default_locale = default_formatter.locale;
     let mut pending = List::default();
     let mut errors = String::new();
 
@@ -151,191 +158,216 @@ async fn send_imip(
                 .filter(|primary| primary.eq_ignore_ascii_case(from))
                 .map(|_| sender_info.description().unwrap_or(sender_info.name()))
         });
-        let brand = server
+        let resolved_brand = server
             .brand(BrandScope::Account(sender_info.account().account_id()))
             .await
             .caused_by(trc::location!())?;
-        let brand = brand.email(language).await;
-        let logo = logo_part(&brand.logo, &logo_cid);
-        let mut template = ItipTemplate::new(
-            server,
-            &formatter,
-            itip_message.from.as_str(),
-            &summary,
-            &logo_cid,
-            &brand,
-        );
-        let mut shared_body = None;
+        let recipient_locales =
+            RecipientLocales::parse(itip_message.i_calendar_data.as_str(), default_locale);
 
-        for recipient in itip_message.to.iter() {
-            // Build template
-            let personal_body;
-            let body = if template
-                .set_recipient(
+        for (locale, language) in std::iter::once((default_locale, language)).chain(
+            recipient_locales
+                .locales
+                .iter()
+                .map(|locale| (*locale, locale.name)),
+        ) {
+            if !itip_message
+                .to
+                .iter()
+                .any(|recipient| ptr::eq(recipient_locales.get(recipient, default_locale), locale))
+            {
+                continue;
+            }
+            let group_formatter;
+            let formatter = if ptr::eq(locale, default_locale) {
+                &default_formatter
+            } else {
+                group_formatter = TextFormatter::new(locale.name)?;
+                &group_formatter
+            };
+            let brand = resolved_brand.email(language).await;
+            let logo = logo_part(&brand.logo, &logo_cid);
+            let mut template = ItipTemplate::new(
+                server,
+                formatter,
+                itip_message.from.as_str(),
+                &summary,
+                &logo_cid,
+                &brand,
+            );
+            let mut shared_body = None;
+
+            for recipient in itip_message.to.iter() {
+                if !ptr::eq(recipient_locales.get(recipient, default_locale), locale) {
+                    continue;
+                }
+
+                // Build template
+                let personal_body;
+                let body = if template.set_recipient(
                     server,
-                    &account_info,
                     account_id,
                     document_id,
                     recipient.as_str(),
-                )
-                .await
-            {
-                personal_body = template.render();
-                &personal_body
-            } else {
-                &*shared_body.get_or_insert_with(|| template.render())
-            };
-
-            // Build message
-            let message = MessageBuilder::new()
-                .from(Address::new_address(from_name, from))
-                .to(recipient.as_str())
-                .header("Auto-Submitted", HeaderType::Text("auto-generated".into()))
-                .header(
-                    "Reply-To",
-                    HeaderType::Text(itip_message.from.as_str().into()),
-                )
-                .message_id(server.core.network.message_id())
-                .subject(template.subject.as_str())
-                .body(MimePart::new(
-                    ContentType::new("multipart/mixed"),
-                    BodyPart::Multipart(vec![
-                        MimePart::new(
-                            ContentType::new("multipart/related"),
-                            BodyPart::Multipart(
-                                [MimePart::new(
-                                    ContentType::new("multipart/alternative"),
-                                    BodyPart::Multipart(vec![
-                                        MimePart::new(
-                                            ContentType::new("text/plain"),
-                                            BodyPart::Text(body.text.as_str().into()),
-                                        ),
-                                        MimePart::new(
-                                            ContentType::new("text/html"),
-                                            BodyPart::Text(body.html.as_str().into()),
-                                        ),
-                                        MimePart::new(
-                                            ContentType::new("text/calendar")
-                                                .attribute("method", summary.method())
-                                                .attribute("charset", "utf-8"),
-                                            BodyPart::Text(
-                                                itip_message.i_calendar_data.as_str().into(),
-                                            ),
-                                        ),
-                                    ]),
-                                )]
-                                .into_iter()
-                                .chain(logo.clone())
-                                .collect(),
-                            ),
-                        ),
-                        MimePart::new(
-                            ContentType::new("application/ics").attribute("name", "event.ics"),
-                            BodyPart::Text(itip_message.i_calendar_data.as_str().into()),
-                        )
-                        .attachment("event.ics"),
-                    ]),
-                ))
-                .write_to_vec()
-                .unwrap_or_default();
-
-            // Send message
-            let server_ = server.clone();
-            let server_instance = server_instance.clone();
-            let sender_info = sender_info.clone();
-            let from = itip_message.from.to_string();
-            let to = recipient.to_string();
-            let result = tokio::spawn(async move {
-                let mut session = Session::<NullIo>::local(
-                    server_,
-                    server_instance,
-                    SessionData::local(sender_info, None, vec![], vec![], 0),
-                );
-
-                // MAIL FROM
-                let _ = session
-                    .handle_mail_from(MailFrom {
-                        address: from.as_str().into(),
-                        ..Default::default()
-                    })
-                    .await;
-                if let Some(error) = session.has_failed() {
-                    let rejection = SmtpRejection::new("MAIL-FROM", &error);
-                    trc::event!(
-                        Calendar(trc::CalendarEvent::ItipMessageError),
-                        AccountId = account_id,
-                        DocumentId = document_id,
-                        From = from,
-                        To = to,
-                        Reason = rejection.reason.clone(),
-                    );
-                    return Err(rejection);
-                }
-
-                // RCPT TO
-                session.params.rcpt_errors_wait = Duration::from_secs(0);
-                let _ = session
-                    .handle_rcpt_to(RcptTo {
-                        address: to.as_str().into(),
-                        ..Default::default()
-                    })
-                    .await;
-                if let Some(error) = session.has_failed() {
-                    let rejection = SmtpRejection::new("RCPT-TO", &error);
-                    trc::event!(
-                        Calendar(trc::CalendarEvent::ItipMessageError),
-                        AccountId = account_id,
-                        DocumentId = document_id,
-                        From = from,
-                        To = to,
-                        Reason = rejection.reason.clone(),
-                    );
-                    return Err(rejection);
-                }
-
-                // DATA
-                session.data.message = message;
-                let response = session.queue_message(MessageOrigin::Internal).await;
-                if let smtp::core::State::Accepted(queue_id) = session.state {
-                    trc::event!(
-                        Calendar(trc::CalendarEvent::ItipMessageSent),
-                        From = from,
-                        To = to,
-                        AccountId = account_id,
-                        DocumentId = document_id,
-                        QueueId = queue_id,
-                    );
-                    Ok(())
+                    recipient_locales.wants_rsvp(recipient.as_str()),
+                ) {
+                    personal_body = template.render();
+                    &personal_body
                 } else {
-                    let rejection = SmtpRejection::new(
-                        "DATA",
-                        std::str::from_utf8(&response).unwrap_or_default(),
-                    );
-                    trc::event!(
-                        Calendar(trc::CalendarEvent::ItipMessageError),
-                        From = from,
-                        To = to,
-                        AccountId = account_id,
-                        DocumentId = document_id,
-                        Reason = rejection.reason.clone(),
-                    );
-                    Err(rejection)
-                }
-            })
-            .await
-            .map_err(|_| {
-                trc::Error::new(trc::EventType::Server(trc::ServerEvent::ThreadError))
-                    .caused_by(trc::location!())
-            })?;
+                    &*shared_body.get_or_insert_with(|| template.render())
+                };
 
-            if let Err(rejection) = result
-                && rejection.is_temporary
-            {
-                append_error(
-                    &mut errors,
-                    format_args!("{recipient}: {}", rejection.reason),
-                );
-                retry_to.push(recipient.clone());
+                // Build message
+                let message = MessageBuilder::new()
+                    .from(Address::new_address(from_name, from))
+                    .to(recipient.as_str())
+                    .header("Auto-Submitted", HeaderType::Text("auto-generated".into()))
+                    .header(
+                        "Reply-To",
+                        HeaderType::Text(itip_message.from.as_str().into()),
+                    )
+                    .message_id(server.core.network.message_id())
+                    .subject(template.subject.as_str())
+                    .body(MimePart::new(
+                        ContentType::new("multipart/mixed"),
+                        BodyPart::Multipart(vec![
+                            MimePart::new(
+                                ContentType::new("multipart/related"),
+                                BodyPart::Multipart(
+                                    [MimePart::new(
+                                        ContentType::new("multipart/alternative"),
+                                        BodyPart::Multipart(vec![
+                                            MimePart::new(
+                                                ContentType::new("text/plain"),
+                                                BodyPart::Text(body.text.as_str().into()),
+                                            ),
+                                            MimePart::new(
+                                                ContentType::new("text/html"),
+                                                BodyPart::Text(body.html.as_str().into()),
+                                            ),
+                                            MimePart::new(
+                                                ContentType::new("text/calendar")
+                                                    .attribute("method", summary.method())
+                                                    .attribute("charset", "utf-8"),
+                                                BodyPart::Text(
+                                                    itip_message.i_calendar_data.as_str().into(),
+                                                ),
+                                            ),
+                                        ]),
+                                    )]
+                                    .into_iter()
+                                    .chain(logo.clone())
+                                    .collect(),
+                                ),
+                            ),
+                            MimePart::new(
+                                ContentType::new("application/ics").attribute("name", "event.ics"),
+                                BodyPart::Text(itip_message.i_calendar_data.as_str().into()),
+                            )
+                            .attachment("event.ics"),
+                        ]),
+                    ))
+                    .write_to_vec()
+                    .unwrap_or_default();
+
+                // Send message
+                let server_ = server.clone();
+                let server_instance = server_instance.clone();
+                let sender_info = sender_info.clone();
+                let from = itip_message.from.to_string();
+                let to = recipient.to_string();
+                let result = tokio::spawn(async move {
+                    let mut session = Session::<NullIo>::local(
+                        server_,
+                        server_instance,
+                        SessionData::local(sender_info, None, vec![], vec![], 0),
+                    );
+
+                    // MAIL FROM
+                    let _ = session
+                        .handle_mail_from(MailFrom {
+                            address: from.as_str().into(),
+                            ..Default::default()
+                        })
+                        .await;
+                    if let Some(error) = session.has_failed() {
+                        let rejection = SmtpRejection::new("MAIL-FROM", &error);
+                        trc::event!(
+                            Calendar(trc::CalendarEvent::ItipMessageError),
+                            AccountId = account_id,
+                            DocumentId = document_id,
+                            From = from,
+                            To = to,
+                            Reason = rejection.reason.clone(),
+                        );
+                        return Err(rejection);
+                    }
+
+                    // RCPT TO
+                    session.params.rcpt_errors_wait = Duration::from_secs(0);
+                    let _ = session
+                        .handle_rcpt_to(RcptTo {
+                            address: to.as_str().into(),
+                            ..Default::default()
+                        })
+                        .await;
+                    if let Some(error) = session.has_failed() {
+                        let rejection = SmtpRejection::new("RCPT-TO", &error);
+                        trc::event!(
+                            Calendar(trc::CalendarEvent::ItipMessageError),
+                            AccountId = account_id,
+                            DocumentId = document_id,
+                            From = from,
+                            To = to,
+                            Reason = rejection.reason.clone(),
+                        );
+                        return Err(rejection);
+                    }
+
+                    // DATA
+                    session.data.message = message;
+                    let response = session.queue_message(MessageOrigin::Internal).await;
+                    if let smtp::core::State::Accepted(queue_id) = session.state {
+                        trc::event!(
+                            Calendar(trc::CalendarEvent::ItipMessageSent),
+                            From = from,
+                            To = to,
+                            AccountId = account_id,
+                            DocumentId = document_id,
+                            QueueId = queue_id,
+                        );
+                        Ok(())
+                    } else {
+                        let rejection = SmtpRejection::new(
+                            "DATA",
+                            std::str::from_utf8(&response).unwrap_or_default(),
+                        );
+                        trc::event!(
+                            Calendar(trc::CalendarEvent::ItipMessageError),
+                            From = from,
+                            To = to,
+                            AccountId = account_id,
+                            DocumentId = document_id,
+                            Reason = rejection.reason.clone(),
+                        );
+                        Err(rejection)
+                    }
+                })
+                .await
+                .map_err(|_| {
+                    trc::Error::new(trc::EventType::Server(trc::ServerEvent::ThreadError))
+                        .caused_by(trc::location!())
+                })?;
+
+                if let Err(rejection) = result
+                    && rejection.is_temporary
+                {
+                    append_error(
+                        &mut errors,
+                        format_args!("{recipient}: {}", rejection.reason),
+                    );
+                    retry_to.push(recipient.clone());
+                }
             }
         }
 
@@ -381,6 +413,8 @@ pub struct ItipTemplate<'x> {
     locale: &'static Locale,
     variables: Variables<CalendarTemplateVariable, String>,
     has_rsvp: bool,
+    recurring: bool,
+    rsvp_links: Vec<(&'static str, String)>,
     pub subject: String,
 }
 
@@ -403,9 +437,7 @@ pub async fn build_itip_template(
         .caused_by(trc::location!())?;
     let brand = brand.email(language).await;
     let mut template = ItipTemplate::new(server, &formatter, from, summary, logo_cid, &brand);
-    template
-        .set_recipient(server, account_info, account_id, document_id, to)
-        .await;
+    template.set_recipient(server, account_id, document_id, to, true);
     Ok(Details {
         body: template.template.eval(&template.variables),
         subject: template.subject,
@@ -668,60 +700,63 @@ impl<'x> ItipTemplate<'x> {
             locale,
             variables,
             has_rsvp: matches!(summary, ItipSummary::Invite(_) | ItipSummary::Update { .. }),
+            recurring: fields.iter().any(|e| e.name == ICalendarProperty::Rrule),
+            rsvp_links: Vec::new(),
             subject,
         }
     }
 
-    pub async fn set_recipient(
+    pub fn set_recipient(
         &mut self,
         server: &Server,
-        account_info: &AccountInfo,
         account_id: u32,
         document_id: u32,
         to: &str,
+        wants_rsvp: bool,
     ) -> bool {
         let locale = self.locale;
         let variables = &mut self.variables;
         variables.items.remove(&CalendarTemplateVariable::Rsvp);
         variables.items.remove(&CalendarTemplateVariable::Actions);
+        self.rsvp_links.clear();
 
-        // Add RSVP buttons
         if self.has_rsvp
-            && let Some(rsvp_url) = server
-                .http_rsvp_url(account_id, account_info.name(), document_id, to)
-                .await
+            && wants_rsvp
+            && let Some(rsvp_url) = server.http_rsvp_url(account_id, document_id, to)
         {
+            let reply_as = if self.recurring {
+                locale.calendar_reply_as
+            } else {
+                locale.calendar_reply_as_event
+            };
             variables.insert_single(
                 CalendarTemplateVariable::Rsvp,
-                locale.calendar_reply_as.replace("$name", to),
+                reply_as.replace("$name", to),
             );
-            variables.insert_block(
-                CalendarTemplateVariable::Actions,
+            self.rsvp_links.extend(
                 [
-                    (
-                        ICalendarParticipationStatus::Accepted,
-                        locale.calendar_yes.to_string(),
-                        "info",
-                    ),
-                    (
-                        ICalendarParticipationStatus::Declined,
-                        locale.calendar_no.to_string(),
-                        "danger",
-                    ),
+                    (ICalendarParticipationStatus::Accepted, locale.calendar_yes),
+                    (ICalendarParticipationStatus::Declined, locale.calendar_no),
                     (
                         ICalendarParticipationStatus::Tentative,
-                        locale.calendar_maybe.to_string(),
-                        "warning",
+                        locale.calendar_maybe,
                     ),
                 ]
                 .into_iter()
-                .map(|(status, title, color)| {
-                    [
-                        (CalendarTemplateVariable::ActionName, title.to_string()),
-                        (CalendarTemplateVariable::ActionUrl, rsvp_url.url(&status)),
-                        (CalendarTemplateVariable::Color, color.to_string()),
-                    ]
-                }),
+                .map(|(status, title)| (title, rsvp_url.url(&status))),
+            );
+            variables.insert_block(
+                CalendarTemplateVariable::Actions,
+                self.rsvp_links
+                    .iter()
+                    .zip(["info", "danger", "warning"])
+                    .map(|((title, url), color)| {
+                        [
+                            (CalendarTemplateVariable::ActionName, title.to_string()),
+                            (CalendarTemplateVariable::ActionUrl, url.clone()),
+                            (CalendarTemplateVariable::Color, color.to_string()),
+                        ]
+                    }),
             );
             true
         } else {
@@ -731,9 +766,122 @@ impl<'x> ItipTemplate<'x> {
 
     pub fn render(&self) -> RenderedBody {
         let html = self.template.eval(&self.variables);
-        RenderedBody {
-            text: html_to_text(&html),
-            html,
+        let mut text = html_to_text(&html);
+        for (title, url) in &self.rsvp_links {
+            text.push('\n');
+            text.push_str(title);
+            text.push_str(": ");
+            text.push_str(url);
+        }
+        RenderedBody { text, html }
+    }
+}
+
+#[derive(Default)]
+struct RecipientLocales {
+    by_address: AHashMap<String, &'static Locale>,
+    locales: Vec<&'static Locale>,
+    no_rsvp: AHashSet<String>,
+}
+
+impl RecipientLocales {
+    fn parse(ical: &str, default: &'static Locale) -> Self {
+        let mut result = RecipientLocales::default();
+        let has_language = has_language_parameter(ical.as_bytes());
+        if !has_language && !has_parameter(ical.as_bytes(), RSVP_FALSE_PARAMETER) {
+            return result;
+        }
+        let Ok(ical) = ICalendar::parse(ical) else {
+            return result;
+        };
+        for entry in ical
+            .components
+            .iter()
+            .flat_map(|component| component.entries.iter())
+            .filter(|entry| entry.name == ICalendarProperty::Attendee)
+        {
+            let Some(email) = entry
+                .values
+                .first()
+                .and_then(|value| value.as_text())
+                .and_then(|address| Email::new(address, &[]))
+            else {
+                continue;
+            };
+            if entry
+                .parameter(&ICalendarParameterName::Rsvp)
+                .and_then(|value| value.as_bool())
+                == Some(false)
+            {
+                result.no_rsvp.insert(email.email.clone());
+            }
+            let Some(locale) = entry
+                .parameter(&ICalendarParameterName::Language)
+                .and_then(|value| value.as_text())
+                .and_then(find_locale)
+                .filter(|_| has_language)
+            else {
+                continue;
+            };
+            let Entry::Vacant(vacant) = result.by_address.entry(email.email) else {
+                continue;
+            };
+            vacant.insert(locale);
+            if !ptr::eq(locale, default)
+                && !result.locales.iter().any(|known| ptr::eq(*known, locale))
+            {
+                result.locales.push(locale);
+            }
+        }
+        result
+    }
+
+    fn get(&self, address: &str, default: &'static Locale) -> &'static Locale {
+        self.by_address.get(address).copied().unwrap_or(default)
+    }
+
+    fn wants_rsvp(&self, address: &str) -> bool {
+        !self.no_rsvp.contains(address)
+    }
+}
+
+const LANGUAGE_PARAMETER: &[u8] = b"language=";
+const RSVP_FALSE_PARAMETER: &[u8] = b"rsvp=false";
+
+fn has_language_parameter(data: &[u8]) -> bool {
+    has_parameter(data, LANGUAGE_PARAMETER)
+}
+
+fn has_parameter(data: &[u8], pattern: &[u8]) -> bool {
+    let Some(&first) = pattern.first() else {
+        return false;
+    };
+    memchr2_iter(first.to_ascii_uppercase(), first, data).any(|pos| {
+        data.get(pos..)
+            .is_some_and(|candidate| starts_with_unfolded(candidate, pattern))
+    })
+}
+
+fn starts_with_unfolded(mut data: &[u8], pattern: &[u8]) -> bool {
+    for expected in pattern {
+        match skip_folds(data).split_first() {
+            Some((ch, rest)) if ch.to_ascii_lowercase() == *expected => data = rest,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn skip_folds(mut data: &[u8]) -> &[u8] {
+    loop {
+        match data.strip_prefix(b"\r").unwrap_or(data) {
+            [b'\n', b' ' | b'\t', rest @ ..] => data = rest,
+            _ => return data,
         }
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/services/src/task_manager/tasks/imip/tests.rs"]
+mod tests;

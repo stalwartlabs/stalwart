@@ -17,9 +17,9 @@ use exchange_proto::{
             tags::{
                 AB_RECIPIENTS, ACCOUNT, CONTAINER_CONTENTS, CONTAINER_FLAGS, CONTAINER_ID,
                 DISPLAY_NAME_PRINTABLE, DISPLAY_TYPE_EX, DT_DISTLIST, DT_EQUIPMENT, DT_MAILUSER,
-                DT_ROOM, DTE_FLAG_ACL_CAPABLE, INITIAL_DETAILS_PANE, MAPPING_SIGNATURE,
-                OBJECT_DISTINGUISHED_NAME, OFFICE_LOCATION, PROXY_ADDRESSES, ROOM_CAPACITY,
-                SEND_INTERNET_ENCODING, SEND_RICH_INFO, TEMPLATE_ID,
+                DT_ROOM, DTE_FLAG_ACL_CAPABLE, HOME_MESSAGE_DATABASE, INITIAL_DETAILS_PANE,
+                MAPPING_SIGNATURE, OBJECT_DISTINGUISHED_NAME, OFFICE_LOCATION, PROXY_ADDRESSES,
+                ROOM_CAPACITY, SEND_INTERNET_ENCODING, SEND_RICH_INFO, TEMPLATE_ID,
             },
         },
         prop::{CodePage, PropTag, PropType, PropValue, tags},
@@ -118,6 +118,7 @@ impl<'e> AbValue<'e> {
             }),
             0x3002 => AbValue::Text("EX"),
             0x3003 | 0x803C => AbValue::Text(&entry.dn),
+            0x8006 => AbValue::Text(entry.home_mdb.as_deref()?),
             0x39FE => AbValue::Text(&entry.smtp),
             0x3A00 => AbValue::Text(&entry.account),
             0x800F => AbValue::Texts(&entry.proxies),
@@ -218,7 +219,11 @@ pub fn resource_detail(columns: Option<&[PropTag]>) -> ResourceDetail {
 }
 
 pub fn all_tags() -> impl Iterator<Item = PropTag> {
-    USER_PROPS.iter().chain(RESOURCE_PROPS).copied()
+    USER_PROPS
+        .iter()
+        .chain(RESOURCE_PROPS)
+        .copied()
+        .chain([HOME_MESSAGE_DATABASE])
 }
 
 pub fn entry_tags(entry: &AbEntry) -> impl Iterator<Item = PropTag> {
@@ -239,7 +244,13 @@ pub fn entry_tags(entry: &AbEntry) -> impl Iterator<Item = PropTag> {
             .into_iter()
             .flatten()
         });
-    USER_PROPS.iter().chain(extra).copied().chain(resource)
+    let home_mdb = entry.home_mdb.as_ref().map(|_| HOME_MESSAGE_DATABASE);
+    USER_PROPS
+        .iter()
+        .chain(extra)
+        .copied()
+        .chain(home_mdb)
+        .chain(resource)
 }
 
 impl AbResource {

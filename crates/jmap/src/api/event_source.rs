@@ -143,9 +143,7 @@ impl EventSourceHandler for Server {
                     };
                     match renewal {
                         Ok(Some(renewed)) => {
-                            let mut renewed_types = requested_types;
-                            renewed.restrict_data_types(&mut renewed_types);
-                            if renewed_types != types || !renewed.member_ids().eq(access_token.member_ids()) {
+                            if !renewed.push_scope_matches(&access_token, requested_types, types) {
                                 break;
                             }
                             access_token = renewed;
@@ -162,9 +160,13 @@ impl EventSourceHandler for Server {
                                     change: state_change,
                                     ..
                                 }) => {
-                                    let states = changed.get_mut_or_insert(state_change.account_id.into());
-                                    for type_state in state_change.types {
-                                        states.set(type_state, State::Exact(state_change.change_id));
+                                    let mut change_types = state_change.types;
+                                    change_types.intersection(&types);
+                                    if !change_types.is_empty() {
+                                        let states = changed.get_mut_or_insert(state_change.account_id.into());
+                                        for type_state in change_types {
+                                            states.set(type_state, State::Exact(state_change.change_id));
+                                        }
                                     }
                                 }
                                 PushNotification::CalendarAlert(calendar_alert) => {
@@ -175,9 +177,13 @@ impl EventSourceHandler for Server {
                                 }
                                 PushNotification::EmailPush(email_push) => {
                                     let state_change = email_push.to_state_change();
-                                    let states = changed.get_mut_or_insert(state_change.account_id.into());
-                                    for type_state in state_change.types {
-                                        states.set(type_state, State::Exact(state_change.change_id));
+                                    let mut change_types = state_change.types;
+                                    change_types.intersection(&types);
+                                    if !change_types.is_empty() {
+                                        let states = changed.get_mut_or_insert(state_change.account_id.into());
+                                        for type_state in change_types {
+                                            states.set(type_state, State::Exact(state_change.change_id));
+                                        }
                                     }
                                 }
                             }

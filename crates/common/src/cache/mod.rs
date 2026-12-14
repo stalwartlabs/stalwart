@@ -29,6 +29,7 @@ pub mod principals;
 pub mod refresh;
 pub mod reload;
 pub mod swap;
+pub mod video;
 
 impl MailboxCache {
     pub fn parent_id(&self) -> Option<u32> {

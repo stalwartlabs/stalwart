@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en" data-l10n="L10N-HASH">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light dark">
+    <meta name="robots" content="noindex">
+    <title></title>
+    <link rel="stylesheet" href="/ui-HASH.css">
+    <link rel="stylesheet" href="/ui-HASH-visitor.css">
+    <link rel="stylesheet" href="/ui-HASH-poll.css">
+    <script src="/ui-HASH.js"></script>
+    <script src="/ui-HASH-visitor.js"></script>
+    <script src="/ui-HASH-poll.js"></script>
+</head>
+
+<body data-page="poll">
+    <a class="skip-link" href="#view" data-t="common_skip"></a>
+    <div class="shell narrow" id="main">
+        <header class="brandbar" id="brandbar">
+            <button type="button" class="theme-toggle" id="theme-toggle">
+                <svg class="moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+                <svg class="sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path
+                        d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                </svg>
+            </button>
+        </header>
+        <div class="poll-view" id="view" tabindex="-1">
+            <noscript>
+                <main class="tile stack">
+                    <div class="outcome">
+                        <h1 class="page-title">JavaScript is required</h1>
+                        <p>This poll needs JavaScript. Enable it in your browser and reload the page.</p>
+                    </div>
+                </main>
+            </noscript>
+        </div>
+        <footer class="footer" id="foot"></footer>
+    </div>
+</body>
+
+</html>

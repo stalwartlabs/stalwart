@@ -268,12 +268,11 @@ impl RopContext<'_, '_> {
         match mail_container(source.counter) {
             Some(from) if from == to && !request.want_copy => {}
             Some(from) => {
-                let source_allowed = if request.want_copy {
-                    self.items_readable(source).await?
-                } else {
-                    self.write_allowed(source.mailbox_id, source.counter, ItemWrite::MoveOut)
-                        .await?
-                };
+                let source_allowed = self.items_readable(source).await?
+                    && (request.want_copy
+                        || self
+                            .write_allowed(source.mailbox_id, source.counter, ItemWrite::MoveOut)
+                            .await?);
                 let target = if request.want_copy {
                     ItemWrite::Create
                 } else {

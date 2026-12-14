@@ -333,6 +333,10 @@ fn is_reserved_url_prefix(prefix: &str) -> bool {
         "form",
         "login",
         "device",
+        "book",
+        "poll",
+        "video",
+        "rsvp",
     )
 }
 

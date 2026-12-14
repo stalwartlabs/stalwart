@@ -926,6 +926,17 @@ impl BatchBuilder {
         .push_task(id, task, None)
     }
 
+    pub fn reschedule_task(&mut self, task: Task, previous_due: u64) -> &mut Self {
+        if let Some(id) = TaskId::singleton_of(&task) {
+            self.clear(ValueClass::TaskQueue(TaskQueueClass::Due {
+                id: TaskId::Assigned(id),
+                typ: task.object_type(),
+                due: previous_due,
+            }));
+        }
+        self.schedule_task(task)
+    }
+
     fn push_task(
         &mut self,
         id: TaskId,

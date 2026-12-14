@@ -996,6 +996,20 @@ async fn move_event(
         new_content
             .preferences
             .retain(|preferences| preferences.account_id == access_token.account_id());
+        AttendeeViewResolver::default()
+            .apply(
+                server,
+                access_token,
+                AttendeeViewTarget {
+                    resources: None,
+                    account_id: from_account_id,
+                    flags: event_flags,
+                    calendar_ids: event.inner.names.iter().map(ArchivedDavName::parent_id),
+                },
+                &mut new_content.data.event,
+            )
+            .await
+            .caused_by(trc::location!())?;
         let next_email_alarms = server
             .next_event_alarms(
                 to_account_id,
@@ -1480,6 +1494,7 @@ async fn copy_container(
     from_children_ids.sort_unstable();
     from_children_ids.dedup();
     let is_cross_account = from_account_id != to_account_id;
+    let mut attendee_view = AttendeeViewResolver::default();
     let alarm_ids = from_resources.event_ids_with_flags(EVENT_HAS_ALARMS);
     let mut content_ids = Vec::new();
     for chunk in from_children_ids.chunks(MAX_BATCH_DOCUMENTS) {
@@ -1585,6 +1600,24 @@ async fn copy_container(
                     new_content
                         .preferences
                         .retain(|preferences| preferences.account_id == access_token.account_id());
+                    attendee_view
+                        .apply(
+                            server,
+                            access_token,
+                            AttendeeViewTarget {
+                                resources: Some(from_resources),
+                                account_id: from_account_id,
+                                flags: event.inner.flags.to_native(),
+                                calendar_ids: event
+                                    .inner
+                                    .names
+                                    .iter()
+                                    .map(ArchivedDavName::parent_id),
+                            },
+                            &mut new_content.data.event,
+                        )
+                        .await
+                        .caused_by(trc::location!())?;
                     let next_email_alarms = server
                         .next_event_alarms(
                             to_account_id,

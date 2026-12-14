@@ -1887,7 +1887,6 @@ impl MessageWrapper {
             rcpt.retry.due = now()
                 + queue.retry[std::cmp::min(rcpt.retry.inner as usize, queue.retry.len() - 1)];
             rcpt.retry.inner += 1;
-            rcpt.expires = queue.expiry;
             rcpt.queue = queue.virtual_queue;
         }
     }

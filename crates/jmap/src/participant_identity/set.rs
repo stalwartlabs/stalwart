@@ -72,7 +72,7 @@ impl ParticipantIdentitySet for Server {
             None => (None, ParticipantIdentities::default()),
         };
 
-        let old_state = identity_state(identities.change_id);
+        let old_state = IdentityView::Own(account_id).state(identities.change_id);
         if request
             .if_in_state
             .as_ref()
@@ -363,7 +363,7 @@ impl ParticipantIdentitySet for Server {
             );
 
             self.commit_batch(batch).await.caused_by(trc::location!())?;
-            response.new_state = Some(identity_state(change_id));
+            response.new_state = Some(IdentityView::Own(account_id).state(change_id));
             self.broadcast_push_notification(PushNotification::StateChange(
                 StateChange::new(account_id)
                     .with_change_id(change_id as u64)
@@ -383,10 +383,13 @@ async fn reject_identity_changes(
     will_destroy: Vec<Id>,
     access_token: &AccessToken,
 ) -> trc::Result<SetResponse<participant_identity::ParticipantIdentity>> {
+    let view = server
+        .participant_identity_view(access_token, request.account_id.document_id())
+        .await?;
     let change_id = match server
         .store()
         .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-            access_token.account_id(),
+            view.account_id(),
             Collection::Principal,
             0,
             PrincipalField::ParticipantIdentities,
@@ -401,7 +404,7 @@ async fn reject_identity_changes(
             .to_native(),
         None => 0,
     };
-    let state = identity_state(change_id);
+    let state = view.state(change_id);
     if request
         .if_in_state
         .as_ref()
@@ -492,6 +495,49 @@ fn address_in_use() -> SetError<ParticipantIdentityProperty> {
     SetError::forbidden().with_description("Calendar address already in use.")
 }
 
-pub(crate) fn identity_state(change_id: u32) -> State {
-    State::from((change_id != 0).then_some(change_id as u64))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityView {
+    Own(u32),
+    Owner(u32),
 }
+
+impl IdentityView {
+    const OWNER_SHIFT: u32 = u32::BITS;
+
+    pub fn account_id(self) -> u32 {
+        match self {
+            IdentityView::Own(account_id) | IdentityView::Owner(account_id) => account_id,
+        }
+    }
+
+    fn owner_tag(self) -> u64 {
+        match self {
+            IdentityView::Own(_) => 0,
+            IdentityView::Owner(account_id) => u64::from(account_id) + 1,
+        }
+    }
+
+    pub fn state(self, change_id: u32) -> State {
+        match self {
+            IdentityView::Own(_) => State::from((change_id != 0).then_some(u64::from(change_id))),
+            IdentityView::Owner(_) => {
+                State::Exact(self.owner_tag() << Self::OWNER_SHIFT | u64::from(change_id))
+            }
+        }
+    }
+
+    pub fn change_id_since(self, state: &State) -> Option<u32> {
+        match state {
+            State::Initial => Some(0),
+            State::Exact(state) if state >> Self::OWNER_SHIFT == self.owner_tag() => {
+                Some(*state as u32)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/jmap/src/participant_identity/set/tests.rs"]
+mod tests;

@@ -9,8 +9,8 @@ use crate::{
     registry::{
         EnterpriseRegistry,
         mapping::{
-            RegistryQueryResponse, account::credential_query, cluster::cluster_node_query,
-            index_queue::index_queue_status_query, log::log_query,
+            RegistryQueryResponse, account::credential_query, booking_slot::booking_slot_query,
+            cluster::cluster_node_query, index_queue::index_queue_status_query, log::log_query,
             queued_message::queued_message_query, report::report_query,
             spam_sample::spam_sample_query, task::task_query,
         },
@@ -26,16 +26,27 @@ use jmap_proto::{
 };
 use registry::{
     schema::{
-        enums::{AccountType, ExternalPublicKeyStatus, Permission, ResourceKind},
+        enums::{
+            AccountType, BookingStatus, ExternalPublicKeyStatus, Permission, PollResponseStatus,
+            PollStatus, PublicKeyKind, ResourceKind,
+        },
         prelude::{ObjectType, Property},
     },
     types::{
         EnumImpl,
+        datetime::UTCDateTime,
         index::{IndexSchemaType, IndexSchemaValueType},
         ipmask::IpAddrOrMask,
     },
 };
 use std::str::FromStr;
+
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+use registry::schema::enums::MessagingGatewayType;
+// SPDX-SnippetEnd
 use store::registry::{RegistryFilterOp, RegistryFilterValue};
 use types::id::Id;
 
@@ -122,6 +133,19 @@ impl RegistryQuery for Server {
             .await
             .and_then(|response| response.build()),
 
+            ObjectType::VideoProvider
+                if !super::mapping::video_provider::is_provider_admin(access_token) =>
+            {
+                super::mapping::video_provider::video_provider_query(RegistryQueryResponse {
+                    server: self,
+                    access_token,
+                    object_type,
+                    request,
+                })
+                .await
+                .and_then(|response| response.build())
+            }
+
             ObjectType::QueuedMessage => queued_message_query(RegistryQueryResponse {
                 server: self,
                 access_token,
@@ -150,6 +174,15 @@ impl RegistryQuery for Server {
                 .await
                 .and_then(|response| response.build())
             }
+
+            ObjectType::BookingSlot => booking_slot_query(RegistryQueryResponse {
+                server: self,
+                access_token,
+                object_type,
+                request,
+            })
+            .await
+            .and_then(|response| response.build()),
 
             ObjectType::IndexQueueStatus => index_queue_status_query(RegistryQueryResponse {
                 server: self,
@@ -228,6 +261,8 @@ impl RegistryQuery for Server {
                 }
                 // SPDX-SnippetEnd
                 let can_impersonate = access_token.has_permission(Permission::Impersonate);
+                let is_scoped =
+                    !can_impersonate && scheduling::registry::is_scheduling_type(object_type);
                 let mut has_account_filter = false;
                 let indexes = object_type.indexes();
                 request.extract_filters(|property, op, value| match property {
@@ -237,7 +272,7 @@ impl RegistryQuery for Server {
                     #[cfg(feature = "enterprise")]
                     Property::MemberTenantId if access_token.tenant_id().is_some() => true,
                     // SPDX-SnippetEnd
-                    Property::AccountId if !can_impersonate => true,
+                    Property::AccountId if !can_impersonate && !is_scoped => true,
                     property => {
                         let Some(index) = indexes.iter().find(|i| i.prop == property) else {
                             return false;
@@ -257,26 +292,13 @@ impl RegistryQuery for Server {
                                     .as_i64()
                                     .map(|value| RegistryFilterValue::from(value as u64))
                             }
-                            (IndexSchemaValueType::Enum, serde_json::Value::String(value))
-                                if (property == Property::Type
-                                    && object_type == ObjectType::Account) =>
-                            {
-                                AccountType::parse(&value)
-                                    .map(|id| RegistryFilterValue::from(id.to_id()))
+                            (IndexSchemaValueType::Date, serde_json::Value::String(value)) => {
+                                UTCDateTime::from_str(&value)
+                                    .ok()
+                                    .map(|date| RegistryFilterValue::from(date.timestamp() as u64))
                             }
-                            (IndexSchemaValueType::Enum, serde_json::Value::String(value))
-                                if (property == Property::Kind
-                                    && object_type == ObjectType::Account) =>
-                            {
-                                ResourceKind::parse(&value)
-                                    .map(|id| RegistryFilterValue::from(id.to_id()))
-                            }
-                            (IndexSchemaValueType::Enum, serde_json::Value::String(value))
-                                if (property == Property::Status
-                                    && object_type == ObjectType::ExternalPublicKey) =>
-                            {
-                                ExternalPublicKeyStatus::parse(&value)
-                                    .map(|id| RegistryFilterValue::from(id.to_id()))
+                            (IndexSchemaValueType::Enum, serde_json::Value::String(value)) => {
+                                enum_filter_value(object_type, property, &value)
                             }
                             (IndexSchemaValueType::Boolean, serde_json::Value::Bool(value)) => {
                                 Some(RegistryFilterValue::from(value))
@@ -309,15 +331,42 @@ impl RegistryQuery for Server {
                         }
                     }
                 })?;
-                if !has_account_filter {
-                    query = query.with_account(request.account_id.document_id());
-                }
+                let scopes = if is_scoped {
+                    Some(
+                        scheduling::registry::shared_scopes(
+                            self,
+                            access_token,
+                            object_type,
+                            request.account_id.document_id(),
+                        )
+                        .await?,
+                    )
+                } else {
+                    if !has_account_filter {
+                        query = query.with_account(request.account_id.document_id());
+                    }
+                    None
+                };
 
-                let params = request
-                    .extract_parameters(self.core.jmap.query_max_results, Some(Property::Id))?;
+                let params = request.extract_parameters(
+                    self.core.jmap.query_max_results,
+                    scopes.is_none().then_some(Property::Id),
+                )?;
 
                 let mut position = None;
-                let matches = if query.has_filters() || params.sort_by == Property::Id {
+                let matches = if let Some(scopes) = &scopes {
+                    let mut ids = Vec::new();
+                    for scope in scopes {
+                        let mut scoped = store::registry::RegistryQuery::new(object_type);
+                        scoped.filters.reserve(query.filters.len() + 1);
+                        scoped.filters.push(scope.clone());
+                        scoped.filters.extend_from_slice(&query.filters);
+                        ids.extend(self.registry().query::<Vec<Id>>(scoped).await?);
+                    }
+                    ids.sort_unstable();
+                    ids.dedup();
+                    Some(ids)
+                } else if query.has_filters() || params.sort_by == Property::Id {
                     let page = self
                         .registry()
                         .query_page::<Vec<Id>>(params.paged(query))
@@ -361,7 +410,19 @@ impl RegistryQuery for Server {
                             ));
                         };
 
-                        if index.typ == IndexSchemaType::Search {
+                        if let (Some(scopes), Some(ids)) = (&scopes, &matches)
+                            && let Some(sorted) = scheduling::registry::sort_scoped(
+                                self,
+                                object_type,
+                                index.prop,
+                                scopes,
+                                ids,
+                                params.sort_ascending,
+                            )
+                            .await?
+                        {
+                            sorted
+                        } else if index.typ == IndexSchemaType::Search {
                             self.registry()
                                 .sort_by_index(
                                     object_type,
@@ -398,6 +459,32 @@ impl RegistryQuery for Server {
                 response.build()
             }
         }
+    }
+}
+
+fn enum_filter_value(
+    object_type: ObjectType,
+    property: Property,
+    value: &str,
+) -> Option<RegistryFilterValue> {
+    fn id<T: EnumImpl>(value: &str) -> Option<RegistryFilterValue> {
+        T::parse(value).map(|value| RegistryFilterValue::from(value.to_id()))
+    }
+    match (object_type, property) {
+        (ObjectType::Account, Property::Type) => id::<AccountType>(value),
+        (ObjectType::Account, Property::Kind) => id::<ResourceKind>(value),
+        (ObjectType::ExternalPublicKey, Property::Status) => id::<ExternalPublicKeyStatus>(value),
+        (ObjectType::ExternalPublicKey, Property::Kind) => id::<PublicKeyKind>(value),
+        (ObjectType::Booking, Property::Status) => id::<BookingStatus>(value),
+        (ObjectType::Poll, Property::Status) => id::<PollStatus>(value),
+        (ObjectType::PollResponse, Property::Status) => id::<PollResponseStatus>(value),
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        (ObjectType::MessagingGateway, Property::Type) => id::<MessagingGatewayType>(value),
+        // SPDX-SnippetEnd
+        _ => None,
     }
 }
 

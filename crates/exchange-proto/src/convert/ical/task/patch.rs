@@ -29,7 +29,7 @@ use crate::{
         blob::TaskRecur,
         ical::{
             eas::{is_display_alarm, set_reminder},
-            patch::{TimeTarget, remove_other, set_text, set_value},
+            patch::{TimeTarget, remove_other, set_html_description, set_text, set_value},
             props::{
                 CDO_IMPORTANCE_NAME, COMMON_END, COMMON_START, Lid, PERSONAL_CLASS, REMINDER_DELTA,
                 REMINDER_SET, REMINDER_SIGNAL_TIME, REMINDER_TIME, importance, sensitivity,
@@ -87,7 +87,9 @@ fn field(key: PropKeyRef<'_>) -> Option<Field> {
             tags::BODY => Field::Body,
             tags::SENSITIVITY => Field::Sensitivity,
             tags::IMPORTANCE => Field::Importance,
-            tags::SUBJECT_PREFIX | tags::NORMALIZED_SUBJECT | tags::MESSAGE_CLASS => Field::Derived,
+            tags::SUBJECT_PREFIX | tags::NORMALIZED_SUBJECT | tags::MESSAGE_CLASS | tags::HTML => {
+                Field::Derived
+            }
             _ => return None,
         }),
         PropKeyRef::Lid { set, lid } => LID_FIELDS
@@ -177,8 +179,10 @@ pub(crate) fn task(
     let mut reminder_time = None;
     let mut recurrence = Recurrence::default();
     let mut pending_due = None;
+    let html = changes.text(tags::HTML);
     for (key, value) in changes.iter() {
         let applied = match (field(key.as_ref()), value) {
+            (Some(Field::Body), _) if html.is_some() => true,
             (Some(Field::Recurring), OwnedPropValue::Bool(recurring)) => {
                 recurrence.cleared |= !*recurring;
                 true
@@ -221,6 +225,9 @@ pub(crate) fn task(
         && let Some(subject) = changes.composed_subject()
     {
         set_text(component, ICalendarProperty::Summary, &subject);
+    }
+    if let Some(html) = html {
+        set_html_description(component, html, changes.text(tags::BODY));
     }
     if let Some(due) = pending_due {
         materialize_due(component, due);

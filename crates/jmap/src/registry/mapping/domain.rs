@@ -21,9 +21,11 @@ use registry::{
     },
     types::map::Map,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 use types::id::Id;
-use utils::outbound::{OutboundError, OutboundPolicy};
+use utils::outbound::{
+    OutboundAccess, OutboundError, OutboundPolicy, OutboundTarget, TrustedDestinations,
+};
 
 const MAX_HOSTNAME_LEN: usize = 253;
 const MAX_LABEL_LEN: usize = 63;
@@ -279,7 +281,11 @@ pub(crate) async fn validate_dns_server(
 ) -> ValidationResult {
     if outbound_policy == OutboundPolicy::PublicOnly
         && old_dns.is_none_or(|old_dns| old_dns != dns)
-        && let Err((property, err)) = validate_dns_server_destination(dns).await
+        && let Err((property, err)) = validate_dns_server_destination(
+            dns,
+            &set.server.core.network.tenant_trusted_destinations,
+        )
+        .await
     {
         return Ok(Err(SetError::invalid_properties()
             .with_property(property)
@@ -298,48 +304,56 @@ pub(crate) async fn validate_dns_server(
     Ok(Ok(response))
 }
 
-async fn validate_dns_server_destination(dns: &DnsServer) -> Result<(), (Property, OutboundError)> {
-    let policy = OutboundPolicy::PublicOnly;
-    let check_url = |url: &str| {
-        policy
+fn host_url(host: &str) -> Cow<'_, str> {
+    if host.contains("://") {
+        Cow::Borrowed(host)
+    } else {
+        Cow::Owned(format!("https://{host}"))
+    }
+}
+
+async fn validate_dns_server_destination(
+    dns: &DnsServer,
+    trusted: &Arc<TrustedDestinations>,
+) -> Result<(), (Property, OutboundError)> {
+    let access = OutboundAccess::Listed(trusted.clone());
+    let check_url = |url: &str, property: Property| {
+        access
             .parse_url(url)
             .map(|_| ())
-            .map_err(|err| (Property::Url, err))
-    };
-    let check_host = |host: &str| {
-        if host.contains("://") {
-            policy.parse_url(host)
-        } else {
-            policy.parse_url(&format!("https://{host}"))
-        }
-        .map(|_| ())
-        .map_err(|err| (Property::Host, err))
+            .map_err(|err| (property, err))
     };
 
     match dns {
-        DnsServer::Tsig(server) => policy
+        DnsServer::Tsig(server) => access
             .check_ip(server.host.into_inner())
             .map_err(|err| (Property::Host, err)),
-        DnsServer::BluecatV2(server) => check_url(&server.url),
-        DnsServer::Cpanel(server) => check_url(&server.url),
-        DnsServer::Plesk(server) => check_url(&server.url),
+        DnsServer::BluecatV2(server) => check_url(&server.url, Property::Url),
+        DnsServer::Cpanel(server) => check_url(&server.url, Property::Url),
+        DnsServer::Plesk(server) => check_url(&server.url, Property::Url),
         DnsServer::PowerDns(server) => server
             .url
             .as_deref()
             .ok_or((Property::Url, OutboundError::MissingHost))
-            .and_then(check_url),
-        DnsServer::UltraDns(server) => server.url.as_deref().map_or(Ok(()), check_url),
-        DnsServer::EdgeDns(server) => check_host(&server.host),
-        DnsServer::Infoblox(server) => check_host(&server.host),
+            .and_then(|url| check_url(url, Property::Url)),
+        DnsServer::UltraDns(server) => server
+            .url
+            .as_deref()
+            .map_or(Ok(()), |url| check_url(url, Property::Url)),
+        DnsServer::EdgeDns(server) => check_url(&host_url(&server.host), Property::Host),
+        DnsServer::Infoblox(server) => check_url(&host_url(&server.host), Property::Host),
         DnsServer::Volcengine(server) => {
-            if server
-                .scheme
+            let url = server.host.as_deref().map(host_url);
+            let is_listed = url
                 .as_deref()
-                .is_some_and(|scheme| !scheme.eq_ignore_ascii_case("https"))
-            {
+                .is_some_and(|url| trusted.contains(OutboundTarget::Url(url)));
+            if server.scheme.as_deref().is_some_and(|scheme| {
+                !scheme.eq_ignore_ascii_case("https")
+                    && !(is_listed && scheme.eq_ignore_ascii_case("http"))
+            }) {
                 Err((Property::Scheme, OutboundError::InsecureScheme))
             } else {
-                server.host.as_deref().map_or(Ok(()), check_host)
+                url.map_or(Ok(()), |url| check_url(&url, Property::Host))
             }
         }
         DnsServer::GoogleCloudDns(server) => {
@@ -350,10 +364,7 @@ async fn validate_dns_server_destination(dns: &DnsServer) -> Result<(), (Propert
                 .ok()
                 .and_then(|account| account.token_uri)
                 .map_or(Ok(()), |token_uri| {
-                    policy
-                        .parse_url(&token_uri)
-                        .map(|_| ())
-                        .map_err(|err| (Property::ServiceAccountJson, err))
+                    check_url(&token_uri, Property::ServiceAccountJson)
                 })
         }
         _ => Ok(()),

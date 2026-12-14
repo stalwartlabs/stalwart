@@ -18,6 +18,7 @@ use crate::{
         JSCalendarVirtualLocationFeature,
         ext::JSCalendarObjectExt,
         import::{ICalendarParams, ParamValues, PropertyMap},
+        sent_by,
     },
 };
 use jmap_tools::{Key, Map, Value};
@@ -227,7 +228,8 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                 }
                 ICalendarParameterName::SentBy => {
                     if let Some(text) = param.take_value().into_text() {
-                        self.set(JSCalendarProperty::SentBy, Value::Str(text));
+                        let address = sent_by::address_from_uri(&text).map_or(text, Cow::Owned);
+                        self.set(JSCalendarProperty::SentBy, Value::Str(address));
                     }
                 }
                 ICalendarParameterName::Fmttype => {

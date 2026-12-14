@@ -182,7 +182,11 @@ impl RegistryStore {
                 object,
                 allowed_orphan_types,
             } => {
-                return if object_id.object().flags() & OBJ_SINGLETON == 0 {
+                let flags = object_id.object().flags();
+                return if flags & OBJ_SINGLETON == 0
+                    || (flags & OBJ_ACCOUNT_SINGLETON == OBJ_ACCOUNT_SINGLETON
+                        && !object_id.id().is_singleton())
+                {
                     Box::pin(self.delete(object_id, object, allowed_orphan_types)).await
                 } else {
                     Ok(RegistryWriteResult::CannotDeleteSingleton)

@@ -368,6 +368,10 @@ async fn insert_safe_defaults(bp: &mut Bootstrap) -> trc::Result<()> {
         }
     }
 
+    if !is_recovery_mode {
+        insert_public_link_key(bp).await?;
+    }
+
     if bp.registry.count_object(ObjectType::Role).await? == 0 {
         let permissions = DefaultPermissions::default();
         let roles = [
@@ -699,5 +703,53 @@ pub async fn insert_oidc_provider(bp: &mut Bootstrap) -> trc::Result<()> {
             .await?;
     }
 
+    Ok(())
+}
+
+async fn insert_public_link_key(bp: &mut Bootstrap) -> trc::Result<()> {
+    const PUBLIC_LINK_KEY_LEN: usize = 48;
+
+    let object_id = ObjectType::CalendarScheduling.singleton();
+    let old_object = bp.registry.get(object_id).await?;
+    let mut scheduling = old_object
+        .as_ref()
+        .map(|old_object| CalendarScheduling::from(old_object.clone()))
+        .unwrap_or_default();
+    if !matches!(scheduling.public_link_key, SecretTextOptional::None) {
+        return Ok(());
+    }
+    scheduling.public_link_key = SecretTextOptional::Text(SecretTextValue {
+        secret: rng()
+            .sample_iter(Alphanumeric)
+            .take(PUBLIC_LINK_KEY_LEN)
+            .map(char::from)
+            .collect(),
+    });
+    let result = match &old_object {
+        Some(old_object) => {
+            let new_object = Object {
+                inner: scheduling.into(),
+                revision: old_object.revision,
+            };
+            bp.registry
+                .write(RegistryWrite::update(
+                    Id::singleton(),
+                    &new_object,
+                    old_object,
+                ))
+                .await?
+        }
+        None => {
+            bp.registry
+                .write(RegistryWrite::insert(&scheduling.into()))
+                .await?
+        }
+    };
+    if !matches!(result, RegistryWriteResult::Success(_)) {
+        bp.build_error(
+            object_id,
+            format!("Failed to generate the public link key: {result}"),
+        );
+    }
     Ok(())
 }

@@ -66,11 +66,12 @@ impl CalendarWriter<'_, CalendarFieldSet> {
     ) -> trc::Result<Result<(ItemId<'static>, SentCopies), ItemError>> {
         let max_attendees = self.server.core.groupware.max_ical_attendees_per_instance;
         let now = Timestamp::now();
-        let edit = match CalendarEdit::from_item(item, max_attendees).and_then(|mut edit| {
-            edit.default_reminder();
-            edit.default_times(UtcSeconds(now.as_second()))
-                .map(|()| edit)
-        }) {
+        let edit = match CalendarEdit::from_item(item, max_attendees, self.items.request_zone)
+            .and_then(|mut edit| {
+                edit.default_reminder();
+                edit.default_times(UtcSeconds(now.as_second()))
+                    .map(|()| edit)
+            }) {
             Ok(edit) => edit,
             Err(err) => return Ok(Err(edit_error(err))),
         };
@@ -114,12 +115,12 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         changes: &[ItemChange<'_>],
         send: MeetingSend,
     ) -> trc::Result<Result<(ItemId<'static>, SentCopies), ItemError>> {
-        let mut edit =
-            CalendarEdit::new(self.server.core.groupware.max_ical_attendees_per_instance);
-        for change in changes {
-            if let Err(err) = edit.change(change) {
-                return Ok(Err(edit_error(err)));
-            }
+        let mut edit = CalendarEdit::new(
+            self.server.core.groupware.max_ical_attendees_per_instance,
+            self.items.request_zone,
+        );
+        if let Err(err) = edit.changes(changes) {
+            return Ok(Err(edit_error(err)));
         }
         let options = self.items.options();
         let organizer = self

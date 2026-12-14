@@ -9,8 +9,12 @@ include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 const TRADITIONAL_CHINESE: [&str; 4] = ["hant", "tw", "hk", "mo"];
 
 pub fn locale_or_default(name: &str) -> &'static Locale {
+    find_locale(name).unwrap_or(&EN_US_LOCALES)
+}
+
+pub fn find_locale(name: &str) -> Option<&'static Locale> {
     if let Some(locale) = locale(name) {
-        return locale;
+        return Some(locale);
     }
 
     let mut subtags = name.split(['_', '-']);
@@ -23,10 +27,10 @@ pub fn locale_or_default(name: &str) -> &'static Locale {
                 .any(|variant| subtag.eq_ignore_ascii_case(variant))
         })
     {
-        return &ZH_TW_LOCALES;
+        return Some(&ZH_TW_LOCALES);
     }
 
-    locale_by_language(language).unwrap_or(&EN_US_LOCALES)
+    locale_by_language(language)
 }
 
 #[cfg(all(test, stalwart_tests))]

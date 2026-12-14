@@ -381,6 +381,10 @@ impl TtlClock {
         expires > self.now()
     }
 
+    pub fn instant(&self, expires: u32) -> Option<Instant> {
+        self.0.checked_add(Duration::from_secs(u64::from(expires)))
+    }
+
     #[inline(always)]
     pub fn expires_in(&self, ttl: Duration) -> u32 {
         if !ttl.is_zero() {

@@ -10,7 +10,12 @@ use crate::{
     spawn_op,
 };
 use common::{
-    auth::AccessToken, network::SessionStream, sharing::EffectiveAcl,
+    auth::AccessToken,
+    network::SessionStream,
+    sharing::{
+        EffectiveAcl,
+        grants::{ShareUpdate, ShareViolation},
+    },
     storage::index::ObjectIndexBuilder,
 };
 use compact_str::ToCompactString;
@@ -291,11 +296,27 @@ impl<T: SessionStream> Session<T> {
             });
         }
 
-        if mailbox.acls.len() > data.server.core.groupware.max_shares_per_item {
-            return Err(trc::ImapEvent::Error
-                .into_err()
-                .details("Maximum shares per item exceeded")
-                .caused_by(trc::location!()));
+        let share_update = ShareUpdate {
+            collection: Collection::Mailbox,
+            owner_id: mailbox_id.account_id,
+            actor: (!access_token.is_member(mailbox_id.account_id))
+                .then(|| current_mailbox.inner.acls.effective_acl(&access_token)),
+            current: current_mailbox.inner.acls.as_slice(),
+            max_shares: data.server.core.groupware.max_shares_per_item,
+        };
+        if let Err(violation) = share_update.validate(&mailbox.acls) {
+            let err = trc::ImapEvent::Error.into_err().id(arguments.tag);
+            return Err(match violation {
+                ShareViolation::TooManyShares(_) => err
+                    .details("Maximum shares per item exceeded")
+                    .code(ResponseCode::Limit),
+                ShareViolation::OwnerShared => err
+                    .details("A mailbox cannot be shared with its owner.")
+                    .code(ResponseCode::Cannot),
+                ShareViolation::RightNotHeld => err
+                    .details("You cannot grant rights that you do not have yourself.")
+                    .code(ResponseCode::NoPerm),
+            });
         }
 
         let grants = mailbox

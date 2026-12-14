@@ -583,6 +583,24 @@ impl AccessToken {
         if let Some(scopes) = self.oauth_scopes() {
             types.intersection(&scope_data_types(scopes));
         }
+        for data_type in *types {
+            if data_type_permission(data_type)
+                .is_some_and(|permission| !self.has_permission(permission))
+            {
+                types.remove(data_type);
+            }
+        }
+    }
+
+    pub fn push_scope_matches(
+        &self,
+        previous: &AccessToken,
+        requested: Bitmap<DataType>,
+        subscribed: Bitmap<DataType>,
+    ) -> bool {
+        let mut types = requested;
+        self.restrict_data_types(&mut types);
+        types == subscribed && self.member_ids().eq(previous.member_ids())
     }
 
     #[inline(always)]
@@ -1305,6 +1323,31 @@ fn hash_credential_permissions(hasher: &mut AHasher, permissions: &structs::Cred
             3u8.hash(hasher);
             permissions.permissions.as_slice().hash(hasher);
         }
+    }
+}
+
+const fn data_type_permission(data_type: DataType) -> Option<Permission> {
+    match data_type {
+        DataType::Email | DataType::EmailDelivery | DataType::Mdn => Some(Permission::JmapEmailGet),
+        DataType::EmailSubmission => Some(Permission::JmapEmailSubmissionGet),
+        DataType::Mailbox => Some(Permission::JmapMailboxGet),
+        DataType::Thread => Some(Permission::JmapThreadGet),
+        DataType::Identity => Some(Permission::JmapIdentityGet),
+        DataType::SearchSnippet => Some(Permission::JmapSearchSnippetGet),
+        DataType::VacationResponse => Some(Permission::JmapVacationResponseGet),
+        DataType::SieveScript => Some(Permission::JmapSieveScriptGet),
+        DataType::Calendar => Some(Permission::JmapCalendarGet),
+        DataType::CalendarEvent | DataType::CalendarAlert => Some(Permission::JmapCalendarEventGet),
+        DataType::CalendarEventNotification => Some(Permission::JmapCalendarEventNotificationGet),
+        DataType::ParticipantIdentity => Some(Permission::JmapParticipantIdentityGet),
+        DataType::AddressBook => Some(Permission::JmapAddressBookGet),
+        DataType::ContactCard => Some(Permission::JmapContactCardGet),
+        DataType::FileNode => Some(Permission::JmapFileNodeGet),
+        DataType::Principal => Some(Permission::JmapPrincipalGet),
+        DataType::PushSubscription => Some(Permission::JmapPushSubscriptionGet),
+        DataType::Quota => Some(Permission::JmapQuotaGet),
+        DataType::ShareNotification => Some(Permission::JmapShareNotificationGet),
+        DataType::Core | DataType::None => None,
     }
 }
 

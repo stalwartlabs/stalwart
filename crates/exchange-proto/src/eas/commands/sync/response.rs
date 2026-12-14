@@ -148,7 +148,7 @@ fn encode_instance_id(enc: &mut Encoder, instance_id: Option<EasDateTime>) {
         && enc.allows(asb::INSTANCE_ID)
     {
         enc.text_with(asb::INSTANCE_ID, |out| {
-            instance_id.write(out, EasDateForm::Punctuated)
+            instance_id.write(out, EasDateForm::Compact)
         });
     }
 }

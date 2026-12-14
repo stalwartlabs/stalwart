@@ -1205,7 +1205,7 @@ const COMMENT_FOLD: Fold<'static> = Fold {
     ..Fold::HEADER
 };
 
-fn reply_lines(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn reply_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut start = 0;
     memchr2_iter(b'\r', b'\n', text.as_bytes())
         .chain(once(text.len()))

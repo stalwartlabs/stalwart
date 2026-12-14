@@ -14,7 +14,7 @@ use super::{
         visible_ref,
     },
 };
-use crate::identity::{DirectoryRef, deployment_guid, directory_dn, legacy_dn};
+use crate::identity::{DirectoryRef, deployment_guid, directory_dn, home_mdb_dn, legacy_dn};
 use ahash::AHashSet;
 use common::{
     Server,
@@ -23,7 +23,10 @@ use common::{
 };
 use exchange_proto::{
     common::Guid,
-    ids::entryid::{AddressBookEntryId, EntryId, EphemeralEntryId},
+    ids::{
+        entryid::{AddressBookEntryId, EntryId, EphemeralEntryId},
+        essdn::LegacyDn,
+    },
     mapi::nspi::{MinimalId, NspiStatus, tags::DT_MAILUSER},
 };
 use registry::schema::{enums::ResourceKind, structs::Account};
@@ -61,6 +64,7 @@ pub struct AbEntry {
     pub smtp: Box<str>,
     pub proxies: Box<[Box<str>]>,
     pub dn: Box<str>,
+    pub home_mdb: Option<Box<str>>,
     pub permanent_id: Box<[u8]>,
     pub ephemeral_id: Box<[u8]>,
     pub search_key: Box<[u8]>,
@@ -600,6 +604,10 @@ pub(crate) async fn entry(
     search_key.extend_from_slice(SEARCH_KEY_PREFIX);
     search_key.extend(dn.as_str().bytes().map(|b| b.to_ascii_uppercase()));
     search_key.push(0);
+    let home_mdb = match kind {
+        AbKind::User => home_mdb_dn(principal, &smtp).map(LegacyDn::into_boxed_str),
+        AbKind::List => None,
+    };
     Ok(Some(AbEntry {
         principal,
         mid,
@@ -610,6 +618,7 @@ pub(crate) async fn entry(
         smtp,
         proxies: proxies.into_boxed_slice(),
         dn: dn.as_str().into(),
+        home_mdb,
         permanent_id: permanent_id.into_boxed_slice(),
         ephemeral_id: ephemeral_id.into_boxed_slice(),
         search_key: search_key.into_boxed_slice(),

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use std::str::FromStr;
+use std::{borrow::Cow, str::FromStr};
 
 use bytes::Bytes;
 
@@ -22,6 +22,7 @@ use jiff::{
     SignedDuration, Timestamp,
     civil::{Date, DateTime, Time},
 };
+use mail_parser::decoders::html::html_to_text;
 use smallvec::smallvec;
 
 use super::{
@@ -33,7 +34,7 @@ use super::{
     props::*,
     series::{Series, TimeForm, recurrence_rules, time_form},
     signal::SignalEdit,
-    to_message::{alarm_fire, other_text, tz_definition},
+    to_message::{alarm_fire, first_text, html_description, other_text, tz_definition},
 };
 use crate::{
     common::time::FileTime,
@@ -43,12 +44,15 @@ use crate::{
             AppointmentRecur, ExceptionInfo, PatternType, RecurAnchor, RecurrencePattern,
             RuleCount, TzDefinition, local_from_minutes, local_minutes, with_seconds_of,
         },
+        mime::is_plain_text_echo,
         model::{LossKind, PatchReport, PropBag},
         tags::{self, KEYWORDS_NAME},
     },
     mapi::prop::{OwnedPropValue, PropKeyRef, sets::PS_PUBLIC_STRINGS},
 };
 
+pub(super) const HTML_CONTENT_TYPE: &str = "text/html";
+pub(super) const PLAIN_CONTENT_TYPE: &str = "text/plain";
 const DEFAULT_REMINDER_MINUTES: u32 = 15;
 const REMINDER_CLIENT_DEFAULT: i32 = 0x5AE9_80E1;
 const SECONDS_PER_MINUTE: i64 = 60;
@@ -120,9 +124,11 @@ fn field(key: PropKeyRef<'_>) -> Option<Field> {
             tags::BODY => Field::Body,
             tags::SENSITIVITY => Field::Sensitivity,
             tags::IMPORTANCE => Field::Importance,
-            tags::START_DATE | tags::END_DATE | tags::SUBJECT_PREFIX | tags::NORMALIZED_SUBJECT => {
-                Field::Derived
-            }
+            tags::START_DATE
+            | tags::END_DATE
+            | tags::SUBJECT_PREFIX
+            | tags::NORMALIZED_SUBJECT
+            | tags::HTML => Field::Derived,
             _ => return None,
         }),
         PropKeyRef::Lid { set, lid } => LID_FIELDS
@@ -202,12 +208,14 @@ pub(super) fn event(
     let (is_master, is_main) = Series::new(ical).map_or((false, false), |series| {
         (series.master == Some(target), series.main == target)
     });
+    let html = changes.text(tags::HTML);
     for (key, value) in changes.iter() {
         let Some(field) = field(key.as_ref()) else {
             report.unmapped.set(key.clone(), value.clone());
             continue;
         };
         let field = match field {
+            Field::Body if html.is_some() => Field::Derived,
             Field::Invited
             | Field::LastSequence
             | Field::SequenceTime
@@ -228,6 +236,11 @@ pub(super) fn event(
         && let Some(component) = ical.components.get_mut(target)
     {
         set_text(component, ICalendarProperty::Summary, &subject);
+    }
+    if let Some(html) = html
+        && let Some(component) = ical.components.get_mut(target)
+    {
+        set_html_description(component, html, changes.text(tags::BODY));
     }
     let mut replaced = None;
     if let Some(blob) = pending.recur {
@@ -1814,11 +1827,76 @@ pub(super) fn set_disallow_counter(component: &mut ICalendarComponent, disallow:
 }
 
 pub(super) fn set_text(component: &mut ICalendarComponent, name: ICalendarProperty, text: &str) {
+    if name == ICalendarProperty::Description && !detach_description(component, text) {
+        return;
+    }
     if text.is_empty() {
         component.entries.retain(|entry| entry.name != name);
     } else {
         set_value(component, name, ICalendarValue::Text(text.into()));
     }
+}
+
+pub(super) fn set_html_description(
+    component: &mut ICalendarComponent,
+    html: &str,
+    text: Option<&str>,
+) {
+    if html.trim().is_empty() {
+        set_text(
+            component,
+            ICalendarProperty::Description,
+            text.unwrap_or_default(),
+        );
+        return;
+    }
+    let derived = match text.map(str::trim_end).filter(|text| !text.is_empty()) {
+        Some(text) => Cow::Borrowed(text),
+        None => {
+            let mut text = html_to_text(html);
+            text.truncate(text.trim_end().len());
+            Cow::Owned(text)
+        }
+    };
+    if html_description(component).is_none()
+        && first_text(component, &ICalendarProperty::Description)
+            .is_some_and(|stored| is_plain_text_echo(html, stored))
+    {
+        return;
+    }
+    component.entries.retain(|entry| {
+        !matches!(
+            entry.name,
+            ICalendarProperty::Description | ICalendarProperty::StyledDescription
+        )
+    });
+    component.entries.push(
+        ICalendarEntry::new(ICalendarProperty::StyledDescription)
+            .with_param(ICalendarParameter::fmttype(HTML_CONTENT_TYPE.to_string()))
+            .with_value(html.to_string()),
+    );
+    if !derived.is_empty() {
+        component.entries.push(
+            ICalendarEntry::new(ICalendarProperty::Description)
+                .with_param(ICalendarParameter::derived(true))
+                .with_value(derived.into_owned()),
+        );
+    }
+}
+
+fn detach_description(component: &mut ICalendarComponent, text: &str) -> bool {
+    if let Some(entry) = component.property_mut(&ICalendarProperty::Description) {
+        if entry.values.first().and_then(|v| v.as_text()) == Some(text) {
+            return false;
+        }
+        entry
+            .params
+            .retain(|param| param.name != ICalendarParameterName::Derived);
+    }
+    component
+        .entries
+        .retain(|entry| entry.name != ICalendarProperty::StyledDescription);
+    true
 }
 
 pub(super) fn set_value(

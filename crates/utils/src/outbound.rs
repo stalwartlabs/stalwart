@@ -12,6 +12,7 @@ use reqwest::{
 use std::{
     fmt::{self, Display},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
+    sync::Arc,
 };
 use url::Host;
 
@@ -21,6 +22,33 @@ pub enum OutboundPolicy {
     PublicOnly,
     PublicSignedData,
 }
+
+#[derive(Debug, Clone)]
+pub enum OutboundAccess {
+    Policy(OutboundPolicy),
+    Listed(Arc<TrustedDestinations>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrustedDestinations {
+    networks: Vec<IpNetwork>,
+    hosts: Vec<Box<str>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum OutboundTarget<'x> {
+    Url(&'x str),
+    Ip(IpAddr),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IpNetwork {
+    V4 { addr: u32, mask: u32 },
+    V6 { addr: u128, mask: u128 },
+}
+
+const MAX_LABEL_LEN: usize = 63;
+const MAX_HOST_LEN: usize = 253;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Redirects {
@@ -51,20 +79,20 @@ pub enum RedirectDecision {
 #[derive(Debug, Clone)]
 pub struct OutboundClient {
     client: Option<Client>,
-    policy: OutboundPolicy,
+    access: OutboundAccess,
 }
 
 impl Default for OutboundClient {
     fn default() -> Self {
         OutboundClient {
             client: None,
-            policy: OutboundPolicy::PublicOnly,
+            access: OutboundAccess::Policy(OutboundPolicy::PublicOnly),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct PublicResolver;
+#[derive(Debug, Clone, Default)]
+struct PublicResolver(Option<Arc<TrustedDestinations>>);
 
 #[cfg(all(stalwart_tests, not(test)))]
 pub static TEST_HTTPS_ORIGIN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
@@ -130,8 +158,214 @@ impl OutboundPolicy {
     }
 }
 
+impl OutboundAccess {
+    pub fn parse_url(&self, url: &str) -> Result<Url, OutboundError> {
+        let url = Url::parse(url).map_err(|_| OutboundError::InvalidUrl)?;
+        self.check_url(&url).map(|_| url)
+    }
+
+    pub fn check_url(&self, url: &Url) -> Result<(), OutboundError> {
+        match self {
+            OutboundAccess::Policy(policy) => policy.check_url(url),
+            OutboundAccess::Listed(trusted) if trusted.contains_url(url) => Ok(()),
+            OutboundAccess::Listed(_) => OutboundPolicy::PublicOnly.check_url(url),
+        }
+    }
+
+    pub fn check_ip(&self, ip: IpAddr) -> Result<(), OutboundError> {
+        match self {
+            OutboundAccess::Policy(policy) => policy.check_ip(ip),
+            OutboundAccess::Listed(trusted) if trusted.contains_ip(ip) => Ok(()),
+            OutboundAccess::Listed(_) => OutboundPolicy::PublicOnly.check_ip(ip),
+        }
+    }
+}
+
+impl From<OutboundPolicy> for OutboundAccess {
+    fn from(policy: OutboundPolicy) -> Self {
+        OutboundAccess::Policy(policy)
+    }
+}
+
+impl TrustedDestinations {
+    pub fn parse<'x>(
+        entries: impl IntoIterator<Item = &'x str>,
+        mut on_invalid: impl FnMut(&'x str),
+    ) -> Self {
+        let mut trusted = TrustedDestinations::default();
+        for entry in entries {
+            if !trusted.add(entry) {
+                on_invalid(entry);
+            }
+        }
+        trusted
+    }
+
+    fn add(&mut self, entry: &str) -> bool {
+        let entry = entry.trim();
+        if let Some((addr, prefix)) = entry.split_once('/') {
+            match (addr.parse::<IpAddr>(), prefix.parse::<u8>()) {
+                (Ok(addr), Ok(prefix)) => IpNetwork::new(addr, prefix)
+                    .map(|network| self.networks.push(network))
+                    .is_some(),
+                _ => false,
+            }
+        } else if let Ok(addr) = entry.parse::<IpAddr>() {
+            self.networks.push(IpNetwork::host(addr));
+            true
+        } else {
+            let host = entry.trim_end_matches('.').to_ascii_lowercase();
+            if is_host_name(&host) {
+                self.hosts.push(host.into_boxed_str());
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.networks.is_empty() && self.hosts.is_empty()
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    pub fn tenant_access(
+        self: &Arc<Self>,
+        is_tenant: bool,
+        target: OutboundTarget<'_>,
+    ) -> OutboundAccess {
+        if is_tenant {
+            self.access_for(OutboundPolicy::PublicOnly, target)
+        } else {
+            OutboundAccess::Policy(OutboundPolicy::Trusted)
+        }
+    }
+    // SPDX-SnippetEnd
+
+    pub fn access_for(
+        self: &Arc<Self>,
+        policy: OutboundPolicy,
+        target: OutboundTarget<'_>,
+    ) -> OutboundAccess {
+        if policy == OutboundPolicy::PublicOnly && self.contains(target) {
+            OutboundAccess::Listed(self.clone())
+        } else {
+            OutboundAccess::Policy(policy)
+        }
+    }
+
+    pub fn contains(&self, target: OutboundTarget<'_>) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        match target {
+            OutboundTarget::Ip(ip) => self.contains_ip(ip),
+            OutboundTarget::Url(url) => {
+                Url::parse(url.trim()).is_ok_and(|url| self.contains_url(&url))
+            }
+        }
+    }
+
+    fn contains_url(&self, url: &Url) -> bool {
+        match url.host() {
+            Some(Host::Domain(domain)) => self.contains_host(domain),
+            Some(Host::Ipv4(ip)) => self.contains_ip(IpAddr::V4(ip)),
+            Some(Host::Ipv6(ip)) => self.contains_ip(IpAddr::V6(ip)),
+            None => false,
+        }
+    }
+
+    fn contains_ip(&self, ip: IpAddr) -> bool {
+        self.networks.iter().any(|network| network.contains(ip))
+    }
+
+    fn contains_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.');
+        self.hosts
+            .iter()
+            .any(|trusted| host.eq_ignore_ascii_case(trusted))
+    }
+}
+
+impl IpNetwork {
+    fn new(addr: IpAddr, prefix: u8) -> Option<Self> {
+        match addr {
+            IpAddr::V4(addr) if prefix <= 32 => {
+                let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+                Some(IpNetwork::V4 {
+                    addr: u32::from(addr) & mask,
+                    mask,
+                })
+            }
+            IpAddr::V6(addr) if prefix <= 128 => {
+                let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+                Some(IpNetwork::V6 {
+                    addr: u128::from(addr) & mask,
+                    mask,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn host(addr: IpAddr) -> Self {
+        match addr {
+            IpAddr::V4(addr) => IpNetwork::V4 {
+                addr: u32::from(addr),
+                mask: u32::MAX,
+            },
+            IpAddr::V6(addr) => IpNetwork::V6 {
+                addr: u128::from(addr),
+                mask: u128::MAX,
+            },
+        }
+    }
+
+    fn contains(self, ip: IpAddr) -> bool {
+        match (self, ip) {
+            (IpNetwork::V4 { addr, mask }, IpAddr::V4(ip)) => u32::from(ip) & mask == addr,
+            (IpNetwork::V4 { addr, mask }, IpAddr::V6(ip)) => ip
+                .to_ipv4_mapped()
+                .is_some_and(|ip| u32::from(ip) & mask == addr),
+            (IpNetwork::V6 { addr, mask }, IpAddr::V6(ip)) => u128::from(ip) & mask == addr,
+            (IpNetwork::V6 { addr, mask }, IpAddr::V4(ip)) => {
+                u128::from(ip.to_ipv6_mapped()) & mask == addr
+            }
+        }
+    }
+}
+
+fn is_host_name(name: &str) -> bool {
+    name.len() <= MAX_HOST_LEN
+        && name
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| !is_numeric_label(tld))
+        && name.split('.').all(|label| {
+            matches!(label.as_bytes(), [first, .., last] | [first @ last]
+                if first.is_ascii_alphanumeric() && last.is_ascii_alphanumeric())
+                && label.len() <= MAX_LABEL_LEN
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn is_numeric_label(label: &str) -> bool {
+    match label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => label.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
 impl Redirects {
-    pub fn decide(self, policy: OutboundPolicy, next: &Url, previous: &[Url]) -> RedirectDecision {
+    pub fn decide(self, access: &OutboundAccess, next: &Url, previous: &[Url]) -> RedirectDecision {
         let (max_redirects, same_organization) = match self {
             Redirects::None => return RedirectDecision::Stop,
             Redirects::Limited(max_redirects) => (max_redirects, false),
@@ -146,27 +380,29 @@ impl Redirects {
             RedirectDecision::Stop
         } else if previous.len() > max_redirects {
             RedirectDecision::Reject(OutboundError::TooManyRedirects)
-        } else if let Err(err) = policy.check_url(next) {
+        } else if let Err(err) = access.check_url(next) {
             RedirectDecision::Reject(err)
         } else {
             RedirectDecision::Follow
         }
     }
 
-    fn into_policy(self, policy: OutboundPolicy) -> Policy {
-        match (self, policy) {
+    fn into_policy(self, access: &OutboundAccess) -> Policy {
+        match (self, access) {
             (Redirects::None, _) => Policy::none(),
-            (Redirects::Limited(max_redirects), OutboundPolicy::Trusted) => {
-                Policy::limited(max_redirects)
-            }
-            (redirects, policy) => {
-                Policy::custom(move |attempt| redirects.attempt(policy, attempt))
+            (
+                Redirects::Limited(max_redirects),
+                OutboundAccess::Policy(OutboundPolicy::Trusted),
+            ) => Policy::limited(max_redirects),
+            (redirects, access) => {
+                let access = access.clone();
+                Policy::custom(move |attempt| redirects.attempt(&access, attempt))
             }
         }
     }
 
-    fn attempt(self, policy: OutboundPolicy, attempt: Attempt<'_>) -> Action {
-        match self.decide(policy, attempt.url(), attempt.previous()) {
+    fn attempt(self, access: &OutboundAccess, attempt: Attempt<'_>) -> Action {
+        match self.decide(access, attempt.url(), attempt.previous()) {
             RedirectDecision::Follow => attempt.follow(),
             RedirectDecision::Stop => attempt.stop(),
             RedirectDecision::Reject(err) => attempt.error(err),
@@ -175,15 +411,26 @@ impl Redirects {
 }
 
 impl OutboundClient {
-    pub fn new(builder: ClientBuilder, policy: OutboundPolicy, redirects: Redirects) -> Self {
-        let builder = builder.redirect(redirects.into_policy(policy));
-        let builder = match policy {
-            OutboundPolicy::Trusted => builder,
-            OutboundPolicy::PublicOnly | OutboundPolicy::PublicSignedData => {
-                builder.no_proxy().dns_resolver(PublicResolver)
-            }
+    pub fn new(
+        builder: ClientBuilder,
+        access: impl Into<OutboundAccess>,
+        redirects: Redirects,
+    ) -> Self {
+        Self::new_inner(builder, access.into(), redirects)
+    }
+
+    fn new_inner(builder: ClientBuilder, access: OutboundAccess, redirects: Redirects) -> Self {
+        let builder = builder.redirect(redirects.into_policy(&access));
+        let builder = match &access {
+            OutboundAccess::Policy(OutboundPolicy::Trusted) => builder,
+            OutboundAccess::Policy(
+                OutboundPolicy::PublicOnly | OutboundPolicy::PublicSignedData,
+            ) => builder.no_proxy().dns_resolver(PublicResolver(None)),
+            OutboundAccess::Listed(trusted) => builder
+                .no_proxy()
+                .dns_resolver(PublicResolver(Some(trusted.clone()))),
         };
-        Self::build(builder, policy)
+        Self::build(builder, access)
     }
 
     pub fn with_proxy(
@@ -192,16 +439,17 @@ impl OutboundClient {
         redirects: Redirects,
         proxy: Proxy,
     ) -> Self {
+        let access = OutboundAccess::Policy(policy);
         Self::build(
             builder
-                .redirect(redirects.into_policy(policy))
+                .redirect(redirects.into_policy(&access))
                 .no_proxy()
                 .proxy(proxy),
-            policy,
+            access,
         )
     }
 
-    fn build(builder: ClientBuilder, policy: OutboundPolicy) -> Self {
+    fn build(builder: ClientBuilder, access: OutboundAccess) -> Self {
         let client = builder
             .build()
             .map_err(|err| {
@@ -213,7 +461,7 @@ impl OutboundClient {
             })
             .ok();
 
-        OutboundClient { client, policy }
+        OutboundClient { client, access }
     }
 
     pub fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, OutboundError> {
@@ -221,7 +469,7 @@ impl OutboundClient {
         if let Ok(origin) = TEST_HTTPS_ORIGIN.read()
             && let Some(origin) = origin.as_deref()
             && self
-                .policy
+                .access
                 .parse_url(url)
                 .is_ok_and(|url| url.host_str() != Some("localhost"))
             && let Some(path) = url
@@ -231,29 +479,29 @@ impl OutboundClient {
             return self.request_url(method, Url::parse(&format!("{origin}/{path}")).unwrap());
         }
 
-        self.request_url(method, self.policy.parse_url(url)?)
+        self.request_url(method, self.access.parse_url(url)?)
     }
 
     pub fn request_url(&self, method: Method, url: Url) -> Result<RequestBuilder, OutboundError> {
-        self.policy.check_url(&url)?;
+        self.access.check_url(&url)?;
         self.client
             .as_ref()
             .map(|client| client.request(method, url))
             .ok_or(OutboundError::Unavailable)
     }
-
-    pub fn policy(&self) -> OutboundPolicy {
-        self.policy
-    }
 }
 
 impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
+        let is_listed = self
+            .0
+            .as_ref()
+            .is_some_and(|trusted| trusted.contains_host(name.as_str()));
         Box::pin(async move {
             let mut addrs =
                 tokio::task::spawn_blocking(move || (name.as_str(), 0).to_socket_addrs())
                     .await??
-                    .filter(|addr| is_permitted_ip(addr.ip()))
+                    .filter(move |addr| is_listed || is_permitted_ip(addr.ip()))
                     .peekable();
 
             if addrs.peek().is_some() {

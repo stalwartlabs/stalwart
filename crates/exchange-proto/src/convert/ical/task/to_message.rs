@@ -12,6 +12,7 @@ use calcard::{
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
+use mail_parser::decoders::html::html_to_text;
 
 use super::{
     CLASS_TASK, DEFERRED, PERCENT_COMPLETE, PERCENT_DONE, STATUS_EXTENSION, TASK_BLOB_CAPACITY,
@@ -29,12 +30,12 @@ use crate::{
             },
             series::{Series, Span},
             to_message::{
-                alarm_fire, file_time, first_text, importance, keywords, other_text, sensitivity,
-                truncate_chars,
+                alarm_fire, description_text, file_time, first_text, html_body, html_description,
+                importance, keywords, other_text, sensitivity, truncate_chars,
             },
         },
         model::{MessageContent, PropBag},
-        tags::{self, KEYWORDS_NAME},
+        tags::{self, KEYWORDS_NAME, native_body},
     },
     mapi::prop::{OwnedPropValue, PropId, PropKey, sets::PS_PUBLIC_STRINGS},
 };
@@ -53,8 +54,14 @@ pub(crate) fn task(ical: &ICalendar) -> Result<MessageContent, ConvertError> {
         text(bag, tags::SUBJECT, subject);
         text(bag, tags::NORMALIZED_SUBJECT, subject);
     }
-    if let Some(body) = first_text(main, &ICalendarProperty::Description) {
-        text(bag, tags::BODY, body);
+    let html = html_description(main);
+    match (description_text(main), html) {
+        (Some(body), _) => text(bag, tags::BODY, body),
+        (None, Some(html)) => text(bag, tags::BODY, html_to_text(html).trim_end()),
+        (None, None) => {}
+    }
+    if let Some(html) = html {
+        html_body(bag, html, native_body::PLAIN);
     }
     if let Some(level) = main
         .property(&ICalendarProperty::Class)

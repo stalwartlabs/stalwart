@@ -7,6 +7,7 @@
 mod distlist;
 pub mod eas;
 mod patch;
+mod photo;
 pub(crate) mod props;
 mod related;
 mod sink;
@@ -24,6 +25,7 @@ use crate::{
 };
 
 pub use distlist::{AddressType, DISTLIST_CLASS, DistMember, DistTarget, MemberKind};
+pub use photo::ContactPhoto;
 
 pub fn is_contact_group(card: &VCard) -> bool {
     distlist::is_group(card)

@@ -174,7 +174,7 @@ jobs:
         run: |
           swap_dir=""
           for dir in /mnt /; do
-            if [ -d "$dir" ] && [ "$(df --output=avail -k "$dir" | tail -1)" -ge 18874368 ]; then
+            if [ -d "$dir" ] && [ "$(df --output=avail -k "$dir" | tail -1)" -ge 35651584 ]; then
               swap_dir="$dir"
               break
             fi
@@ -184,7 +184,7 @@ jobs:
             df -h
             exit 1
           fi
-          sudo fallocate -l 16G "${swap_dir%/}/swapfile"
+          sudo fallocate -l 32G "${swap_dir%/}/swapfile"
           sudo chmod 600 "${swap_dir%/}/swapfile"
           sudo mkswap "${swap_dir%/}/swapfile"
           sudo swapon "${swap_dir%/}/swapfile"
@@ -408,7 +408,7 @@ jobs:
         run: |
           swap_dir=""
           for dir in /mnt /; do
-            if [ -d "$dir" ] && [ "$(df --output=avail -k "$dir" | tail -1)" -ge 18874368 ]; then
+            if [ -d "$dir" ] && [ "$(df --output=avail -k "$dir" | tail -1)" -ge 35651584 ]; then
               swap_dir="$dir"
               break
             fi
@@ -418,7 +418,7 @@ jobs:
             df -h
             exit 1
           fi
-          sudo fallocate -l 16G "${swap_dir%/}/swapfile"
+          sudo fallocate -l 32G "${swap_dir%/}/swapfile"
           sudo chmod 600 "${swap_dir%/}/swapfile"
           sudo mkswap "${swap_dir%/}/swapfile"
           sudo swapon "${swap_dir%/}/swapfile"

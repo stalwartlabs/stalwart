@@ -3,6 +3,9 @@
 
     var KEY = 'stalwart-ui';
     var root = document.documentElement;
+    var LOAD_FAILED = 'This page could not be loaded. Please reload.';
+    var strings = {};
+    root.classList.add('l10n-pending');
     var media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
     var LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="95 84 500 90" role="img" aria-label="Stalwart">'
@@ -41,11 +44,120 @@
         writeStore(function (state) { state.theme = theme; });
     }
 
+    function uiText(key) {
+        var value = strings[key];
+        return typeof value === 'string' ? value : key;
+    }
+
     function labelToggle(button) {
-        button.setAttribute('aria-label', currentTheme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+        button.setAttribute('aria-label', uiText(currentTheme() === 'dark' ? 'common_theme_light' : 'common_theme_dark'));
+    }
+
+    function setStrings(table) {
+        strings = table;
+        var toggle = $('theme-toggle');
+        if (toggle) labelToggle(toggle);
+        root.classList.remove('l10n-pending');
     }
 
     applyTheme(storedTheme());
+
+    var LOCALES = ['en-US', 'es-ES', 'fr-FR', 'de-DE', 'it-IT', 'pt-PT', 'nl-NL', 'da-DK', 'ca-ES', 'el-GR',
+        'sv-SE', 'pl-PL', 'pt-BR', 'ru-RU', 'uk-UA', 'bg-BG', 'cs-CZ', 'sk-SK', 'sl-SI', 'hr-HR', 'lt-LT',
+        'hu-HU', 'ro-RO', 'fi-FI', 'nb-NO', 'tr-TR', 'zh-CN', 'zh-TW', 'ja-JP', 'ko-KR', 'th-TH', 'vi-VN',
+        'id-ID', 'hi-IN', 'ar-SA', 'he-IL', 'fa-IR'];
+    var RTL = ['ar', 'he', 'fa'];
+    var assetBase = (function () {
+        var script = document.currentScript;
+        var match = script && /^(.*)\/ui-[0-9a-f]{12}\.js(?:$|\?)/.exec(script.src);
+        return match ? match[1] : null;
+    })();
+    var packHash = root.getAttribute('data-l10n');
+
+    function matchLocale(tag) {
+        if (typeof tag !== 'string' || !tag) return null;
+        var lower = tag.toLowerCase().replace('_', '-');
+        var i;
+        for (i = 0; i < LOCALES.length; i++) if (LOCALES[i].toLowerCase() === lower) return LOCALES[i];
+        var parts = lower.split('-');
+        if (parts[0] === 'zh') return /-(hant|tw|hk|mo)\b/.test(lower) ? 'zh-TW' : 'zh-CN';
+        if (parts[0] === 'no' || parts[0] === 'nn') return 'nb-NO';
+        for (i = 0; i < LOCALES.length; i++) if (LOCALES[i].split('-')[0].toLowerCase() === parts[0]) return LOCALES[i];
+        return null;
+    }
+
+    function preferredLocale(preferred) {
+        var stored = readStore();
+        var candidates = preferred.concat([stored && stored.state && stored.state.lang], navigator.languages || [navigator.language]);
+        for (var i = 0; i < candidates.length; i++) {
+            var found = matchLocale(candidates[i]);
+            if (found) return found;
+        }
+        return 'en-US';
+    }
+
+    function setDocumentLocale(tag) {
+        root.lang = tag;
+        root.dir = RTL.indexOf(tag.split('-')[0]) !== -1 ? 'rtl' : 'ltr';
+    }
+
+    var REGIONAL = ['pt', 'zh'];
+
+    var languageNames = {};
+    function languageName(tag) {
+        var cached = languageNames[tag];
+        if (cached) return cached;
+        var language = tag.split('-')[0];
+        try {
+            cached = new Intl.DisplayNames([tag], { type: 'language' }).of(REGIONAL.indexOf(language) !== -1 ? tag : language);
+        } catch (e) {
+            cached = tag;
+        }
+        return (languageNames[tag] = cached);
+    }
+
+    function fetchPack(tag) {
+        if (assetBase === null || !packHash) return Promise.reject(new Error('language pack location unknown'));
+        return fetch(assetBase + '/ui-l10n-' + packHash + '-' + tag + '.json', { credentials: 'omit' })
+            .then(function (res) {
+                if (!res.ok) throw new Error('http ' + res.status);
+                return res.json();
+            })
+            .then(function (table) {
+                if (!table || typeof table !== 'object') throw new Error('malformed language pack');
+                return table;
+            });
+    }
+
+    function loadStrings(tag) {
+        return fetchPack(tag).then(function (table) {
+            return { tag: tag, table: table };
+        }, function (err) {
+            console.log('Language pack ' + tag + ' failed to load:', err);
+            if (tag === 'en-US') throw err;
+            return fetchPack('en-US').then(function (table) { return { tag: 'en-US', table: table }; });
+        });
+    }
+
+    function showLoadFailure(err) {
+        console.log('Language packs failed to load:', err);
+        var show = function () {
+            var message = document.createElement('p');
+            message.className = 'load-failed';
+            message.setAttribute('role', 'alert');
+            message.textContent = LOAD_FAILED;
+            while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+            document.body.appendChild(message);
+            root.classList.remove('l10n-pending');
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show); else show();
+    }
+
+    var initialStrings = (function () {
+        var params = new URLSearchParams(window.location.search);
+        return loadStrings(preferredLocale([params.get('lang')].concat((params.get('ui_locales') || '').split(' '))));
+    })();
+    initialStrings.catch(showLoadFailure);
 
     var $ = function (id) { return document.getElementById(id); };
 
@@ -103,8 +215,10 @@
         return css;
     }
 
+    var brandStyle = null;
+
     function applyBrandStyle(style) {
-        if (!style || typeof style !== 'object') return;
+        if (!style || typeof style !== 'object') style = {};
         var light = paletteVars(style.light);
         var dark = paletteVars(style.dark);
         var font = FONTS[style.font];
@@ -113,10 +227,9 @@
         if (corners) light += '--radius:' + corners[0] + ';--control-radius:' + corners[1] + ';';
         var css = light ? ':root{' + light + '}' : '';
         if (dark) css += '@media (prefers-color-scheme: dark){:root:not(.light){' + dark + '}}:root.dark{' + dark + '}';
-        if (css) {
-            var el = document.createElement('style');
-            el.textContent = css;
-            document.head.appendChild(el);
+        if (css || brandStyle) {
+            if (!brandStyle) brandStyle = document.head.appendChild(document.createElement('style'));
+            brandStyle.textContent = css;
         }
         if (!storedTheme() && (style.colorScheme === 'light' || style.colorScheme === 'dark')) {
             applyTheme(style.colorScheme);
@@ -151,7 +264,7 @@
         var pending = sources.length;
         var images = sources.map(function (source) {
             var img = new Image();
-            img.alt = brandName || 'Logo';
+            img.alt = brandName || uiText('common_logo');
             if (source[1]) img.className = source[1];
             img.onload = function () {
                 if (--pending === 0) {
@@ -178,6 +291,8 @@
     }
 
     function renderBrandFooter(brand) {
+        var previous = document.querySelector('.brand-footer');
+        if (previous) previous.remove();
         var footer = document.createElement('footer');
         footer.className = 'brand-footer';
         if (typeof brand.footerText === 'string' && brand.footerText) {
@@ -186,7 +301,7 @@
             footer.appendChild(text);
         }
         var links = Array.isArray(brand.links) ? brand.links.filter(function (link) {
-            return link && typeof link.url === 'string' && SAFE_LINK.test(link.url) && link.label;
+            return link && typeof link.url === 'string' && SAFE_LINK.test(link.url);
         }) : [];
         if (links.length) {
             var nav = document.createElement('nav');
@@ -195,32 +310,36 @@
                 a.href = link.url;
                 a.target = '_blank';
                 a.rel = 'noopener noreferrer';
-                setText(a, link.label);
+                setText(a, linkLabel(link));
                 nav.appendChild(a);
             });
             footer.appendChild(nav);
         }
-        if (!brand.hidePoweredBy && typeof brand.poweredBy === 'string' && brand.poweredBy) {
+        if (!brand.hidePoweredBy) {
             var powered = document.createElement('a');
             powered.className = 'powered-by';
             powered.href = 'https://stalw.art';
             powered.target = '_blank';
             powered.rel = 'noopener noreferrer';
-            renderPoweredBy(powered, brand.poweredBy);
+            renderPoweredBy(powered, uiText('brand_powered_by'));
             footer.appendChild(powered);
         }
         if (footer.firstChild) document.body.appendChild(footer);
     }
 
-    function renderPoweredBy(link, text) {
+    function linkLabel(link) {
+        return typeof link.label === 'string' && link.label ? link.label : uiText('brand_link_' + link.kind);
+    }
+
+    function renderPoweredBy(link, label) {
         var name = 'Stalwart';
-        var at = text.indexOf(name);
+        var at = label.indexOf(name);
         if (at < 0) {
-            setText(link, text);
+            setText(link, label);
             return;
         }
-        var before = text.slice(0, at).trim();
-        var after = text.slice(at + name.length).trim();
+        var before = label.slice(0, at).trim();
+        var after = label.slice(at + name.length).trim();
         if (before) link.appendChild(document.createTextNode(before));
         var mark = document.createElement('span');
         mark.className = 'powered-mark';
@@ -235,7 +354,10 @@
         return (hash >>> 0).toString(36);
     }
 
+    var dropCookieNotice = function () { };
+
     function renderCookieNotice(text) {
+        dropCookieNotice();
         if (typeof text !== 'string' || !text) return;
         var key = textHash(text);
         var stored = readStore();
@@ -248,16 +370,20 @@
         var close = document.createElement('button');
         close.type = 'button';
         close.className = 'cookie-close';
-        close.setAttribute('aria-label', 'Dismiss');
+        close.setAttribute('aria-label', uiText('common_close'));
         close.textContent = '×';
         var reserve = function () {
             document.body.style.paddingBottom = 'calc(' + box.offsetHeight + 'px + 2.5rem)';
         };
-        close.addEventListener('click', function () {
-            writeStore(function (state) { state.cookieNotice = key; });
+        dropCookieNotice = function () {
             window.removeEventListener('resize', reserve);
             document.body.style.paddingBottom = '';
             box.remove();
+            dropCookieNotice = function () { };
+        };
+        close.addEventListener('click', function () {
+            writeStore(function (state) { state.cookieNotice = key; });
+            dropCookieNotice();
         });
         box.appendChild(message);
         box.appendChild(close);
@@ -266,8 +392,11 @@
         window.addEventListener('resize', reserve);
     }
 
-    function loadBrand(wrap, target, base) {
-        fetch(target, { method: 'GET', credentials: 'omit' })
+    var reloadBrand = function () { };
+
+    function loadBrand(wrap, query, base) {
+        reloadBrand = function () { loadBrand(wrap, query, base); };
+        fetch('/branding?lang=' + encodeURIComponent(root.lang) + query, { method: 'GET', credentials: 'omit' })
             .then(function (res) { return res.ok ? res.json() : null; })
             .catch(function () { return null; })
             .then(function (brand) {
@@ -282,30 +411,93 @@
             });
     }
 
+    function lt(key, vars) {
+        var value = uiText(key);
+        return vars ? value.replace(/\{(\w+)\}/g, function (all, name) {
+            return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : all;
+        }) : value;
+    }
+
+    function translateLabels() {
+        var labels = document.querySelectorAll('[data-t]');
+        for (var l = 0; l < labels.length; l++) labels[l].textContent = uiText(labels[l].getAttribute('data-t'));
+    }
+
+    function setupLangPicker(onChange) {
+        var select = $('lang-select');
+        LOCALES.forEach(function (tag) {
+            var option = document.createElement('option');
+            option.value = tag;
+            option.textContent = languageName(tag);
+            select.appendChild(option);
+        });
+        select.value = root.lang;
+        select.setAttribute('aria-label', lt('common_language'));
+        select.addEventListener('change', function () {
+            var tag = select.value;
+            writeStore(function (state) { state.lang = tag; });
+            onChange(tag);
+        });
+        show($('lang-picker'));
+    }
+
+    function urlWithLang(tag) {
+        var next = new URL(window.location.href);
+        next.searchParams.set('lang', tag);
+        return next.href;
+    }
+
+    var langRequest = 0;
+
+    function switchLangInPlace(tag, render) {
+        var select = $('lang-select');
+        var request = ++langRequest;
+        loadStrings(tag).then(function (pack) {
+            if (request !== langRequest) return;
+            setDocumentLocale(pack.tag);
+            setStrings(pack.table);
+            translateLabels();
+            select.value = pack.tag;
+            select.setAttribute('aria-label', lt('common_language'));
+            window.history.replaceState(window.history.state, '', urlWithLang(pack.tag));
+            render(pack.tag);
+            reloadBrand();
+        }, function (err) {
+            if (request !== langRequest) return;
+            console.log('Language switch failed:', err);
+            select.value = root.lang;
+        });
+    }
+
+    function signedOutPage() {
+        var render = function () { document.title = lt('signed_out_title'); };
+        translateLabels();
+        render();
+        setupLangPicker(function (tag) { switchLangInPlace(tag, render); });
+        loadBrand($('logo-wrap'), '', '');
+    }
+
     function loginPage() {
-            var FAILURE = 'Temporary server failure. If the problem persists, contact your administrator.';
 
-            function showError(msg) {
-                var a = $('alert');
-                a.classList.remove('success');
-                setText($('alert-msg'), msg);
-                show(a);
+            var alertKey = null;
+
+            function showError(key) {
+                alertKey = key;
+                setText($('alert-msg'), lt(key));
+                show($('alert'));
             }
 
-            function showSuccess(msg) {
-                var a = $('alert');
-                a.classList.add('success');
-                setText($('alert-msg'), msg);
-                show(a);
+            function clearAlert() {
+                alertKey = null;
+                hide($('alert'));
             }
-
-            function clearAlert() { hide($('alert')); }
 
             var url = new URL(window.location.href);
             var params = url.searchParams;
             var isDevice = /\/device(\/|$)/.test(url.pathname);
             var query = url.search.charAt(0) === '?' ? url.search.slice(1) : url.search;
-            var loginHint = params.get('login_hint');
+            var loginHint = (params.get('login_hint') || '').trim();
+            if (loginHint.length > 254 || !/^[^\s@]+(@[^\s@]+)?$/.test(loginHint)) loginHint = '';
             var clientInfo = null;
             var deviceCode = null;
             var stage = 'login';
@@ -314,6 +506,7 @@
             var allowHandler = null;
             var denyHandler = null;
             var leaving = false;
+            var view = null;
             var passkeySupported = !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
             var passkeyAbort = null;
             var passkeyTimer = null;
@@ -325,6 +518,39 @@
             var PASSKEY_MAX_RETRIES = 3;
 
             if (loginHint) $('username').value = loginHint;
+
+            translateLabels();
+            document.title = lt('common_sign_in');
+
+            function reloadWithLang(tag) {
+                leaving = true;
+                window.location.replace(urlWithLang(tag));
+            }
+
+            setupLangPicker(function (tag) {
+                if (!view) {
+                    reloadWithLang(tag);
+                    return;
+                }
+                switchLangInPlace(tag, function (loaded) {
+                    if (!view) {
+                        reloadWithLang(loaded);
+                        return;
+                    }
+                    document.title = lt('common_sign_in');
+                    view();
+                    if (alertKey) showError(alertKey);
+                });
+            });
+
+            var pagesStart = url.origin + '/book/_signin';
+            var isPagesClient = params.get('client_id') === url.origin + '/book/oauth-client.json' && params.get('redirect_uri') === pagesStart;
+            if (isPagesClient) {
+                $('back-btn').addEventListener('click', function () {
+                    navigate(pagesStart + '?error=access_denied&state=' + encodeURIComponent(params.get('state') || ''));
+                });
+                show($('back-btn'));
+            }
 
             var BLOCKED_PROTOCOLS = ['javascript:', 'data:', 'vbscript:', 'file:', 'blob:', 'about:'];
 
@@ -338,9 +564,9 @@
 
             function navigate(location) {
                 if (typeof location !== 'string' || !location) {
-                    showFatal(FAILURE);
+                    showFatal('login_failure');
                 } else if (!isSafeLocation(location)) {
-                    showFatal('The application redirect address is not allowed.');
+                    showFatal('login_redirect_blocked');
                 } else {
                     leaving = true;
                     cancelAutofill();
@@ -348,15 +574,38 @@
                 }
             }
 
-            function showFatal(msg) {
+            function showFatal(key) {
                 stage = 'done';
+                show($('lang-picker'));
                 cancelAutofill();
                 hide($('login-form'));
                 hide($('consent'));
                 hide($('app-tile'));
-                setText($('title'), 'Unable to continue');
-                setText($('subtitle'), '');
-                showError(msg);
+                view = function () {
+                    setText($('title'), lt('login_unable'));
+                    setText($('subtitle'), '');
+                    showError(key);
+                };
+                view();
+            }
+
+            function hasAuthorizationParams() {
+                var found = false;
+                params.forEach(function (value, name) {
+                    if (name !== 'lang' && name !== 'ui_locales') found = true;
+                });
+                return found;
+            }
+
+            function clientName(info) {
+                if (isPagesClient) return lt('login_pages_client');
+                return typeof info.name === 'string' ? info.name : '';
+            }
+
+            function invalidMessage(resp) {
+                if (typeof resp.detail === 'string') console.log('Sign-in request rejected:', resp.detail);
+                var key = typeof resp.reason === 'string' ? 'login_invalid_' + resp.reason : 'login_invalid_request';
+                return typeof strings[key] === 'string' ? key : 'login_invalid_request';
             }
 
             function hashHue(seed) {
@@ -392,7 +641,21 @@
             }
 
             function renderConsent(info, onAllow, onDeny) {
-                var name = typeof info.name === 'string' && info.name ? info.name : 'Unnamed application';
+                cancelAutofill();
+                hide($('login-form'));
+                hide($('app-tile'));
+                allowHandler = onAllow;
+                denyHandler = onDeny;
+                stage = 'consent';
+                show($('lang-picker'));
+                view = function () { renderConsentText(info); };
+                view();
+                show($('consent'));
+                setTimeout(function () { $('allow-btn').focus(); }, 0);
+            }
+
+            function renderConsentText(info) {
+                var name = clientName(info) || lt('login_unnamed_app');
                 setText($('client-name'), name);
                 if (info.verified) hide($('client-unverified')); else show($('client-unverified'));
                 if (typeof info.clientHost === 'string' && info.clientHost) {
@@ -406,8 +669,10 @@
 
                 var list = $('client-scopes');
                 clear(list);
-                var scopes = Array.isArray(info.scopes) ? info.scopes : [];
-                if (!scopes.length) scopes = ['Confirm that you have an account on this server'];
+                var scopes = (Array.isArray(info.scopes) ? info.scopes : []).filter(function (code) {
+                    return typeof code === 'string' && /^[A-Za-z]+$/.test(code);
+                }).map(function (code) { return lt('login_scope_' + code); });
+                if (!scopes.length) scopes = [lt('login_scope_default')];
                 scopes.forEach(function (label) {
                     var li = document.createElement('li');
                     setText(li, label);
@@ -415,47 +680,44 @@
                 });
 
                 if (typeof info.redirectHost === 'string' && info.redirectHost) {
-                    setText($('client-redirect'), 'You will be sent back to ' + info.redirectHost + ' after you sign in.');
+                    setText($('client-redirect'), lt('login_redirect_note', { host: info.redirectHost }));
                     show($('client-redirect'));
                 } else {
                     hide($('client-redirect'));
                 }
 
-                cancelAutofill();
-                hide($('login-form'));
-                hide($('app-tile'));
-                setText($('title'), isDevice ? 'Authorize device' : 'Authorize access');
+                setText($('title'), isDevice ? lt('login_authorize_device') : lt('login_authorize_access'));
                 setText($('subtitle'), isDevice
-                    ? 'A device is requesting access to your account.'
-                    : 'An application is requesting access to your account.');
-                allowHandler = onAllow;
-                denyHandler = onDeny;
-                stage = 'consent';
-                show($('consent'));
-                setTimeout(function () { $('allow-btn').focus(); }, 0);
+                    ? lt('login_device_request')
+                    : lt('login_app_request'));
             }
 
             function showLoginForm() {
                 stage = 'login';
+                view = null;
+                show($('lang-picker'));
                 hide($('consent'));
                 show($('field-username'));
                 show($('field-password'));
                 hide($('field-device-code'));
                 hide($('field-otp'));
-                setText($('submit-btn'), 'Sign in');
-                var name = clientInfo && typeof clientInfo.name === 'string' ? clientInfo.name : '';
-                if (clientInfo && !clientInfo.consentRequired && name) {
-                    setText($('title'), 'Sign in to ' + name);
+                setText($('submit-btn'), lt('common_sign_in'));
+                var name = clientInfo ? clientName(clientInfo) : '';
+                if (isPagesClient) {
+                    setText($('title'), lt('login_sign_in_account'));
+                    setText($('subtitle'), lt('login_subtitle'));
+                } else if (clientInfo && !clientInfo.consentRequired && name) {
+                    setText($('title'), lt('login_sign_in_to', { name: name }));
                     if (isSafeLogo(clientInfo.logo)) {
                         renderTile($('app-tile'), name, clientInfo.logo, name);
                         show($('app-tile'));
                     }
-                    setText($('subtitle'), 'Enter your credentials to continue');
+                    setText($('subtitle'), lt('login_subtitle'));
                 } else {
-                    setText($('title'), 'Sign in');
+                    setText($('title'), lt('common_sign_in'));
                     setText($('subtitle'), name
-                        ? 'Enter your credentials to continue to ' + name
-                        : 'Enter your credentials to continue');
+                        ? lt('login_subtitle_to', { name: name })
+                        : lt('login_subtitle'));
                 }
                 show($('login-form'));
                 if (passkeySupported) {
@@ -475,13 +737,14 @@
 
             function enterMfaMode() {
                 inMfa = true;
+                hide($('lang-picker'));
                 cancelAutofill();
                 hide($('field-username'));
                 hide($('field-password'));
                 hide($('passkey-btn'));
                 show($('field-otp'));
-                setText($('title'), 'Two-factor authentication');
-                setText($('subtitle'), 'Enter the 6-digit code from your authenticator app.');
+                setText($('title'), lt('login_mfa_title'));
+                setText($('subtitle'), lt('login_mfa_text'));
                 clearAlert();
                 setTimeout(function () { $('otp').focus(); }, 0);
             }
@@ -493,14 +756,14 @@
             }
 
             (function loadLoginBrand() {
-                var target = '/branding';
+                var query = '';
                 if (loginHint) {
                     var at = loginHint.lastIndexOf('@');
                     if (at !== -1 && at < loginHint.length - 1) {
-                        target = '/branding?domain=' + encodeURIComponent(loginHint.slice(at + 1).toLowerCase());
+                        query = '&domain=' + encodeURIComponent(loginHint.slice(at + 1).toLowerCase());
                     }
                 }
-                loadBrand($('logo-wrap'), target, '');
+                loadBrand($('logo-wrap'), query, '');
             })();
 
             function getJson(target) {
@@ -543,16 +806,30 @@
                     handleResponse(json);
                 }).catch(function (err) {
                     console.log('Login request failed:', err);
-                    showError(FAILURE);
+                    showError('login_failure');
                 }).then(function () {
                     btn.disabled = false;
                 });
             }
 
+            function showDone(title, text) {
+                stage = 'done';
+                show($('lang-picker'));
+                cancelAutofill();
+                hide($('login-form'));
+                hide($('consent'));
+                clearAlert();
+                view = function () {
+                    setText($('title'), lt(title));
+                    setText($('subtitle'), lt(text));
+                };
+                view();
+            }
+
             function handleResponse(resp) {
                 if (!resp || typeof resp !== 'object' || typeof resp.type !== 'string') {
                     console.log('Malformed login response:', resp);
-                    showError(FAILURE);
+                    showError('login_failure');
                     return;
                 }
                 switch (resp.type) {
@@ -561,27 +838,13 @@
                         navigate(resp.location);
                         return;
                     case 'invalid':
-                        showFatal(typeof resp.description === 'string' && resp.description
-                            ? resp.description
-                            : 'The sign-in request is invalid.');
+                        showFatal(invalidMessage(resp));
                         return;
                     case 'verified':
-                        stage = 'done';
-                        cancelAutofill();
-                        hide($('login-form'));
-                        hide($('consent'));
-                        setText($('title'), 'Device authorized');
-                        setText($('subtitle'), 'You have successfully authorized this device. You may now close this window.');
-                        showSuccess('Device verified.');
+                        showDone('login_device_authorized', 'login_device_authorized_text');
                         return;
                     case 'denied':
-                        stage = 'done';
-                        cancelAutofill();
-                        hide($('login-form'));
-                        hide($('consent'));
-                        setText($('title'), 'Access denied');
-                        setText($('subtitle'), 'The device was not authorized. You may now close this window.');
-                        clearAlert();
+                        showDone('login_access_denied', 'login_access_denied_text');
                         return;
                     case 'mfaRequired':
                         enterMfaMode();
@@ -591,27 +854,27 @@
                         return;
                     case 'expired':
                         if (inMfa) leaveMfaMode();
-                        showError('Your password has expired. Change it in the account portal, then sign in again.');
+                        showError('login_password_expired');
                         return;
                     case 'passkeyUnknown':
                         signalUnknownPasskey();
-                        showError('This passkey is not registered with any account. It may have been removed; sign in with your password instead.');
+                        showError('login_passkey_unknown');
                         return;
                     case 'failure':
                         if (inMfa) leaveMfaMode();
                         if (lastPasskey) {
                             showError(isDevice
-                                ? 'Passkey sign-in failed, or the device code has expired. Please try again.'
-                                : 'Passkey sign-in failed. Please try again.');
+                                ? 'login_passkey_failed_device'
+                                : 'login_passkey_failed_retry');
                             return;
                         }
                         showError(isDevice
-                            ? 'Invalid username or password, or the device code has expired. Please try again.'
-                            : 'Invalid username or password. Please try again.');
+                            ? 'login_invalid_device'
+                            : 'login_invalid');
                         return;
                     default:
                         console.log('Unknown login response type:', resp);
-                        showError(FAILURE);
+                        showError('login_failure');
                 }
             }
 
@@ -639,7 +902,7 @@
 
             function requestConsent(token) {
                 if (typeof token !== 'string' || !token || !clientInfo) {
-                    showFatal(FAILURE);
+                    showFatal('login_failure');
                     return;
                 }
                 inMfa = false;
@@ -673,7 +936,7 @@
             function lookupDevice() {
                 var code = normalizeCode($('device-code').value);
                 if (!code) {
-                    showError('Please enter the device code.');
+                    showError('login_device_code_missing');
                     return;
                 }
                 $('device-code').value = code;
@@ -681,7 +944,7 @@
                 btn.disabled = true;
                 getJson('/api/auth/client?user_code=' + encodeURIComponent(code)).then(function (info) {
                     if (!info || typeof info !== 'object' || typeof info.error === 'string') {
-                        showError('The device code is invalid or has expired.');
+                        showError('login_device_code_invalid');
                         return;
                     }
                     deviceCode = code;
@@ -693,7 +956,7 @@
                     });
                 }).catch(function (err) {
                     console.log('Device lookup failed:', err);
-                    showError(FAILURE);
+                    showError('login_failure');
                 }).then(function () {
                     btn.disabled = false;
                 });
@@ -832,11 +1095,11 @@
                 if (busy) {
                     hide($('passkey-icon'));
                     show($('passkey-spinner'));
-                    setText($('passkey-label'), 'Waiting for your passkey');
+                    setText($('passkey-label'), lt('login_passkey_wait'));
                 } else {
                     show($('passkey-icon'));
                     hide($('passkey-spinner'));
-                    setText($('passkey-label'), 'Sign in with a passkey');
+                    setText($('passkey-label'), lt('login_passkey'));
                 }
             }
 
@@ -852,7 +1115,7 @@
                 }).catch(function (err) {
                     if (isPasskeyCancel(err)) return;
                     console.log('Passkey sign-in failed:', err);
-                    showError('Passkey sign-in failed. Please try again or sign in with your password.');
+                    showError('login_passkey_failed');
                 }).then(function () {
                     if (leaving) return;
                     setPasskeyBusy(false);
@@ -862,13 +1125,14 @@
 
             function startDevice() {
                 stage = 'code';
+                show($('lang-picker'));
                 hide($('passkey-btn'));
                 hide($('field-username'));
                 hide($('field-password'));
                 show($('field-device-code'));
-                setText($('submit-btn'), 'Continue');
-                setText($('title'), 'Authorize device');
-                setText($('subtitle'), 'Enter the code shown on your device.');
+                setText($('submit-btn'), lt('login_continue'));
+                setText($('title'), lt('login_authorize_device'));
+                setText($('subtitle'), lt('login_device_text'));
                 var prefillCode = params.get('code');
                 if (prefillCode) {
                     $('device-code').value = normalizeCode(prefillCode);
@@ -880,22 +1144,20 @@
 
             function startAuthorization() {
                 hide($('login-form'));
-                if (!query) {
-                    setText($('title'), 'Sign in with an app');
-                    setText($('subtitle'), 'This page is opened automatically by your mail, calendar or contacts app to authorize access to your account.');
-                    showError('This sign-in page cannot be used directly. Please start the sign-in from your app instead.');
+                if (!hasAuthorizationParams()) {
+                    setText($('title'), lt('login_app_title'));
+                    setText($('subtitle'), lt('login_app_text'));
+                    showError('login_app_direct');
                     return;
                 }
-                setText($('subtitle'), 'Loading...');
+                setText($('subtitle'), lt('common_loading'));
                 getJson('/api/auth/client?' + query).then(function (info) {
                     if (!info || typeof info !== 'object') throw new Error('malformed response');
                     if (typeof info.error === 'string') {
                         if (info.redirect === true) {
                             navigate(info.location);
                         } else {
-                            showFatal(typeof info.description === 'string' && info.description
-                                ? info.description
-                                : 'The sign-in request is invalid.');
+                            showFatal(invalidMessage(info));
                         }
                         return;
                     }
@@ -903,7 +1165,7 @@
                     showLoginForm();
                 }).catch(function (err) {
                     console.log('Client lookup failed:', err);
-                    showFatal(FAILURE);
+                    showFatal('login_failure');
                 });
             }
 
@@ -920,10 +1182,10 @@
 
                 if (inMfa) {
                     var otp = ($('otp').value || '').trim();
-                    if (!otp) { showError('Please enter your one-time code.'); return; }
+                    if (!otp) { showError('login_otp_missing'); return; }
                     if (!lastCreds) {
                         leaveMfaMode();
-                        showError('Session expired. Please sign in again.');
+                        showError('login_session_expired');
                         return;
                     }
                     postLogin(buildRequest(lastCreds, otp));
@@ -933,7 +1195,7 @@
                 var username = ($('username').value || '').trim();
                 var password = $('password').value || '';
                 if (!username || !password) {
-                    showError('Please enter your username and password.');
+                    showError('login_credentials_missing');
                     return;
                 }
                 cancelAutofill();
@@ -961,350 +1223,39 @@
             if (isDevice) startDevice(); else startAuthorization();
     }
 
-    function rsvpPage() {
-            var FALLBACK = {
-                invitation: 'Invitation',
-                updatedInvitation: 'Updated invitation',
-                cancelled: 'Cancelled',
-                description: 'Description',
-                attendees: 'Attendees',
-                organizer: 'Organizer',
-                location: 'Location',
-                conference: 'Conference',
-                when: 'When',
-                you: 'you',
-                yes: 'Yes',
-                maybe: 'Maybe',
-                no: 'No',
-                replyAs: 'Reply as $name',
-                note: 'Note to the organizer (optional)',
-                noteHint: 'Add a short message for the organizer.',
-                send: 'Send response',
-                update: 'Update response',
-                change: 'Change my response',
-                recorded: 'Your RSVP has been recorded',
-                notified: 'The organizer has been notified.',
-                accepted: 'Accepted',
-                tentative: 'Tentative',
-                declined: 'Declined',
-                showMore: 'Show more',
-                showLess: 'Show less',
-                failed: 'RSVP failed',
-                invalidLink: 'This RSVP link is not valid.',
-                error: 'Temporary server failure. If the problem persists, contact your administrator.'
-            };
-
-            var PARTSTATS = ['accepted', 'tentative', 'declined'];
-            function isPartStat(value) {
-                return PARTSTATS.indexOf(value) !== -1;
-            }
-
-            var labels = FALLBACK;
-            function applyDirection(resp) {
-                if (!resp || !resp.language) return;
-                var root = document.documentElement;
-                root.lang = resp.language;
-                root.dir = resp.dir === 'rtl' ? 'rtl' : 'ltr';
-            }
-
-            function t(key, name) {
-                var value = (labels && labels[key]) || FALLBACK[key] || key;
-                if (name != null) value = value.replace('$name', name);
-                return value;
-            }
-
-            var url = new URL(window.location.href);
-            var token = url.searchParams.get('i') || '';
-            var preset = (url.searchParams.get('m') || '').toLowerCase();
-            var apiUrl = (function () {
-                var path = url.pathname.replace(/\/+$/, '');
-                var at = path.lastIndexOf('/calendar/rsvp');
-                return (at >= 0 ? path.slice(0, at) : '') + '/api/calendar/rsvp';
-            })();
-
-            function post(body) {
-                return fetch(apiUrl, {
-                    method: 'POST',
-                    credentials: 'omit',
-                    cache: 'no-store',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body)
-                }).then(function (res) {
-                    return res.json().catch(function () {
-                        return { type: 'error', reason: 'serverError' };
-                    });
-                });
-            }
-
-            var data = null;
-            var selected = '';
-            var peopleExpanded = false;
-            var inFlight = false;
-
-            function clearAlert() { hide($('alert')); }
-            function showAlert(msg) { setText($('alert-msg'), msg); show($('alert')); }
-
-            function fail(title, message) {
-                hide($('view-loading'));
-                hide($('view-event'));
-                title = title || t('failed');
-                document.title = withBrand(title);
-                setText($('error-title'), title);
-                setText($('error-detail'), message || t('error'));
-                show($('view-error'));
-                $('error-title').focus();
-            }
-
-            function renderPeople() {
-                var list = (data.attendees || []);
-                var box = $('people');
-                clear(box);
-                if (!list.length) { hide($('section-people')); return; }
-
-                var limit = peopleExpanded ? list.length : Math.min(list.length, 5);
-                for (var i = 0; i < limit; i++) {
-                    var person = list[i];
-                    var row = document.createElement('div');
-                    row.className = 'person';
-
-                    var dot = document.createElement('span');
-                    dot.className = 'dot ' + String(person.partstat || '').toLowerCase();
-                    row.appendChild(dot);
-
-                    var who = document.createElement('span');
-                    who.className = 'who';
-                    setText(who, person.name || person.email);
-                    row.appendChild(who);
-
-                    if (person.isOrganizer) {
-                        var tagOrg = document.createElement('span');
-                        tagOrg.className = 'chip';
-                        setText(tagOrg, t('organizer'));
-                        row.appendChild(tagOrg);
-                    }
-                    if (data.attendee && person.email &&
-                        person.email.toLowerCase() === String(data.attendee.email || '').toLowerCase()) {
-                        var tagYou = document.createElement('span');
-                        tagYou.className = 'chip';
-                        setText(tagYou, t('you'));
-                        row.appendChild(tagYou);
-                    }
-                    box.appendChild(row);
-                }
-
-                var toggle = $('people-toggle');
-                if (list.length > 5) {
-                    setText(toggle, peopleExpanded ? t('showLess') : t('showMore'));
-                    show(toggle);
-                } else {
-                    hide(toggle);
-                }
-                show($('section-people'));
-            }
-
-            function select(value) {
-                if (inFlight || !isPartStat(value)) return;
-                selected = value;
-                var nodes = $('choices').querySelectorAll('.choice');
-                for (var i = 0; i < nodes.length; i++) {
-                    var checked = nodes[i].getAttribute('data-value') === value;
-                    nodes[i].setAttribute('aria-checked', checked ? 'true' : 'false');
-                    nodes[i].tabIndex = checked ? 0 : -1;
-                }
-                show($('note-wrap'));
-                $('send').disabled = !value;
-                clearAlert();
-            }
-
-            function renderRecorded(partstat) {
-                var badge = $('recorded-badge');
-                badge.className = 'badge' + (partstat === 'accepted' ? '' : ' ' + partstat);
-                setText($('recorded-title'), t('recorded'));
-                setText($('recorded-detail'), t(partstat) + '. ' + t('notified'));
-                setText($('change'), t('change'));
-                hide($('respond'));
-                show($('recorded'));
-                $('recorded-title').focus();
-            }
-
-            function renderEvent() {
-                labels = data.labels || FALLBACK;
-
-                var kind = data.kind || 'invitation';
-                var kindEl = $('kind');
-                setText(kindEl, kind === 'update' ? t('updatedInvitation')
-                    : kind === 'cancel' ? t('cancelled') : t('invitation'));
-                if (kind === 'cancel') kindEl.className = 'eyebrow danger';
-
-                setText($('summary'), data.summary || t('invitation'));
-                document.title = withBrand(data.summary || t('invitation'));
-
-                var organizer = findOrganizer(data);
-                if (organizer) {
-                    setText($('byline'), t('organizer') + ': '
-                        + (organizer.name || organizer.email));
-                    show($('byline'));
-                }
-
-                if (data.when) {
-                    setText($('when'), data.when);
-                    show($('row-when'));
-                }
-                if (data.recurrence) { setText($('repeat'), data.recurrence); show($('row-repeat')); }
-                if (data.location) { setText($('where'), data.location); show($('row-where')); }
-                if (data.conference) {
-                    var link = $('conference');
-                    setText(link, data.conference.value);
-                    if (data.conference.url) {
-                        link.href = data.conference.url;
-                    } else {
-                        link.removeAttribute('href');
-                    }
-                    show($('row-conference'));
-                }
-                if (!data.when && !data.recurrence && !data.location && !data.conference) {
-                    hide($('meta'));
-                }
-
-                if (data.description) {
-                    setText($('desc-title'), t('description'));
-                    setText($('desc'), data.description);
-                    show($('section-desc'));
-                }
-
-                setText($('people-title'), t('attendees'));
-                renderPeople();
-
-                setText($('label-accepted'), t('yes'));
-                setText($('label-tentative'), t('maybe'));
-                setText($('label-declined'), t('no'));
-                setText($('note-label'), t('note'));
-                $('note').placeholder = t('noteHint');
-                updateCount();
-
-                var me = data.attendee || {};
-                setText($('reply-as'), t('replyAs', me.name ? me.name + ' (' + me.email + ')' : me.email));
-
-                var current = String(data.partstat || '').toLowerCase();
-                var known = isPartStat(current);
-                setText($('send'), known ? t('update') : t('send'));
-
-                hide($('view-loading'));
-                show($('view-event'));
-
-                if (data.description) {
-                    var desc = $('desc');
-                    if (desc.scrollHeight - desc.clientHeight > 4) {
-                        setText($('desc-toggle'), t('showMore'));
-                        show($('desc-toggle'));
-                    }
-                }
-
-                if (kind === 'cancel') {
-                    hide($('respond'));
-                    return;
-                }
-
-                if (isPartStat(preset)) {
-                    select(preset);
-                } else if (known) {
-                    select(current);
-                }
-            }
-
-            function updateCount() {
-                var used = $('note').value.length;
-                setText($('note-count'), used ? used + ' / 512' : '');
-            }
-
-            function send() {
-                if (inFlight || !isPartStat(selected)) return;
-                var btn = $('send');
-                inFlight = true;
-                btn.disabled = true;
-                clearAlert();
-
-                post({
-                    token: token,
-                    partstat: selected,
-                    comment: $('note').value.trim()
-                }).then(function (resp) {
-                    if (resp && resp.type === 'recorded') {
-                        data.partstat = resp.partstat || selected;
-                        renderRecorded(String(data.partstat).toLowerCase());
-                        return;
-                    }
-                    inFlight = false;
-                    btn.disabled = false;
-                    showAlert((resp && resp.message) || t('error'));
-                }).catch(function () {
-                    inFlight = false;
-                    btn.disabled = false;
-                    showAlert(t('error'));
-                });
-            }
-
-            function findOrganizer(resp) {
-                var list = (resp && resp.attendees) || [];
-                for (var i = 0; i < list.length; i++) {
-                    if (list[i].isOrganizer) return list[i];
-                }
-                return null;
-            }
-
-            $('choices').addEventListener('click', function (ev) {
-                var btn = ev.target.closest ? ev.target.closest('.choice') : null;
-                if (btn) select(btn.getAttribute('data-value'));
-            });
-            $('choices').addEventListener('keydown', function (ev) {
-                var step = ev.key === 'ArrowRight' || ev.key === 'ArrowDown' ? 1
-                    : ev.key === 'ArrowLeft' || ev.key === 'ArrowUp' ? -1 : 0;
-                if (!step) return;
-                ev.preventDefault();
-                var at = PARTSTATS.indexOf(selected);
-                var next = PARTSTATS[(at + step + PARTSTATS.length) % PARTSTATS.length];
-                select(next);
-                var node = $('choices').querySelector('.choice[data-value="' + next + '"]');
-                if (node) node.focus();
-            });
-            $('send').addEventListener('click', send);
-            $('note').addEventListener('input', updateCount);
-            $('desc-toggle').addEventListener('click', function () {
-                var clamped = $('desc').classList.toggle('clamped');
-                setText($('desc-toggle'), clamped ? t('showMore') : t('showLess'));
-                $('desc-toggle').setAttribute('aria-expanded', clamped ? 'false' : 'true');
-            });
-            $('people-toggle').addEventListener('click', function () {
-                peopleExpanded = !peopleExpanded;
-                $('people-toggle').setAttribute('aria-expanded', peopleExpanded ? 'true' : 'false');
-                renderPeople();
-            });
-            $('change').addEventListener('click', function () {
-                inFlight = false;
-                hide($('recorded'));
-                show($('respond'));
-                $('send').disabled = !selected;
-                setText($('send'), t('update'));
-            });
-
-            var base = apiUrl.replace(/\/api\/calendar\/rsvp$/, '');
-            loadBrand($('logo-wrap'), base + '/branding' + (token ? '?rsvp=' + encodeURIComponent(token) : ''), base);
-
-            if (!token) { fail(null, FALLBACK.invalidLink); return; }
-
-            post({ token: token }).then(function (resp) {
-                applyDirection(resp);
-                if (resp && resp.labels) labels = resp.labels;
-                if (!resp || resp.type !== 'invitation') {
-                    fail(resp && resp.title, resp && resp.message);
-                    return;
-                }
-                data = resp;
-                renderEvent();
-            }).catch(function () {
-                fail();
-            });
+    function applyBrand(brand, base) {
+        brandName = typeof brand.displayName === 'string' ? brand.displayName : '';
+        applyBrandStyle(brand.style);
+        applyFavicon(brand, base);
     }
+
+    var pages = {};
+
+    window.UI = {
+        pages: pages,
+        $: $,
+        setText: setText,
+        show: show,
+        hide: hide,
+        clear: clear,
+        readStore: readStore,
+        writeStore: writeStore,
+        withBrand: withBrand,
+        loadBrand: loadBrand,
+        applyBrand: applyBrand,
+        renderBrandLogo: renderBrandLogo,
+        renderPoweredBy: renderPoweredBy,
+        textHash: textHash,
+        LOGO: LOGO,
+        setStrings: setStrings,
+        initialStrings: initialStrings,
+        locales: LOCALES,
+        matchLocale: matchLocale,
+        preferredLocale: preferredLocale,
+        setDocumentLocale: setDocumentLocale,
+        languageName: languageName,
+        loadStrings: loadStrings
+    };
 
     document.addEventListener('DOMContentLoaded', function () {
         var button = $('theme-toggle');
@@ -1319,7 +1270,14 @@
             }
         }
         var page = document.body.getAttribute('data-page');
-        if (page === 'login') loginPage();
-        else if (page === 'rsvp') rsvpPage();
+        var own = page === 'login' ? loginPage : page === 'signedOut' ? signedOutPage : null;
+        if (own) {
+            initialStrings.then(function (pack) {
+                setDocumentLocale(pack.tag);
+                setStrings(pack.table);
+                own();
+            }, function () { });
+        }
+        else if (page && Object.prototype.hasOwnProperty.call(pages, page)) pages[page]();
     });
 })();

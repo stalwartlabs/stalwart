@@ -16,6 +16,10 @@ use registry::{
     jmap::{IntoValue, JsonPointerPatch, RegistryJsonPatch},
     schema::prelude::Property,
 };
+use scheduling::{
+    registry::{UNAVAILABLE_PROVIDER, UNKNOWN_CALENDAR, calendar_exists},
+    video::provider_usable,
+};
 use store::registry::write::RegistryWriteResult;
 use trc::AddContext;
 use types::id::Id;
@@ -93,7 +97,9 @@ pub(crate) async fn calendar_settings_set(
         };
         if !matches!(
             ptr.first(),
-            Some(JsonPointerItem::Key(Key::Property(Property::WorkingHours)))
+            Some(JsonPointerItem::Key(Key::Property(
+                Property::WorkingHours | Property::DefaultVideoProviderId | Property::PollDefaults
+            )))
         ) {
             set.response.not_updated.append(
                 id,
@@ -108,6 +114,30 @@ pub(crate) async fn calendar_settings_set(
     }
 
     if settings != current.settings {
+        if settings.default_video_provider_id != current.settings.default_video_provider_id
+            && let Some(provider_id) = settings.default_video_provider_id
+            && !provider_usable(set.server, provider_id, set.account_id).await?
+        {
+            set.response.not_updated.append(
+                id,
+                SetError::invalid_properties()
+                    .with_property(Property::DefaultVideoProviderId)
+                    .with_description(UNAVAILABLE_PROVIDER),
+            );
+            return Ok(set);
+        }
+        if let Some(calendar_id) = settings.poll_defaults.calendar_id
+            && current.settings.poll_defaults.calendar_id != Some(calendar_id)
+            && !calendar_exists(set.server, Id::from(set.account_id), calendar_id).await?
+        {
+            set.response.not_updated.append(
+                id,
+                SetError::invalid_properties()
+                    .with_property(Property::PollDefaults)
+                    .with_description(UNKNOWN_CALENDAR),
+            );
+            return Ok(set);
+        }
         if settings.working_hours != current.settings.working_hours
             && let Err(err) = WorkingSchedule::parse(&settings.working_hours, None)
         {

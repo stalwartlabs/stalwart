@@ -24,8 +24,12 @@ use groupware::{
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
+use registry::schema::enums::Permission;
 use trc::AddContext;
-use types::collection::{Collection, SyncCollection};
+use types::{
+    acl::Acl,
+    collection::{Collection, SyncCollection},
+};
 
 pub(crate) trait CardUpdateRequestHandler: Sync + Send {
     fn handle_card_update_request(
@@ -119,8 +123,11 @@ impl CardUpdateRequestHandler for Server {
                 return Err(DavError::Code(StatusCode::METHOD_NOT_ALLOWED));
             }
 
+            let parent_id = resource
+                .parent_id()
+                .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
             let stored = writer
-                .prepare_update(resource.parent_id().unwrap(), resource.document_id())
+                .prepare_update(parent_id, resource.document_id())
                 .await?;
             let card = stored.card().caused_by(trc::location!())?;
 
@@ -143,7 +150,14 @@ impl CardUpdateRequestHandler for Server {
             {
                 Ok(_) => {}
                 Err(DavError::Code(StatusCode::PRECONDITION_FAILED))
-                    if headers.ret == Return::Representation =>
+                    if headers.ret == Return::Representation
+                        && access_token.has_permission(Permission::DavCardGet)
+                        && (access_token.is_member(account_id)
+                            || resources.has_access_to_container(
+                                access_token,
+                                parent_id,
+                                Acl::ReadItems,
+                            )) =>
                 {
                     let content = stored.content().caused_by(trc::location!())?;
                     let mut vcard = String::with_capacity(u32::from(card.inner.size) as usize);

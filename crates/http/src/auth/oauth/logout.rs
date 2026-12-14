@@ -8,26 +8,16 @@ use super::{
     authorize::{issuer, redirect_location},
     request_origin,
 };
+use crate::assets::{SIGNED_OUT_PAGE, visitor_page};
 use common::{Server, auth::oauth::client::RequestOrigin};
 use http_proto::{
     HttpRequest, HttpResponse, HttpSessionData, form_urlencoded, request::fetch_body,
 };
-use hyper::{
-    Method, StatusCode,
-    header::{CONTENT_SECURITY_POLICY, X_FRAME_OPTIONS},
-};
+use hyper::{Method, StatusCode};
 use std::{borrow::Cow, future::Future};
 
 pub const END_SESSION_PATH: &str = "/auth/logout";
 const MAX_LOGOUT_REQUEST_LEN: usize = 8 * 1024;
-const LOGGED_OUT_PAGE: &str = concat!(
-    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">",
-    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-    "<title>Signed out</title></head>",
-    "<body style=\"font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem\">",
-    "<h1>You have been signed out</h1>",
-    "<p>You can close this window.</p></body></html>"
-);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Param {
@@ -91,15 +81,7 @@ impl EndSessionHandler for Server {
             Some(location) => HttpResponse::new(StatusCode::SEE_OTHER)
                 .with_location(location)
                 .with_no_store(),
-            None => HttpResponse::new(StatusCode::OK)
-                .with_content_type("text/html; charset=utf-8")
-                .with_header(X_FRAME_OPTIONS, "DENY")
-                .with_header(
-                    CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-                )
-                .with_no_store()
-                .with_text_body(LOGGED_OUT_PAGE),
+            None => visitor_page(SIGNED_OUT_PAGE),
         })
     }
 

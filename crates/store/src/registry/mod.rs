@@ -69,7 +69,7 @@ pub struct RegistryPage<T> {
     pub position: Option<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RegistryFilter {
     pub property: Property,
     pub op: RegistryFilterOp,
@@ -93,7 +93,7 @@ pub enum RegistryFilterOp {
     TextMatch,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RegistryFilterValue {
     String(String),
     Bytes(Vec<u8>),

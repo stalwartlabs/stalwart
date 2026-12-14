@@ -19,6 +19,8 @@ use std::time::Duration;
 use store::xxhash_rust;
 use utils::sanitize_email;
 
+const SMTP_PROXY_PREFIX: &str = "smtp:";
+
 impl LdapDirectory {
     pub async fn authenticate(
         &self,
@@ -183,8 +185,10 @@ impl LdapDirectory {
                 for entry in rs {
                     'outer: for (attr, value) in SearchEntry::construct(entry).attrs {
                         if self.mappings.attr_email.contains(&attr.to_lowercase())
-                            && let Some(email) =
-                                value.first().map(|s| s.as_str()).and_then(sanitize_email)
+                            && let Some(email) = value
+                                .first()
+                                .map(|s| s.as_str())
+                                .and_then(sanitize_ldap_email)
                         {
                             groups.push(email);
                             break 'outer;
@@ -218,7 +222,7 @@ impl LdapDirectory {
                 for (attr, value) in SearchEntry::construct(entry).attrs {
                     if self.mappings.attr_email.contains(&attr.to_lowercase()) {
                         groups.extend(value.into_iter().filter_map(|v| {
-                            sanitize_email(&v).or_else(|| {
+                            sanitize_ldap_email(&v).or_else(|| {
                                 trc::event!(
                                     Store(trc::StoreEvent::LdapWarning),
                                     Reason = "Group entry missing valid email attribute",
@@ -315,7 +319,7 @@ impl LdapMappings {
             let is_email = self.attr_email.contains(&attr);
             let is_email_alias = self.attr_email_alias.contains(&attr);
             if is_email || is_email_alias {
-                let mut values = value.into_iter().filter_map(|v| sanitize_email(&v));
+                let mut values = value.into_iter().filter_map(|v| sanitize_ldap_email(&v));
                 if is_email
                     && account.email.is_empty()
                     && let Some(email) = values.next()
@@ -366,6 +370,14 @@ impl LdapMappings {
             is_group,
         }
     }
+}
+
+fn sanitize_ldap_email(value: &str) -> Option<String> {
+    let address = match value.split_at_checked(SMTP_PROXY_PREFIX.len()) {
+        Some((prefix, address)) if prefix.eq_ignore_ascii_case(SMTP_PROXY_PREFIX) => address,
+        _ => value,
+    };
+    sanitize_email(address)
 }
 
 async fn bind_on(conn: &mut Ldap, dn: &str, secret: &str, timeout: Duration) -> trc::Result<bool> {

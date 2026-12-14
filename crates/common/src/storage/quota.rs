@@ -369,7 +369,7 @@ impl Default for ObjectQuota {
 #[cfg(feature = "enterprise")]
 impl Default for TenantQuota {
     fn default() -> Self {
-        Self([u32::MAX; TenantStorageQuota::COUNT - 1])
+        Self([u32::MAX; TenantStorageQuota::COUNT])
     }
 }
 // SPDX-SnippetEnd

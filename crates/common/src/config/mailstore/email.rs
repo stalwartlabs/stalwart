@@ -192,6 +192,8 @@ impl EmailConfig {
             (StorageQuota::MaxContactCards, address_book.max_contacts),
             (StorageQuota::MaxFiles, file.max_files),
             (StorageQuota::MaxFolders, file.max_folders),
+            (StorageQuota::MaxBookingPages, calendar.max_booking_pages),
+            (StorageQuota::MaxPolls, calendar.max_polls),
         ] {
             if let Some(max) = max {
                 max_objects.set(item, max as u32);

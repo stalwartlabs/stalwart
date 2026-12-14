@@ -7,6 +7,7 @@
 pub mod find;
 pub mod group;
 pub mod list;
+pub mod photo;
 pub mod resolve;
 pub mod sync;
 pub mod write;
@@ -24,7 +25,7 @@ use crate::{
 };
 use exchange_proto::{
     common::UtcSeconds,
-    convert::model::PropBag,
+    convert::{model::PropBag, vcard::ContactPhoto},
     ews::{
         contact::{ContactFieldSet, ContactProps},
         types::{item::Item, shape::ItemShape, value::DateTime},
@@ -86,6 +87,16 @@ impl GroupwareFields for ContactFieldSet {
         }
         if self.has(ContactFieldSet::PARENT) {
             fields.parent_folder_id = Some(contacts.parent_id(loaded));
+        }
+        if self.has(ContactFieldSet::HAS_ATTACHMENTS)
+            && !self.has(ContactFieldSet::LISTED)
+            && fields.has_attachments.is_some()
+        {
+            fields.has_attachments =
+                Some(loaded.content.as_ref().and_then(ContactPhoto::of).is_some());
+        }
+        if self.has(ContactFieldSet::ATTACHMENTS) {
+            fields.attachments = contacts.photo_attachments(loaded);
         }
         if self.has(ContactFieldSet::LAST_MODIFIED) && fields.last_modified_time.is_none() {
             fields.last_modified_time = contacts

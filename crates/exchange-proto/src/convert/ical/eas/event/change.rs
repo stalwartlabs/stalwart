@@ -36,11 +36,14 @@ use crate::{
             MeetingRole, RecurrenceId, event_meeting_role,
             patch::{
                 TimeTarget, clear_exceptions, clear_recurrence, exclude_instance,
-                remove_components, same_rule, set_busy_status, set_disallow_counter, set_text,
-                set_value, start_exception, target,
+                remove_components, same_rule, set_busy_status, set_disallow_counter,
+                set_html_description, set_text, set_value, start_exception, target,
             },
             series::{Series, Span, TimeForm, time_form},
-            to_message::{address as entry_address, first_text, reminder as component_reminder},
+            to_message::{
+                address as entry_address, first_text, html_description,
+                reminder as component_reminder,
+            },
         },
     },
     eas::{
@@ -58,6 +61,7 @@ const DEFAULT_BUSY_STATUS: u8 = 2;
 pub struct EventChange<'x> {
     pub calendar: &'x Calendar<'x>,
     pub description: Option<&'x str>,
+    pub description_html: Option<&'x str>,
     pub owner: &'x [String],
     pub version: ProtocolVersion,
     pub ghosting: Ghosting<'x>,
@@ -69,6 +73,7 @@ struct Plan<'x> {
     summary: Option<Edit<String>>,
     location: Option<Edit<String>>,
     description: Option<Edit<String>>,
+    description_html: Option<&'x str>,
     class: Option<Edit<ICalendarValue>>,
     busy_status: Option<u8>,
     disallow_counter: Option<bool>,
@@ -176,7 +181,13 @@ pub fn occurrence_change_from_eas(
         let span = series.span(component).ok_or(ConvertError::Unsupported)?;
         let current = component_calendar(&series, index, component, &span, change.version);
         let description = first_text(component, &ICalendarProperty::Description);
-        Plan::fields(ical, change, &current, description)?
+        Plan::fields(
+            ical,
+            change,
+            &current,
+            description,
+            html_description(component),
+        )?
     };
     if plan.is_empty() {
         return Ok(false);
@@ -207,6 +218,7 @@ impl<'x> Plan<'x> {
         let EasEvent {
             calendar: current,
             description,
+            description_html,
             ..
         } = render_event(ical, change.owner, change.version, Render::Fields)
             .ok_or(ConvertError::Unsupported)?;
@@ -219,7 +231,7 @@ impl<'x> Plan<'x> {
         if change.version >= ProtocolVersion::V160 && (cancel || !exceptions.is_empty()) {
             return Err(ConvertError::Unsupported);
         }
-        let mut plan = Plan::fields(ical, change, &current, description)?;
+        let mut plan = Plan::fields(ical, change, &current, description, description_html)?;
         plan.cancel = cancel && !is_canceled(ical)?;
         plan.recurrence = recurrence_edit(ical, change, &current, &mut plan.times)?;
         plan.attendees = attendee_edit(ical, change, Target::Main)?;
@@ -241,6 +253,7 @@ impl<'x> Plan<'x> {
         change: &EventChange<'x>,
         current: &Calendar<'_>,
         description: Option<&str>,
+        description_html: Option<&str>,
     ) -> Result<Self, ConvertError> {
         let given = change.calendar;
         let ghosting = change.ghosting();
@@ -260,6 +273,9 @@ impl<'x> Plan<'x> {
             description: change
                 .description
                 .and_then(|text| text_edit(Some(text), description, true)),
+            description_html: change
+                .description_html
+                .filter(|html| Some(*html) != description_html),
             ..Default::default()
         };
 
@@ -314,6 +330,7 @@ impl<'x> Plan<'x> {
         self.summary.is_some()
             || self.location.is_some()
             || self.description.is_some()
+            || self.description_html.is_some()
             || self.class.is_some()
             || self.busy_status.is_some()
             || self.disallow_counter.is_some()
@@ -350,6 +367,7 @@ impl<'x> Plan<'x> {
             follow_master(
                 ical,
                 self.description.as_ref(),
+                self.description_html,
                 self.reminder,
                 self.categories.as_deref(),
             )?;
@@ -368,14 +386,14 @@ impl<'x> Plan<'x> {
         for (name, edit) in [
             (ICalendarProperty::Summary, self.summary),
             (ICalendarProperty::Location, self.location),
-            (ICalendarProperty::Description, self.description),
         ] {
             match edit {
                 Some(Edit::Set(text)) => set_text(component, name, &text),
-                Some(Edit::Remove) => remove_all(component, &name),
+                Some(Edit::Remove) => set_text(component, name, ""),
                 None => {}
             }
         }
+        set_description(component, self.description.as_ref(), self.description_html);
         match self.class {
             Some(Edit::Set(value)) => set_value(component, ICalendarProperty::Class, value),
             Some(Edit::Remove) => remove_all(component, &ICalendarProperty::Class),
@@ -1038,13 +1056,14 @@ fn update_override(
         occurrence = EventChange {
             calendar: &calendar,
             description: description.as_deref(),
+            description_html: None,
             owner: change.owner,
             version: change.version,
             ghosting: Ghosting::Except(&[]),
             now: change.now,
         };
         let stored = first_text(component, &ICalendarProperty::Description);
-        let mut plan = Plan::fields(ical, &occurrence, &current, stored)?;
+        let mut plan = Plan::fields(ical, &occurrence, &current, stored, None)?;
         plan.attendees = attendee_edit(ical, &occurrence, Target::Occurrence(id))?;
         plan
     };
@@ -1057,10 +1076,15 @@ fn update_override(
 fn follow_master(
     ical: &mut ICalendar,
     description: Option<&Edit<String>>,
+    description_html: Option<&str>,
     alarm: Option<Option<u32>>,
     categories: Option<&[String]>,
 ) -> Result<(), ConvertError> {
-    if description.is_none() && alarm.is_none() && categories.is_none() {
+    if description.is_none()
+        && description_html.is_none()
+        && alarm.is_none()
+        && categories.is_none()
+    {
         return Ok(());
     }
     let followers: SmallVec<[(RecurrenceId, bool, bool, bool); 4]> = {
@@ -1075,7 +1099,7 @@ fn follow_master(
         series
             .overrides()
             .filter_map(|(index, component, id)| {
-                let body = description.is_some()
+                let body = (description.is_some() || description_html.is_some())
                     && first_text(component, &ICalendarProperty::Description) == text;
                 let reminder = alarm.is_some()
                     && series
@@ -1099,11 +1123,8 @@ fn follow_master(
             .components
             .get_mut(index)
             .ok_or(ConvertError::Unsupported)?;
-        if let Some(edit) = description.filter(|_| body) {
-            match edit {
-                Edit::Set(text) => set_text(component, ICalendarProperty::Description, text),
-                Edit::Remove => remove_all(component, &ICalendarProperty::Description),
-            }
+        if body {
+            set_description(component, description, description_html);
         }
         if let Some(categories) = categories.filter(|_| tags) {
             set_categories(component, categories.iter().cloned());
@@ -1398,6 +1419,20 @@ fn set_rsvp(ical: &mut ICalendar, owner: &[String], requested: bool) {
         if requested {
             entry.params.push(ICalendarParameter::rsvp(true));
         }
+    }
+}
+
+fn set_description(
+    component: &mut ICalendarComponent,
+    edit: Option<&Edit<String>>,
+    html: Option<&str>,
+) {
+    match (html, edit) {
+        (Some(html), Some(Edit::Set(text))) => set_html_description(component, html, Some(text)),
+        (Some(html), Some(Edit::Remove) | None) => set_html_description(component, html, None),
+        (None, Some(Edit::Set(text))) => set_text(component, ICalendarProperty::Description, text),
+        (None, Some(Edit::Remove)) => set_text(component, ICalendarProperty::Description, ""),
+        (None, None) => {}
     }
 }
 

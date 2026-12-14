@@ -19,7 +19,7 @@ use crate::{
 use common::{
     Server,
     auth::AccessToken,
-    sharing::EffectiveAcl,
+    sharing::{EffectiveAcl, grants::ShareUpdate},
     storage::index::{ObjectIndexBuilder, PresenceFlags, RewritePresence},
 };
 use email::{
@@ -1149,20 +1149,44 @@ impl MailboxSet for Server {
 
         // Validate ACLs
         let current = update.map(|(_, current)| current);
-        if has_acl_changes
-            && !changes.acls.is_empty()
-            && let Err(err) = self
+        if has_acl_changes && !changes.acls.is_empty() {
+            let current_acls = current
+                .as_ref()
+                .map_or(&[] as &[AclGrant], |current| current.inner.acls.as_slice());
+            let actor = ctx.is_shared.then(|| {
+                if current.is_some() {
+                    current_acls.effective_acl(ctx.access_token)
+                } else {
+                    parent
+                        .document_id()
+                        .and_then(|parent_id| cached_mailboxes.mailbox_by_id(&parent_id))
+                        .map(|parent| parent.acls.as_slice().effective_acl(ctx.access_token))
+                        .unwrap_or_default()
+                }
+            });
+            if let Err(err) = JmapRights::validate_shares::<mailbox::Mailbox, _>(
+                ShareUpdate {
+                    collection: Collection::Mailbox,
+                    owner_id: ctx.account_id,
+                    actor,
+                    current: current_acls,
+                    max_shares: self.core.groupware.max_shares_per_item,
+                },
+                &changes.acls,
+            ) {
+                return Ok(Err(err));
+            }
+            if let Err(err) = self
                 .acl_validate(
                     ctx.access_token,
                     ctx.account_id,
                     &changes.acls,
-                    current
-                        .as_ref()
-                        .map_or(&[] as &[AclGrant], |current| current.inner.acls.as_slice()),
+                    current_acls,
                 )
                 .await
-        {
-            return Ok(Err(err.into()));
+            {
+                return Ok(Err(err.into()));
+            }
         }
 
         // Validate

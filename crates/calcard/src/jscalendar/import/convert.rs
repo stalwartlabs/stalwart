@@ -351,6 +351,9 @@ impl ICalendar {
         let mut has_owner = false;
         let mut has_rrule = false;
         let is_todo = state.component_type == ICalendarComponentType::VTodo;
+        let has_styled_description = entries
+            .iter()
+            .any(ICalendarEntry::is_text_styled_description);
 
         for entry in entries {
             let mut entry = EntryState::new(entry, state.include_ical_components);
@@ -724,7 +727,11 @@ impl ICalendar {
                     {
                         state.entries.insert(
                             Key::Property(JSCalendarProperty::SentBy),
-                            Value::Str(sent_by.to_string().into()),
+                            Value::Str(
+                                sent_by::address_from_uri(sent_by)
+                                    .unwrap_or_else(|| sent_by.to_string())
+                                    .into(),
+                            ),
                         );
                     }
 
@@ -1101,6 +1108,15 @@ impl ICalendar {
                 }
                 (
                     ICalendarProperty::Description,
+                    _,
+                    ICalendarComponentType::VEvent
+                    | ICalendarComponentType::VTodo
+                    | ICalendarComponentType::Participant,
+                ) if has_styled_description && entry.entry.is_derived() => {
+                    continue;
+                }
+                (
+                    ICalendarProperty::Description,
                     Some(ICalendarValue::Text(value)),
                     ICalendarComponentType::VEvent
                     | ICalendarComponentType::VTodo
@@ -1120,13 +1136,10 @@ impl ICalendar {
                 (
                     ICalendarProperty::StyledDescription,
                     Some(ICalendarValue::Text(value)),
-                    ICalendarComponentType::VEvent | ICalendarComponentType::VTodo,
-                ) if !entry.entry.is_derived()
-                    && entry
-                        .entry
-                        .parameter(&ICalendarParameterName::Fmttype)
-                        .is_none_or(|v| v.as_text().is_some_and(|v| v.starts_with("text/"))) =>
-                {
+                    ICalendarComponentType::VEvent
+                    | ICalendarComponentType::VTodo
+                    | ICalendarComponentType::Participant,
+                ) if entry.entry.is_underived_text_media() => {
                     state
                         .entries
                         .extract_params(&mut entry.entry, &[ICalendarParameterName::Fmttype]);
@@ -1140,6 +1153,9 @@ impl ICalendar {
                         .contains_key(&Key::Property(JSCalendarProperty::DescriptionContentType))
                     {
                         entry.set_map_name();
+                    }
+                    if matches!(state.component_type, ICalendarComponentType::Participant) {
+                        state.set_map_component();
                     }
                 }
                 (

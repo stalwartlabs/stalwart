@@ -674,6 +674,64 @@ struct SkippedElement {
     is_hidden_text: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct InheritedHiding(u8);
+
+impl InheritedHiding {
+    const FONT_SIZE: u8 = 1;
+    const LINE_HEIGHT: u8 = 1 << 1;
+    const VISIBILITY: u8 = 1 << 2;
+
+    fn is_hidden(self) -> bool {
+        self.0 != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct InheritedOverride {
+    hide: u8,
+    show: u8,
+    important: u8,
+}
+
+impl InheritedOverride {
+    fn update(&mut self, property: u8, hides: Option<bool>, important: bool) {
+        let Some(hides) = hides else {
+            return;
+        };
+        if self.important & property != 0 && !important {
+            return;
+        }
+        if important {
+            self.important |= property;
+        }
+        if hides {
+            self.hide |= property;
+            self.show &= !property;
+        } else {
+            self.show |= property;
+            self.hide &= !property;
+        }
+    }
+
+    fn apply(self, state: InheritedHiding) -> InheritedHiding {
+        InheritedHiding((state.0 & !self.show) | self.hide)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Hiding {
+    Subtree,
+    Inherited(InheritedOverride),
+}
+
+struct InheritedElement {
+    name: u64,
+    depth: u32,
+    saved: InheritedHiding,
+}
+
+const MAX_INHERITED_DEPTH: usize = 64;
 const ASCII_SCAN_CHUNK: usize = 64;
 const PRINTABLE_ASCII_COUNT: u8 = 95;
 const DEL: u8 = 0x7F;
@@ -705,6 +763,8 @@ pub fn html_visible_text(
     let mut out = String::with_capacity(text_len.min(options.max_chars.saturating_mul(2)));
     let mut remaining = options.max_chars;
     let mut skipped: Option<SkippedElement> = None;
+    let mut inherited = InheritedHiding::default();
+    let mut open: Vec<InheritedElement> = Vec::new();
 
     for token in tokens {
         match token {
@@ -717,30 +777,73 @@ pub fn html_visible_text(
                     if *name == element.name && !*is_self_closing {
                         element.depth += 1;
                     }
-                } else if !*is_self_closing
-                    && !is_void_tag(*name)
-                    && (is_non_content_tag(*name)
+                } else if !*is_self_closing && !is_void_tag(*name) {
+                    let hiding = if is_non_content_tag(*name)
                         || (options.quotes == QuoteMode::Trim && *name == BLOCKQUOTE)
-                        || is_hidden(attributes, options.quotes))
-                {
-                    skipped = Some(SkippedElement {
-                        name: *name,
-                        depth: 1,
-                        is_hidden_text: *name != HEAD,
-                    });
+                    {
+                        Hiding::Subtree
+                    } else {
+                        element_hiding(attributes, options.quotes, inherited)
+                    };
+                    let skip = match hiding {
+                        Hiding::Subtree => true,
+                        Hiding::Inherited(changes) => {
+                            let next = changes.apply(inherited);
+                            if next != inherited && open.len() < MAX_INHERITED_DEPTH {
+                                open.push(InheritedElement {
+                                    name: *name,
+                                    depth: 1,
+                                    saved: inherited,
+                                });
+                                inherited = next;
+                                false
+                            } else if next == inherited || !next.is_hidden() {
+                                if let Some(element) =
+                                    open.iter_mut().rfind(|element| element.name == *name)
+                                {
+                                    element.depth += 1;
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    };
+                    if skip {
+                        skipped = Some(SkippedElement {
+                            name: *name,
+                            depth: 1,
+                            is_hidden_text: *name != HEAD,
+                        });
+                    }
                 }
             }
             HtmlToken::EndTag { name } => {
-                if let Some(element) = &mut skipped
-                    && *name == element.name
+                if let Some(element) = &mut skipped {
+                    if *name == element.name {
+                        element.depth -= 1;
+                        if element.depth == 0 {
+                            skipped = None;
+                        }
+                    }
+                } else if let Some((index, element)) = open
+                    .iter_mut()
+                    .enumerate()
+                    .rfind(|(_, element)| element.name == *name)
                 {
                     element.depth -= 1;
                     if element.depth == 0 {
-                        skipped = None;
+                        inherited = element.saved;
+                        open.truncate(index);
                     }
                 }
             }
             HtmlToken::Text { text } => match &skipped {
+                None if inherited.is_hidden() => {
+                    if let Some(hidden) = hidden.as_mut() {
+                        push_hidden(hidden, text);
+                    }
+                }
                 None => {
                     if needs_space(&out, text) {
                         if remaining == 0 {
@@ -863,65 +966,178 @@ fn split_invisible_unicode(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn is_hidden(attributes: &[(u64, Option<Cow<'_, str>>)], quotes: QuoteMode) -> bool {
-    attributes.iter().any(|(key, value)| match *key {
-        HIDDEN => true,
-        STYLE => value.as_deref().is_some_and(is_hidden_style),
-        CLASS if quotes == QuoteMode::Trim => value.as_deref().is_some_and(|value| {
-            value.split_ascii_whitespace().any(|class| {
-                hashify::set_ignore_case!(
-                    class.as_bytes(),
-                    "gmail_quote",
-                    "gmail_signature",
-                    "moz-signature",
-                    "moz-cite-prefix",
-                    "yahoo_quoted",
-                )
-            })
-        }),
-        _ => false,
-    })
+fn element_hiding(
+    attributes: &[(u64, Option<Cow<'_, str>>)],
+    quotes: QuoteMode,
+    state: InheritedHiding,
+) -> Hiding {
+    let mut inherited = None;
+    for (key, value) in attributes {
+        match *key {
+            HIDDEN => return Hiding::Subtree,
+            STYLE => {
+                if let Some(style) = value.as_deref() {
+                    match style_hiding(style, state) {
+                        Hiding::Subtree => return Hiding::Subtree,
+                        Hiding::Inherited(changes) => {
+                            inherited.get_or_insert(changes);
+                        }
+                    }
+                }
+            }
+            CLASS
+                if quotes == QuoteMode::Trim
+                    && value.as_deref().is_some_and(|value| {
+                        value.split_ascii_whitespace().any(|class| {
+                            hashify::set_ignore_case!(
+                                class.as_bytes(),
+                                "gmail_quote",
+                                "gmail_signature",
+                                "moz-signature",
+                                "moz-cite-prefix",
+                                "yahoo_quoted",
+                            )
+                        })
+                    }) =>
+            {
+                return Hiding::Subtree;
+            }
+            _ => {}
+        }
+    }
+    Hiding::Inherited(inherited.unwrap_or_default())
 }
 
-fn is_hidden_style(style: &str) -> bool {
+fn style_hiding(style: &str, state: InheritedHiding) -> Hiding {
+    let mut inherited = InheritedOverride::default();
     let style = style.as_bytes();
-    memchr_iter(b':', style).any(|colon| {
+    for colon in memchr_iter(b':', style) {
         let Some(rest) = style.get(colon + 1..) else {
-            return false;
+            continue;
         };
-        if !matches!(
-            rest.iter().find(|ch| !ch.is_ascii_whitespace()),
-            Some(b'n' | b'N' | b'h' | b'H' | b'a' | b'A' | b'0' | b'.' | b'+' | b'-')
-        ) {
-            return false;
+        if !state.is_hidden()
+            && inherited.hide == 0
+            && !matches!(
+                rest.iter().find(|ch| !ch.is_ascii_whitespace()),
+                Some(
+                    b'n' | b'N'
+                        | b'h'
+                        | b'H'
+                        | b'a'
+                        | b'A'
+                        | b'c'
+                        | b'C'
+                        | b'0'
+                        | b'.'
+                        | b'+'
+                        | b'-'
+                )
+            )
+        {
+            continue;
         }
         let property = style
             .get(..colon)
             .and_then(|head| head.rsplit(|&ch| ch == b';').next())
-            .unwrap_or_default()
-            .trim_ascii();
-        let value = || {
-            let value = rest
-                .split(|&ch| ch == b';')
-                .next()
-                .unwrap_or_default()
-                .trim_ascii();
-            value
-                .strip_suffix(b"!important")
-                .map_or(value, <[u8]>::trim_ascii_end)
-        };
-        hashify::fnc_map_ignore_case!(property,
-            "display" => value().eq_ignore_ascii_case(b"none"),
-            "visibility" => value().eq_ignore_ascii_case(b"hidden"),
-            "mso-hide" => value().eq_ignore_ascii_case(b"all"),
-            "font-size" => is_zero_length(value()),
-            "opacity" => is_zero_length(value()),
-            "max-height" => is_zero_length(value()),
-            "max-width" => is_zero_length(value()),
-            "line-height" => is_zero_length(value()),
+            .unwrap_or_default();
+        let value = rest.split(|&ch| ch == b';').next().unwrap_or_default();
+        let value = value.trim_ascii();
+        let (value, important) = value
+            .strip_suffix(b"!important")
+            .map_or((value, false), |value| (value.trim_ascii_end(), true));
+        let hides_subtree = hashify::fnc_map_ignore_case!(property.trim_ascii(),
+            "display" => value.eq_ignore_ascii_case(b"none"),
+            "mso-hide" => value.eq_ignore_ascii_case(b"all"),
+            "opacity" => is_zero_length(value),
+            "max-height" => is_zero_length(value),
+            "max-width" => is_zero_length(value),
+            "font-size" => {
+                inherited.update(InheritedHiding::FONT_SIZE, font_size_hides(value), important);
+                false
+            },
+            "line-height" => {
+                inherited.update(InheritedHiding::LINE_HEIGHT, line_height_hides(value), important);
+                false
+            },
+            "visibility" => {
+                inherited.update(
+                    InheritedHiding::VISIBILITY,
+                    hashify::map_ignore_case!(value, bool,
+                        "hidden" => true,
+                        "collapse" => true,
+                        "visible" => false,
+                        "initial" => false,
+                    )
+                    .copied(),
+                    important,
+                );
+                false
+            },
             _ => false
+        );
+        if hides_subtree {
+            return Hiding::Subtree;
+        }
+    }
+    Hiding::Inherited(inherited)
+}
+
+fn font_size_hides(value: &[u8]) -> Option<bool> {
+    if is_zero_length(value) {
+        Some(true)
+    } else if hashify::set_ignore_case!(
+        value,
+        "xx-small",
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+        "initial",
+    ) || positive_length_unit(value).is_some_and(|unit| {
+        hashify::set_ignore_case!(
+            unit.as_bytes(),
+            "px",
+            "pt",
+            "pc",
+            "in",
+            "cm",
+            "mm",
+            "q",
+            "vw",
+            "vh",
+            "vmin",
+            "vmax",
         )
-    })
+    }) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn line_height_hides(value: &[u8]) -> Option<bool> {
+    if is_zero_length(value) {
+        Some(true)
+    } else if hashify::set_ignore_case!(value, "normal", "initial")
+        || positive_length_unit(value).is_some()
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn positive_length_unit(value: &[u8]) -> Option<&str> {
+    let value = std::str::from_utf8(value).ok()?;
+    let unit = value.trim_start_matches(|ch: char| ch.is_ascii_digit() || matches!(ch, '.' | '+'));
+    value
+        .strip_suffix(unit)?
+        .parse::<f32>()
+        .is_ok_and(|number| number > 0.0)
+        .then_some(unit)
 }
 
 fn is_zero_length(value: &[u8]) -> bool {

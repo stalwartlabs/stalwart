@@ -14,6 +14,7 @@ use store::{
     rand,
     write::{Archive, ArchiveBytes, now},
 };
+use tokio::runtime::Handle;
 use trc::AddContext;
 
 pub const SESSION_TTL_SECS: u64 = EXPIRATION_MS as u64 / 1000 + 60;
@@ -230,16 +231,19 @@ pub async fn delete_session(lock: &SessionLock) -> trc::Result<()> {
 pub struct SessionLock {
     server: Server,
     key: SessionKey,
+    nonce: u64,
     held: bool,
 }
 
 impl SessionLock {
     pub async fn acquire(server: &Server, key: SessionKey) -> trc::Result<LockOutcome> {
+        let nonce = rand::random::<u64>();
         let acquired = server
             .in_memory_store()
-            .try_lock(
+            .try_lease(
                 KV_LOCK_EXCHANGE_SESSION,
                 &key.key_bytes(),
+                nonce,
                 SESSION_LOCK_SECS,
             )
             .await
@@ -248,6 +252,7 @@ impl SessionLock {
             LockOutcome::Acquired(SessionLock {
                 server: server.clone(),
                 key,
+                nonce,
                 held: true,
             })
         } else {
@@ -266,19 +271,21 @@ impl SessionLock {
     }
 
     pub async fn release(mut self) -> trc::Result<()> {
-        let result = unlock_session(&self.server, self.key).await;
         self.held = false;
-        result
+        unlock_session(&self.server, self.key, self.nonce).await
     }
 }
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        if self.held {
+        if self.held
+            && let Ok(runtime) = Handle::try_current()
+        {
             let server = self.server.clone();
             let key = self.key;
-            tokio::spawn(async move {
-                if let Err(err) = unlock_session(&server, key).await {
+            let nonce = self.nonce;
+            runtime.spawn(async move {
+                if let Err(err) = unlock_session(&server, key, nonce).await {
                     trc::error!(err.details("Failed to release MAPI session lock"));
                 }
             });
@@ -286,11 +293,12 @@ impl Drop for SessionLock {
     }
 }
 
-async fn unlock_session(server: &Server, key: SessionKey) -> trc::Result<()> {
+async fn unlock_session(server: &Server, key: SessionKey, nonce: u64) -> trc::Result<()> {
     server
         .in_memory_store()
-        .remove_lock(KV_LOCK_EXCHANGE_SESSION, &key.key_bytes())
+        .release_lease(KV_LOCK_EXCHANGE_SESSION, &key.key_bytes(), nonce)
         .await
+        .map(|_| ())
         .caused_by(trc::location!())
 }
 
@@ -298,3 +306,8 @@ async fn unlock_session(server: &Server, key: SessionKey) -> trc::Result<()> {
 #[rustfmt::skip]
 #[path = "../../../../../stalwart-tests/unit/exchange/src/mapi/session/tests.rs"]
 mod tests;
+
+#[cfg(stalwart_tests)]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/exchange/src/mapi/session/test_support.rs"]
+mod test_support;

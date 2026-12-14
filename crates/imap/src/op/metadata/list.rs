@@ -36,6 +36,7 @@ impl ListMetadataTarget {
         account_id: u32,
         mailbox_id: u32,
         mailbox: &MailboxCache,
+        role: SpecialUse,
         access_token: &AccessToken,
     ) -> Option<Self> {
         let rights = mailbox_rights(access_token, account_id, mailbox);
@@ -47,7 +48,7 @@ impl ListMetadataTarget {
                 account_id,
                 mailbox_id,
                 kinds: mailbox.metadata_kinds,
-                role: mailbox.role,
+                role,
             })
     }
 }

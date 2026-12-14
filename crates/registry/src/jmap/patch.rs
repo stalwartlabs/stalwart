@@ -143,7 +143,9 @@ impl<'x> JsonPointerPatch<'x> {
             .unwrap_or_default()
             .to_vec();
         if let Some(key) = key {
-            items.push(JsonPointerItem::Key(Key::Owned(key.to_string().into_owned())));
+            items.push(JsonPointerItem::Key(Key::Owned(
+                key.to_string().into_owned(),
+            )));
         }
         PatchError {
             path: JsonPointer::new(items).to_string(),

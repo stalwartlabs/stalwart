@@ -154,7 +154,10 @@ impl TaskTypeLimits for TaskType {
             | TaskType::DkimManagement
             | TaskType::DnsManagement
             | TaskType::ExternalPublicKeyMaintenance
-            | TaskType::ShareRevokeCleanup => manager::TASK_QUEUE_BUFFER,
+            | TaskType::ShareRevokeCleanup
+            | TaskType::BookingMessage
+            | TaskType::BookingTimeout
+            | TaskType::PollMessage => manager::TASK_QUEUE_BUFFER,
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
@@ -189,7 +192,10 @@ impl TaskTypeLimits for TaskType {
             | TaskType::ShareRevokeCleanup => 2,
             TaskType::CalendarAlarmEmail
             | TaskType::CalendarAlarmNotification
-            | TaskType::CalendarItipMessage => 4,
+            | TaskType::CalendarItipMessage
+            | TaskType::BookingMessage
+            | TaskType::BookingTimeout
+            | TaskType::PollMessage => 4,
         }
     }
 }

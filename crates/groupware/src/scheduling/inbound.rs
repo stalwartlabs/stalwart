@@ -222,6 +222,7 @@ pub fn itip_process_message(
             }
             ICalendarMethod::Cancel => {
                 let mut cancel_all_instances = false;
+                let mut series = None;
                 for (instance_id, itip_snapshot) in &itip_snapshots.components {
                     if let Some(snapshot) = snapshots.components.get(instance_id) {
                         if itip_snapshot.sequence.unwrap_or_default()
@@ -268,6 +269,22 @@ pub fn itip_process_message(
                         } else {
                             return Err(ItipError::OutOfSequence);
                         }
+                    } else if let InstanceId::Recurrence(recurrence_id) = instance_id
+                        && let Some(source) = snapshots.occurrence_source(recurrence_id)
+                        && let Some(components) = cancelled_occurrence(
+                            series.get_or_insert_with(|| {
+                                Series::new(
+                                    ical,
+                                    snapshots.main_instance().map(|main| main.comp),
+                                    policy.max_instances,
+                                )
+                            }),
+                            source,
+                            itip_snapshot,
+                            recurrence_id,
+                        )
+                    {
+                        merge_actions.push(MergeAction::AddComponent { components });
                     } else {
                         let itip_component = itip_snapshot.comp;
                         merge_actions.push(MergeAction::AddComponent {
@@ -504,6 +521,51 @@ fn handle_reply(
     }
 
     Ok(())
+}
+
+fn cancelled_occurrence(
+    series: &Series<'_>,
+    source: &ItipSnapshot<'_>,
+    itip_snapshot: &ItipSnapshot<'_>,
+    recurrence_id: &RecurrenceId,
+) -> Option<Vec<ICalendarComponent>> {
+    if !series.has_occurrence(recurrence_id.date) {
+        return None;
+    }
+    let recurrence_entry = itip_snapshot
+        .comp
+        .entries
+        .get(usize::from(recurrence_id.entry_id))?;
+    let occurrence = ICalendarComponent {
+        component_type: source.comp.component_type.clone(),
+        entries: source
+            .comp
+            .entries
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.name,
+                    ICalendarProperty::Status
+                        | ICalendarProperty::Sequence
+                        | ICalendarProperty::Dtstamp
+                )
+            })
+            .chain(itip_snapshot.comp.entries.iter().filter(|entry| {
+                matches!(
+                    entry.name,
+                    ICalendarProperty::Sequence | ICalendarProperty::Dtstamp
+                )
+            }))
+            .cloned()
+            .chain([ICalendarEntry {
+                name: ICalendarProperty::Status,
+                params: vec![],
+                values: [ICalendarValue::Status(ICalendarStatus::Cancelled)].into(),
+            }])
+            .collect(),
+        component_ids: Vec::new(),
+    };
+    series.occurrence(occurrence, recurrence_entry, recurrence_id.date)
 }
 
 impl EntryChange {

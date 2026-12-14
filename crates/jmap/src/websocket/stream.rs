@@ -43,6 +43,7 @@ pub trait WebSocketHandler: Sync + Send {
         stream: WebSocketStream<TokioIo<Upgraded>>,
         access_token: AccessToken,
         epoch: RevocationEpoch,
+        token_expiry: Option<Instant>,
         session: HttpSessionData,
     ) -> impl Future<Output = ()> + Send;
 }
@@ -53,6 +54,7 @@ impl WebSocketHandler for Server {
         mut stream: WebSocketStream<TokioIo<Upgraded>>,
         mut access_token: AccessToken,
         epoch: RevocationEpoch,
+        token_expiry: Option<Instant>,
         session: HttpSessionData,
     ) {
         trc::event!(
@@ -81,8 +83,28 @@ impl WebSocketHandler for Server {
         let mut change_types: Bitmap<DataType> = Bitmap::new();
 
         loop {
+            let wait =
+                match token_expiry.map(|expiry| expiry.saturating_duration_since(Instant::now())) {
+                    Some(remaining) if remaining.is_zero() => {
+                        trc::event!(
+                            Jmap(JmapEvent::WebsocketStop),
+                            SpanId = session.session_id,
+                            Reason = "Access token expired"
+                        );
+                        let _ = stream
+                            .close(Some(CloseFrame {
+                                code: CloseCode::Policy,
+                                reason: "Access token expired".into(),
+                            }))
+                            .await;
+                        break;
+                    }
+                    Some(remaining) => next_event.min(remaining),
+                    None => next_event,
+                };
+
             tokio::select! {
-                event = tokio::time::timeout(next_event, stream.next()) => {
+                event = tokio::time::timeout(wait, stream.next()) => {
                     match event {
                         Ok(Some(Ok(event))) => {
                             match event {
@@ -108,6 +130,18 @@ impl WebSocketHandler for Server {
                                                 _ => server.refresh_access_token(&access_token, session.remote_ip).await,
                                             };
                                             let renewal = match renewal {
+                                                Ok(Some(renewed)) if !renewed.push_scope_matches(&access_token, Bitmap::all(), allowed_types) => {
+                                                    trc::event!(
+                                                        Jmap(JmapEvent::WebsocketStop),
+                                                        SpanId = session.session_id,
+                                                        Reason = "Authorization changed"
+                                                    );
+                                                    let _ = stream.close(Some(CloseFrame {
+                                                        code: CloseCode::Policy,
+                                                        reason: "Authorization changed".into(),
+                                                    })).await;
+                                                    break;
+                                                }
                                                 Ok(renewed) => {
                                                     if let Some(renewed) = renewed {
                                                         access_token = renewed;
@@ -316,6 +350,26 @@ impl WebSocketHandler for Server {
                             .refresh_access_token(&access_token, session.remote_ip)
                             .await
                         {
+                            Ok(Some(renewed))
+                                if !renewed.push_scope_matches(
+                                    &access_token,
+                                    Bitmap::all(),
+                                    allowed_types,
+                                ) =>
+                            {
+                                trc::event!(
+                                    Jmap(JmapEvent::WebsocketStop),
+                                    SpanId = session.session_id,
+                                    Reason = "Authorization changed"
+                                );
+                                let _ = stream
+                                    .close(Some(CloseFrame {
+                                        code: CloseCode::Policy,
+                                        reason: "Authorization changed".into(),
+                                    }))
+                                    .await;
+                                break;
+                            }
                             Ok(Some(renewed)) => access_token = renewed,
                             Ok(None) => {}
                             Err(err)

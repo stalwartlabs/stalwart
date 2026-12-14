@@ -175,9 +175,11 @@ impl ContactFieldSet {
     pub const MEMBERS: u64 = 1 << 42;
     pub const KIND: u64 = 1 << 43;
     const DEFAULT_SHAPE: u64 = 1 << 44;
+    pub const ATTACHMENTS: u64 = 1 << 45;
+    pub const LISTED: u64 = 1 << 46;
 
     const LAST: u64 = Self::FILE_AS_MAPPING;
-    const ALL: u64 = ((Self::LAST << 1) - 1) | Self::MEMBERS;
+    const ALL: u64 = ((Self::LAST << 1) - 1) | Self::MEMBERS | Self::ATTACHMENTS;
     const GET_ONLY: u64 = Self::BODY | Self::MEMBERS;
     const NOT_IN_DEFAULT: u64 = Self::PARENT
         | Self::CLASS
@@ -187,7 +189,6 @@ impl ContactFieldSet {
         | Self::COMPLETE_NAME
         | Self::CONTACT_SOURCE
         | Self::POSTAL_ADDRESS_INDEX
-        | Self::HAS_PICTURE
         | Self::FILE_AS_MAPPING;
     const DEFAULT: u64 = Self::ALL & !Self::GET_ONLY & !Self::NOT_IN_DEFAULT;
     const DISTLIST_DEFAULT: u64 = Self::SUBJECT;
@@ -220,7 +221,9 @@ impl ContactFieldSet {
     }
 
     pub const fn for_list(self) -> Self {
-        ContactFieldSet((self.0 & !Self::GET_ONLY) | Self::KIND)
+        ContactFieldSet(
+            (self.0 & !(Self::GET_ONLY | Self::ATTACHMENTS)) | Self::KIND | Self::LISTED,
+        )
     }
 
     const fn for_distlist(self) -> Self {
@@ -240,7 +243,7 @@ impl ContactFieldSet {
     }
 
     pub const fn needs_content(self) -> bool {
-        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::KIND) != 0
+        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::KIND | Self::LISTED) != 0
     }
 
     fn of_field(field: UnindexedField) -> u64 {
@@ -254,6 +257,7 @@ impl ContactFieldSet {
             UnindexedField::ItemCategories => Self::CATEGORIES,
             UnindexedField::ItemLastModifiedTime => Self::LAST_MODIFIED,
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
+            UnindexedField::ItemAttachments => Self::ATTACHMENTS,
             UnindexedField::ContactsFileAs => Self::FILE_AS,
             UnindexedField::ContactsFileAsMapping => Self::FILE_AS_MAPPING,
             UnindexedField::ContactsDisplayName => Self::DISPLAY_NAME,
@@ -502,10 +506,11 @@ impl<'p> ContactProps<'p> {
             contact.postal_address_index = self.postal_address_index();
         }
         if fields.has(ContactFieldSet::HAS_PICTURE) {
-            contact.has_picture = Some(matches!(
+            contact.has_picture = matches!(
                 self.0.get(address_lid(LID_HAS_PICTURE), PropType::Bool),
                 Some(OwnedPropValue::Bool(true))
-            ));
+            )
+            .then_some(true);
         }
         ContactItem { item, contact }
     }

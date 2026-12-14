@@ -483,6 +483,19 @@ impl ItipMessages {
         }
     }
 
+    pub fn new_except(mut messages: Vec<ItipMessage<ICalendar>>, skip: &[String]) -> Option<Self> {
+        if skip.is_empty() {
+            return Some(ItipMessages::new(messages));
+        }
+        messages.retain_mut(|message| {
+            message
+                .to
+                .retain(|to| !skip.iter().any(|skip| skip.eq_ignore_ascii_case(to)));
+            !message.to.is_empty()
+        });
+        (!messages.is_empty()).then(|| ItipMessages::new(messages))
+    }
+
     pub fn queue(self, batch: &mut BatchBuilder) -> trc::Result<()> {
         let account_id = batch.last_account_id().ok_or_else(|| {
             trc::StoreEvent::UnexpectedError

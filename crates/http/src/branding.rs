@@ -9,7 +9,6 @@ use common::{
     Server,
     brand::{BrandScope, ResolvedBrand},
 };
-use groupware::calendar::itip::ItipIngest;
 use http_proto::{HttpRequest, HttpResponse, form_urlencoded};
 use hyper::{StatusCode, header};
 use std::{borrow::Cow, future::Future, sync::Arc};
@@ -52,7 +51,6 @@ pub trait BrandingHandler: Sync + Send {
 
 #[derive(Default)]
 struct BrandingQuery<'x> {
-    rsvp: Option<Cow<'x, str>>,
     domain: Option<Cow<'x, str>>,
     lang: Option<Cow<'x, str>>,
 }
@@ -64,15 +62,7 @@ impl BrandingHandler for Server {
             .lang
             .as_deref()
             .unwrap_or_else(|| accept_language(req));
-        let brand = match query.rsvp.as_deref() {
-            Some(token) if self.core.groupware.itip_http_rsvp_url.is_some() => {
-                match self.decode_rsvp_token(token).await {
-                    Ok(token) => self.brand(BrandScope::Account(token.account_id())).await?,
-                    Err(_) => self.host_brand(req, query.domain.as_deref()).await?,
-                }
-            }
-            _ => self.host_brand(req, query.domain.as_deref()).await?,
-        };
+        let brand = self.host_brand(req, query.domain.as_deref()).await?;
 
         let body = brand.public_json(lang);
         let etag = format!("\"{:016x}\"", xxh3_64(body.as_bytes()));
@@ -149,7 +139,6 @@ impl<'x> BrandingQuery<'x> {
                     continue;
                 }
                 hashify::fnc_map!(name.as_bytes(),
-                    "rsvp" => { query.rsvp = Some(value); },
                     "domain" => { query.domain = Some(value); },
                     "lang" => { query.lang = Some(value); },
                     _ => {}

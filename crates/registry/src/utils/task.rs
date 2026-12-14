@@ -48,6 +48,9 @@ impl Task {
             Task::ShareRevokeCleanup(task) => task.status = status,
             Task::ExternalPublicKeyMaintenance(task) => task.status = status,
             Task::BlobRecode(task) => task.status = status,
+            Task::BookingMessage(task) => task.status = status,
+            Task::BookingTimeout(task) => task.status = status,
+            Task::PollMessage(task) => task.status = status,
         }
     }
 
@@ -82,6 +85,9 @@ impl Task {
             Task::ShareRevokeCleanup(task) => &task.status,
             Task::ExternalPublicKeyMaintenance(task) => &task.status,
             Task::BlobRecode(task) => &task.status,
+            Task::BookingMessage(task) => &task.status,
+            Task::BookingTimeout(task) => &task.status,
+            Task::PollMessage(task) => &task.status,
         }
     }
 
@@ -135,12 +141,18 @@ impl Task {
             Task::ShareRevokeCleanup(_) => Permission::TaskShareRevokeCleanup,
             Task::ExternalPublicKeyMaintenance(_) => Permission::TaskExternalPublicKeyMaintenance,
             Task::BlobRecode(_) => Permission::TaskBlobRecode,
+            Task::BookingMessage(_) => Permission::TaskBookingMessage,
+            Task::BookingTimeout(_) => Permission::TaskBookingTimeout,
+            Task::PollMessage(_) => Permission::TaskPollMessage,
         }
     }
 
     pub fn singleton_key(&self) -> Option<(u16, u64)> {
         match self {
             Task::ExternalPublicKeyMaintenance(_) => Some((0, u64::MAX)),
+            Task::BookingMessage(task) => Some((0, task.document_id.id())),
+            Task::BookingTimeout(task) => Some((0, task.document_id.id())),
+            Task::PollMessage(task) => Some((task.action.to_id(), task.document_id.id())),
             Task::BlobRecode(task) => Some((0, task.shard_index.unwrap_or(u64::MAX))),
             Task::AcmeRenewal(task) | Task::DkimManagement(task) => Some((0, task.domain_id.id())),
             Task::DmarcReportWindow(task) | Task::TlsReportWindow(task) => {
@@ -197,6 +209,9 @@ impl Task {
             Task::CalendarAlarmEmail(task) => task.document_id = document_id,
             Task::CalendarAlarmNotification(task) => task.document_id = document_id,
             Task::CalendarItipMessage(task) => task.document_id = document_id,
+            Task::BookingMessage(task) => task.document_id = document_id,
+            Task::BookingTimeout(task) => task.document_id = document_id,
+            Task::PollMessage(task) => task.document_id = document_id,
             _ => unreachable!("task type does not carry a document id"),
         }
     }

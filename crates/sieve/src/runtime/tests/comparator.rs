@@ -12,6 +12,7 @@ use crate::{
     },
     runtime::Variable,
 };
+use memchr::memmem;
 use std::{borrow::Cow, cmp::Ordering};
 
 pub(crate) trait Comparable {
@@ -118,6 +119,7 @@ pub(crate) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
     let upper = first.to_ascii_uppercase();
     let last_start = haystack.len() - needle.len();
     let mut offset = 0;
+    let mut verified = 0usize;
     while offset <= last_start {
         let window = &haystack[offset..=last_start];
         let found = if lower != upper {
@@ -129,8 +131,21 @@ pub(crate) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
             return false;
         };
         let start = offset + at;
-        if haystack[start..start + needle.len()].eq_ignore_ascii_case(needle) {
+        let matched = haystack[start..]
+            .iter()
+            .zip(needle)
+            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+            .count();
+        if matched == needle.len() {
             return true;
+        }
+        verified = verified.saturating_add(matched);
+        if verified > haystack.len() {
+            return memmem::find(
+                &haystack[start..].to_ascii_lowercase(),
+                &needle.to_ascii_lowercase(),
+            )
+            .is_some();
         }
         offset = start + 1;
     }

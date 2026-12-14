@@ -481,20 +481,36 @@ impl<T: SessionStream> Session<T> {
                 if origin == MessageOrigin::Client
                     && !self.is_authenticated()
                     && dmarc_output.domain().is_empty()
-                    && let Some((author_domain, other_domain)) =
-                        conflicting_author_domains(parsed_message.all_from())
                 {
-                    trc::event!(
-                        Smtp(SmtpEvent::MultipleFromDomains),
-                        SpanId = self.data.session_id,
-                        Domain = vec![
-                            trc::Value::String(author_domain.as_ref().into()),
-                            trc::Value::String(other_domain.as_ref().into()),
-                        ],
-                    );
+                    if let Some((author_domain, other_domain)) =
+                        conflicting_author_domains(parsed_message.all_from())
+                    {
+                        trc::event!(
+                            Smtp(SmtpEvent::MultipleFromDomains),
+                            SpanId = self.data.session_id,
+                            Domain = vec![
+                                trc::Value::String(author_domain.as_ref().into()),
+                                trc::Value::String(other_domain.as_ref().into()),
+                            ],
+                        );
 
-                    return (&b"550 5.7.1 Multiple author domains in From header are not allowed.\r\n"[..])
-                        .into();
+                        return (&b"550 5.7.1 Multiple author domains in From header are not allowed.\r\n"[..])
+                            .into();
+                    }
+
+                    if parsed_message.all_from().any(|list| {
+                        list.mailboxes()
+                            .any(|mailbox| mailbox.address().is_some() || mailbox.name().is_none())
+                    }) {
+                        trc::event!(
+                            Smtp(SmtpEvent::MessageParseFailed),
+                            SpanId = self.data.session_id,
+                            Reason = "Invalid author address in From header.",
+                        );
+
+                        return (&b"550 5.7.1 Invalid author address in From header.\r\n"[..])
+                            .into();
+                    }
                 }
 
                 let dmarc_result = dmarc_output.result();

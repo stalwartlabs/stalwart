@@ -18,7 +18,7 @@ use std::{
 };
 use utils::{
     HttpLimitResponse, error_chain,
-    outbound::{OutboundClient, OutboundError, OutboundPolicy, Redirects},
+    outbound::{OutboundAccess, OutboundClient, OutboundError, Redirects},
 };
 
 const MAX_LOGO_SIZE: usize = 1024 * 1024;
@@ -51,7 +51,7 @@ pub enum LogoError {
 }
 
 impl LogoSource {
-    pub fn parse(logo: &str, policy: OutboundPolicy) -> Result<Self, LogoError> {
+    pub fn parse(logo: &str, access: &OutboundAccess) -> Result<Self, LogoError> {
         let logo = logo.trim();
 
         if let Some(data_uri) = strip_prefix_ignore_case(logo, "data:") {
@@ -77,7 +77,7 @@ impl LogoSource {
         } else if strip_prefix_ignore_case(logo, "https://").is_some()
             || strip_prefix_ignore_case(logo, "http://").is_some()
         {
-            policy
+            access
                 .parse_url(logo)
                 .map(LogoSource::Remote)
                 .map_err(LogoError::Url)
@@ -92,13 +92,13 @@ impl LogoSource {
         }
     }
 
-    pub async fn load(self, policy: OutboundPolicy) -> Result<Resource<Bytes>, LogoLoadError> {
+    pub async fn load(self, access: &OutboundAccess) -> Result<Resource<Bytes>, LogoLoadError> {
         match self {
             LogoSource::Inline {
                 media_type,
                 contents,
             } => Ok(Resource::new(media_type, Bytes::from(contents))),
-            LogoSource::Remote(url) => download_logo(url, policy).await,
+            LogoSource::Remote(url) => download_logo(url, access).await,
         }
     }
 }
@@ -149,12 +149,15 @@ impl From<LogoError> for trc::Error {
     }
 }
 
-async fn download_logo(url: Url, policy: OutboundPolicy) -> Result<Resource<Bytes>, LogoLoadError> {
+async fn download_logo(
+    url: Url,
+    access: &OutboundAccess,
+) -> Result<Resource<Bytes>, LogoLoadError> {
     let response = OutboundClient::new(
         utils::http::http_client_builder(false)
             .user_agent(USER_AGENT)
             .timeout(LOGO_DOWNLOAD_TIMEOUT),
-        policy,
+        access.clone(),
         Redirects::Limited(MAX_LOGO_REDIRECTS),
     )
     .request_url(Method::GET, url)

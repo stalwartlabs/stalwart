@@ -19,7 +19,8 @@ use crate::{
 };
 use jiff::{Timestamp, civil, tz::Offset};
 use jmap_tools::{Key, Value};
-use std::str::FromStr;
+use mail_parser::decoders::html::html_to_text;
+use std::{borrow::Cow, str::FromStr};
 
 impl ICalendarEntry {
     pub(super) fn import_converted<I: JSCalendarId, B: JSCalendarId>(
@@ -453,6 +454,85 @@ impl From<JSCalendarDateTime> for PartialDateTime {
             Self::from_utc_timestamp(dt.timestamp)
         } else {
             Self::from_naive_timestamp(dt.timestamp)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DescriptionFormat {
+    Plain,
+    Html,
+    Text,
+    Other,
+}
+
+impl DescriptionFormat {
+    fn of(content_type: &str) -> Self {
+        let essence = content_type
+            .split_once(';')
+            .map_or(content_type, |(essence, _)| essence)
+            .trim();
+        hashify::map_ignore_case!(essence.as_bytes(), DescriptionFormat,
+            "text/plain" => DescriptionFormat::Plain,
+            "text/html" => DescriptionFormat::Html,
+        )
+        .copied()
+        .unwrap_or_else(|| {
+            if essence
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("text/"))
+            {
+                DescriptionFormat::Text
+            } else {
+                DescriptionFormat::Other
+            }
+        })
+    }
+}
+
+impl ICalendarComponent {
+    pub(super) fn add_description<I: JSCalendarId, B: JSCalendarId>(
+        &mut self,
+        text: Cow<'_, str>,
+        content_type: Option<Cow<'_, str>>,
+        conversions: &mut Option<ConvertedComponent<'_, I, B>>,
+    ) {
+        let (content_type, derived) = match content_type
+            .map(|content_type| (DescriptionFormat::of(&content_type), content_type))
+        {
+            None | Some((DescriptionFormat::Plain, _)) => {
+                self.entries.push(
+                    ICalendarEntry::new(ICalendarProperty::Description)
+                        .with_value(text.into_owned())
+                        .import_converted(&[JSCalendarProperty::Description], conversions),
+                );
+                return;
+            }
+            Some((DescriptionFormat::Html, content_type)) => {
+                (content_type, Some(html_to_text(&text)))
+            }
+            Some((DescriptionFormat::Text, content_type)) => {
+                (content_type, Some(text.as_ref().to_string()))
+            }
+            Some((DescriptionFormat::Other, content_type)) => (content_type, None),
+        };
+
+        self.entries.push(
+            ICalendarEntry::new(ICalendarProperty::StyledDescription)
+                .with_param(ICalendarParameter::fmttype(content_type.into_owned()))
+                .with_value(text.into_owned())
+                .import_converted(&[JSCalendarProperty::Description], conversions),
+        );
+        if let Some(mut derived) = derived {
+            derived.truncate(derived.trim_end().len());
+            if derived.is_empty() {
+                return;
+            }
+            self.entries.push(
+                ICalendarEntry::new(ICalendarProperty::Description)
+                    .with_param(ICalendarParameter::derived(true))
+                    .with_value(derived),
+            );
         }
     }
 }

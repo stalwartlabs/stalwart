@@ -437,13 +437,13 @@ impl Iterator for Unavailable<'_> {
     }
 }
 
-pub(crate) fn resolve_tz(time_zone: Option<TimeZone>) -> Tz {
+pub fn resolve_tz(time_zone: Option<TimeZone>) -> Tz {
     time_zone
         .and_then(|time_zone| Tz::iana(time_zone.as_str()))
         .unwrap_or(Tz::UTC)
 }
 
-pub(crate) fn weekday_index(day: Weekday) -> u8 {
+pub fn weekday_index(day: Weekday) -> u8 {
     match day {
         Weekday::Monday => 0,
         Weekday::Tuesday => 1,

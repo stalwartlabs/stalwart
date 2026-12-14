@@ -21,7 +21,10 @@ use registry::schema::{
     structs::Brand,
 };
 use std::sync::Arc;
-use utils::{map::vec_map::VecMap, outbound::OutboundPolicy};
+use utils::{
+    map::vec_map::VecMap,
+    outbound::{OutboundAccess, OutboundPolicy, OutboundTarget, TrustedDestinations},
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BrandFields(u16);
@@ -90,6 +93,7 @@ impl BrandStyle {
         parent: Option<&BrandStyle>,
         ignored: BrandFields,
         policy: OutboundPolicy,
+        trusted: &Arc<TrustedDestinations>,
         owner: BrandKey,
     ) -> Self {
         let own = |field: BrandField| !ignored.contains(field);
@@ -107,9 +111,14 @@ impl BrandStyle {
                 };
                 own(field)
                     .then(|| {
-                        value
-                            .as_deref()
-                            .and_then(|value| parse_image(value, kind, policy, owner))
+                        value.as_deref().and_then(|value| {
+                            parse_image(
+                                value,
+                                kind,
+                                trusted.access_for(policy, OutboundTarget::Url(value)),
+                                owner,
+                            )
+                        })
                     })
                     .flatten()
                     .or_else(|| inherited.cloned())
@@ -168,13 +177,13 @@ impl BrandStyle {
 fn parse_image(
     value: &str,
     kind: ImageKind,
-    policy: OutboundPolicy,
+    access: OutboundAccess,
     owner: BrandKey,
 ) -> Option<Arc<BrandImage>> {
     if value.trim().is_empty() {
         return None;
     }
-    match BrandImage::parse(value, kind, policy, owner) {
+    match BrandImage::parse(value, kind, access, owner) {
         Ok(image) => Some(Arc::new(image)),
         Err(err) => {
             trc::error!(trc::Error::from(err).details("Invalid branding image"));

@@ -118,6 +118,7 @@ impl Data {
             #[cfg(feature = "exchange")]
             exchange_sessions: Default::default(),
             harvest_tasks: Arc::new(Semaphore::new(MAX_HARVEST_TASKS)),
+            video_tokens: Default::default(),
             asn_geo_data: Default::default(),
             password_verifier: Default::default(),
         }
@@ -319,6 +320,7 @@ impl Default for Data {
             #[cfg(feature = "exchange")]
             exchange_sessions: Default::default(),
             harvest_tasks: Arc::new(Semaphore::new(MAX_HARVEST_TASKS)),
+            video_tokens: Default::default(),
             asn_geo_data: Default::default(),
             password_verifier: Default::default(),
             lookup_stores: Default::default(),

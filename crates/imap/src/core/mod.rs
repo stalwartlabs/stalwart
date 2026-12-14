@@ -416,9 +416,12 @@ impl AccountView {
             .is_some_and(|mailbox| mailbox.subscribers.contains(&subscriber))
     }
 
-    pub fn special_use(&self, mailbox_id: u32) -> Option<Attribute> {
-        self.mailbox(mailbox_id)
-            .and_then(|mailbox| Self::special_use_attribute(&mailbox.role))
+    pub fn visible_role(&self, mailbox: &MailboxCache) -> SpecialUse {
+        if self.prefix.is_none() {
+            mailbox.role
+        } else {
+            SpecialUse::None
+        }
     }
 
     pub fn uid_validity(&self, mailbox_id: u32) -> u32 {

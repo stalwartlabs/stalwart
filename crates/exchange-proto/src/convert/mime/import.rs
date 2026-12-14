@@ -73,7 +73,6 @@ const CLASS_DR: &str = "REPORT.IPM.Note.DR";
 const P7M_EXTENSION: &str = ".p7m";
 const PKCS7_SIGNATURE: &[u8] = b"pkcs7-signature";
 const OCTET_STREAM: &str = "application/octet-stream";
-const UTF8_CODE_PAGE: i32 = 65001;
 const MAX_PREFIX_CHARS: usize = 3;
 const HIDDEN_HEADER_PREFIXES: [&str; 2] = ["x-ms-exchange-organization-", "x-ms-exchange-forest-"];
 const ALLOWED_HIDDEN_PREFIX: &str = "x-ms-exchange-organization-auth";
@@ -420,7 +419,7 @@ impl Context<'_, '_> {
             set(
                 bag,
                 tags::INTERNET_CODEPAGE,
-                OwnedPropValue::I32(UTF8_CODE_PAGE),
+                OwnedPropValue::I32(tags::UTF8_CODE_PAGE),
             );
             set(
                 bag,

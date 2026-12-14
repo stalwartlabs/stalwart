@@ -8,16 +8,19 @@ use bytes::Bytes;
 use email::message::metadata::{
     ArchivedMessageMetadata, BodyList, MessageView, PartKind, PartSource, RawMessage,
 };
-use exchange_proto::eas::{
-    commands::{
-        appdata::{
-            Blob,
-            base::{Body, BodyPart},
+use exchange_proto::{
+    convert::mime::plain_text_html,
+    eas::{
+        commands::{
+            appdata::{
+                Blob,
+                base::{Body, BodyPart},
+            },
+            sync::SyncOptions,
         },
-        sync::SyncOptions,
+        status::BodyPartStatus,
+        types::{BodyPreference, BodyType},
     },
-    status::BodyPartStatus,
-    types::{BodyPreference, BodyType},
 };
 use std::{borrow::Cow, ops::Range};
 
@@ -347,9 +350,21 @@ struct Content {
 
 impl BodyChoice {
     pub fn render_text<'a>(&self, text: &'a str) -> Body<'a> {
-        let (body_type, data) = match self.format {
-            BodyFormat::Text(TextKind::Html) => (BodyType::Html, Cow::Owned(html_text(text))),
-            BodyFormat::Text(TextKind::Plain) | BodyFormat::Mime => {
+        self.render_body(text, None)
+    }
+
+    pub fn render_body<'a>(&self, text: &'a str, html: Option<&'a str>) -> Body<'a> {
+        let (body_type, data) = match (self.format, html) {
+            (BodyFormat::Text(TextKind::Html), Some(html)) => (BodyType::Html, Cow::Borrowed(html)),
+            (BodyFormat::Text(TextKind::Html), None) => {
+                (BodyType::Html, Cow::Owned(plain_text_html(text)))
+            }
+            (BodyFormat::Text(TextKind::Plain) | BodyFormat::Mime, Some(html))
+                if text.is_empty() =>
+            {
+                (BodyType::Plain, Cow::Owned(mail_parser::html_to_text(html)))
+            }
+            (BodyFormat::Text(TextKind::Plain) | BodyFormat::Mime, _) => {
                 (BodyType::Plain, Cow::Borrowed(text))
             }
         };
@@ -411,24 +426,6 @@ impl BodyChoice {
     }
 }
 
-fn html_text(text: &str) -> String {
-    let mut html = String::with_capacity(text.len() + 32);
-    html.push_str("<html><body>");
-    for ch in text.chars() {
-        match ch {
-            '<' => html.push_str("&lt;"),
-            '>' => html.push_str("&gt;"),
-            '&' => html.push_str("&amp;"),
-            '"' => html.push_str("&quot;"),
-            '\n' => html.push_str("<br>"),
-            '\r' => {}
-            _ => html.push(ch),
-        }
-    }
-    html.push_str("</body></html>");
-    html
-}
-
 fn blob<'a>(data: Vec<u8>) -> Blob<'a> {
     if data.len() >= SHARED_MIN_LEN {
         Blob::Shared(Bytes::from(data))
@@ -460,6 +457,13 @@ pub fn incoming_body<'a>(body: &'a Body<'_>) -> Option<(TextKind, &'a str)> {
             text,
         )
     })
+}
+
+pub fn incoming_html<'a>(body: &'a Body<'_>) -> Option<&'a str> {
+    match incoming_body(body)? {
+        (TextKind::Html, html) => Some(html),
+        (TextKind::Plain, _) => None,
+    }
 }
 
 pub fn incoming_text<'a>(body: &'a Body<'_>) -> Option<Cow<'a, str>> {

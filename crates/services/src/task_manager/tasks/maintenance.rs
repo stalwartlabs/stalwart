@@ -288,6 +288,9 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
             if !batch.is_empty() {
                 server.store().write_batch(&mut batch).await?;
             }
+            if let Err(err) = scheduling::registry::purge_expired(server).await {
+                trc::error!(err.caused_by(trc::location!()));
+            }
 
             let started = Instant::now();
 

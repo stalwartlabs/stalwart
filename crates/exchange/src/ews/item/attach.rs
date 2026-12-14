@@ -16,7 +16,12 @@ use crate::{
     cache::ExchangeCacheFetch,
     eas::convert::compose::{NewPart, Overrides, Rebuilt, rebuild_message},
     ews::{
+        contact::{
+            Contacts,
+            photo::{PhotoRef, create_photo, delete_photo},
+        },
         context::{EwsCaller, EwsContext},
+        groupware::{GroupwareKind, items::decode_item_id},
         reply::{RESPONSE_CAPACITY, ews_response},
     },
     folders::ContainerClass,
@@ -75,6 +80,11 @@ pub(crate) async fn create_attachment(
     caller: EwsCaller<'_>,
     request: &CreateAttachment<'_>,
 ) -> trc::Result<HttpResponse> {
+    if let Some((GroupwareKind::Contact, account, contact)) =
+        decode_item_id(&request.parent_item_id)
+    {
+        return create_photo(server, ctx, caller, request, account, contact).await;
+    }
     let max_size = server.core.email.mail_max_size;
     let mut accepted = Vec::with_capacity(request.attachments.len());
     let mut outcomes = Vec::with_capacity(request.attachments.len());
@@ -147,6 +157,7 @@ pub(crate) async fn delete_attachment(
 ) -> trc::Result<HttpResponse> {
     let mut outcomes = vec![Err(ItemError::NotFound); request.attachment_ids.len()];
     let mut removals: Vec<Removal> = Vec::new();
+    let mut photos = SmallVec::<[(usize, PhotoRef); 1]>::new();
     let mut by_item = AHashMap::new();
     let ids = EmailIds::load(server, ctx).await?;
     for ((slot, id), outcome) in request
@@ -155,6 +166,10 @@ pub(crate) async fn delete_attachment(
         .enumerate()
         .zip(outcomes.iter_mut())
     {
+        if let Some(photo) = PhotoRef::decode(id) {
+            photos.push((slot, photo));
+            continue;
+        }
         let target = match AttachmentRef::decode(ctx, &ids, id) {
             Ok(target) => target,
             Err(err) => {
@@ -211,14 +226,23 @@ pub(crate) async fn delete_attachment(
                     Ok(rewritten) if rewritten.missing.contains(&position) => {
                         Err(ItemError::AttachmentNotFound)
                     }
-                    Ok(rewritten) => Ok((
-                        rewritten.item.mailbox_id,
-                        rewritten.identity,
-                        rewritten.change_id,
-                    )),
+                    Ok(rewritten) => Ok(rewritten.root_id(&ids)),
                     Err(ItemError::NotFound) => Err(ItemError::AttachmentNotFound),
                     Err(err) => Err(*err),
                 };
+            }
+        }
+    }
+
+    if !photos.is_empty() {
+        let contacts = Contacts::load(server, ctx).await?;
+        for (slot, photo) in photos {
+            let deleted = match &contacts {
+                Ok(contacts) => delete_photo(server, caller, contacts, photo).await?,
+                Err(err) => Err(*err),
+            };
+            if let Some(outcome) = outcomes.get_mut(slot) {
+                *outcome = deleted;
             }
         }
     }
@@ -227,10 +251,10 @@ pub(crate) async fn delete_attachment(
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::DeleteAttachment);
     for outcome in outcomes {
         match outcome {
-            Ok((mailbox_id, identity, change_id)) => messages.message(&MessageResult {
+            Ok(root_item_id) => messages.message(&MessageResult {
                 status: Status::SUCCESS,
                 body: Some(DeleteAttachmentMessage {
-                    root_item_id: Some(ids.identity_item_id(mailbox_id, identity, change_id)),
+                    root_item_id: Some(root_item_id),
                 }),
             }),
             Err(err) => messages.message(&MessageResult::<DeleteAttachmentMessage> {

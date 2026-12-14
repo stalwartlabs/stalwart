@@ -78,8 +78,7 @@ impl RegistryStore {
                             &self.0.store,
                             query.object_type,
                             filter.property.to_id(),
-                            &text_buffer,
-                            RegistryFilterOp::Equal,
+                            op_bounds(RegistryFilterOp::Equal, &text_buffer),
                             RangeKeys::Matching,
                             &mut result,
                         )
@@ -142,26 +141,25 @@ impl RegistryStore {
                     RangeKeys::Filtered
                 };
                 let mut result = ResultsPagination::<T>::new(&query);
+                let mut bounds = op_bounds(filter.op, value);
+                if let Some((upper_position, upper)) = upper_bound_of(&query.filters, position)
+                    && upper_position < u64::BITS as usize
+                    && merged & (1 << upper_position) == 0
+                {
+                    bounds.1 = upper;
+                    merged |= 1 << upper_position;
+                }
                 if !filter.is_pk {
                     index_range(
                         &self.0.store,
                         query.object_type,
                         filter.property.to_id(),
-                        value,
-                        filter.op,
+                        bounds,
                         keys,
                         &mut result,
                     )
                     .await?
                 } else {
-                    let mut bounds = op_bounds(filter.op, value);
-                    if let Some((upper_position, upper)) = upper_bound_of(&query.filters, position)
-                        && upper_position < u64::BITS as usize
-                        && merged & (1 << upper_position) == 0
-                    {
-                        bounds.1 = upper;
-                        merged |= 1 << upper_position;
-                    }
                     pk_range(
                         &self.0.store,
                         query.object_type,
@@ -320,6 +318,39 @@ impl RegistryStore {
             })
     }
 
+    pub async fn index_entries(
+        &self,
+        object: ObjectType,
+        property: Property,
+        from: &[u8],
+        to: &[u8],
+        mut cb: impl FnMut(&[u8], Id) + Send + Sync,
+    ) -> trc::Result<()> {
+        let object_id = object.to_id();
+        let index_id = property.to_id();
+        let (begin, end) = RegistryClass::index_range(
+            object_id,
+            (index_id, from, Some(0)),
+            (index_id, to, Some(u64::MAX)),
+        );
+        let prefix = RegistryClass::prefix(object_id, index_id);
+        self.0
+            .store
+            .iterate(IterateParams::new(begin, end).no_values(), |key, _| {
+                if !key.starts_with(&prefix) {
+                    return Ok(false);
+                }
+                let id_pos = key.len() - U64_LEN;
+                let value = key
+                    .get(U16_LEN * 2..id_pos)
+                    .ok_or_else(|| trc::Error::corrupted_key(key, None, trc::location!()))?;
+                cb(value, Id::from(key.deserialize_be_u64(id_pos)?));
+                Ok(true)
+            })
+            .await
+            .caused_by(trc::location!())
+    }
+
     pub async fn sort_by_pk(
         &self,
         object: ObjectType,
@@ -411,29 +442,23 @@ async fn index_range<T: RegistryQueryResults>(
     store: &Store,
     object: ObjectType,
     index_id: u16,
-    match_value: &[u8],
-    op: RegistryFilterOp,
+    bounds: (Bound<&[u8]>, Bound<&[u8]>),
     keys: RangeKeys,
     results: &mut ResultsPagination<T>,
 ) -> trc::Result<()> {
-    let ((from_value, from_doc_id, from_index_id), (end_value, end_doc_id, end_index_id)) = match op
-    {
-        RegistryFilterOp::LowerThan => ((&[][..], 0, index_id), (match_value, 0, index_id)),
-        RegistryFilterOp::LowerEqualThan => {
-            ((&[][..], 0, index_id), (match_value, u64::MAX, index_id))
-        }
-        RegistryFilterOp::GreaterThan => (
-            (match_value, u64::MAX, index_id),
-            (&[][..], u64::MAX, index_id + 1),
-        ),
-        RegistryFilterOp::GreaterEqualThan => (
-            (match_value, 0, index_id),
-            (&[][..], u64::MAX, index_id + 1),
-        ),
-        RegistryFilterOp::Equal | RegistryFilterOp::TextMatch => (
-            (match_value, 0, index_id),
-            (match_value, u64::MAX, index_id),
-        ),
+    if is_empty_range(bounds) {
+        return Ok(());
+    }
+
+    let (from_value, from_doc_id, from_index_id) = match bounds.0 {
+        Bound::Included(value) => (value, 0, index_id),
+        Bound::Excluded(value) => (value, u64::MAX, index_id),
+        Bound::Unbounded => (&[][..], 0, index_id),
+    };
+    let (end_value, end_doc_id, end_index_id) = match bounds.1 {
+        Bound::Included(value) => (value, u64::MAX, index_id),
+        Bound::Excluded(value) => (value, 0, index_id),
+        Bound::Unbounded => (&[][..], u64::MAX, index_id + 1),
     };
 
     let object_id = object.to_id();
@@ -456,15 +481,7 @@ async fn index_range<T: RegistryQueryResults>(
                 .get(U16_LEN * 2..id_pos)
                 .ok_or_else(|| trc::Error::corrupted_key(key, None, trc::location!()))?;
 
-            let matches = match op {
-                RegistryFilterOp::LowerThan => value < match_value,
-                RegistryFilterOp::LowerEqualThan => value <= match_value,
-                RegistryFilterOp::GreaterThan => value > match_value,
-                RegistryFilterOp::GreaterEqualThan => value >= match_value,
-                RegistryFilterOp::Equal | RegistryFilterOp::TextMatch => value == match_value,
-            };
-
-            if matches {
+            if RangeBounds::<[u8]>::contains(&bounds, value) {
                 Ok(results.push(key.deserialize_be_u64(id_pos)?))
             } else {
                 Ok(true)
@@ -487,13 +504,23 @@ fn op_bounds(op: RegistryFilterOp, value: &[u8]) -> (Bound<&[u8]>, Bound<&[u8]>)
     }
 }
 
+fn is_empty_range(bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> bool {
+    match bounds {
+        (Bound::Included(from), Bound::Included(to)) => from > to,
+        (
+            Bound::Included(from) | Bound::Excluded(from),
+            Bound::Included(to) | Bound::Excluded(to),
+        ) => from >= to,
+        _ => false,
+    }
+}
+
 fn upper_bound_of(filters: &[RegistryFilter], lower: usize) -> Option<(usize, Bound<&[u8]>)> {
     let filter = filters.get(lower)?;
-    if !filter.is_pk
-        || !matches!(
-            filter.op,
-            RegistryFilterOp::GreaterThan | RegistryFilterOp::GreaterEqualThan
-        )
+    if !matches!(
+        filter.op,
+        RegistryFilterOp::GreaterThan | RegistryFilterOp::GreaterEqualThan
+    ) || !(filter.is_pk || matches!(filter.value, RegistryFilterValue::Bytes(_)))
     {
         return None;
     }
@@ -501,10 +528,10 @@ fn upper_bound_of(filters: &[RegistryFilter], lower: usize) -> Option<(usize, Bo
         .iter()
         .enumerate()
         .skip(lower + 1)
-        .filter(|(_, upper)| upper.is_pk && upper.property == filter.property)
+        .filter(|(_, upper)| upper.is_pk == filter.is_pk && upper.property == filter.property)
         .find_map(|(position, upper)| {
             let value = match &upper.value {
-                RegistryFilterValue::String(value) => value.as_bytes(),
+                RegistryFilterValue::String(value) if upper.is_pk => value.as_bytes(),
                 RegistryFilterValue::Bytes(value) => value.as_slice(),
                 _ => return None,
             };
@@ -524,14 +551,7 @@ async fn pk_range<T: RegistryQueryResults>(
     keys: RangeKeys,
     results: &mut ResultsPagination<T>,
 ) -> trc::Result<()> {
-    if match bounds {
-        (Bound::Included(from), Bound::Included(to)) => from > to,
-        (
-            Bound::Included(from) | Bound::Excluded(from),
-            Bound::Included(to) | Bound::Excluded(to),
-        ) => from >= to,
-        _ => false,
-    } {
+    if is_empty_range(bounds) {
         return Ok(());
     }
 
@@ -1091,6 +1111,12 @@ impl From<u16> for RegistryFilterValue {
 impl From<bool> for RegistryFilterValue {
     fn from(value: bool) -> Self {
         RegistryFilterValue::Boolean(value)
+    }
+}
+
+impl From<Vec<u8>> for RegistryFilterValue {
+    fn from(value: Vec<u8>) -> Self {
+        RegistryFilterValue::Bytes(value)
     }
 }
 

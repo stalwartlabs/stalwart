@@ -18,14 +18,14 @@ use registry::{
     },
     types::map::Map,
 };
-use utils::{map::vec_map::VecMap, outbound::OutboundPolicy, tls::validate_client_auth};
+use utils::{map::vec_map::VecMap, outbound::OutboundAccess, tls::validate_client_auth};
 
 pub(crate) async fn validate_acme_provider(
     provider: &mut AcmeProvider,
     unpatched_properties: VecMap<Property, JmapValue<'_>>,
-    outbound_policy: OutboundPolicy,
+    access: OutboundAccess,
 ) -> ValidationResult {
-    if let Err(err) = validate_acme_directory(provider, outbound_policy) {
+    if let Err(err) = validate_acme_directory(provider, &access) {
         return Ok(Err(err));
     }
 
@@ -63,7 +63,7 @@ pub(crate) async fn validate_acme_provider(
         None
     };
 
-    match acme_create_account(provider, eab).await {
+    match acme_create_account(provider, eab, access).await {
         Ok(_) => Ok(Ok(response)),
         Err(err) => Ok(Err(SetError::invalid_properties()
             .with_property(Property::Directory)
@@ -146,9 +146,9 @@ pub(crate) async fn validate_tls_settings(
 
 pub(crate) fn validate_acme_directory(
     provider: &AcmeProvider,
-    outbound_policy: OutboundPolicy,
+    access: &OutboundAccess,
 ) -> Result<(), SetError<Property>> {
-    outbound_policy
+    access
         .parse_url(&provider.directory)
         .map(|_| ())
         .map_err(|err| {

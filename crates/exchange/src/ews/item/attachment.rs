@@ -12,11 +12,15 @@ use super::{
     },
 };
 use crate::ews::{
+    contact::{
+        Contacts,
+        photo::{PhotoContent, PhotoRef},
+    },
     context::EwsContext,
     reply::{RESPONSE_CAPACITY, ews_response},
 };
 use bytes::Bytes;
-use common::Server;
+use common::{MessageStoreCache, Server};
 use email::{
     cache::{MessageCacheFetch, email::MessageCacheAccess},
     message::metadata::{
@@ -25,8 +29,10 @@ use email::{
     },
 };
 use exchange_proto::{
+    convert::vcard::ContactPhoto,
     ews::{
         MessageResult, Operation, Status,
+        envelope::MessagesWriter,
         requests::attachment::GetAttachment,
         responses::attachment::AttachmentInfoMessage,
         schema::{BodyTypeResponse, ResponseCode, UnindexedField},
@@ -212,58 +218,79 @@ impl AttachedShape {
     }
 }
 
+enum Target {
+    Mail(AttachmentRef),
+    Photo(PhotoRef),
+}
+
 pub(crate) async fn get_attachment(
     server: &Server,
     ctx: &EwsContext,
     request: &GetAttachment<'_>,
 ) -> trc::Result<HttpResponse> {
     let account_id = ctx.account.account_id;
-    let ids = EmailIds::load(server, ctx).await?;
-    let cache = server.get_cached_messages(account_id).await?;
+    let photos = request
+        .attachment_ids
+        .iter()
+        .map(PhotoRef::decode)
+        .collect::<Vec<_>>();
+    let contacts = if photos.iter().any(Option::is_some) {
+        Some(Contacts::load(server, ctx).await?)
+    } else {
+        None
+    };
+    let mail = if photos.iter().any(Option::is_none) {
+        Some((
+            EmailIds::load(server, ctx).await?,
+            server.get_cached_messages(account_id).await?,
+        ))
+    } else {
+        None
+    };
     let shape = AttachedShape::new(request.shape.as_ref());
     let probe = MailShape::mime_only();
     let budget = MAX_CONTENT_BYTES.max(server.core.email.mail_max_size);
     let targets = request
         .attachment_ids
         .iter()
-        .map(|id| {
-            AttachmentRef::decode(ctx, &ids, id).and_then(|mut target| {
-                let message = cache
-                    .email_by_id(&target.item.document_id)
-                    .filter(|message| message.has_mailbox_id(target.item.mailbox_id))
-                    .ok_or(ItemError::AttachmentNotFound)?;
-                target.item = readable_mailbox(
-                    ctx,
-                    target.item,
-                    message.mailboxes().iter().map(|uid| uid.mailbox_id),
-                )
-                .map_err(|err| match err {
-                    ItemError::NotFound => ItemError::AttachmentNotFound,
-                    err => err,
-                })?;
-                Ok(target)
-            })
+        .zip(photos)
+        .map(|(id, photo)| match (photo, &mail) {
+            (Some(photo), _) => Ok(Target::Photo(photo)),
+            (None, Some((ids, cache))) => mail_target(ctx, ids, cache, id).map(Target::Mail),
+            (None, None) => Err(ItemError::AttachmentNotFound),
         })
         .collect::<Vec<_>>();
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::GetAttachment);
     let mut served = 0usize;
     for run in targets.chunk_by(|a, b| match (a, b) {
-        (Ok(a), Ok(b)) => a.item == b.item,
+        (Ok(Target::Mail(a)), Ok(Target::Mail(b))) => a.item == b.item,
         _ => false,
     }) {
-        let Some(Ok(first)) = run.first() else {
+        let (Some(Ok(Target::Mail(first))), Some((ids, cache))) = (run.first(), &mail) else {
             for target in run {
-                if let Err(err) = target {
-                    messages.message(&MessageResult::<AttachmentInfoMessage> {
+                match target {
+                    Ok(Target::Photo(photo)) => {
+                        photo_message(
+                            server,
+                            &mut messages,
+                            contacts.as_ref(),
+                            *photo,
+                            &mut served,
+                            budget,
+                        )
+                        .await?
+                    }
+                    Ok(Target::Mail(_)) => messages.message(&not_found()),
+                    Err(err) => messages.message(&MessageResult::<AttachmentInfoMessage> {
                         status: err.status(),
                         body: None,
-                    });
+                    }),
                 }
             }
             continue;
         };
-        let mail = LoadedMail::load(server, account_id, &cache, first.item, &probe).await?;
+        let mail = LoadedMail::load(server, account_id, cache, first.item, &probe).await?;
         let headers = mail.as_ref().map(LoadedMail::headers).transpose()?;
         let view = match (&mail, &headers) {
             (Some(mail), Some(headers)) => Some(MailView::new(mail, headers, false)?),
@@ -273,7 +300,10 @@ pub(crate) async fn get_attachment(
             .as_ref()
             .zip(view.as_ref())
             .and_then(|(mail, view)| view.source(mail));
-        for target in run.iter().flatten() {
+        for target in run.iter().filter_map(|target| match target {
+            Ok(Target::Mail(target)) => Some(target),
+            _ => None,
+        }) {
             let Some((part, path)) = source
                 .as_ref()
                 .and_then(|(meta, _)| locate(meta.root(), target))
@@ -283,18 +313,12 @@ pub(crate) async fn get_attachment(
             };
             let size = usize::try_from(part.decoded_size()).unwrap_or(usize::MAX);
             if served > 0 && served.saturating_add(size) > budget {
-                messages.message(&MessageResult::<AttachmentInfoMessage> {
-                    status: Status::warning(
-                        ResponseCode::ErrorBatchProcessingStopped,
-                        BATCH_STOPPED,
-                    ),
-                    body: None,
-                });
+                messages.message(&batch_stopped());
                 continue;
             }
             let Some(attachment) = source
                 .as_ref()
-                .and_then(|(meta, raw)| attached(&ids, target.item, path, meta, part, raw, &shape))
+                .and_then(|(meta, raw)| attached(ids, target.item, path, meta, part, raw, &shape))
             else {
                 messages.message(&not_found());
                 continue;
@@ -310,6 +334,78 @@ pub(crate) async fn get_attachment(
     }
     messages.finish();
     Ok(ews_response(out))
+}
+
+fn mail_target(
+    ctx: &EwsContext,
+    ids: &EmailIds,
+    cache: &MessageStoreCache,
+    id: &AttachmentId<'_>,
+) -> Result<AttachmentRef, ItemError> {
+    let mut target = AttachmentRef::decode(ctx, ids, id)?;
+    let message = cache
+        .email_by_id(&target.item.document_id)
+        .filter(|message| message.has_mailbox_id(target.item.mailbox_id))
+        .ok_or(ItemError::AttachmentNotFound)?;
+    target.item = readable_mailbox(
+        ctx,
+        target.item,
+        message.mailboxes().iter().map(|uid| uid.mailbox_id),
+    )
+    .map_err(|err| match err {
+        ItemError::NotFound => ItemError::AttachmentNotFound,
+        err => err,
+    })?;
+    Ok(target)
+}
+
+async fn photo_message(
+    server: &Server,
+    messages: &mut MessagesWriter<'_>,
+    contacts: Option<&Result<Contacts, ItemError>>,
+    photo: PhotoRef,
+    served: &mut usize,
+    budget: usize,
+) -> trc::Result<()> {
+    let loaded = match contacts {
+        Some(Ok(contacts)) => contacts
+            .load_photo(server, photo)
+            .await?
+            .map(|loaded| (contacts, loaded)),
+        Some(Err(err)) => Err(*err),
+        None => Err(ItemError::AttachmentNotFound),
+    };
+    let (contacts, loaded) = match loaded {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            messages.message(&MessageResult::<AttachmentInfoMessage> {
+                status: err.status(),
+                body: None,
+            });
+            return Ok(());
+        }
+    };
+    let Some(current) = loaded.content.as_ref().and_then(ContactPhoto::of) else {
+        messages.message(&not_found());
+        return Ok(());
+    };
+    let size = current.data.len();
+    if *served > 0 && served.saturating_add(size) > budget {
+        messages.message(&batch_stopped());
+        return Ok(());
+    }
+    *served = served.saturating_add(size);
+    messages.message(&MessageResult {
+        status: Status::SUCCESS,
+        body: Some(AttachmentInfoMessage {
+            attachments: vec![contacts.photo_attachment(
+                photo.contact,
+                current,
+                PhotoContent::Bytes,
+            )],
+        }),
+    });
+    Ok(())
 }
 
 pub(super) fn attachment_list<'x>(
@@ -483,6 +579,13 @@ fn binary(content: Cow<'_, [u8]>) -> XBinary<'_> {
     match content {
         Cow::Borrowed(bytes) => XBinary::Borrowed(bytes),
         Cow::Owned(bytes) => XBinary::Bytes(Bytes::from(bytes)),
+    }
+}
+
+fn batch_stopped() -> MessageResult<'static, AttachmentInfoMessage<'static>> {
+    MessageResult {
+        status: Status::warning(ResponseCode::ErrorBatchProcessingStopped, BATCH_STOPPED),
+        body: None,
     }
 }
 

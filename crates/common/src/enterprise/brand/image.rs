@@ -8,7 +8,7 @@
  *
  */
 
-use super::raster::{svg_to_png, webp_to_png};
+use super::raster::{RasterError, SvgText, svg_to_png, webp_to_png};
 use crate::{
     brand::BrandKey,
     enterprise::logo::{LogoError, LogoSource, sniff_media_type},
@@ -20,7 +20,7 @@ use reqwest::Url;
 use std::sync::atomic::{AtomicU64, Ordering};
 use store::write::now;
 use tokio::{sync::OnceCell, task::spawn_blocking};
-use utils::outbound::OutboundPolicy;
+use utils::outbound::OutboundAccess;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub const MAX_LOGO_BYTES: usize = 256 * 1024;
@@ -49,14 +49,22 @@ pub struct BrandImage {
     pub owner: BrandKey,
     kind: ImageKind,
     source: ImageSource,
-    email: OnceCell<Option<Resource<Bytes>>>,
+    email: OnceCell<Option<EmailImage>>,
 }
+
+#[derive(Clone)]
+pub enum EmailImage {
+    Complete(Resource<Bytes>),
+    WithoutText(Resource<Bytes>),
+}
+
+type Converter = fn(&[u8]) -> Result<(Vec<u8>, SvgText), RasterError>;
 
 enum ImageSource {
     Inline(Resource<Bytes>),
     Remote {
         url: Url,
-        policy: OutboundPolicy,
+        access: OutboundAccess,
         loaded: OnceCell<Option<Resource<Bytes>>>,
         failed_at: AtomicU64,
     },
@@ -72,10 +80,10 @@ impl BrandImage {
     pub fn parse(
         value: &str,
         kind: ImageKind,
-        policy: OutboundPolicy,
+        access: OutboundAccess,
         owner: BrandKey,
     ) -> Result<Self, LogoError> {
-        let (hash, source) = match LogoSource::parse(value, policy)? {
+        let (hash, source) = match LogoSource::parse(value, &access)? {
             LogoSource::Inline {
                 media_type,
                 contents,
@@ -87,7 +95,7 @@ impl BrandImage {
                 xxh3_64(url.as_str().as_bytes()),
                 ImageSource::Remote {
                     url,
-                    policy,
+                    access,
                     loaded: OnceCell::new(),
                     failed_at: AtomicU64::new(0),
                 },
@@ -102,7 +110,7 @@ impl BrandImage {
         })
     }
 
-    pub async fn email_image(&self) -> Option<Resource<Bytes>> {
+    pub async fn email_image(&self) -> Option<EmailImage> {
         if let Some(image) = self.email.get() {
             return image.clone();
         }
@@ -122,7 +130,7 @@ impl BrandImage {
             ImageSource::Inline(resource) => Some(resource.clone()),
             ImageSource::Remote {
                 url,
-                policy,
+                access,
                 loaded,
                 failed_at,
             } => {
@@ -134,7 +142,7 @@ impl BrandImage {
                 }
                 loaded
                     .get_or_try_init(|| async {
-                        match LogoSource::Remote(url.clone()).load(*policy).await {
+                        match LogoSource::Remote(url.clone()).load(access).await {
                             Ok(resource)
                                 if resource.content_type == "image/svg+xml"
                                     && validate_svg(&resource.contents).is_err() =>
@@ -171,7 +179,7 @@ impl BrandImage {
     }
 }
 
-async fn convert_for_email(kind: ImageKind, resource: Resource<Bytes>) -> Option<Resource<Bytes>> {
+async fn convert_for_email(kind: ImageKind, resource: Resource<Bytes>) -> Option<EmailImage> {
     let Some(media_type) = sniff_media_type(&resource.contents)
         .or_else(|| (resource.content_type == "image/svg+xml").then_some("image/svg+xml"))
     else {
@@ -182,16 +190,21 @@ async fn convert_for_email(kind: ImageKind, resource: Resource<Bytes>) -> Option
         );
         return None;
     };
-    let convert: fn(&[u8]) -> Result<Vec<u8>, _> = match (kind, media_type) {
+    let convert: Converter = match (kind, media_type) {
         (ImageKind::Icon, "image/png") => {
             return png_dimensions(&resource.contents)
                 .is_some_and(|(width, height)| width == height)
-                .then(|| Resource::new(media_type, resource.contents));
+                .then(|| EmailImage::Complete(Resource::new(media_type, resource.contents)));
         }
         (ImageKind::Logo, "image/png" | "image/jpeg" | "image/gif") => {
-            return Some(Resource::new(media_type, resource.contents));
+            return Some(EmailImage::Complete(Resource::new(
+                media_type,
+                resource.contents,
+            )));
         }
-        (ImageKind::Logo, "image/webp") => webp_to_png,
+        (ImageKind::Logo, "image/webp") => {
+            |webp| webp_to_png(webp).map(|png| (png, SvgText::Absent))
+        }
         (ImageKind::Logo, "image/svg+xml") if validate_svg(&resource.contents).is_ok() => {
             svg_to_png
         }
@@ -199,8 +212,12 @@ async fn convert_for_email(kind: ImageKind, resource: Resource<Bytes>) -> Option
     };
     let contents = resource.contents;
     match spawn_blocking(move || convert(&contents)).await {
-        Ok(Ok(png)) if png.len() <= MAX_LOGO_BYTES => {
-            Some(Resource::new("image/png", Bytes::from(png)))
+        Ok(Ok((png, text))) if png.len() <= MAX_LOGO_BYTES => {
+            let resource = Resource::new("image/png", Bytes::from(png));
+            Some(match text {
+                SvgText::Absent => EmailImage::Complete(resource),
+                SvgText::Dropped => EmailImage::WithoutText(resource),
+            })
         }
         Ok(Ok(_)) => {
             trc::error!(
@@ -232,8 +249,8 @@ async fn convert_for_email(kind: ImageKind, resource: Resource<Bytes>) -> Option
     }
 }
 
-pub fn validate_image(value: &str, kind: ImageKind, policy: OutboundPolicy) -> Result<(), String> {
-    match LogoSource::parse(value, policy).map_err(|err| err.as_str().to_string())? {
+pub fn validate_image(value: &str, kind: ImageKind, access: &OutboundAccess) -> Result<(), String> {
+    match LogoSource::parse(value, access).map_err(|err| err.as_str().to_string())? {
         LogoSource::Inline {
             media_type,
             contents,

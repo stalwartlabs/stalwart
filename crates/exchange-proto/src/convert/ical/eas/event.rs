@@ -32,8 +32,8 @@ use crate::{
         blob::{RecurrencePattern, RuleCount, TERRITORY_ZONES, TzRule, local_from_minutes},
         ical::{
             patch::{
-                TimeTarget, create_override, set_busy_status, set_disallow_counter, set_text,
-                set_value,
+                TimeTarget, create_override, set_busy_status, set_disallow_counter,
+                set_html_description, set_text, set_value,
             },
             props::REMINDER_DESCRIPTION,
             series::{TimeForm, time_form},
@@ -73,6 +73,7 @@ const ALL_DAY: u8 = 1;
 pub struct EventUpdate<'x> {
     pub calendar: &'x Calendar<'x>,
     pub description: Option<&'x str>,
+    pub description_html: Option<&'x str>,
     pub organizer: &'x str,
     pub version: ProtocolVersion,
     pub now: Timestamp,
@@ -152,8 +153,13 @@ pub fn event_from_eas(ical: &mut ICalendar, update: &EventUpdate<'_>) -> Result<
             calendar.location.as_deref(),
             calendar.location_details.as_ref(),
         ),
-        update.description,
+        update
+            .description
+            .filter(|_| update.description_html.is_none()),
     );
+    if let Some(html) = update.description_html {
+        set_html_description(component, html, update.description);
+    }
     if let Some(Edit::Set(value)) = calendar.sensitivity.and_then(class) {
         set_value(component, ICalendarProperty::Class, value);
     }

@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::comparator::{
-    casemap_eq, contains_ignore_ascii_case, ends_with_ignore_ascii_case,
-    starts_with_ignore_ascii_case,
+use super::{
+    ScanMeter,
+    comparator::{
+        casemap_eq, contains_ignore_ascii_case, ends_with_ignore_ascii_case,
+        starts_with_ignore_ascii_case,
+    },
 };
 use crate::{
     MAX_MATCH_VARIABLES, Sieve,
@@ -130,9 +133,9 @@ impl<'a> GlobView<'a> {
         })
     }
 
-    pub(crate) fn matches(&self, value: &str) -> bool {
+    pub(crate) fn matches(&self, value: &str, meter: &mut ScanMeter) -> bool {
         match self.shape {
-            SHAPE_NONE => matches_value(self, value),
+            SHAPE_NONE => matches_value(self, value, meter),
             shape => shape_matches(shape, self.literal, value, self.to_lower),
         }
     }
@@ -142,8 +145,9 @@ impl<'a> GlobView<'a> {
         value: &str,
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
+        meter: &mut ScanMeter,
     ) -> bool {
-        capture_value(self, value, capture_positions, captured_values)
+        capture_value(self, value, capture_positions, captured_values, meter)
     }
 }
 
@@ -188,21 +192,22 @@ impl CompiledGlob {
         }
     }
 
-    pub fn matches(&self, value: &str) -> bool {
+    pub(crate) fn matches(&self, value: &str, meter: &mut ScanMeter) -> bool {
         match &self.shape {
             Some(shape) => shape.matches(value, self.pattern.to_lower),
-            None => self.pattern.matches(value),
+            None => self.pattern.matches(value, meter),
         }
     }
 
-    pub fn capture(
+    pub(crate) fn capture(
         &self,
         value: &str,
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
+        meter: &mut ScanMeter,
     ) -> bool {
         self.pattern
-            .capture(value, capture_positions, captured_values)
+            .capture(value, capture_positions, captured_values, meter)
     }
 
     pub(crate) fn shape(&self) -> Option<(u8, &str)> {
@@ -349,35 +354,42 @@ impl GlobPattern {
         })
     }
 
-    pub fn matches(&self, value: &str) -> bool {
-        matches_value(self, value)
+    pub(crate) fn matches(&self, value: &str, meter: &mut ScanMeter) -> bool {
+        matches_value(self, value, meter)
     }
 
-    pub fn capture(
+    pub(crate) fn capture(
         &self,
         value: &str,
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
+        meter: &mut ScanMeter,
     ) -> bool {
-        capture_value(self, value, capture_positions, captured_values)
+        capture_value(self, value, capture_positions, captured_values, meter)
     }
 }
 
-fn matches_value(pattern: &impl Pattern, value: &str) -> bool {
+fn matches_value(pattern: &impl Pattern, value: &str, meter: &mut ScanMeter) -> bool {
     if pattern.is_ascii() && value.is_ascii() {
-        matches_ascii(pattern, value.as_bytes())
+        matches_ascii(pattern, value.as_bytes(), meter)
     } else if pattern.to_lower() {
-        matches_chars(pattern, &value.to_lowercase().chars().collect::<Vec<_>>())
+        matches_chars(
+            pattern,
+            &value.to_lowercase().chars().collect::<Vec<_>>(),
+            meter,
+        )
     } else {
-        matches_chars(pattern, &value.chars().collect::<Vec<_>>())
+        matches_chars(pattern, &value.chars().collect::<Vec<_>>(), meter)
     }
 }
 
-fn matches_ascii(pattern: &impl Pattern, value: &[u8]) -> bool {
+fn matches_ascii(pattern: &impl Pattern, value: &[u8], meter: &mut ScanMeter) -> bool {
     let mut px = 0;
     let mut nx = 0;
     let mut next_px = 0;
     let mut next_nx = 0;
+    let budget = meter.remaining();
+    let mut remaining = budget;
     let len = pattern.len();
     let to_lower = pattern.to_lower();
 
@@ -395,6 +407,22 @@ fn matches_ascii(pattern: &impl Pattern, value: &[u8]) -> bool {
                     nx += 1;
                     continue;
                 }
+                if 0 < next_nx && px == next_px + 1 {
+                    let found = value.get(nx + 1..).and_then(|rest| {
+                        if to_lower && char.is_ascii_lowercase() {
+                            memchr::memchr2(char, char.to_ascii_uppercase(), rest)
+                        } else {
+                            memchr::memchr(char, rest)
+                        }
+                    });
+                    let Some(at) = found else {
+                        meter.charge(budget.saturating_sub(remaining));
+                        return false;
+                    };
+                    nx += at + 1;
+                    next_nx = nx + 1;
+                    continue;
+                }
             }
             Some(PatternChar::WildcardSingle) if nx < value.len() => {
                 px += 1;
@@ -410,20 +438,30 @@ fn matches_ascii(pattern: &impl Pattern, value: &[u8]) -> bool {
             _ => (),
         }
         if 0 < next_nx && next_nx <= value.len() {
-            px = next_px;
-            nx = next_nx;
-            continue;
+            let rework = px.saturating_sub(next_px + 1);
+            if rework <= remaining {
+                remaining -= rework;
+                px = next_px;
+                nx = next_nx;
+                continue;
+            }
+            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
+            return false;
         }
+        meter.charge(budget.saturating_sub(remaining));
         return false;
     }
+    meter.charge(budget.saturating_sub(remaining));
     true
 }
 
-fn matches_chars(pattern: &impl Pattern, value: &[char]) -> bool {
+fn matches_chars(pattern: &impl Pattern, value: &[char], meter: &mut ScanMeter) -> bool {
     let mut px = 0;
     let mut nx = 0;
     let mut next_px = 0;
     let mut next_nx = 0;
+    let budget = meter.remaining();
+    let mut remaining = budget;
     let len = pattern.len();
 
     while px < len || nx < value.len() {
@@ -449,12 +487,20 @@ fn matches_chars(pattern: &impl Pattern, value: &[char]) -> bool {
             _ => (),
         }
         if 0 < next_nx && next_nx <= value.len() {
-            px = next_px;
-            nx = next_nx;
-            continue;
+            let rework = px.saturating_sub(next_px + 1);
+            if rework <= remaining {
+                remaining -= rework;
+                px = next_px;
+                nx = next_nx;
+                continue;
+            }
+            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
+            return false;
         }
+        meter.charge(budget.saturating_sub(remaining));
         return false;
     }
+    meter.charge(budget.saturating_sub(remaining));
     true
 }
 
@@ -463,6 +509,7 @@ fn capture_value(
     value_: &str,
     capture_positions: u64,
     captured_values: &mut Vec<(usize, String)>,
+    meter: &mut ScanMeter,
 ) -> bool {
     let value = if pattern.to_lower() {
         let mut value = Vec::with_capacity(value_.len());
@@ -494,6 +541,8 @@ fn capture_value(
     let mut nx = 0;
     let mut next_px = 0;
     let mut next_nx = 0;
+    let budget = meter.remaining();
+    let mut remaining = budget;
 
     while px < len || nx < value.len() {
         match pattern.at(px) {
@@ -521,12 +570,20 @@ fn capture_value(
             _ => (),
         }
         if 0 < next_nx && next_nx <= value.len() {
-            px = next_px;
-            nx = next_nx;
-            continue;
+            let rework = px.saturating_sub(next_px + 1);
+            if rework <= remaining {
+                remaining -= rework;
+                px = next_px;
+                nx = next_nx;
+                continue;
+            }
+            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
+            return false;
         }
+        meter.charge(budget.saturating_sub(remaining));
         return false;
     }
+    meter.charge(budget.saturating_sub(remaining));
 
     let mut last_pos = 0;
 

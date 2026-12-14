@@ -150,21 +150,24 @@ impl<'x> Context<'x> {
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
     ) -> Result<bool, RuntimeError> {
-        if let Pattern::Glob(index) = key.pattern {
+        let mut meter = self.scan_meter(1);
+        let result = if let Pattern::Glob(index) = key.pattern {
             let glob = script.glob(index)?;
-            Ok(if capture_positions == 0 {
-                glob.matches(value)
+            if capture_positions == 0 {
+                glob.matches(value, &mut meter)
             } else {
-                glob.capture(value, capture_positions, captured_values)
-            })
+                glob.capture(value, capture_positions, captured_values, &mut meter)
+            }
         } else {
             let compiled = CompiledGlob::compile(key.value.to_string().as_ref(), to_lower);
-            Ok(if capture_positions == 0 {
-                compiled.matches(value)
+            if capture_positions == 0 {
+                compiled.matches(value, &mut meter)
             } else {
-                compiled.capture(value, capture_positions, captured_values)
-            })
-        }
+                compiled.capture(value, capture_positions, captured_values, &mut meter)
+            }
+        };
+        self.settle_scan(meter)?;
+        Ok(result)
     }
 
     pub(crate) fn regex_matches(

@@ -128,7 +128,9 @@ impl OpenIdDirectory {
             self.config.allow_id_token_claims,
         )?;
         self.check_audience(&claims, ctx)?;
-        let access = self.token_access(client_claim(&claims)?, token_scopes(&claims), ctx)?;
+        let client_id = client_claim(&claims)?;
+        let access = self.token_access(client_id, token_scopes(&claims), ctx)?;
+        let pages_client = pages_client(access, client_id);
         let expires_at = claims.get("exp").and_then(Value::as_u64);
 
         let username = self.resolve_username(&claims);
@@ -163,6 +165,7 @@ impl OpenIdDirectory {
         Ok(ExternalToken {
             account: self.build_account(username, &claims),
             access,
+            pages_client,
             expires_at,
         })
     }
@@ -192,6 +195,7 @@ impl OpenIdDirectory {
                 Ok(ExternalToken {
                     account: self.build_account(username, &claims),
                     access,
+                    pages_client: None,
                     expires_at: None,
                 })
             }
@@ -270,12 +274,15 @@ impl OpenIdDirectory {
         }
 
         self.check_audience(&claims, ctx)?;
-        let access = self.token_access(client_claim(&claims)?, token_scopes(&claims), ctx)?;
+        let client_id = client_claim(&claims)?;
+        let access = self.token_access(client_id, token_scopes(&claims), ctx)?;
+        let pages_client = pages_client(access, client_id);
         let username = self.resolve_username(&claims)?;
 
         Ok(ExternalToken {
             account: self.build_account(username, &claims),
             access,
+            pages_client,
             expires_at: claims.get("exp").and_then(Value::as_u64),
         })
     }
@@ -314,7 +321,9 @@ impl OpenIdDirectory {
         scopes: ExternalScopes,
         ctx: &TokenContext<'_>,
     ) -> Result<TokenAccess, OidcError> {
-        if client_id.is_some_and(|client_id| (ctx.is_first_party)(client_id)) {
+        if client_id.is_some_and(|client_id| (ctx.is_pages_client)(client_id)) {
+            Ok(TokenAccess::Identity)
+        } else if client_id.is_some_and(|client_id| (ctx.is_first_party)(client_id)) {
             Ok(TokenAccess::Unrestricted)
         } else if !scopes.is_empty() {
             Ok(TokenAccess::Scoped(scopes))
@@ -476,6 +485,12 @@ fn has_non_access_marker(claims: &Value) -> bool {
     NON_ACCESS_MARKERS
         .iter()
         .any(|(name, value)| claim_equals(claims, name, value))
+}
+
+fn pages_client(access: TokenAccess, client_id: Option<&str>) -> Option<Box<str>> {
+    client_id
+        .filter(|_| access == TokenAccess::Identity)
+        .map(Box::from)
 }
 
 fn client_claim(claims: &Value) -> Result<Option<&str>, OidcError> {

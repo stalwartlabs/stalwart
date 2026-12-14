@@ -241,13 +241,35 @@ impl EventWriter<'_> {
         self.update_with(stored, ical, if_schedule_tag, itip, UidChange::Refuse)
     }
 
-    pub async fn update_with(
+    pub fn update_with(
+        &self,
+        stored: StoredEvent,
+        ical: ICalendar,
+        if_schedule_tag: Option<u32>,
+        itip: ItipMode,
+        uid_change: UidChange,
+    ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + '_ {
+        self.update_inner(stored, ical, if_schedule_tag, itip, uid_change, &[])
+    }
+
+    pub fn update_except<'y>(
+        &'y self,
+        stored: StoredEvent,
+        ical: ICalendar,
+        itip: ItipMode,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + 'y {
+        self.update_inner(stored, ical, None, itip, UidChange::Refuse, skip)
+    }
+
+    async fn update_inner(
         &self,
         stored: StoredEvent,
         mut ical: ICalendar,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
         uid_change: UidChange,
+        skip: &[String],
     ) -> EventWriteResult<EventWrite> {
         let server = self.server;
         let access_token = self.access_token;
@@ -513,7 +535,7 @@ impl EventWriter<'_> {
                             None => new_event.schedule_tag = Some(1),
                         }
 
-                        itip_messages = Some(ItipMessages::new(messages));
+                        itip_messages = ItipMessages::new_except(messages, skip);
                     } else {
                         return Err(EventWriteError::TooManyRecipients);
                     }
@@ -704,7 +726,16 @@ impl EventWriter<'_> {
         new: NewEvent,
         input: EventCreate,
     ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + '_ {
-        self.create_inner(new, input, None)
+        self.create_inner(new, input, None, &[])
+    }
+
+    pub fn create_except<'y>(
+        &'y self,
+        new: NewEvent,
+        input: EventCreate,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + 'y {
+        self.create_inner(new, input, None, skip)
     }
 
     pub fn create_replacing(
@@ -714,7 +745,7 @@ impl EventWriter<'_> {
         replaced: EventDeletion,
         delete_path: Option<String>,
     ) -> impl Future<Output = EventWriteResult<WrittenEvent>> + Send + '_ {
-        self.create_inner(new, input, Some((replaced, delete_path)))
+        self.create_inner(new, input, Some((replaced, delete_path)), &[])
     }
 
     async fn create_inner(
@@ -722,6 +753,7 @@ impl EventWriter<'_> {
         new: NewEvent,
         input: EventCreate,
         replaced: Option<(EventDeletion, Option<String>)>,
+        skip: &[String],
     ) -> EventWriteResult<WrittenEvent> {
         let server = self.server;
         let access_token = self.access_token;
@@ -824,7 +856,7 @@ impl EventWriter<'_> {
                         < server.core.groupware.itip_outbound_max_recipients
                     {
                         event.schedule_tag = Some(1);
-                        itip_messages = Some(ItipMessages::new(messages));
+                        itip_messages = ItipMessages::new_except(messages, skip);
                     } else {
                         return Err(EventWriteError::TooManyRecipients);
                     }
@@ -924,6 +956,7 @@ impl EventWriter<'_> {
                 replaced.deletion,
                 replaced.delete_path,
                 false,
+                &[],
                 Disposal::Discard,
                 &mut batch,
             ))
@@ -1095,12 +1128,32 @@ impl EventWriter<'_> {
         })
     }
 
-    pub async fn delete(
+    pub fn delete(
         &self,
         deletion: EventDeletion,
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
         delete_path: Option<String>,
+    ) -> impl Future<Output = EventWriteResult<()>> + Send + '_ {
+        self.delete_inner(deletion, if_schedule_tag, itip, delete_path, &[])
+    }
+
+    pub fn delete_except<'y>(
+        &'y self,
+        deletion: EventDeletion,
+        itip: ItipMode,
+        skip: &'y [String],
+    ) -> impl Future<Output = EventWriteResult<()>> + Send + 'y {
+        self.delete_inner(deletion, None, itip, None, skip)
+    }
+
+    async fn delete_inner(
+        &self,
+        deletion: EventDeletion,
+        if_schedule_tag: Option<u32>,
+        itip: ItipMode,
+        delete_path: Option<String>,
+        skip: &[String],
     ) -> EventWriteResult<()> {
         if if_schedule_tag.is_some()
             && deletion
@@ -1118,6 +1171,7 @@ impl EventWriter<'_> {
             deletion,
             delete_path,
             self.sends_itip(itip),
+            skip,
             Disposal::Archive,
             &mut batch,
         )
@@ -1134,6 +1188,7 @@ impl EventWriter<'_> {
         deletion: EventDeletion,
         delete_path: Option<String>,
         send_itip: bool,
+        skip: &[String],
         disposal: Disposal,
         batch: &mut BatchBuilder,
     ) -> EventWriteResult<()> {
@@ -1178,6 +1233,7 @@ impl EventWriter<'_> {
                 &mut AlarmTasks::None,
                 delete_path,
                 send_itip,
+                skip,
                 &mut DefaultAlertsResolver::default(),
                 &ContainerCleanup::empty(Collection::CalendarEvent),
                 disposal,

@@ -6,7 +6,7 @@
 
 use crate::{
     Account, Credentials, Directory, Recipient,
-    backend::oidc::{ExternalToken, OidcDiscovery, TokenContext},
+    backend::oidc::{ExternalToken, OidcDiscovery, OpenIdDirectory, TokenContext},
     core::verifier::PasswordVerifier,
 };
 use registry::schema::enums::DirectoryType;
@@ -76,8 +76,12 @@ impl Directory {
     }
 
     pub fn oidc_discovery_document(&self) -> Option<&OidcDiscovery> {
+        self.openid().map(|directory| &directory.discovery)
+    }
+
+    pub fn openid(&self) -> Option<&OpenIdDirectory> {
         match &self {
-            Directory::OpenId(directory) => Some(&directory.discovery),
+            Directory::OpenId(directory) => Some(directory),
             _ => None,
         }
     }

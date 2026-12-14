@@ -5,19 +5,26 @@
  */
 
 use crate::{
+    common::{UtcSeconds, XsDateTime, XsZone},
     convert::{
         model::PropBag,
-        tags::{BODY, IMPORTANCE, KEYWORDS_NAME, SENSITIVITY, SUBJECT},
+        tags::{BODY, HTML, IMPORTANCE, KEYWORDS_NAME, SENSITIVITY, SUBJECT},
     },
     ews::{
         schema::{BodyType, Importance, Sensitivity, UnindexedField},
-        types::{item::ItemFields, xprop::ExtendedProperty},
+        types::{
+            item::ItemFields, timezone::TimeZoneDefinition, value::DateTime,
+            xprop::ExtendedProperty,
+        },
     },
     mapi::prop::{OwnedPropValue, PropKey, PropKeyRef, PropType, sets::PS_PUBLIC_STRINGS},
 };
-use calcard::icalendar::{ICalendarComponent, ICalendarProperty};
-use mail_parser::html_to_text;
-use std::borrow::Cow;
+use calcard::{
+    common::timezone::Tz,
+    icalendar::{ICalendarComponent, ICalendarProperty},
+};
+use jiff::{Timestamp, tz::Offset};
+use std::{borrow::Cow, str::FromStr};
 
 pub(crate) const KEYWORDS: PropKeyRef<'static> = PropKeyRef::Name {
     set: PS_PUBLIC_STRINGS,
@@ -44,14 +51,20 @@ pub(crate) fn common_field(
         },
         UnindexedField::ItemBody => match item.map(|item| item.body.as_ref()) {
             Some(None) => return CommonField::MissingValue,
-            Some(Some(body)) => {
-                let text = match body.body_type {
-                    BodyType::Html => Cow::Owned(html_to_text(&body.text)),
-                    BodyType::Text => Cow::Borrowed(body.text.as_ref()),
-                };
-                (PropKeyRef::Tag(BODY), unicode(&text))
+            Some(Some(body)) => match body.body_type {
+                BodyType::Html => {
+                    props.remove_any(PropKeyRef::Tag(BODY));
+                    (PropKeyRef::Tag(HTML), unicode(&body.text))
+                }
+                BodyType::Text => {
+                    props.remove_any(PropKeyRef::Tag(HTML));
+                    (PropKeyRef::Tag(BODY), unicode(&body.text))
+                }
+            },
+            None => {
+                props.remove_any(PropKeyRef::Tag(HTML));
+                (PropKeyRef::Tag(BODY), unicode(""))
             }
-            None => (PropKeyRef::Tag(BODY), unicode("")),
         },
         UnindexedField::ItemCategories => {
             let names = match item.map(|item| item.categories.as_ref()) {
@@ -144,6 +157,28 @@ pub(crate) fn with_appended_category_names<'p, 'c>(
         OwnedPropValue::MvUnicode(names.into_boxed_slice()),
     );
     Cow::Owned(props)
+}
+
+pub(crate) fn utc_in(date: &DateTime, zone: Tz) -> Option<UtcSeconds> {
+    match date {
+        DateTime::Parsed(XsDateTime {
+            local,
+            zone: XsZone::Floating,
+        }) => {
+            let naive = Timestamp::from_second(local.to_unix_seconds().0).ok()?;
+            zone.from_local(Offset::UTC.to_datetime(naive))
+                .map(|zoned| UtcSeconds(zoned.timestamp()))
+        }
+        _ => date.to_utc(),
+    }
+}
+
+pub(crate) fn named_zone(name: &str) -> Option<Tz> {
+    Tz::from_str(name).ok().filter(|tz| !tz.is_floating())
+}
+
+pub fn definition_zone(definition: &TimeZoneDefinition<'_>) -> Option<Tz> {
+    definition.id.as_deref().and_then(named_zone)
 }
 
 fn unicode(text: &str) -> OwnedPropValue {
