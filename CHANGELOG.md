@@ -19,6 +19,7 @@ If you are upgrading from v0.16.x, replace the binary (or run `docker pull`). If
   - iTIP: for messages submitted by a local user, the scheduling sender is the authenticated envelope sender rather than the `From` header, so a local user can no longer cancel or change another user's events by putting the organizer's address in `From`.
   - Mailbox sharing: a sharee holding the share right can no longer grant itself or others rights it does not hold through JMAP `Mailbox/set` `shareWith` or IMAP `SETACL`.
   - JMAP: the upload endpoint rejects uploads to accounts the caller is not a member of, so a user can no longer store blobs in, or use up the upload quota of, another account.
+  - WebDAV: principal `PROPFIND` only returns principals of the caller's own tenant (global administrators excepted), so a tenant administrator or, with directory queries enabled, any user can no longer read principals of another tenant.
 
 ## [0.16.27] - 2026-10-18
 

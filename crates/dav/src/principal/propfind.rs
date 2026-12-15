@@ -115,10 +115,20 @@ impl PrincipalPropFind for Server {
         });
 
         for account_id in account_ids {
+            let Some(account) = self
+                .try_account(account_id)
+                .await
+                .caused_by(trc::location!())?
+                .filter(|account| {
+                    account.tenant_id() == access_token.tenant_id()
+                        || access_token.is_member(account_id)
+                        || access_token.may_query_any_account()
+                })
+            else {
+                continue;
+            };
             let mut fields = Vec::with_capacity(properties.len());
             let mut fields_not_found = Vec::new();
-
-            let account = self.account(account_id).await.caused_by(trc::location!())?;
 
             // Fetch quota
             let quota = if needs_quota {

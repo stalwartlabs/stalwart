@@ -479,6 +479,10 @@ impl AccessToken {
             || self.has_permission(Permission::Impersonate)
     }
 
+    pub fn may_query_any_account(&self) -> bool {
+        self.inner.tenant_id.is_none() && self.has_permission(Permission::SysAccountQuery)
+    }
+
     pub fn is_account_id(&self, account_id: u32) -> bool {
         self.inner.account_id == account_id
     }

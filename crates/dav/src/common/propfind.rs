@@ -190,6 +190,17 @@ impl PropFindRequestHandler for Server {
                     .await
                 }
                 Collection::Principal => {
+                    if !access_token.is_member(account_id)
+                        && !access_token.may_query_any_account()
+                        && self
+                            .try_account(account_id)
+                            .await
+                            .caused_by(trc::location!())?
+                            .is_none_or(|account| account.tenant_id() != access_token.tenant_id())
+                    {
+                        return Err(DavError::Code(StatusCode::NOT_FOUND));
+                    }
+
                     let mut response = MultiStatus::new(Vec::with_capacity(16));
 
                     if resource.resource.is_some() {
