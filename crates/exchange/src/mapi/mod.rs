@@ -14,7 +14,7 @@ pub mod text;
 use common::{Server, auth::AccessToken};
 use emsmdb::{EmsmdbRequest, WaitOutcome};
 use exchange_proto::mapi::{Endpoint, RequestType, ResponseCode};
-use http::{EnvelopeError, Expiration, endpoint_from_path, parse_envelope};
+use http::{EnvelopeError, endpoint_from_path, parse_envelope};
 use http_proto::{HttpRequest, HttpResponse, HttpSessionData, request::fetch_body};
 use hyper::Method;
 use nspi::NspiRequestHandler;
@@ -68,13 +68,7 @@ impl MapiHandler for Server {
                     RequestType::Execute => request.execute().await,
                     RequestType::Disconnect => request.disconnect().await,
                     RequestType::NotificationWait => match request.notification_wait().await {
-                        Ok(WaitOutcome::Wait(wait)) => {
-                            return Ok(envelope.streamed_reply(
-                                Expiration::Session,
-                                wait.cookies(),
-                                wait.run(),
-                            ));
-                        }
+                        Ok(WaitOutcome::Wait(wait)) => Ok(wait.reply().await),
                         Ok(WaitOutcome::Reply(reply)) => Ok(reply),
                         Err(err) => Err(err),
                     },

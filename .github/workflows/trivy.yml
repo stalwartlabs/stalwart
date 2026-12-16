@@ -39,3 +39,32 @@ jobs:
         uses: github/codeql-action/upload-sarif@v4.39.4
         with:
           sarif_file: 'trivy-results.sarif'
+
+  image:
+    if: github.repository == 'stalwartlabs/stalwart' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [ "latest", "latest-alpine" ]
+    name: Image / ${{ matrix.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'image'
+          image-ref: 'docker.io/stalwartlabs/stalwart:${{ matrix.tag }}'
+          ignore-unfixed: true
+          format: 'sarif'
+          output: 'trivy-image-results.sarif'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v4.39.4
+        with:
+          sarif_file: 'trivy-image-results.sarif'
+          category: 'trivy-image-${{ matrix.tag }}'

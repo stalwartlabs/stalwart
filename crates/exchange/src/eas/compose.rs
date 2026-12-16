@@ -26,8 +26,8 @@ use crate::{
     mail::{CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
     store::{FolderKind, FolderRef, account::ExchangeAccountStore, object::OwnerStamp},
     submit::{
-        DeliveryReport, ExchangeSubmit, Outgoing, Recipients, SaveCopy, Submission, SubmitError,
-        SubmitOnce, SubmitOptions,
+        DeliveryReport, ExchangeSubmit, Outgoing, SaveCopy, Submission, SubmitError, SubmitOnce,
+        SubmitOptions,
     },
 };
 use ::email::{
@@ -249,7 +249,6 @@ impl EasCompose for Server {
                 instance: &ctx.session.instance,
                 session_id: ctx.session.session_id,
                 message: Outgoing::Composed { raw, save_copy },
-                recipients: Recipients::Headers,
                 options: SubmitOptions {
                     once,
                     delivery_report: DeliveryReport::FromMessage,

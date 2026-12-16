@@ -225,32 +225,35 @@ where
                         }
                     }
                     VCardValueType::Date => {
-                        let mut dt = PartialDateTime::default();
-                        dt.parse_vcard_date(&mut s.as_ref().as_bytes().iter().peekable());
-                        if !dt.is_null() {
+                        if let Some(dt) = PartialDateTime::parse_complete(
+                            s.as_ref().as_bytes(),
+                            PartialDateTime::parse_vcard_date,
+                        ) {
                             return Ok(VCardValue::PartialDateTime(dt));
                         }
                     }
                     VCardValueType::DateAndOrTime => {
-                        let mut dt = PartialDateTime::default();
-                        dt.parse_vcard_date_and_or_time(
-                            &mut s.as_ref().as_bytes().iter().peekable(),
-                        );
-                        if !dt.is_null() {
+                        if let Some(dt) = PartialDateTime::parse_complete(
+                            s.as_ref().as_bytes(),
+                            PartialDateTime::parse_vcard_date_and_or_time,
+                        ) {
                             return Ok(VCardValue::PartialDateTime(dt));
                         }
                     }
                     VCardValueType::DateTime => {
-                        let mut dt = PartialDateTime::default();
-                        dt.parse_vcard_date_time(&mut s.as_ref().as_bytes().iter().peekable());
-                        if !dt.is_null() {
+                        if let Some(dt) = PartialDateTime::parse_complete(
+                            s.as_ref().as_bytes(),
+                            PartialDateTime::parse_vcard_date_time,
+                        ) {
                             return Ok(VCardValue::PartialDateTime(dt));
                         }
                     }
                     VCardValueType::Time => {
-                        let mut dt = PartialDateTime::default();
-                        dt.parse_vcard_time(&mut s.as_ref().as_bytes().iter().peekable(), false);
-                        if !dt.is_null() {
+                        if let Some(dt) =
+                            PartialDateTime::parse_complete(s.as_ref().as_bytes(), |dt, iter| {
+                                dt.parse_vcard_time(iter, false)
+                            })
+                        {
                             return Ok(VCardValue::PartialDateTime(dt));
                         }
                     }

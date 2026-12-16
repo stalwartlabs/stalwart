@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: LicenseRef-SEL
  */
 
+#![recursion_limit = "256"]
+
 #[cfg(feature = "enterprise")]
 pub mod auth;
 #[cfg(feature = "enterprise")]

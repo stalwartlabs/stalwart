@@ -43,6 +43,7 @@ use crate::{
             recipient_type,
         },
     },
+    ews::html::HtmlFilter,
     mapi::prop::{OwnedPropValue, PropId, PropKey, sets::PS_PUBLIC_STRINGS},
 };
 
@@ -936,7 +937,7 @@ fn styled_description<'c>(component: &'c ICalendarComponent, wanted: &str) -> Op
 pub(super) fn html_body(bag: &mut PropBag, html: &str, native: i32) {
     bag.set(
         PropKey::tag(tags::HTML),
-        OwnedPropValue::Binary(Bytes::copy_from_slice(html.as_bytes())),
+        OwnedPropValue::Binary(Bytes::from(HtmlFilter::new().filter(html))),
     );
     bag.set(
         PropKey::tag(tags::INTERNET_CODEPAGE),

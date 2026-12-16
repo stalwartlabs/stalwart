@@ -172,7 +172,7 @@ impl PropFindRequestHandler for Server {
                 }
                 Collection::Principal => {
                     if !access_token.is_member(account_id)
-                        && !access_token.has_permission(Permission::SysAccountQuery)
+                        && !access_token.may_query_any_account()
                         && self
                             .try_account(account_id)
                             .await
@@ -199,6 +199,7 @@ impl PropFindRequestHandler for Server {
                             Collection::Principal,
                             [account_id].into_iter(),
                             &request,
+                            headers.ret,
                             &mut response,
                         )
                         .await?;
@@ -260,6 +261,7 @@ impl PropFindRequestHandler for Server {
                     resource.collection,
                     ids.into_iter(),
                     &request,
+                    headers.ret,
                     &mut response,
                 )
                 .await?;

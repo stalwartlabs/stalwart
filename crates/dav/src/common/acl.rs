@@ -310,6 +310,7 @@ impl DavAclHandler for Server {
                 Collection::Principal,
                 account_ids.into_iter(),
                 &request,
+                headers.ret,
                 &mut response,
             )
             .await?;
@@ -604,7 +605,7 @@ fn is_principal_id_href(href: &str) -> bool {
 
 fn may_resolve_principal_id(server: &Server, access_token: &AccessToken, account_id: u32) -> bool {
     access_token.has_account_access(account_id)
-        || access_token.has_permission(Permission::SysAccountQuery)
+        || access_token.may_query_any_account()
         || (server.core.groupware.allow_directory_query
             && access_token.has_permission(Permission::DavPrincipalList))
 }

@@ -98,6 +98,7 @@ impl CardMkColRequestHandler for Server {
         .await?;
 
         // Build file container
+        let personal_id = access_token.personal_id(account_id, Collection::AddressBook);
         let mut book = AddressBook {
             name: name.to_string(),
             preferences: vec![AddressBookPreferences {
@@ -116,12 +117,7 @@ impl CardMkColRequestHandler for Server {
         if let Some(mut mkcol) = request {
             let mut prop_stat = PropStatBuilder::default();
             let dead = DeadPatch::take_values(&mut mkcol.props, DisplayName::Live);
-            self.apply_addressbook_properties(
-                access_token.personal_id(account_id, Collection::AddressBook),
-                &mut book,
-                mkcol.props,
-                &mut prop_stat,
-            );
+            self.apply_addressbook_properties(personal_id, &mut book, mkcol.props, &mut prop_stat);
             dead_write = dead
                 .apply(
                     self,
@@ -151,6 +147,7 @@ impl CardMkColRequestHandler for Server {
         }
 
         // Prepare write batch
+        book.sync_owner_preferences(account_id, personal_id);
         if let Some(dead_write) = &dead_write {
             book.set_metadata_kinds(dead_write.kinds);
         }

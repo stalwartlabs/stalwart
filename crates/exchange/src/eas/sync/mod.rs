@@ -47,6 +47,7 @@ use crate::{
 };
 use ::email::cache::email::MessageCacheAccess;
 use ::email::cache::{MessageCacheFetch, mailbox::MailboxCacheAccess};
+use ::groupware::cache::GroupwareCache;
 use ahash::AHashSet;
 use common::{MessageStoreCache, Server, cache::exchange::ExchangeAccountCache};
 use exchange_proto::{
@@ -165,7 +166,6 @@ enum OutItem {
         item: Box<GroupwareItem>,
         added: bool,
     },
-    Change(TokenBuf, u32),
     Delete(TokenBuf),
     SoftDelete(TokenBuf),
 }
@@ -391,10 +391,21 @@ async fn run_jobs(
         items: window.map_or(usize::MAX, |window| window_size(Some(window))),
         bytes: MAX_RESPONSE_BYTES,
     };
-    let mut results = Vec::with_capacity(jobs.len());
     let mut caches: SmallVec<[AccountCaches; 2]> = SmallVec::new();
-    for job in jobs {
-        if let Some(result) = sync_job(server, ctx, job, &mut budget, &mut caches).await? {
+    let scoped = jobs
+        .iter()
+        .map(|job| scope_job(ctx, job))
+        .collect::<Vec<_>>();
+    if hierarchy_changed(server, ctx, &scoped, &mut caches).await? {
+        return Ok(JobsOutcome::Global(SyncStatus::FOLDER_HIERARCHY_CHANGED));
+    }
+    let mut results = Vec::with_capacity(jobs.len());
+    for (job, scoped) in jobs.iter().zip(&scoped) {
+        let (ctx, folder) = job_folder(ctx, scoped);
+        let AccountCaches { exchange, tree, .. } = AccountCaches::of(&mut caches, ctx.account_id);
+        if let Some(result) =
+            sync_node(server, ctx, job, folder, &mut budget, exchange, tree).await?
+        {
             if matches!(
                 result.status,
                 SyncStatus::FOLDER_HIERARCHY_CHANGED
@@ -500,24 +511,78 @@ impl AccountCaches {
     }
 }
 
-async fn sync_job(
-    server: &Server,
-    ctx: &EasContext<'_>,
-    job: &Job<'_>,
-    budget: &mut ResponseBudget,
-    caches: &mut SmallVec<[AccountCaches; 2]>,
-) -> trc::Result<Option<JobResult>> {
-    let scoped = ctx
-        .resolve_collection(&job.collection_id)
-        .and_then(|scoped| Some((ctx.scoped(scoped.owner)?, scoped.node)));
-    let (ctx, folder) = match &scoped {
+type ScopedJob<'c, 'x> = Option<(Cow<'c, EasContext<'x>>, FolderNode)>;
+
+fn scope_job<'c, 'x>(ctx: &'c EasContext<'x>, job: &Job<'_>) -> ScopedJob<'c, 'x> {
+    ctx.resolve_collection(&job.collection_id)
+        .and_then(|scoped| Some((ctx.scoped(scoped.owner)?, scoped.node)))
+}
+
+fn job_folder<'c, 'x>(
+    ctx: &'c EasContext<'x>,
+    scoped: &'c ScopedJob<'_, 'x>,
+) -> (&'c EasContext<'x>, JobFolder) {
+    match scoped {
         Some((scoped, node @ FolderNode::Stored(_))) => (scoped.as_ref(), JobFolder::Node(*node)),
         Some((Cow::Borrowed(_), node)) => (ctx, JobFolder::Node(*node)),
         Some((Cow::Owned(_), FolderNode::Special(_))) => (ctx, JobFolder::Empty),
         None => (ctx, JobFolder::Unknown),
-    };
-    let AccountCaches { exchange, tree, .. } = AccountCaches::of(caches, ctx.account_id);
-    sync_node(server, ctx, job, folder, budget, exchange, tree).await
+    }
+}
+
+async fn hierarchy_changed<'x>(
+    server: &Server,
+    ctx: &EasContext<'x>,
+    scoped: &[ScopedJob<'_, 'x>],
+    caches: &mut SmallVec<[AccountCaches; 2]>,
+) -> trc::Result<bool> {
+    for scoped in scoped {
+        let (ctx, folder) = match job_folder(ctx, scoped) {
+            (_, JobFolder::Unknown) => return Ok(true),
+            (_, JobFolder::Empty) => continue,
+            (ctx, JobFolder::Node(FolderNode::Stored(folder))) => (ctx, folder),
+            (_, JobFolder::Node(FolderNode::Special(_))) => continue,
+        };
+        let missing = match folder.kind {
+            FolderKind::Mailbox if ctx.allows(EasDataKind::Mail) => !server
+                .get_cached_messages(ctx.account_id)
+                .await?
+                .mailboxes
+                .index
+                .contains_key(&folder.id),
+            FolderKind::Calendar | FolderKind::AddressBook => {
+                let AccountCaches { tree, .. } = AccountCaches::of(caches, ctx.account_id);
+                let tree = match tree {
+                    Some(tree) => tree,
+                    None => tree.insert(
+                        server
+                            .exchange_folder_tree(ctx.account_id, ctx.data_types)
+                            .await?,
+                    ),
+                };
+                match tree.get(FolderNode::Stored(folder)) {
+                    None => true,
+                    Some(entry) => match GroupwareKind::from_class(&entry.class) {
+                        Some(kind) if ctx.allows(kind.data_kind()) => server
+                            .fetch_groupware_resources(
+                                ctx.account_id,
+                                ctx.account_id,
+                                kind.collection(),
+                            )
+                            .await?
+                            .container_resource_by_id(folder.id)
+                            .is_none(),
+                        _ => false,
+                    },
+                }
+            }
+            _ => false,
+        };
+        if missing {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn sync_node(
@@ -819,11 +884,7 @@ async fn sync_node(
         }
     }
 
-    let loads: fn(&ServerItem) -> Option<u32> = match class {
-        Class::Notes => ServerItem::with_data,
-        _ => ServerItem::added,
-    };
-    let mut loaded = stream::iter(items.iter().filter_map(loads))
+    let mut loaded = stream::iter(items.iter().filter_map(ServerItem::with_data))
         .map(|document_id| load_mail(server, ctx, &cache, document_id, mail_options))
         .buffered(LOAD_CONCURRENCY);
     for item in &items {
@@ -836,15 +897,10 @@ async fn sync_node(
                     continue;
                 }
             },
-            ServerItem::Change(document_id) if class == Class::Notes => {
-                match loaded.try_next().await?.flatten() {
-                    Some(mail) => OutItem::Replace(ctx.server_id(folder.id, document_id), mail),
-                    None => continue,
-                }
-            }
-            ServerItem::Change(document_id) => {
-                OutItem::Change(ctx.server_id(folder.id, document_id), document_id)
-            }
+            ServerItem::Change(document_id) => match loaded.try_next().await?.flatten() {
+                Some(mail) => OutItem::Replace(ctx.server_id(folder.id, document_id), mail),
+                None => continue,
+            },
             ServerItem::Delete(document_id) => {
                 OutItem::Delete(ctx.server_id(folder.id, document_id))
             }
@@ -1080,7 +1136,6 @@ impl JobResult {
         }
         documents.extend(self.commands.iter().filter_map(|command| match command {
             OutItem::Add(_, mail) | OutItem::Replace(_, mail) => Some(mail.document_id),
-            OutItem::Change(_, document_id) => Some(*document_id),
             _ => None,
         }));
         documents.extend(self.fetched.iter().filter_map(|fetched| match fetched {
@@ -1206,15 +1261,6 @@ fn build_response(
                     ServerCommand::Change {
                         server_id: server_id.as_str(),
                         data,
-                    }
-                }
-                OutItem::Change(server_id, document_id) => {
-                    let Some(flags) = result.flags(exchange, stored, *document_id) else {
-                        continue;
-                    };
-                    ServerCommand::Change {
-                        server_id: server_id.as_str(),
-                        data: ApplicationData::Email(Box::new(flags.change())),
                     }
                 }
                 OutItem::Put {

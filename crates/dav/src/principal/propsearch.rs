@@ -6,10 +6,13 @@
 
 use super::propfind::PrincipalPropFind;
 use common::{Server, auth::AccessToken};
-use dav_proto::schema::{
-    property::{DavProperty, PrincipalProperty, WebDavProperty},
-    request::{FilterTest, PrincipalPropertySearch, PropFind},
-    response::MultiStatus,
+use dav_proto::{
+    Return,
+    schema::{
+        property::{DavProperty, PrincipalProperty, WebDavProperty},
+        request::{FilterTest, PrincipalPropertySearch, PropFind},
+        response::MultiStatus,
+    },
 };
 use groupware::strip_mailto_scheme;
 use http_proto::HttpResponse;
@@ -79,6 +82,7 @@ impl PrincipalPropSearch for Server {
                     Collection::Principal,
                     ids.into_iter(),
                     &request,
+                    Return::Default,
                     &mut response,
                 )
                 .await?;

@@ -5,21 +5,15 @@
  */
 
 use super::{Endpoints, Mailbox, MailboxAddress, has_data_access, resolve_mailbox};
-use crate::{
-    folders::shared::{SharedMailbox, shared_mailboxes},
-    identity,
-    mapi::emsmdb::access::LogonAccess,
-    oab::advertised_url,
-};
+use crate::{identity, mapi::emsmdb::access::LogonAccess, oab::advertised_url};
 use common::{Server, auth::AccessToken};
 use exchange_proto::{
     autodiscover::{
-        AdAccount, AdLimits, AdUser, AltMailboxKind, AltMailboxTarget, AlternativeMailbox,
-        AuthPackage, ClientCanHandle, Encryption, ExchangeProtocol, MailProtocol, MailboxAccess,
-        MapiHttpCapability, MobileServer, MobileSyncAction, MobileSyncResponse, PoxErrorCode,
-        PoxRequest, RpcBlocks, UrlPair, XML_CONTENT_TYPE, parse_pox_request,
-        user_agent_is_mapi_http_outlook, write_mobilesync_response, write_outlook_response,
-        write_pox_error,
+        AdAccount, AdLimits, AdUser, AuthPackage, ClientCanHandle, Encryption, ExchangeProtocol,
+        MailProtocol, MailboxAccess, MapiHttpCapability, MobileServer, MobileSyncAction,
+        MobileSyncResponse, PoxErrorCode, PoxRequest, RpcBlocks, UrlPair, XML_CONTENT_TYPE,
+        parse_pox_request, user_agent_is_mapi_http_outlook, write_mobilesync_response,
+        write_outlook_response, write_pox_error,
     },
     common::time::UtcSeconds,
     mapi::http::Endpoint,
@@ -128,12 +122,6 @@ impl PoxAutodiscover for Server {
                         } else {
                             None
                         };
-                        let mapped =
-                            if data_access && access_token.is_account_id(mailbox.account_id) {
-                                shared_mailboxes(self, &access_token).await?
-                            } else {
-                                Vec::new()
-                            };
                         let oab_url = if data_access {
                             advertised_url(self, &access_token).await
                         } else {
@@ -145,7 +133,6 @@ impl PoxAutodiscover for Server {
                             data_access,
                             client,
                             mailbox_id.as_deref(),
-                            &mapped,
                             oab_url.as_deref(),
                         )))
                     }
@@ -257,7 +244,6 @@ fn outlook_response(
     data_access: bool,
     client: OutlookClient,
     mapi_mailbox_id: Option<&str>,
-    mapped: &[SharedMailbox],
     oab_url: Option<&str>,
 ) -> Vec<u8> {
     let endpoints = Endpoints::new(server);
@@ -326,15 +312,6 @@ fn outlook_response(
             pop3: mail_protocol(ServiceProtocol::Pop3, 995),
             smtp: mail_protocol(ServiceProtocol::Smtp, 465),
             public_folder_smtp: None,
-            alternative_mailboxes: mapped
-                .iter()
-                .map(|mailbox| AlternativeMailbox {
-                    kind: AltMailboxKind::Delegate,
-                    display_name: Cow::Borrowed(&mailbox.name),
-                    target: AltMailboxTarget::Smtp(Cow::Borrowed(&mailbox.smtp)),
-                    owner_smtp_address: Some(Cow::Borrowed(&mailbox.smtp)),
-                })
-                .collect(),
         },
     };
     let mut out = Vec::with_capacity(2048);

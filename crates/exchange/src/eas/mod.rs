@@ -181,7 +181,7 @@ impl EasHandler for Server {
 
         let ctx = EasContext::new(access_token, device, version, line.params, session);
 
-        match self.eas_gate(&ctx, command, line.policy_key).await? {
+        match self.eas_gate(&ctx, command).await? {
             DeviceGate::Allow => {}
             DeviceGate::Refuse(response) => return Ok(response.into_http(Some(version))),
         }

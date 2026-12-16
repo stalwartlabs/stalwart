@@ -5,6 +5,14 @@
  */
 
 use super::grantee_cleanup::shared_acls;
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+use super::grantee_cleanup::GranteeCleanupTask;
+#[cfg(feature = "enterprise")]
+use common::cache::invalidate::TenantMove;
+// SPDX-SnippetEnd
 use common::{Server, cache::invalidate::CacheInvalidationBuilder};
 use registry::{schema::prelude::ObjectType, types::EnumImpl};
 use std::mem;
@@ -18,7 +26,7 @@ use trc::AddContext;
 use types::{acl::Acl, collection::Collection, field::Field};
 use utils::map::bitmap::Bitmap;
 
-const SHARED_COLLECTIONS: [Collection; 4] = [
+pub(super) const SHARED_COLLECTIONS: [Collection; 4] = [
     Collection::Mailbox,
     Collection::Calendar,
     Collection::AddressBook,
@@ -37,6 +45,16 @@ pub trait RevokeAccountGrants: Sync + Send {
         &self,
         account_id: u32,
     ) -> impl Future<Output = trc::Result<AHashSet<u32>>> + Send;
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    fn revoke_tenant_move_grants(
+        &self,
+        changes: &mut CacheInvalidationBuilder,
+    ) -> impl Future<Output = ()> + Send;
+    // SPDX-SnippetEnd
 }
 
 impl RevokeAccountGrants for Server {
@@ -64,6 +82,27 @@ impl RevokeAccountGrants for Server {
             .caused_by(trc::location!())?;
         Ok(grantee_ids)
     }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    async fn revoke_tenant_move_grants(&self, changes: &mut CacheInvalidationBuilder) {
+        for TenantMove {
+            account_id,
+            tenant_id,
+        } in changes.take_tenant_moves()
+        {
+            if let Err(err) = self.revoke_cross_tenant_grants(account_id, tenant_id).await {
+                trc::error!(
+                    err.account_id(account_id)
+                        .details("Failed to revoke cross-tenant shares after a tenant change")
+                        .caused_by(trc::location!())
+                );
+            }
+        }
+    }
+    // SPDX-SnippetEnd
 }
 
 async fn owned_grantees(server: &Server, account_id: u32) -> trc::Result<AHashSet<u32>> {

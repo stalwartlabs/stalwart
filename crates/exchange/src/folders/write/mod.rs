@@ -299,6 +299,12 @@ pub trait FolderWrites: Sync + Send {
         account_id: u32,
     ) -> impl Future<Output = trc::Result<Result<FolderRef, FolderWriteError>>> + Send;
 
+    fn folder_archive(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+    ) -> impl Future<Output = trc::Result<Result<FolderRef, FolderWriteError>>> + Send;
+
     fn folder_sync_issues(
         &self,
         access_token: &AccessToken,
@@ -698,7 +704,29 @@ impl FolderWrites for Server {
         access_token: &AccessToken,
         account_id: u32,
     ) -> trc::Result<Result<FolderRef, FolderWriteError>> {
-        mailbox::notes(self, access_token, account_id).await
+        mailbox::role_mailbox(
+            self,
+            access_token,
+            account_id,
+            SpecialFolder::Notes,
+            SpecialUse::Memos,
+        )
+        .await
+    }
+
+    async fn folder_archive(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+    ) -> trc::Result<Result<FolderRef, FolderWriteError>> {
+        mailbox::role_mailbox(
+            self,
+            access_token,
+            account_id,
+            SpecialFolder::Archive,
+            SpecialUse::Archive,
+        )
+        .await
     }
 
     async fn folder_sync_issues(

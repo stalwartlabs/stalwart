@@ -7,7 +7,7 @@
 use super::{
     Collation, Namespace,
     request::DavPropertyValue,
-    response::{Ace, AclRestrictions, Href, List, Response, SupportedPrivilege},
+    response::{Ace, AclRestrictions, EmailAddress, Href, List, Response, SupportedPrivilege},
 };
 use crate::{Depth, Timeout};
 use calcard::{
@@ -155,6 +155,7 @@ pub enum PrincipalProperty {
     CalendarUserType,
     ScheduleInboxURL,
     ScheduleOutboxURL,
+    EmailAddressSet,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -210,6 +211,7 @@ pub enum DavValue {
     PrivilegeSet(List<SupportedPrivilege>),
     Privileges(List<Privilege>),
     Href(List<Href>),
+    EmailAddresses(List<EmailAddress>),
     Acl(List<Ace>),
     AclRestrictions(AclRestrictions),
     Response(Box<Response>),

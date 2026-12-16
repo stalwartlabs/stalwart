@@ -30,7 +30,7 @@ pub mod stream_write;
 pub mod table;
 
 use super::{
-    http::{CookieSet, Envelope, Expiration, Reply},
+    http::{Envelope, Expiration, Reply},
     session::{
         LockOutcome, SessionKey, SessionKind, SessionLock, connect_allowed, delete_session,
         load_archive, load_session, refresh_session, save_session,
@@ -107,24 +107,22 @@ fn response_code(code: ResponseCode) -> Reply {
     Reply {
         body: Vec::new(),
         response_code: Some(code),
-        cookies: None,
         expiration: None,
     }
 }
 
-fn failure(status: StatusCode, cookies: Option<CookieSet>) -> Reply {
+fn failure(status: StatusCode) -> Reply {
     let mut body = Vec::with_capacity(8);
     write_failure_body(&mut body, status);
     Reply {
         body,
         response_code: None,
-        cookies,
         expiration: Some(Expiration::Session),
     }
 }
 
 impl EmsmdbRequest<'_> {
-    fn session_key(&self) -> Result<SessionKey, ResponseCode> {
+    fn session_key(&self) -> SessionKey {
         self.envelope
             .context_key(SessionKind::Emsmdb, self.access_token.account_id())
     }
@@ -135,64 +133,47 @@ impl EmsmdbRequest<'_> {
             Err(err) => {
                 return Ok(match BodyOutcome::from(err) {
                     BodyOutcome::ResponseCode(code) => response_code(code),
-                    BodyOutcome::Status(status) => failure(status, None),
-                    BodyOutcome::Error(error) => self.connect_reply(error, None, ""),
+                    BodyOutcome::Status(status) => failure(status),
+                    BodyOutcome::Error(error) => self.connect_reply(error, ""),
                 });
             }
         };
-        if let Ok(previous) = self.session_key()
-            && let LockOutcome::Acquired(lock) = SessionLock::acquire(self.server, previous).await?
-        {
+        let key = self.session_key();
+        if let LockOutcome::Acquired(lock) = SessionLock::acquire(self.server, key).await? {
             delete_session(&lock).await?;
             lock.release().await?;
         }
         let account_id = self.access_token.account_id();
         if request.flags & ConnectRequest::FLAG_ADMIN != 0 {
-            return Ok(self.connect_reply(ErrorCode::LOGIN_PERM, None, ""));
+            return Ok(self.connect_reply(ErrorCode::LOGIN_PERM, ""));
         }
         match principal_from_dn(request.user_dn) {
             Some(principal) if principal == account_id => {}
-            Some(_) => return Ok(self.connect_reply(ErrorCode::ACCESS_DENIED, None, "")),
+            Some(_) => return Ok(self.connect_reply(ErrorCode::ACCESS_DENIED, "")),
             None if request.user_dn.is_empty() => {
-                return Ok(self.connect_reply(ErrorCode::ACCESS_DENIED, None, ""));
+                return Ok(self.connect_reply(ErrorCode::ACCESS_DENIED, ""));
             }
-            None => return Ok(self.connect_reply(ErrorCode::UNKNOWN_USER, None, "")),
+            None => return Ok(self.connect_reply(ErrorCode::UNKNOWN_USER, "")),
         }
         if !connect_allowed(self.server, account_id).await? {
-            return Ok(failure(StatusCode::SERVER_TOO_BUSY, None));
+            return Ok(failure(StatusCode::SERVER_TOO_BUSY));
         }
         let account = self.server.account(account_id).await?;
         let display_name = account
             .description
             .as_deref()
             .unwrap_or(account.name.as_ref());
-        let key = SessionKey::generate(SessionKind::Emsmdb, account_id);
-        let mut state = EmsmdbState::new(
+        let state = EmsmdbState::new(
             account_id,
             request.code_page,
             request.lcid_sort,
             request.lcid_string,
         );
-        let sequence = new_sequence();
-        state.sequence = sequence;
         save_session(self.server, key, state).await?;
-        Ok(self.connect_reply(
-            ErrorCode::SUCCESS,
-            Some(CookieSet {
-                context: key,
-                sequence: Some(sequence),
-                expired: false,
-            }),
-            display_name,
-        ))
+        Ok(self.connect_reply(ErrorCode::SUCCESS, display_name))
     }
 
-    fn connect_reply(
-        &self,
-        error: ErrorCode,
-        cookies: Option<CookieSet>,
-        display_name: &str,
-    ) -> Reply {
+    fn connect_reply(&self, error: ErrorCode, display_name: &str) -> Reply {
         let aux = AuxOut::connect_default();
         let mut body = Vec::with_capacity(64 + display_name.len() * 2);
         write_connect_response(
@@ -210,7 +191,6 @@ impl EmsmdbRequest<'_> {
         Reply {
             body,
             response_code: None,
-            cookies,
             expiration: Some(Expiration::Connect),
         }
     }
@@ -219,76 +199,55 @@ impl EmsmdbRequest<'_> {
         if let Err(err) = parse_disconnect(self.body) {
             return Ok(match BodyOutcome::from(err) {
                 BodyOutcome::ResponseCode(code) => response_code(code),
-                BodyOutcome::Status(status) => failure(status, None),
-                BodyOutcome::Error(_) => self.disconnect_reply(None),
+                BodyOutcome::Status(status) => failure(status),
+                BodyOutcome::Error(_) => self.disconnect_reply(),
             });
         }
-        let key = match self.session_key() {
-            Ok(key) => key,
-            Err(code) => return Ok(response_code(code)),
-        };
+        let key = self.session_key();
         match SessionLock::acquire(self.server, key).await? {
             LockOutcome::Acquired(lock) => {
-                delete_session(&lock).await?;
+                let deleted = delete_session(&lock).await?;
                 forget_session_content(self.server, key.account_id, key.id);
                 forget_staged_content(self.server, key.account_id, key.id);
                 lock.release().await?;
+                if !deleted {
+                    return Ok(response_code(ResponseCode::ContextNotFound));
+                }
             }
             LockOutcome::Busy => return Ok(response_code(ResponseCode::InvalidSequence)),
         }
-        Ok(self.disconnect_reply(Some(key)))
+        Ok(self.disconnect_reply())
     }
 
-    fn disconnect_reply(&self, key: Option<SessionKey>) -> Reply {
+    fn disconnect_reply(&self) -> Reply {
         let mut body = Vec::with_capacity(12);
         write_disconnect_response(&mut body, ErrorCode::SUCCESS);
         Reply {
             body,
             response_code: None,
-            cookies: key.map(|context| CookieSet {
-                context,
-                sequence: None,
-                expired: false,
-            }),
             expiration: Some(Expiration::Session),
         }
     }
 
     pub async fn ping(&self) -> trc::Result<Reply> {
-        let mut reply = Reply {
+        let key = self.session_key();
+        let alive = match SessionLock::acquire(self.server, key).await? {
+            LockOutcome::Acquired(lock) => {
+                let alive = refresh_session(self.server, key).await?;
+                lock.release().await?;
+                alive
+            }
+            LockOutcome::Busy => true,
+        };
+        Ok(Reply {
             body: Vec::new(),
             response_code: None,
-            cookies: None,
-            expiration: None,
-        };
-        if let Ok(key) = self.session_key() {
-            let alive = match SessionLock::acquire(self.server, key).await? {
-                LockOutcome::Acquired(lock) => {
-                    let alive = refresh_session(self.server, key).await?;
-                    lock.release().await?;
-                    alive
-                }
-                LockOutcome::Busy => true,
-            };
-            if alive {
-                reply.expiration = Some(Expiration::Session);
-                reply.cookies = Some(CookieSet {
-                    context: key,
-                    sequence: None,
-                    expired: false,
-                });
-            } else {
-                reply.response_code = Some(ResponseCode::ContextNotFound);
-            }
-        }
-        Ok(reply)
+            expiration: alive.then_some(Expiration::Session),
+        })
     }
 
     pub async fn execute(&self) -> trc::Result<Reply> {
-        let key = match self.session_key() {
-            Ok(key) => key,
-            Err(code) => return Ok(response_code(code)),
-        };
+        let key = self.session_key();
         let LockOutcome::Acquired(lock) = SessionLock::acquire_patiently(self.server, key).await?
         else {
             return Ok(response_code(ResponseCode::InvalidSequence));
@@ -305,27 +264,11 @@ impl EmsmdbRequest<'_> {
         if state.account_id != self.access_token.account_id() {
             return Ok(response_code(ResponseCode::ContextNotFound));
         }
-        if state.sequence != 0 && self.envelope.sequence_value() != Some(state.sequence) {
-            return Ok(response_code(ResponseCode::InvalidSequence));
-        }
         let limits = MapiLimits::DEFAULT;
         let parsed = parse_execute(self.body, &limits).map_err(BodyOutcome::from);
         if let Err(BodyOutcome::ResponseCode(code)) = parsed {
-            return Ok(Reply {
-                cookies: Some(CookieSet {
-                    context: key,
-                    sequence: Some(state.sequence),
-                    expired: false,
-                }),
-                ..response_code(code)
-            });
+            return Ok(response_code(code));
         }
-        state.sequence = new_sequence();
-        let cookies = CookieSet {
-            context: key,
-            sequence: Some(state.sequence),
-            expired: false,
-        };
         let reply = match parsed {
             Ok(request) => {
                 let mut body = Vec::with_capacity(4096);
@@ -337,16 +280,15 @@ impl EmsmdbRequest<'_> {
                         Reply {
                             body,
                             response_code: None,
-                            cookies: Some(cookies),
                             expiration: Some(Expiration::Session),
                         }
                     }
-                    execute::Outcome::Error(error) => execute_error(error, cookies),
-                    execute::Outcome::Status(status) => failure(status, Some(cookies)),
+                    execute::Outcome::Error(error) => execute_error(error),
+                    execute::Outcome::Status(status) => failure(status),
                 }
             }
-            Err(BodyOutcome::Status(status)) => failure(status, Some(cookies)),
-            Err(BodyOutcome::Error(error)) => execute_error(error, cookies),
+            Err(BodyOutcome::Status(status)) => failure(status),
+            Err(BodyOutcome::Error(error)) => execute_error(error),
             Err(BodyOutcome::ResponseCode(code)) => response_code(code),
         };
         save_session(self.server, key, state).await?;
@@ -357,14 +299,11 @@ impl EmsmdbRequest<'_> {
         if let Err(err) = parse_notification_wait(self.body) {
             return Ok(WaitOutcome::Reply(match BodyOutcome::from(err) {
                 BodyOutcome::ResponseCode(code) => response_code(code),
-                BodyOutcome::Status(status) => failure(status, None),
+                BodyOutcome::Status(status) => failure(status),
                 BodyOutcome::Error(error) => notification_reply(error, false),
             }));
         }
-        let key = match self.session_key() {
-            Ok(key) => key,
-            Err(code) => return Ok(WaitOutcome::Reply(response_code(code))),
-        };
+        let key = self.session_key();
         let account_id = self.access_token.account_id();
         let mut types = Bitmap::from_iter(WATCHED_TYPES);
         self.access_token.restrict_data_types(&mut types);
@@ -461,15 +400,15 @@ enum Watch {
 }
 
 impl NotificationWait {
-    pub fn cookies(&self) -> CookieSet {
-        CookieSet {
-            context: self.key,
-            sequence: None,
-            expired: false,
+    pub async fn reply(self) -> Reply {
+        Reply {
+            body: self.run().await,
+            response_code: None,
+            expiration: Some(Expiration::Session),
         }
     }
 
-    pub async fn run(self) -> Vec<u8> {
+    async fn run(self) -> Vec<u8> {
         let deadline = Instant::now() + self.wait;
         let mut woken: SmallVec<[u32; MAX_LOGON_MAILBOXES]> = SmallVec::new();
         match self.watch {
@@ -539,23 +478,17 @@ fn notification_reply(error: ErrorCode, pending: bool) -> Reply {
     Reply {
         body,
         response_code: None,
-        cookies: None,
         expiration: Some(Expiration::Session),
     }
 }
 
-fn execute_error(error: ErrorCode, cookies: CookieSet) -> Reply {
+fn execute_error(error: ErrorCode) -> Reply {
     let mut body = Vec::with_capacity(24);
     let mark = begin_execute_response(&mut body);
     finish_execute_response(&mut body, mark, error);
     Reply {
         body,
         response_code: None,
-        cookies: Some(cookies),
         expiration: Some(Expiration::Session),
     }
-}
-
-fn new_sequence() -> u64 {
-    ::store::rand::random::<u64>() | 1
 }

@@ -7,6 +7,7 @@
 use common::{KV_EXCHANGE_SESSION, KV_LOCK_EXCHANGE_SESSION, Server};
 use exchange_proto::mapi::http::EXPIRATION_MS;
 use registry::schema::{prelude::Duration, structs::Rate};
+use sha1::{Digest, Sha1};
 use std::time::Duration as StdDuration;
 use store::{
     Deserialize, Value,
@@ -28,7 +29,8 @@ pub const CONNECT_RATE: Rate = Rate {
     count: 256,
     period: Duration(StdDuration::from_secs(SESSION_TTL_SECS)),
 };
-const COOKIE_LEN: usize = 42;
+const CONTEXT_DIGEST_LEN: usize = 20;
+const CONTEXT_ID_LEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -38,43 +40,38 @@ pub enum SessionKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ContextId(u128);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     pub kind: SessionKind,
     pub account_id: u32,
     pub id: u128,
 }
 
+impl ContextId {
+    pub fn derive(client_info: &[u8], request_id: &[u8]) -> Self {
+        let mut hasher = Sha1::new();
+        for part in [client_info, request_id] {
+            hasher.update(u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+            hasher.update(part);
+        }
+        let digest: [u8; CONTEXT_DIGEST_LEN] = hasher.finalize().into();
+        let id = digest
+            .first_chunk::<CONTEXT_ID_LEN>()
+            .copied()
+            .unwrap_or_default();
+        ContextId(u128::from_be_bytes(id))
+    }
+}
+
 impl SessionKey {
-    pub fn generate(kind: SessionKind, account_id: u32) -> Self {
+    pub fn new(kind: SessionKind, account_id: u32, context: ContextId) -> Self {
         SessionKey {
             kind,
             account_id,
-            id: rand::random::<u128>(),
+            id: context.0,
         }
-    }
-
-    pub fn parse(kind: SessionKind, value: &str) -> Option<Self> {
-        if value.len() != COOKIE_LEN {
-            return None;
-        }
-        let (prefix, rest) = value.split_at_checked(2)?;
-        let (account, id) = rest.split_at_checked(8)?;
-        let parsed_kind = u8::from_str_radix(prefix, 16).ok()?;
-        if parsed_kind != kind as u8 {
-            return None;
-        }
-        Some(SessionKey {
-            kind,
-            account_id: u32::from_str_radix(account, 16).ok()?,
-            id: u128::from_str_radix(id, 16).ok()?,
-        })
-    }
-
-    pub fn to_cookie(self) -> String {
-        format!(
-            "{:02x}{:08x}{:032x}",
-            self.kind as u8, self.account_id, self.id
-        )
     }
 
     fn key_bytes(self) -> [u8; KEY_LEN] {
@@ -204,7 +201,7 @@ pub async fn connect_allowed(server: &Server, account_id: u32) -> trc::Result<bo
         .caused_by(trc::location!())
 }
 
-pub async fn delete_session(lock: &SessionLock) -> trc::Result<()> {
+pub async fn delete_session(lock: &SessionLock) -> trc::Result<bool> {
     let key = lock.key;
     let store = lock.server.in_memory_store();
     if !store
@@ -212,7 +209,7 @@ pub async fn delete_session(lock: &SessionLock) -> trc::Result<()> {
         .await
         .caused_by(trc::location!())?
     {
-        return Ok(());
+        return Ok(false);
     }
     let window = RateWindow::new(&CONNECT_RATE, now());
     store
@@ -224,7 +221,7 @@ pub async fn delete_session(lock: &SessionLock) -> trc::Result<()> {
             .expires(window.expires_in),
         )
         .await
-        .map(|_| ())
+        .map(|_| true)
         .caused_by(trc::location!())
 }
 

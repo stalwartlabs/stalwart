@@ -378,6 +378,7 @@ pub(super) async fn get(
                     collection_container,
                     [account_id].into_iter(),
                     &query.propfind,
+                    query.ret,
                     response,
                 )
                 .await?;

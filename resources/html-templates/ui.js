@@ -506,6 +506,7 @@
             var allowHandler = null;
             var denyHandler = null;
             var leaving = false;
+            var posting = false;
             var view = null;
             var passkeySupported = !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
             var passkeyAbort = null;
@@ -800,6 +801,8 @@
             }
 
             function postLogin(body) {
+                if (posting || leaving) return Promise.resolve();
+                posting = true;
                 var btn = $('submit-btn');
                 btn.disabled = true;
                 return postAuth(body).then(function (json) {
@@ -808,7 +811,8 @@
                     console.log('Login request failed:', err);
                     showError('login_failure');
                 }).then(function () {
-                    btn.disabled = false;
+                    posting = false;
+                    if (!leaving) btn.disabled = false;
                 });
             }
 
@@ -1171,6 +1175,7 @@
 
             function submitLogin(e) {
                 if (e) e.preventDefault();
+                if (posting || leaving || passkeyBusy) return;
                 clearAlert();
 
                 if (stage === 'code') {

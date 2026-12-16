@@ -256,6 +256,7 @@ impl PartialDateTime {
                         *value = Some(ch - b'0');
                     }
                 }
+                b':' if idx == 2 => {}
                 _ => {
                     if !ch.is_ascii_whitespace() {
                         return false;
@@ -265,6 +266,16 @@ impl PartialDateTime {
         }
 
         self.tz_hour.is_some()
+    }
+
+    pub(crate) fn parse_complete(
+        input: &[u8],
+        parse: impl FnOnce(&mut Self, &mut Peekable<Iter<'_, u8>>),
+    ) -> Option<Self> {
+        let mut dt = Self::default();
+        let mut iter = input.iter().peekable();
+        parse(&mut dt, &mut iter);
+        (!dt.is_null() && iter.all(u8::is_ascii_whitespace)).then_some(dt)
     }
 
     pub fn is_null(&self) -> bool {

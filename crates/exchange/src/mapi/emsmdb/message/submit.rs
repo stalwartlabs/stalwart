@@ -19,8 +19,7 @@ use crate::{
         ids::{IdSpace, MapiId},
     },
     submit::{
-        AfterSend, DeliveryReport, ExchangeSubmit, Outgoing, Recipients, Submission, SubmitError,
-        SubmitOptions,
+        AfterSend, DeliveryReport, ExchangeSubmit, Outgoing, Submission, SubmitError, SubmitOptions,
     },
 };
 use common::cache::exchange::Placement;
@@ -343,7 +342,6 @@ impl RopContext<'_, '_> {
                     data,
                     after,
                 },
-                recipients: Recipients::Headers,
                 options: SubmitOptions {
                     hold_until: props.hold_until,
                     delivery_report: props.delivery_report,

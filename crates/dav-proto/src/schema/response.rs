@@ -73,6 +73,14 @@ pub struct SyncToken(pub String);
 #[repr(transparent)]
 pub struct Href(pub String);
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(
+    all(test, stalwart_tests),
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[repr(transparent)]
+pub struct EmailAddress(pub String);
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(
     all(test, stalwart_tests),

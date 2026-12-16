@@ -697,7 +697,7 @@ async fn target_account(
     let Some(account_id) = account_id else {
         return Ok(None);
     };
-    let query_any = access_token.has_permission(Permission::SysAccountQuery);
+    let query_any = access_token.may_query_any_account();
     if access_token.is_member(account_id) || (query_any && !legacy_dn) {
         return Ok(Some(account_id));
     }

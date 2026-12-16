@@ -79,6 +79,17 @@ impl Inner {
     }
 }
 
+// SPDX-SnippetBegin
+// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-License-Identifier: LicenseRef-SEL
+#[cfg(feature = "enterprise")]
+#[derive(Debug, Clone, Copy)]
+pub struct TenantMove {
+    pub account_id: u32,
+    pub tenant_id: Option<u32>,
+}
+// SPDX-SnippetEnd
+
 #[derive(Debug, Default)]
 pub struct CacheInvalidationBuilder {
     changes: AHashSet<CacheInvalidation>,
@@ -88,6 +99,8 @@ pub struct CacheInvalidationBuilder {
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     tenant_members: Vec<u32>,
+    #[cfg(feature = "enterprise")]
+    tenant_moves: Vec<TenantMove>,
     // SPDX-SnippetEnd
 }
 
@@ -109,6 +122,13 @@ impl CacheInvalidationBuilder {
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 let tenant_changed = current.member_tenant_id != new.member_tenant_id;
+                #[cfg(feature = "enterprise")]
+                if tenant_changed {
+                    self.tenant_moves.push(TenantMove {
+                        account_id: id,
+                        tenant_id: new.member_tenant_id.map(|id| id.document_id()),
+                    });
+                }
                 // SPDX-SnippetEnd
                 #[cfg(not(feature = "enterprise"))]
                 let tenant_changed = false;
@@ -165,6 +185,13 @@ impl CacheInvalidationBuilder {
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 let tenant_changed = current.member_tenant_id != new.member_tenant_id;
+                #[cfg(feature = "enterprise")]
+                if tenant_changed {
+                    self.tenant_moves.push(TenantMove {
+                        account_id: id,
+                        tenant_id: new.member_tenant_id.map(|id| id.document_id()),
+                    });
+                }
                 // SPDX-SnippetEnd
                 #[cfg(not(feature = "enterprise"))]
                 let tenant_changed = false;
@@ -205,6 +232,13 @@ impl CacheInvalidationBuilder {
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 let tenant_changed = current.member_tenant_id != new.member_tenant_id;
+                #[cfg(feature = "enterprise")]
+                if tenant_changed {
+                    self.tenant_moves.push(TenantMove {
+                        account_id: id,
+                        tenant_id: new.member_tenant_id.map(|id| id.document_id()),
+                    });
+                }
                 // SPDX-SnippetEnd
                 #[cfg(not(feature = "enterprise"))]
                 let tenant_changed = false;
@@ -466,6 +500,15 @@ impl CacheInvalidationBuilder {
             self.revoke_oauth_grants.push(account_id);
         }
     }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    pub fn take_tenant_moves(&mut self) -> Vec<TenantMove> {
+        std::mem::take(&mut self.tenant_moves)
+    }
+    // SPDX-SnippetEnd
 
     pub fn with_invalidation(mut self, change: CacheInvalidation) -> Self {
         self.invalidate(change);

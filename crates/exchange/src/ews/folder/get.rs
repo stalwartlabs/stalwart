@@ -15,30 +15,41 @@ use super::{
 };
 use crate::{
     ews::{
-        context::EwsContext,
+        context::{EwsCaller, EwsContext},
         filter::Filter,
         reply::{RESPONSE_CAPACITY, ews_response},
     },
-    folders::{FolderEntry, FolderTree},
+    folders::{FolderEntry, FolderTree, FolderWrites, SpecialFolder, access::ViewRights},
 };
 use common::Server;
 use exchange_proto::ews::{
     MessageResult, Operation, Paging, Status,
     requests::{find::FindFolder, folder::GetFolder},
     responses::folder::{FindFolderMessage, FindFolderRoot, FolderInfoMessage},
-    schema::{FolderQueryTraversal, IndexBasePoint},
+    schema::{DistinguishedFolderName, FolderQueryTraversal, IndexBasePoint},
     types::view::FolderView,
 };
 use http_proto::HttpResponse;
+use types::type_state::DataType;
 
 const MAX_PAGE: usize = 1000;
 
 pub(crate) async fn get_folder(
     server: &Server,
     ctx: &EwsContext,
+    caller: EwsCaller<'_>,
     request: &GetFolder<'_>,
 ) -> trc::Result<HttpResponse> {
-    let tree = ctx.folder_tree(server).await?;
+    let mut tree = ctx.folder_tree(server).await?;
+    if lacks_archive(ctx, &tree, request)
+        && server
+            .folder_archive(caller.access_token, ctx.account.account_id)
+            .await?
+            .is_ok()
+    {
+        ctx.folders_changed();
+        tree = ctx.folder_tree(server).await?;
+    }
     let listing = if request.folder_ids.iter().any(|id| {
         let selector = FolderSelector::from(id);
         names_shared_root(ctx, selector) || names_other_account(ctx, selector)
@@ -94,6 +105,19 @@ pub(crate) async fn get_folder(
     }
     messages.finish();
     Ok(ews_response(out))
+}
+
+fn lacks_archive(ctx: &EwsContext, tree: &FolderTree, request: &GetFolder<'_>) -> bool {
+    matches!(ctx.access, ViewRights::Owner)
+        && ctx.targets_caller()
+        && ctx.account.data_types.contains(DataType::Email)
+        && tree.special(SpecialFolder::Archive).is_none()
+        && request.folder_ids.iter().any(|id| {
+            matches!(
+                FolderSelector::from(id),
+                FolderSelector::Distinguished(id) if id.name == DistinguishedFolderName::Archive
+            )
+        })
 }
 
 pub(crate) async fn find_folder(

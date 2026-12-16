@@ -160,6 +160,16 @@ pub fn itip_process_message(
                             changed_entries.insert(ICalendarProperty::Sequence);
                             changed_entries
                                 .extend(cdo_status_names(itip_component, snapshot.comp).cloned());
+                            if !itip_component
+                                .entries
+                                .iter()
+                                .filter(|entry| entry.name == ICalendarProperty::StyledDescription)
+                                .eq(snapshot.comp.entries.iter().filter(|entry| {
+                                    entry.name == ICalendarProperty::StyledDescription
+                                }))
+                            {
+                                changed_entries.insert(ICalendarProperty::StyledDescription);
+                            }
 
                             if !changed_entries.is_empty() {
                                 let mut entries = itip_component

@@ -39,7 +39,6 @@ use groupware::{
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
-use registry::schema::enums::Permission;
 use store::{
     ValueKey,
     write::{Archive, ArchiveBytes},
@@ -406,15 +405,14 @@ impl CalendarEventNotificationHandler for Server {
                             return Some((account, DefaultFreeBusy::Granted));
                         }
                         let same_tenant = account.is_same_tenant(access_token);
-                        (same_tenant || access_token.has_permission(Permission::SysAccountQuery))
-                            .then(|| {
-                                (
-                                    account,
-                                    DefaultFreeBusy::of(
-                                        same_tenant && self.core.groupware.share_free_busy,
-                                    ),
-                                )
-                            })
+                        (same_tenant || access_token.may_query_any_account()).then(|| {
+                            (
+                                account,
+                                DefaultFreeBusy::of(
+                                    same_tenant && self.core.groupware.share_free_busy,
+                                ),
+                            )
+                        })
                     }),
                 None => None,
             };

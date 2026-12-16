@@ -53,7 +53,8 @@ use crate::{
         object::{CreatedEmail, ExchangeObject, ExchangeObjectStore},
     },
     submit::{
-        DeliveryReport, ExchangeSubmit, Outgoing, Recipients, SaveCopy, Submission, SubmitOptions,
+        DeliveryReport, ExchangeSubmit, Outgoing, SaveCopy, Submission, SubmitOptions,
+        extend_without,
     },
 };
 use common::{Server, ipc::PushNotification};
@@ -82,10 +83,11 @@ use http_proto::HttpResponse;
 use jiff::Timestamp;
 use mail_builder::{
     MessageBuilder,
-    headers::{address::Address, raw::Raw},
+    headers::{Header, address::Address, raw::Raw},
 };
-use mail_parser::MessageParser;
-use std::borrow::Cow;
+use mail_parser::{HeaderName, MessageParser};
+use smallvec::SmallVec;
+use std::{borrow::Cow, ops::Range};
 use types::{
     keyword::Keyword,
     special_use::SpecialUse,
@@ -97,6 +99,7 @@ const CLASS_POST: &str = "IPM.Post";
 const MSGFLAG_READ: i64 = 0x01;
 const MSGFLAG_UNSENT: i64 = 0x08;
 const BASE64_BLOCK_LEN: usize = 3;
+const RECIPIENT_HEADERS_CAPACITY: usize = 256;
 pub(super) const DISPOSITION_NOTIFICATION_TO: &str = "Disposition-Notification-To";
 pub(super) const RETURN_RECEIPT_TO: &str = "Return-Receipt-To";
 
@@ -669,10 +672,6 @@ async fn create_one(
             {
                 return Ok(Err(ItemError::TooLarge.status()));
             }
-            let recipients = match explicit_recipients(&message) {
-                Ok(recipients) => recipients,
-                Err(err) => return Ok(Err(err.status())),
-            };
             let delivery_report = match message.message.is_delivery_receipt_requested {
                 Some(true) => DeliveryReport::Requested,
                 Some(false) => DeliveryReport::Default,
@@ -692,7 +691,6 @@ async fn create_one(
                             carried: (!carried.is_empty()).then_some(carried),
                         }),
                     },
-                    recipients,
                     options: SubmitOptions {
                         delivery_report,
                         ..Default::default()
@@ -900,7 +898,10 @@ pub(super) fn message_raw(
     max_size: usize,
 ) -> Result<Vec<u8>, ItemError> {
     let raw = match message.item.mime_content.as_ref() {
-        Some(mime) => decoded(&mime.content, max_size, ItemError::MimeInvalid)?.into_owned(),
+        Some(mime) => with_recipients(
+            decoded(&mime.content, max_size, ItemError::MimeInvalid)?,
+            &message.message,
+        )?,
         None => compose(message, receipt_to)?,
     };
     let raw = match message
@@ -1033,36 +1034,39 @@ fn address_list<'x>(list: Option<&'x EwsRecipients<'x>>) -> Result<Option<Addres
     }
 }
 
-fn explicit_recipients(message: &MessageView<'_>) -> Result<Recipients, ItemError> {
-    let mail = &message.message;
-    let lists = [
-        &mail.to_recipients,
-        &mail.cc_recipients,
-        &mail.bcc_recipients,
+fn with_recipients(raw: Cow<'_, [u8]>, mail: &MessageFields<'_>) -> Result<Vec<u8>, ItemError> {
+    let overrides = [
+        (HeaderName::To, "To: ", mail.to_recipients.as_ref()),
+        (HeaderName::Cc, "Cc: ", mail.cc_recipients.as_ref()),
+        (HeaderName::Bcc, "Bcc: ", mail.bcc_recipients.as_ref()),
     ];
-    if message.item.mime_content.is_none()
-        || lists
-            .iter()
-            .all(|list| list.as_ref().is_none_or(|list| list.0.is_empty()))
+    if overrides
+        .iter()
+        .all(|(_, _, list)| list.is_none_or(|list| list.0.is_empty()))
     {
-        return Ok(Recipients::Headers);
+        return Ok(raw.into_owned());
     }
-    let mut addresses = Vec::with_capacity(
-        lists
-            .iter()
-            .filter_map(|list| list.as_ref())
-            .map(|list| list.0.len())
-            .sum(),
-    );
-    for mailbox in lists.into_iter().flatten().flat_map(|list| &list.0) {
-        let email = mailbox
-            .email_address
-            .as_deref()
-            .filter(|email| !email.is_empty())
-            .ok_or(ItemError::NoAddress)?;
-        addresses.push(email.to_string());
+    let parsed = MessageParser::new()
+        .parse_headers(raw.as_ref())
+        .ok_or(ItemError::MimeInvalid)?;
+    let mut out = Vec::with_capacity(raw.len().saturating_add(RECIPIENT_HEADERS_CAPACITY));
+    let mut replaced: SmallVec<[Range<usize>; 3]> = SmallVec::new();
+    for (name, field, list) in overrides {
+        let Some(list) = address_list(list)? else {
+            continue;
+        };
+        out.extend_from_slice(field.as_bytes());
+        list.write_header(&mut out, field.len());
+        replaced.extend(
+            parsed
+                .headers()
+                .all(name)
+                .map(|header| header.offset_field() as usize..header.offset_end() as usize),
+        );
     }
-    Ok(Recipients::Explicit(addresses))
+    replaced.sort_unstable_by_key(|range| range.start);
+    extend_without(&mut out, &raw, &replaced);
+    Ok(out)
 }
 
 impl<'x> Stored<'x> {

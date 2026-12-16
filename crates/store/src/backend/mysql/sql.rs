@@ -65,7 +65,7 @@ impl SubspaceSql {
             .into_boxed_str(),
             decrement: format!("UPDATE {table} SET v = v + ? WHERE k = ?").into_boxed_str(),
             increment_returning: format!(
-                "INSERT INTO {table} (k, v) VALUES (?, LAST_INSERT_ID(?)) ON DUPLICATE KEY UPDATE v = LAST_INSERT_ID(v + ?)"
+                "INSERT INTO {table} (k, v) VALUES (?, CAST(LAST_INSERT_ID(?) AS SIGNED)) ON DUPLICATE KEY UPDATE v = CAST(LAST_INSERT_ID(v + ?) AS SIGNED)"
             )
             .into_boxed_str(),
             delete_range: format!("DELETE FROM {table} WHERE k >= ? AND k < ?").into_boxed_str(),

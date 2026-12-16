@@ -13,7 +13,7 @@ use crate::schema::{
         Rfc1123DateTime, SupportedCollation, SupportedLock, WebDavProperty,
     },
     request::DavPropertyValue,
-    response::{Ace, AclRestrictions, Href, List, PropResponse, SupportedPrivilege},
+    response::{Ace, AclRestrictions, EmailAddress, Href, List, PropResponse, SupportedPrivilege},
 };
 use calcard::icalendar::ICalendarComponentType;
 use mail_parser::{DOW, DateTime, MONTH};
@@ -97,6 +97,7 @@ impl Display for DavValue {
             DavValue::Components(v) => v.fmt(f),
             DavValue::Collations(v) => v.fmt(f),
             DavValue::Href(v) => v.fmt(f),
+            DavValue::EmailAddresses(v) => v.fmt(f),
             DavValue::PrivilegeSet(v) => v.fmt(f),
             DavValue::Privileges(v) => v.fmt(f),
             DavValue::Acl(v) => v.fmt(f),
@@ -226,6 +227,7 @@ impl DavProperty {
                 PrincipalProperty::CalendarUserType => "A:calendar-user-type",
                 PrincipalProperty::ScheduleInboxURL => "A:schedule-inbox-URL",
                 PrincipalProperty::ScheduleOutboxURL => "A:schedule-outbox-URL",
+                PrincipalProperty::EmailAddressSet => "C:email-address-set",
             },
             DavProperty::Dead(name) => name.name(),
         }
@@ -234,6 +236,7 @@ impl DavProperty {
     pub fn namespace(&self) -> Namespace {
         match self {
             DavProperty::WebDav(WebDavProperty::GetCTag)
+            | DavProperty::Principal(PrincipalProperty::EmailAddressSet)
             | DavProperty::CalDav(CalDavProperty::CalendarAvailability(
                 AvailabilityNamespace::CalendarServer,
             )) => Namespace::CalendarServer,
@@ -407,6 +410,12 @@ impl From<Vec<SupportedPrivilege>> for DavValue {
 impl From<Vec<Privilege>> for DavValue {
     fn from(v: Vec<Privilege>) -> Self {
         DavValue::Privileges(List(v))
+    }
+}
+
+impl From<Vec<EmailAddress>> for DavValue {
+    fn from(v: Vec<EmailAddress>) -> Self {
+        DavValue::EmailAddresses(List(v))
     }
 }
 

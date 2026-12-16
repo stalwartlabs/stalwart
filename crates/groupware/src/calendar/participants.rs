@@ -7,9 +7,9 @@
 use super::identity::CalendarAddresses;
 use calcard::{
     icalendar::{
-        ArchivedICalendarEntry, ArchivedICalendarParameterValue,
+        ArchivedICalendar, ArchivedICalendarEntry, ArchivedICalendarParameterValue,
         ArchivedICalendarParticipationRole, ArchivedICalendarProperty, ArchivedICalendarValue,
-        ICalendarEntry, ICalendarParameterName, ICalendarParameterValue,
+        ICalendar, ICalendarEntry, ICalendarParameterName, ICalendarParameterValue,
         ICalendarParticipationRole, ICalendarProperty,
     },
     jscalendar::{JSCalendarParticipantRole, JSCalendarProperty, JSCalendarValue},
@@ -22,6 +22,42 @@ type EventKey<'x> = Key<'x, JSCalendarProperty<Id>>;
 type EventMap<'x> = Map<'x, JSCalendarProperty<Id>, JSCalendarValue<Id, BlobId>>;
 type EventValue<'x> = Value<'x, JSCalendarProperty<Id>, JSCalendarValue<Id, BlobId>>;
 type EventPointerItem = JsonPointerItem<JSCalendarProperty<Id>>;
+
+pub trait AttendeeCount {
+    fn max_attendees_per_component(&self) -> usize;
+}
+
+impl AttendeeCount for ICalendar {
+    fn max_attendees_per_component(&self) -> usize {
+        self.components
+            .iter()
+            .map(|component| {
+                component
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.name == ICalendarProperty::Attendee)
+                    .count()
+            })
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+impl AttendeeCount for ArchivedICalendar {
+    fn max_attendees_per_component(&self) -> usize {
+        self.components
+            .iter()
+            .map(|component| {
+                component
+                    .entries
+                    .iter()
+                    .filter(|entry| matches!(entry.name, ArchivedICalendarProperty::Attendee))
+                    .count()
+            })
+            .max()
+            .unwrap_or_default()
+    }
+}
 
 pub trait ParticipantVisibility {
     fn is_visible_participant(&self, identities: &CalendarAddresses) -> bool;

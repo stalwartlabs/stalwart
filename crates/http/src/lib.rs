@@ -11,6 +11,7 @@ mod assets;
 pub mod auth;
 pub mod branding;
 pub mod form;
+mod legacy_rsvp;
 pub mod request;
 mod stream;
 

@@ -11,8 +11,7 @@ use crate::{
         reply::{RESPONSE_CAPACITY, ews_response},
     },
     submit::{
-        AfterSend, DeliveryReport, ExchangeSubmit, Outgoing, Recipients, Submission, SubmitError,
-        SubmitOptions,
+        AfterSend, DeliveryReport, ExchangeSubmit, Outgoing, Submission, SubmitError, SubmitOptions,
     },
 };
 use common::Server;
@@ -132,7 +131,6 @@ async fn send_one(
                 data,
                 after,
             },
-            recipients: Recipients::Headers,
             options: SubmitOptions {
                 delivery_report: DeliveryReport::FromMessage,
                 ..Default::default()

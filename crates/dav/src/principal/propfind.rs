@@ -16,19 +16,22 @@ use common::{
     Server,
     auth::{AccessToken, AccountCache},
 };
-use dav_proto::schema::{
-    Namespace,
-    property::{
-        DavProperty, DavValue, PrincipalProperty, Privilege, ReportSet, ResourceType,
-        WebDavProperty,
+use dav_proto::{
+    Return,
+    schema::{
+        Namespace,
+        property::{
+            DavProperty, DavValue, PrincipalProperty, Privilege, ReportSet, ResourceType,
+            WebDavProperty,
+        },
+        request::{DavPropertyValue, PropFind},
+        response::{EmailAddress, Href, MultiStatus, PropStat, Response},
     },
-    request::{DavPropertyValue, PropFind},
-    response::{Href, MultiStatus, PropStat, Response},
 };
 use groupware::RFC_3986;
 use groupware::cache::GroupwareCache;
 use hyper::StatusCode;
-use registry::schema::enums::{Permission, ResourceKind};
+use registry::schema::enums::ResourceKind;
 use std::borrow::Cow;
 use trc::AddContext;
 use types::collection::Collection;
@@ -40,6 +43,7 @@ pub(crate) trait PrincipalPropFind: Sync + Send {
         collection: Collection,
         documents: impl Iterator<Item = u32> + Sync + Send,
         request: &PropFind,
+        ret: Return,
         response: &mut MultiStatus,
     ) -> impl Future<Output = crate::Result<()>> + Send;
 
@@ -64,6 +68,7 @@ impl PrincipalPropFind for Server {
         collection: Collection,
         account_ids: impl Iterator<Item = u32> + Sync + Send,
         request: &PropFind,
+        ret: Return,
         response: &mut MultiStatus,
     ) -> crate::Result<()> {
         let access_account_info = self
@@ -117,6 +122,15 @@ impl PrincipalPropFind for Server {
                 )
             )
         });
+        let needs_addresses = properties.iter().any(|property| {
+            matches!(
+                property,
+                DavProperty::Principal(
+                    PrincipalProperty::CalendarUserAddressSet | PrincipalProperty::EmailAddressSet
+                )
+            )
+        });
+        let mut addresses = Vec::new();
 
         for account_id in account_ids {
             let mut fields = Vec::with_capacity(properties.len());
@@ -131,7 +145,7 @@ impl PrincipalPropFind for Server {
             };
             if !account.is_same_tenant(access_token)
                 && !access_token.is_member(account_id)
-                && !access_token.has_permission(Permission::SysAccountQuery)
+                && !access_token.may_query_any_account()
             {
                 continue;
             }
@@ -144,6 +158,13 @@ impl PrincipalPropFind for Server {
             } else {
                 Default::default()
             };
+
+            addresses.clear();
+            if needs_addresses {
+                self.push_email_addresses(&account.addresses, &mut addresses)
+                    .await
+                    .caused_by(trc::location!())?;
+            }
 
             for property in properties.as_slice() {
                 match property {
@@ -307,9 +328,30 @@ impl PrincipalPropFind for Server {
                             fields_not_found.push(DavPropertyValue::empty(property.clone()));
                         }
                         PrincipalProperty::CalendarUserAddressSet => {
+                            let mut hrefs = Vec::with_capacity(addresses.len().max(1) + 1);
+                            if addresses.is_empty() {
+                                hrefs.push(Href(format!("mailto:{}", account.name())));
+                            }
+                            hrefs.extend(
+                                addresses
+                                    .iter()
+                                    .map(|address| Href(format!("mailto:{address}"))),
+                            );
+                            hrefs.push(Href(format!(
+                                "{}/{}/",
+                                DavResourceName::Principal.base_path(),
+                                percent_encoding::utf8_percent_encode(account.name(), RFC_3986),
+                            )));
+                            fields.push(DavPropertyValue::new(property.clone(), hrefs));
+                        }
+                        PrincipalProperty::EmailAddressSet => {
                             fields.push(DavPropertyValue::new(
                                 property.clone(),
-                                vec![Href(format!("mailto:{}", account.name()))],
+                                addresses
+                                    .iter()
+                                    .cloned()
+                                    .map(EmailAddress)
+                                    .collect::<Vec<_>>(),
                             ));
                         }
                         PrincipalProperty::CalendarUserType => {
@@ -355,7 +397,7 @@ impl PrincipalPropFind for Server {
 
             let mut prop_stats = Vec::with_capacity(2);
 
-            if !fields_not_found.is_empty() {
+            if !fields_not_found.is_empty() && ret != Return::Minimal {
                 prop_stats
                     .push(PropStat::new_list(fields_not_found).with_status(StatusCode::NOT_FOUND));
             }
@@ -389,6 +431,7 @@ impl PrincipalPropFind for Server {
             Collection::Principal,
             [account_id].into_iter(),
             propfind,
+            Return::Default,
             &mut status,
         )
         .await?;

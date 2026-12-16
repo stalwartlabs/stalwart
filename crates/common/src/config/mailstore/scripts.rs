@@ -24,10 +24,12 @@ use registry::{
     },
     types::EnumImpl,
 };
-use sieve::{Compiler, Runtime, Sieve, compiler::grammar::Capability};
+use sieve::{Compiler, RegexDialect, Runtime, Sieve, compiler::grammar::Capability};
 use std::{borrow::Cow, collections::hash_map::Entry};
 use store::registry::bootstrap::Bootstrap;
 use utils::text::lowercase;
+
+const MAX_USER_REGEX_WEIGHT: usize = 1 << 18;
 
 pub struct Scripting {
     pub untrusted_compiler: Compiler,
@@ -65,6 +67,8 @@ impl Scripting {
             .with_max_local_variables(untrusted.max_local_vars as usize)
             .with_max_header_size(untrusted.max_header_size as usize)
             .with_max_includes(untrusted.max_includes as usize)
+            .with_regex_dialect(RegexDialect::Linear)
+            .with_max_regex_weight(MAX_USER_REGEX_WEIGHT)
             .without_capabilities(
                 untrusted
                     .disable_capabilities
@@ -80,6 +84,7 @@ impl Scripting {
             .with_functions(&mut fnc_map_untrusted)
             .with_max_nested_includes(untrusted.max_nested_includes as usize)
             .with_cpu_limit(untrusted.max_cpu_cycles as usize)
+            .with_regex_dialect(RegexDialect::Linear)
             .with_max_variable_size(untrusted.max_var_size as usize)
             .with_max_redirects(untrusted.max_redirects as usize)
             .with_max_received_headers(untrusted.max_received_headers as usize)

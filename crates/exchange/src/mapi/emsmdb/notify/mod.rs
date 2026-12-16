@@ -601,22 +601,26 @@ impl RopContext<'_, '_> {
                             }
                         }
                         Some(resources) => {
-                            let Some(node) = resources
-                                .any_resource_path_by_id(id)
-                                .and_then(|path| path.parent_id())
-                                .and_then(|parent| folder_node(u64::from(parent)))
-                                .filter(|node| {
-                                    tree.get(*node).is_some() && rights.of(*node).reads_items()
-                                })
+                            let Some(item) = resources
+                                .item_by_id(id)
                                 .filter(|_| !rights.hides(resources, id))
                             else {
                                 continue;
                             };
-                            let message = match node {
-                                FolderNode::Stored(folder) => view.client_item(folder, id),
-                                FolderNode::Special(_) => MapiId::new(group.items, id),
-                            };
-                            item_event(events, MapiId::from_node(node), message, created);
+                            for node in item
+                                .child_names()
+                                .iter()
+                                .filter_map(|name| folder_node(u64::from(name.parent_id)))
+                                .filter(|node| {
+                                    tree.get(*node).is_some() && rights.of(*node).reads_items()
+                                })
+                            {
+                                let message = match node {
+                                    FolderNode::Stored(folder) => view.client_item(folder, id),
+                                    FolderNode::Special(_) => MapiId::new(group.items, id),
+                                };
+                                item_event(events, MapiId::from_node(node), message, created);
+                            }
                         }
                     }
                 }

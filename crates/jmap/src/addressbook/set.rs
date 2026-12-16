@@ -125,6 +125,7 @@ impl AddressBookSet for Server {
         let mut metadata_writer = MetadataWriter::new(metadata, account_id);
         let will_destroy = response.collect_will_destroy(request.unwrap_destroy());
         let is_shared = access_token.is_shared(account_id);
+        let personal_id = access_token.personal_id(account_id, Collection::AddressBook);
         let mut set_default: Option<PendingId> = None;
         let mut created_slots = PendingCreates::new();
         let mut created_omitted = Vec::new();
@@ -186,12 +187,11 @@ impl AddressBookSet for Server {
                     }
                 };
             let omitted = Omitted::from_create(&object);
-            if let Err(err) =
-                update_address_book(None, object, &mut address_book, access_token, account_id)
-            {
+            if let Err(err) = update_address_book(None, object, &mut address_book, personal_id) {
                 response.not_created.append(id, err);
                 continue 'create;
             }
+            address_book.sync_owner_preferences(account_id, personal_id);
 
             // Validate ACLs
             if !address_book.acls.is_empty() {
@@ -353,19 +353,20 @@ impl AddressBookSet for Server {
                 .caused_by(trc::location!())?;
 
             // Apply changes
-            let has_acl_changes = match update_address_book(
-                Some(id),
-                object,
-                &mut new_address_book,
-                access_token,
-                account_id,
-            ) {
-                Ok(has_acl_changes_) => has_acl_changes_,
-                Err(err) => {
-                    response.not_updated.append(id, err);
-                    continue 'update;
-                }
-            };
+            if !is_shared {
+                new_address_book.inherit_owner_preferences(account_id, personal_id);
+            }
+            let has_acl_changes =
+                match update_address_book(Some(id), object, &mut new_address_book, personal_id) {
+                    Ok(has_acl_changes_) => has_acl_changes_,
+                    Err(err) => {
+                        response.not_updated.append(id, err);
+                        continue 'update;
+                    }
+                };
+            if !is_shared {
+                new_address_book.sync_owner_preferences(account_id, personal_id);
+            }
 
             // Validate ACL
             if acl.is_some_and(|acl| has_acl_changes && !acl.contains(Acl::Share)) {
@@ -767,10 +768,8 @@ fn update_address_book(
     expected_id: Option<Id>,
     updates: Value<'_, AddressBookProperty, AddressBookValue>,
     address_book: &mut AddressBook,
-    access_token: &AccessToken,
-    account_id: u32,
+    personal_id: u32,
 ) -> Result<bool, SetError<AddressBookProperty>> {
-    let personal_id = access_token.personal_id(account_id, Collection::AddressBook);
     let mut has_acl_changes = false;
 
     for (property, value) in updates.into_expanded_object() {

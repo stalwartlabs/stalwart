@@ -125,8 +125,7 @@ impl PrincipalGetAvailability for Server {
             .await
             .caused_by(trc::location!())?
             .filter(|account| {
-                account.is_same_tenant(access_token)
-                    || access_token.has_permission(Permission::SysAccountQuery)
+                account.is_same_tenant(access_token) || access_token.may_query_any_account()
             })
         else {
             return Err(trc::JmapEvent::ObjectNotFound

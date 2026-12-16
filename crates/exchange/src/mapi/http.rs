@@ -4,30 +4,21 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::session::{SessionKey, SessionKind};
+use super::session::{ContextId, SessionKey, SessionKind};
 use exchange_proto::{
     common::UtcSeconds,
     mapi::{
         Endpoint, RequestType, ResponseCode,
         http::{
-            CONTENT_TYPE, COOKIE_CONTEXT, COOKIE_SEQUENCE, MapiHeaders, PENDING_PERIOD_MS,
-            RawMapiHeaders, header, validate_headers, write_error_page,
+            CONTENT_TYPE, MapiHeaders, PENDING_PERIOD_MS, RawMapiHeaders, header, validate_headers,
+            write_error_page,
         },
         stream::{DoneTrailer, MetaTag, write_done, write_meta},
     },
 };
-use futures::stream;
-use http_body_util::{StreamBody, combinators::BoxBody};
 use http_proto::{HttpRequest, HttpResponse};
-use hyper::{
-    StatusCode,
-    body::{Bytes, Frame},
-    header::COOKIE,
-};
-use std::{
-    pin::pin,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use hyper::StatusCode;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const DONE_TRAILER_HINT: usize = 96;
 
@@ -53,8 +44,7 @@ pub struct Envelope {
     pub request_type: RequestType,
     pub request_id: Box<str>,
     pub client_info: Option<Box<str>>,
-    pub context: Option<Box<str>>,
-    pub sequence: Option<Box<str>>,
+    pub context: ContextId,
     pub started: Instant,
     pub start_time: UtcSeconds,
 }
@@ -62,7 +52,6 @@ pub struct Envelope {
 pub struct Reply {
     pub body: Vec<u8>,
     pub response_code: Option<ResponseCode>,
-    pub cookies: Option<CookieSet>,
     pub expiration: Option<Expiration>,
 }
 
@@ -71,17 +60,9 @@ impl Reply {
         Reply {
             body: Vec::new(),
             response_code: Some(code),
-            cookies: None,
             expiration: None,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct CookieSet {
-    pub context: SessionKey,
-    pub sequence: Option<u64>,
-    pub expired: bool,
 }
 
 pub fn endpoint_from_path(path: &str) -> Option<Endpoint> {
@@ -123,14 +104,16 @@ pub fn parse_envelope(req: &HttpRequest, endpoint: Endpoint) -> Result<Envelope,
             .and_then(|value| std::str::from_utf8(value).ok())
             .map(Box::from),
     })?;
-    let (context, sequence) = cookies(req);
+    let context = ContextId::derive(
+        client_info.unwrap_or_default().as_bytes(),
+        context_request_id(request_id.as_str()).as_bytes(),
+    );
     Ok(Envelope {
         endpoint,
         request_type,
         request_id: request_id.as_str().into(),
         client_info: client_info.map(Box::from),
         context,
-        sequence,
         started: Instant::now(),
         start_time: UtcSeconds(
             SystemTime::now()
@@ -140,25 +123,10 @@ pub fn parse_envelope(req: &HttpRequest, endpoint: Endpoint) -> Result<Envelope,
     })
 }
 
-fn cookies(req: &HttpRequest) -> (Option<Box<str>>, Option<Box<str>>) {
-    let mut context = None;
-    let mut sequence = None;
-    for value in req.headers().get_all(COOKIE) {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for pair in value.split(';') {
-            let Some((name, value)) = pair.trim().split_once('=') else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case(COOKIE_CONTEXT) {
-                context = Some(value.trim().into());
-            } else if name.eq_ignore_ascii_case(COOKIE_SEQUENCE) {
-                sequence = Some(value.trim().into());
-            }
-        }
-    }
-    (context, sequence)
+fn context_request_id(request_id: &str) -> &str {
+    request_id
+        .rsplit_once(':')
+        .map_or(request_id, |(guid, _)| guid)
 }
 
 pub struct EnvelopeError {
@@ -212,24 +180,8 @@ impl Envelope {
         .into_response()
     }
 
-    pub fn context_key(
-        &self,
-        kind: SessionKind,
-        account_id: u32,
-    ) -> Result<SessionKey, ResponseCode> {
-        let value = self.context.as_deref().ok_or(ResponseCode::MissingCookie)?;
-        let key = SessionKey::parse(kind, value).ok_or(ResponseCode::InvalidContextCookie)?;
-        if key.account_id == account_id {
-            Ok(key)
-        } else {
-            Err(ResponseCode::ContextNotFound)
-        }
-    }
-
-    pub fn sequence_value(&self) -> Option<u64> {
-        self.sequence
-            .as_deref()
-            .and_then(|value| u64::from_str_radix(value, 16).ok())
+    pub fn context_key(&self, kind: SessionKind, account_id: u32) -> SessionKey {
+        SessionKey::new(kind, account_id, self.context)
     }
 
     pub fn reply(&self, reply: Reply) -> HttpResponse {
@@ -237,73 +189,23 @@ impl Envelope {
             .response_code
             .filter(|code| *code != ResponseCode::Success)
         {
-            let response = self.error(code);
-            return match &reply.cookies {
-                Some(cookies) => self.with_cookies(response, cookies),
-                None => response,
-            };
+            return self.error(code);
         }
-        let mut prefix = Vec::with_capacity(128);
-        write_meta(&mut prefix, MetaTag::Processing);
+        let mut body = Vec::with_capacity(DONE_TRAILER_HINT.saturating_add(reply.body.len()));
+        write_meta(&mut body, MetaTag::Processing);
         write_done(
-            &mut prefix,
+            &mut body,
             &DoneTrailer {
                 start: self.start_time,
                 elapsed_ms: u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX),
                 response_code: None,
             },
         );
-        let frames = [prefix, reply.body]
-            .into_iter()
-            .filter(|data| !data.is_empty())
-            .map(|data| Ok::<_, hyper::Error>(Frame::data(Bytes::from(data))));
-        self.response(reply.expiration, reply.cookies.as_ref())
-            .with_stream_body(BoxBody::new(StreamBody::new(stream::iter(frames))))
+        body.extend_from_slice(&reply.body);
+        self.response(reply.expiration).with_binary_body(body)
     }
 
-    pub fn streamed_reply(
-        &self,
-        expiration: Expiration,
-        cookies: CookieSet,
-        work: impl Future<Output = Vec<u8>> + Send + Sync + 'static,
-    ) -> HttpResponse {
-        let start = self.start_time;
-        let started = self.started;
-        let period = Duration::from_millis(u64::from(PENDING_PERIOD_MS));
-        let stream = async_stream::stream! {
-            yield Ok::<_, hyper::Error>(Frame::data(Bytes::from_static(
-                MetaTag::Processing.as_bytes(),
-            )));
-            let mut work = pin!(work);
-            let body = loop {
-                match tokio::time::timeout(period, &mut work).await {
-                    Ok(body) => break body,
-                    Err(_) => {
-                        yield Ok(Frame::data(Bytes::from_static(MetaTag::Pending.as_bytes())));
-                    }
-                }
-            };
-            let mut tail = Vec::with_capacity(DONE_TRAILER_HINT.saturating_add(body.len()));
-            write_done(
-                &mut tail,
-                &DoneTrailer {
-                    start,
-                    elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
-                    response_code: None,
-                },
-            );
-            tail.extend_from_slice(&body);
-            yield Ok(Frame::data(Bytes::from(tail)));
-        };
-        self.response(Some(expiration), Some(&cookies))
-            .with_stream_body(BoxBody::new(StreamBody::new(stream)))
-    }
-
-    fn response(
-        &self,
-        expiration: Option<Expiration>,
-        cookies: Option<&CookieSet>,
-    ) -> HttpResponse {
+    fn response(&self, expiration: Option<Expiration>) -> HttpResponse {
         let mut response = HttpResponse::new(StatusCode::OK)
             .with_content_type(CONTENT_TYPE)
             .with_header(header::REQUEST_TYPE, self.request_type.header_value())
@@ -318,32 +220,6 @@ impl Envelope {
         if let Some(expiration) = expiration {
             response =
                 response.with_header(header::EXPIRATION_INFO, expiration.millis().to_string());
-        }
-        match cookies {
-            Some(cookies) => self.with_cookies(response, cookies),
-            None => response,
-        }
-    }
-
-    fn with_cookies(&self, mut response: HttpResponse, cookies: &CookieSet) -> HttpResponse {
-        let path = endpoint_path(self.endpoint);
-        let attributes = if cookies.expired {
-            "; Max-Age=0; secure; HttpOnly"
-        } else {
-            "; secure; HttpOnly"
-        };
-        response = response.with_header(
-            hyper::header::SET_COOKIE,
-            format!(
-                "{COOKIE_CONTEXT}={}; path={path}{attributes}",
-                cookies.context.to_cookie()
-            ),
-        );
-        if let Some(sequence) = cookies.sequence {
-            response = response.with_header(
-                hyper::header::SET_COOKIE,
-                format!("{COOKIE_SEQUENCE}={sequence:016x}; path={path}{attributes}"),
-            );
         }
         response
     }

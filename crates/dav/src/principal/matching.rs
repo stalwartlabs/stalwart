@@ -93,6 +93,7 @@ impl PrincipalMatching for Server {
             resource.collection,
             RoaringBitmap::from_iter(access_token.all_ids()).into_iter(),
             &request,
+            headers.ret,
             &mut response,
         )
         .await?;

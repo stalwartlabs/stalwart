@@ -8,7 +8,7 @@ pub mod parse;
 pub mod write;
 
 use super::{
-    pox::{AltMailboxKind, AltMailboxTarget, Encryption, OwaAuthMethods},
+    pox::{Encryption, OwaAuthMethods},
     settings::{SettingKind, UserSettingName},
 };
 use crate::{ews::version::ExchangeVersion, xml::XmlError, xml::XmlErrorKind};
@@ -247,14 +247,6 @@ pub struct WebClientUrl<'x> {
     pub url: Cow<'x, str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlternateMailbox<'x> {
-    pub kind: AltMailboxKind,
-    pub display_name: Cow<'x, str>,
-    pub target: AltMailboxTarget<'x>,
-    pub owner_smtp_address: Option<Cow<'x, str>>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DomainSettingName {
     ExternalEwsUrl,
@@ -284,7 +276,6 @@ pub enum UserSettingValue<'x> {
     String(Cow<'x, str>),
     ProtocolConnections(Vec<ProtocolConnection<'x>>),
     WebClientUrls(Vec<WebClientUrl<'x>>),
-    AlternateMailboxes(Vec<AlternateMailbox<'x>>),
 }
 
 impl UserSettingValue<'_> {
@@ -293,7 +284,6 @@ impl UserSettingValue<'_> {
             UserSettingValue::String(_) => SettingKind::String,
             UserSettingValue::ProtocolConnections(_) => SettingKind::ProtocolConnections,
             UserSettingValue::WebClientUrls(_) => SettingKind::WebClientUrls,
-            UserSettingValue::AlternateMailboxes(_) => SettingKind::AlternateMailboxes,
         }
     }
 }

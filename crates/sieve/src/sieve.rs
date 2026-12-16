@@ -5,12 +5,14 @@
  */
 
 use crate::{
+    RegexDialect,
     bytecode::{
         Corrupt, Decoded, FORMAT_VERSION, HEADER_LEN, REC_LEN, Sections,
         header_id::{HEADER_OTHER, header_from_id},
         rec::{Range, Rec, Str},
         verify::verify,
     },
+    regex::CompiledRegex,
     runtime::tests::glob::GlobView,
 };
 use mail_parser::HeaderName;
@@ -28,7 +30,7 @@ pub struct Sieve<'a> {
     header_names_raw: Cow<'a, [u8]>,
     globs: Cow<'a, [u8]>,
     header_names: Box<[HeaderName<'static>]>,
-    regexes: Box<[OnceLock<Option<fancy_regex::Regex>>]>,
+    regexes: Box<[OnceLock<Option<CompiledRegex>>]>,
     num_vars: u16,
     num_match_vars: u16,
 }
@@ -293,15 +295,20 @@ impl<'a> Sieve<'a> {
         GlobView::parse(self.globs.get(offset..).ok_or(Corrupt)?, self)
     }
 
-    pub(crate) fn regex(&self, slot: u16, pattern: &str) -> Option<&fancy_regex::Regex> {
-        self.regexes
-            .get(slot as usize)?
-            .get_or_init(|| crate::regex::compile(pattern))
-            .as_ref()
+    pub(crate) fn regex(&self, slot: u16, pattern: &str) -> (Option<&CompiledRegex>, bool) {
+        let Some(cell) = self.regexes.get(slot as usize) else {
+            return (None, false);
+        };
+        let mut built = false;
+        let compiled = cell.get_or_init(|| {
+            built = true;
+            CompiledRegex::build(pattern, RegexDialect::Extended).ok()
+        });
+        (compiled.as_ref(), built)
     }
 }
 
-fn new_regex_cache(count: u32) -> Box<[OnceLock<Option<fancy_regex::Regex>>]> {
+fn new_regex_cache(count: u32) -> Box<[OnceLock<Option<CompiledRegex>>]> {
     (0..count).map(|_| OnceLock::new()).collect()
 }
 

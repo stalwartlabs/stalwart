@@ -303,6 +303,7 @@ pub(super) async fn create_address_book(
         ..Default::default()
     };
     address_book.preferences_mut(personal_id).name = name.into();
+    address_book.sync_owner_preferences(account_id, personal_id);
 
     let mut batch = BatchBuilder::new();
     let slot = batch.reserve_document_id(account_id, Collection::AddressBook);
@@ -410,7 +411,13 @@ pub(super) async fn update(
             let mut new_address_book = address_book
                 .deserialize::<AddressBook>()
                 .caused_by(trc::location!())?;
+            if !is_shared {
+                new_address_book.inherit_owner_preferences(account_id, personal_id);
+            }
             new_address_book.preferences_mut(personal_id).name = name.into();
+            if !is_shared {
+                new_address_book.sync_owner_preferences(account_id, personal_id);
+            }
             new_address_book
                 .update(
                     changed_by,

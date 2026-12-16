@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     eas::folder_sync::MAX_STATE_ATTEMPTS,
-    folders::FolderNode,
+    folders::{FolderNode, SpecialFolder, shared::shared_mailboxes},
     mapi::emsmdb::message::fai::fai_data_type,
     store::{
         ExchangeProperty, FolderKind, FolderRef,
@@ -27,8 +27,10 @@ use crate::{
         object::ObjectVersion,
     },
 };
+use bytes::Bytes;
 use common::Server;
 use exchange_proto::{
+    common::xml::escape_attr,
     convert::{roaming::decode_dictionary, work_hours::WorkHours},
     ews::{
         EwsLimits, MessageResult, Operation, ResponseMessage, Status,
@@ -51,6 +53,9 @@ use types::type_state::DataType;
 
 const CONFIGURATION_CLASS: &str = "IPM.Configuration.";
 const WORK_HOURS: ConfigName<'static> = ConfigName("WorkHours");
+const OTHER_MAILBOX: ConfigName<'static> = ConfigName("OWA.OtherMailbox");
+const ROOT_FOLDER: Option<FaiFolder> = FaiFolder::new(FolderNode::Special(SpecialFolder::Root));
+const OTHER_MAILBOX_ENTRY_CAPACITY: usize = 128;
 const RESERVED_PREFIX: &str = "IPM.Configuration";
 const MAX_NAME_LEN: usize = 236;
 const MAX_DICTIONARY_ENTRIES: usize = EwsLimits::DEFAULT.max_ids as usize;
@@ -70,6 +75,7 @@ const FOLDER_NOT_FOUND: &str = "The specified folder could not be found in the s
 const TOO_LARGE: &str = "The user configuration object exceeds the maximum size.";
 const QUOTA: &str = "The mailbox quota is exceeded.";
 const STALE: &str = "The user configuration object changed while it was being saved.";
+const READ_ONLY: &str = "This user configuration object is managed by the server.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfigError {
@@ -82,6 +88,7 @@ enum ConfigError {
     TooLarge,
     Quota,
     Stale,
+    ReadOnly,
 }
 
 impl ConfigError {
@@ -104,6 +111,7 @@ impl ConfigError {
             ConfigError::TooLarge => Status::error(ResponseCode::ErrorItemSave, TOO_LARGE),
             ConfigError::Quota => Status::error(ResponseCode::ErrorQuotaExceeded, QUOTA),
             ConfigError::Stale => Status::error(ResponseCode::ErrorIrresolvableConflict, STALE),
+            ConfigError::ReadOnly => Status::error(ResponseCode::ErrorAccessDenied, READ_ONLY),
         }
     }
 
@@ -144,6 +152,10 @@ impl<'x> ConfigName<'x> {
         class.push_str(CONFIGURATION_CLASS);
         class.push_str(self.0);
         class
+    }
+
+    fn is_server_managed(self, folder: FaiFolder) -> bool {
+        Some(folder) == ROOT_FOLDER && self.0.eq_ignore_ascii_case(OTHER_MAILBOX.0)
     }
 
     fn matches(self, class: &str) -> bool {
@@ -281,6 +293,30 @@ pub(crate) async fn get_user_configuration(
     ))
 }
 
+async fn other_mailboxes(server: &Server, ctx: &EwsContext) -> Outcome<Streams> {
+    if !ctx.targets_caller() {
+        return Ok(Err(ConfigError::NotFound));
+    }
+    let mailboxes = shared_mailboxes(server, &ctx.caller).await?;
+    if mailboxes.is_empty() {
+        return Ok(Err(ConfigError::NotFound));
+    }
+    let mut xml = Vec::with_capacity((mailboxes.len() + 1) * OTHER_MAILBOX_ENTRY_CAPACITY);
+    xml.extend_from_slice(b"<OtherMailbox>");
+    for mailbox in &mailboxes {
+        xml.extend_from_slice(b"<entry displayName=\"");
+        escape_attr(&mailbox.name, &mut xml);
+        xml.extend_from_slice(b"\" rootFolderId=\"\" principalSMTPAddress=\"");
+        escape_attr(&mailbox.smtp, &mut xml);
+        xml.extend_from_slice(b"\"/>");
+    }
+    xml.extend_from_slice(b"</OtherMailbox>");
+    Ok(Ok(Streams {
+        xml: Some(Bytes::from(xml)),
+        ..Default::default()
+    }))
+}
+
 async fn read_config(
     server: &Server,
     ctx: &EwsContext,
@@ -290,6 +326,9 @@ async fn read_config(
         Ok(target) => target,
         Err(err) => return Ok(Err(err)),
     };
+    if name.is_server_managed(folder) {
+        return other_mailboxes(server, ctx).await;
+    }
     let account_id = ctx.account.account_id;
     let mut streams = None;
     server
@@ -329,7 +368,7 @@ async fn create_config(
     caller: EwsCaller<'_>,
     configuration: &UserConfiguration<'_>,
 ) -> Outcome<()> {
-    let (name, folder) = match target_of(server, ctx, &configuration.name).await? {
+    let (name, folder) = match write_target_of(server, ctx, &configuration.name).await? {
         Ok(target) => target,
         Err(err) => return Ok(Err(err)),
     };
@@ -392,7 +431,7 @@ async fn update_config(
     caller: EwsCaller<'_>,
     configuration: &UserConfiguration<'_>,
 ) -> Outcome<()> {
-    let (name, folder) = match target_of(server, ctx, &configuration.name).await? {
+    let (name, folder) = match write_target_of(server, ctx, &configuration.name).await? {
         Ok(target) => target,
         Err(err) => return Ok(Err(err)),
     };
@@ -476,7 +515,7 @@ async fn delete_config(
     caller: EwsCaller<'_>,
     target: &UserConfigurationName<'_>,
 ) -> Outcome<()> {
-    let (name, folder) = match target_of(server, ctx, target).await? {
+    let (name, folder) = match write_target_of(server, ctx, target).await? {
         Ok(target) => target,
         Err(err) => return Ok(Err(err)),
     };
@@ -510,6 +549,22 @@ async fn target_of<'x>(
     Ok(config_folder(server, ctx, &target.folder)
         .await?
         .map(|folder| (name, folder)))
+}
+
+async fn write_target_of<'x>(
+    server: &Server,
+    ctx: &EwsContext,
+    target: &'x UserConfigurationName<'_>,
+) -> Outcome<(ConfigName<'x>, FaiFolder)> {
+    Ok(target_of(server, ctx, target)
+        .await?
+        .and_then(|(name, folder)| {
+            if name.is_server_managed(folder) {
+                Err(ConfigError::ReadOnly)
+            } else {
+                Ok((name, folder))
+            }
+        }))
 }
 
 fn config_response<R: ResponseMessage>(

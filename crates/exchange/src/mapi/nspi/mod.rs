@@ -12,7 +12,7 @@ pub mod table;
 pub mod templates;
 
 use super::{
-    http::{CookieSet, Envelope, Expiration, Reply, endpoint_path},
+    http::{Envelope, Expiration, Reply, endpoint_path},
     session::{
         LockOutcome, SESSION_TTL_SECS, SessionKey, SessionKind, SessionLock, SessionState,
         connect_allowed, delete_session, load_session, save_session,
@@ -142,7 +142,7 @@ impl From<BookError> for Failure {
 type NspiResult = Result<(), Failure>;
 
 impl NspiRequestHandler<'_> {
-    fn session_key(&self) -> Result<SessionKey, ResponseCode> {
+    fn session_key(&self) -> SessionKey {
         self.envelope
             .context_key(SessionKind::Nspi, self.access_token.account_id())
     }
@@ -165,17 +165,14 @@ impl NspiRequestHandler<'_> {
                 }
                 let mut body = Vec::with_capacity(32);
                 self.error_body(&mut body, err.status());
-                return Ok(self.reply(body, self.session_key().ok(), false));
+                return Ok(self.reply(body));
             }
         };
         match request {
             NspiRequest::Bind(bind) => self.bind(&bind).await,
             NspiRequest::Unbind => self.unbind().await,
             request => {
-                let key = match self.session_key() {
-                    Ok(key) => key,
-                    Err(code) => return Ok(Reply::response_code(code)),
-                };
+                let key = self.session_key();
                 if !self.touch(key).await? {
                     return Ok(Reply::response_code(ResponseCode::ContextNotFound));
                 }
@@ -195,20 +192,15 @@ impl NspiRequestHandler<'_> {
                     }
                     Err(Failure::Store(err)) => return Err(err),
                 }
-                Ok(self.reply(body, Some(key), false))
+                Ok(self.reply(body))
             }
         }
     }
 
-    fn reply(&self, body: Vec<u8>, key: Option<SessionKey>, expired: bool) -> Reply {
+    fn reply(&self, body: Vec<u8>) -> Reply {
         Reply {
             body,
             response_code: None,
-            cookies: key.map(|context| CookieSet {
-                context,
-                sequence: None,
-                expired,
-            }),
             expiration: Some(Expiration::Session),
         }
     }
@@ -218,7 +210,7 @@ impl NspiRequestHandler<'_> {
         let mut body = Vec::with_capacity(32);
         if bind.flags & BIND_ANONYMOUS != 0 {
             self.error_body(&mut body, NspiStatus::NOT_SUPPORTED);
-            return Ok(self.reply(body, None, false));
+            return Ok(self.reply(body));
         }
         let state = bind.state.as_ref();
         if state.is_some_and(|state| {
@@ -227,23 +219,21 @@ impl NspiRequestHandler<'_> {
             write_nspi_success(&mut body, NspiStatus::INVALID_CODEPAGE, |out| {
                 write_server_guid(out, &server_guid)
             });
-            return Ok(self.reply(body, None, false));
+            return Ok(self.reply(body));
         }
-        if let Ok(previous) = self.session_key() {
-            self.end_session(previous).await?;
-        }
+        let key = self.session_key();
+        self.end_session(key).await?;
         let mut types = Bitmap::<DataType>::all();
         self.access_token.restrict_data_types(&mut types);
         if !types.contains(DataType::Principal) {
             self.error_body(&mut body, NspiStatus::LOGON_FAILED);
-            return Ok(self.reply(body, None, false));
+            return Ok(self.reply(body));
         }
         let account_id = self.access_token.account_id();
         if !connect_allowed(self.server, account_id).await? {
             write_failure_body(&mut body, StatusCode::SERVER_TOO_BUSY);
-            return Ok(self.reply(body, None, false));
+            return Ok(self.reply(body));
         }
-        let key = SessionKey::generate(SessionKind::Nspi, account_id);
         save_session(
             self.server,
             key,
@@ -257,17 +247,14 @@ impl NspiRequestHandler<'_> {
         write_nspi_success(&mut body, NspiStatus::SUCCESS, |out| {
             write_server_guid(out, &server_guid)
         });
-        Ok(self.reply(body, Some(key), false))
+        Ok(self.reply(body))
     }
 
     async fn unbind(&self) -> trc::Result<Reply> {
-        let key = self.session_key().ok();
-        if let Some(key) = key {
-            self.end_session(key).await?;
-        }
+        self.end_session(self.session_key()).await?;
         let mut body = Vec::with_capacity(12);
         write_nspi_success(&mut body, NspiStatus::UNBIND_SUCCESS, |_| {});
-        Ok(self.reply(body, key, true))
+        Ok(self.reply(body))
     }
 
     fn endpoint_url(
@@ -352,12 +339,8 @@ impl NspiRequestHandler<'_> {
     }
 
     async fn ping(&self) -> trc::Result<Reply> {
-        let key = match self.session_key() {
-            Ok(key) => key,
-            Err(code) => return Ok(Reply::response_code(code)),
-        };
-        if self.touch(key).await? {
-            Ok(self.reply(Vec::new(), Some(key), false))
+        if self.touch(self.session_key()).await? {
+            Ok(self.reply(Vec::new()))
         } else {
             Ok(Reply::response_code(ResponseCode::ContextNotFound))
         }

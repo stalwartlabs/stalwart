@@ -27,6 +27,7 @@ use crate::{
     branding::BrandingHandler,
     form::FormHandler,
     is_exchange_enabled,
+    legacy_rsvp::legacy_rsvp_url,
     stream::InFlightStream,
 };
 use common::{
@@ -94,6 +95,7 @@ use store::dispatch::lookup::KeyValue;
 use telemetry::prometheus::negotiate::negotiate;
 use trc::SecurityEvent;
 use types::{blob::BlobId, id::Id};
+use utils::url_params::UrlParams;
 
 const UPLOAD_OWN_ACCOUNT_ONLY: &str = concat!(
     "Files can only be uploaded to your own account. ",
@@ -659,6 +661,19 @@ impl ParseHttp for Server {
                         .handle_autoconfig_request(req.uri().query())
                         .await
                         .map(|resource| resource.into_http_response().with_sandbox_policy());
+                }
+            }
+            "calendar" if req.method() == Method::GET && path.clone().next() == Some("rsvp") => {
+                self.is_http_anonymous_request_allowed(session.remote_ip)
+                    .await?;
+                let params = UrlParams::new(req.uri().query());
+                if let Some(location) =
+                    legacy_rsvp_url(self, params.get("i").unwrap_or_default(), params.get("m"))
+                {
+                    return Ok(HttpResponse::new(StatusCode::SEE_OTHER)
+                        .with_header(header::LOCATION, location)
+                        .with_header(header::REFERRER_POLICY, "no-referrer")
+                        .with_no_store());
                 }
             }
             "rsvp" if req.method() == Method::GET => {

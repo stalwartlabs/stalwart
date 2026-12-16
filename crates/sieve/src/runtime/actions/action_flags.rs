@@ -35,6 +35,7 @@ impl<'x> Context<'x> {
         edit: &ops::EditFlags,
     ) -> Result<(), RuntimeError> {
         let mut flags = std::mem::take(&mut self.flags);
+        let mut meter = self.scan_meter(1);
 
         match edit.action {
             ACTION_SET | ACTION_ADD => {
@@ -43,6 +44,9 @@ impl<'x> Context<'x> {
                 }
                 self.tokenize_flags(script, edit.flags, |flag| {
                     for flag in flag.split_ascii_whitespace() {
+                        if !meter.charge(flags.len()) {
+                            return true;
+                        }
                         if !flags.iter().any(|f| f.eq_ignore_ascii_case(flag)) {
                             flags.push(flag);
                         }
@@ -53,6 +57,9 @@ impl<'x> Context<'x> {
             _ => {
                 self.tokenize_flags(script, edit.flags, |flag| {
                     for flag in flag.split_ascii_whitespace() {
+                        if !meter.charge(flags.len()) {
+                            return true;
+                        }
                         if let Some(pos) = flags.iter().position(|f| f.eq_ignore_ascii_case(flag)) {
                             flags.swap_remove(pos);
                         }
@@ -63,7 +70,7 @@ impl<'x> Context<'x> {
         }
 
         self.flags = flags;
-        Ok(())
+        self.settle_scan(meter)
     }
 
     fn exec_editflags_variable(
@@ -71,10 +78,20 @@ impl<'x> Context<'x> {
         script: &'x Sieve<'x>,
         edit: &ops::EditFlags,
     ) -> Result<(), RuntimeError> {
+        let mut meter = self.scan_meter(1);
         let value = match edit.action {
-            ACTION_SET => {
-                let mut flags = String::new();
+            ACTION_SET | ACTION_ADD => {
+                let mut flags = if edit.action == ACTION_ADD {
+                    self.get_variable(script, edit.name)?
+                        .map(|v| v.to_string().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 self.tokenize_flags(script, edit.flags, |flag| {
+                    if !meter.charge(flags.len()) {
+                        return true;
+                    }
                     if !contains_flag(&flags, flag) {
                         if !flags.is_empty() {
                             flags.push(' ');
@@ -85,23 +102,6 @@ impl<'x> Context<'x> {
                 })?;
                 flags
             }
-            ACTION_ADD => {
-                let mut new_flags = self
-                    .get_variable(script, edit.name)?
-                    .map(|v| v.to_string().into_owned())
-                    .unwrap_or_default();
-
-                self.tokenize_flags(script, edit.flags, |flag| {
-                    if !contains_flag(&new_flags, flag) {
-                        if !new_flags.is_empty() {
-                            new_flags.push(' ');
-                        }
-                        new_flags.push_str(flag);
-                    }
-                    false
-                })?;
-                new_flags
-            }
             _ => {
                 let flags = self
                     .get_variable(script, edit.name)?
@@ -109,6 +109,9 @@ impl<'x> Context<'x> {
                     .unwrap_or_default();
                 let mut current_flags: Vec<&str> = flags.split(' ').collect();
                 self.tokenize_flags(script, edit.flags, |flag| {
+                    if !meter.charge(current_flags.len()) {
+                        return true;
+                    }
                     if let Some(pos) = current_flags
                         .iter()
                         .position(|lflag| lflag.eq_ignore_ascii_case(flag))
@@ -120,6 +123,7 @@ impl<'x> Context<'x> {
                 current_flags.join(" ")
             }
         };
+        self.settle_scan(meter)?;
         self.set_variable(script, edit.name, value.into())
     }
 

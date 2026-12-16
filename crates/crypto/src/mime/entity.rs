@@ -7,7 +7,7 @@
 use mail_parser::{Header, HeaderName, Headers, Message};
 
 use super::{
-    CRLF, Canonical, Counter, Sink, has_bare_lf,
+    CRLF, Canonical, Counter, Sink,
     legacy::{LEGACY_PARAM, LegacyParts},
     protection::Protection,
 };
@@ -71,7 +71,6 @@ pub(crate) struct Entity<'x> {
     raw: &'x [u8],
     headers: Headers<'x>,
     body_offset: usize,
-    body_canonical: bool,
     has_mime_version: bool,
     has_content_type: bool,
     protection: HeaderProtection,
@@ -86,10 +85,18 @@ fn write_field<S: Sink>(out: &mut S, bytes: &[u8]) {
 }
 
 fn write_with_params<S: Sink>(out: &mut S, field: &[u8], params: &[&[u8]]) {
-    let value = field.trim_ascii_end();
-    out.put(value.strip_suffix(b";").unwrap_or(value).trim_ascii_end());
+    let value = field
+        .strip_suffix(b"\n")
+        .map_or(field, |line| line.strip_suffix(b"\r").unwrap_or(line));
+    out.put(value);
+    let mut separated = value.trim_ascii_end().ends_with(b";");
     for param in params {
-        out.put(param);
+        if separated {
+            out.put(param.strip_prefix(b";").unwrap_or(param));
+            separated = false;
+        } else {
+            out.put(param);
+        }
     }
     out.put(CRLF);
 }
@@ -122,9 +129,6 @@ impl<'x> Entity<'x> {
         if body_offset > raw.len() {
             return Err(EncryptError::MalformedMessage);
         }
-        let body_canonical = !raw
-            .get(body_offset..)
-            .is_some_and(|body| has_bare_lf(body, false));
         let protection = if protection != HeaderProtection::None
             && crate::mime::protection::protection(message) == Protection::Signed
         {
@@ -141,7 +145,6 @@ impl<'x> Entity<'x> {
             raw,
             headers,
             body_offset,
-            body_canonical,
             has_mime_version,
             has_content_type,
             protection,
@@ -236,16 +239,9 @@ impl<'x> Entity<'x> {
     fn write_body<S: Sink>(&self, out: &mut Canonical<'_, S>) {
         let raw = self.raw;
         let mut pos = self.body_offset;
-        let put = |out: &mut Canonical<'_, S>, data: &[u8]| {
-            if self.body_canonical {
-                out.put_canonical(data);
-            } else {
-                out.put(data);
-            }
-        };
         for part in self.legacy.iter() {
             if let Some((start, end)) = part.content_type {
-                put(out, raw.get(pos..start).unwrap_or_default());
+                out.put(raw.get(pos..start).unwrap_or_default());
                 write_with_params(
                     out,
                     raw.get(start..end).unwrap_or_default(),
@@ -254,17 +250,17 @@ impl<'x> Entity<'x> {
                 pos = end;
             }
             let (body_start, body_end) = part.body;
-            put(out, raw.get(pos..body_start).unwrap_or_default());
+            out.put(raw.get(pos..body_start).unwrap_or_default());
             if part.is_base64() {
                 out.put_reencoded(part);
                 pos = body_end;
             } else {
                 let insert = body_start + part.insert_at;
-                put(out, raw.get(body_start..insert).unwrap_or_default());
+                out.put(raw.get(body_start..insert).unwrap_or_default());
                 part.write_inline(out);
                 pos = insert;
             }
         }
-        put(out, raw.get(pos..).unwrap_or_default());
+        out.put(raw.get(pos..).unwrap_or_default());
     }
 }

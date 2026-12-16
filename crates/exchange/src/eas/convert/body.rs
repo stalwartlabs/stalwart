@@ -21,6 +21,7 @@ use exchange_proto::{
         status::BodyPartStatus,
         types::{BodyPreference, BodyType},
     },
+    ews::html::HtmlFilter,
 };
 use std::{borrow::Cow, ops::Range};
 
@@ -29,6 +30,7 @@ const MIME_SUPPORT_ALWAYS: u8 = 2;
 const MIME_TRUNCATION_NONE: u8 = 8;
 const MIME_TRUNCATION_SIZES: [u32; 8] = [0, 4096, 5120, 7168, 10240, 20480, 51200, 102400];
 const SHARED_MIN_LEN: usize = 4096;
+const WHOLE_BODY_MAX_SIZE: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
@@ -175,13 +177,7 @@ impl BodyChoice {
     pub fn blob_range(&self, meta: &ArchivedMessageMetadata) -> Option<Range<usize>> {
         match (self.format, self.truncation) {
             (_, Some(0)) if self.fallback.is_none() => None,
-            (BodyFormat::Mime, Some(limit)) => Some(
-                0..meta.blob_body_offset().saturating_add(
-                    usize::try_from(limit)
-                        .unwrap_or(usize::MAX)
-                        .saturating_sub(meta.headers_len()),
-                ),
-            ),
+            (BodyFormat::Mime, Some(_)) => self.sends_whole(meta.size()).then_some(0..usize::MAX),
             _ => Some(0..usize::MAX),
         }
     }
@@ -242,9 +238,9 @@ impl BodyChoice {
         raw: Option<&RawMessage<'_>>,
     ) -> (BodyChoice, Content) {
         let content = self.content(meta, raw);
-        match (self.fallback, self.limit()) {
-            (Some(fallback), Some(limit))
-                if self.all_or_none && raw.is_some() && content.full_len > limit =>
+        match self.fallback {
+            Some(fallback)
+                if self.all_or_none && raw.is_some() && !self.sends_whole(content.full_len) =>
             {
                 let choice = fallback.choice();
                 let content = choice.content(meta, raw);
@@ -255,17 +251,15 @@ impl BodyChoice {
     }
 
     fn content(&self, meta: &ArchivedMessageMetadata, raw: Option<&RawMessage<'_>>) -> Content {
-        let limit = self.limit();
         match self.format {
             BodyFormat::Mime => {
                 let whole = raw.and_then(RawMessage::whole);
                 let len = whole.map_or(0, |whole| whole.len());
-                let keep = limit.map_or(len, |limit| limit.min(len));
                 Content {
                     body_type: BodyType::Mime,
                     data: whole
-                        .and_then(|whole| whole.view(0..keep))
-                        .map(|prefix| prefix.to_vec())
+                        .and_then(|whole| whole.view(0..len))
+                        .map(|bytes| bytes.to_vec())
                         .unwrap_or_default(),
                     full_len: meta.size().max(len),
                 }
@@ -313,21 +307,11 @@ impl BodyChoice {
             }),
             ..Default::default()
         };
-        match self.limit() {
-            Some(limit) if full_len > limit || !loaded => {
-                body.truncated = Some(true);
-                if !self.all_or_none && limit > 0 {
-                    let mut data = data;
-                    data.truncate(cut_point(&data, limit, self.format));
-                    body.data = Some(blob(data));
-                }
-            }
-            _ if !loaded => {
-                body.truncated = Some(true);
-            }
-            _ => {
-                body.data = Some(blob(data));
-            }
+        if loaded && self.sends_whole(full_len) {
+            body.data = Some(blob(data));
+        } else {
+            body.truncated = Some(true);
+            body.preview = None;
         }
         if body_type == BodyType::Plain && body.data.is_some() {
             body.preview = None;
@@ -338,6 +322,14 @@ impl BodyChoice {
     fn limit(&self) -> Option<usize> {
         self.truncation
             .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
+    }
+
+    fn sends_whole(&self, full_len: usize) -> bool {
+        match self.limit() {
+            None => true,
+            Some(limit) if self.all_or_none || limit == 0 => full_len <= limit,
+            Some(limit) => full_len <= limit.max(WHOLE_BODY_MAX_SIZE),
+        }
     }
 }
 
@@ -355,7 +347,9 @@ impl BodyChoice {
 
     pub fn render_body<'a>(&self, text: &'a str, html: Option<&'a str>) -> Body<'a> {
         let (body_type, data) = match (self.format, html) {
-            (BodyFormat::Text(TextKind::Html), Some(html)) => (BodyType::Html, Cow::Borrowed(html)),
+            (BodyFormat::Text(TextKind::Html), Some(html)) => {
+                (BodyType::Html, Cow::Owned(HtmlFilter::new().filter(html)))
+            }
             (BodyFormat::Text(TextKind::Html), None) => {
                 (BodyType::Html, Cow::Owned(plain_text_html(text)))
             }
@@ -378,32 +372,14 @@ impl BodyChoice {
                 .map(|preview| Cow::Borrowed(char_prefix(text.trim_start(), usize::from(preview)))),
             ..Default::default()
         };
-        let limit = self
-            .truncation
-            .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
-        match limit {
-            Some(limit) if full_len > limit => {
-                body.truncated = Some(true);
-                if !self.all_or_none && limit > 0 {
-                    let cut = cut_point(data.as_bytes(), limit, self.format);
-                    body.data = Some(Blob::Slice(match data {
-                        Cow::Borrowed(text) => {
-                            Cow::Borrowed(text.as_bytes().get(..cut).unwrap_or_default())
-                        }
-                        Cow::Owned(text) => {
-                            let mut bytes = text.into_bytes();
-                            bytes.truncate(cut);
-                            Cow::Owned(bytes)
-                        }
-                    }));
-                }
-            }
-            _ => {
-                body.data = Some(Blob::Slice(match data {
-                    Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
-                    Cow::Owned(text) => Cow::Owned(text.into_bytes()),
-                }));
-            }
+        if self.sends_whole(full_len) {
+            body.data = Some(Blob::Slice(match data {
+                Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+                Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+            }));
+        } else {
+            body.truncated = Some(true);
+            body.preview = None;
         }
         if body_type == BodyType::Plain && body.data.is_some() {
             body.preview = None;
@@ -431,19 +407,6 @@ fn blob<'a>(data: Vec<u8>) -> Blob<'a> {
         Blob::Shared(Bytes::from(data))
     } else {
         Blob::Slice(Cow::Owned(data))
-    }
-}
-
-fn cut_point(data: &[u8], limit: usize, format: BodyFormat) -> usize {
-    match format {
-        BodyFormat::Mime => limit,
-        BodyFormat::Text(_) => {
-            let mut cut = limit.min(data.len());
-            while cut > 0 && data.get(cut).is_some_and(|byte| byte & 0xC0 == 0x80) {
-                cut -= 1;
-            }
-            cut
-        }
     }
 }
 

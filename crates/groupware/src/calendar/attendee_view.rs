@@ -39,6 +39,22 @@ impl AttendeeView {
             && !acl.may_write(EventOwnership::NotOwner)
     }
 
+    pub fn is_widened_by_refiling(
+        flags: u16,
+        viewer: EventViewer,
+        resources: &GroupwareResources,
+        access_token: &AccessToken,
+        from_calendar_ids: impl IntoIterator<Item = u32>,
+        to_calendar_ids: impl IntoIterator<Item = u32>,
+    ) -> bool {
+        flags & EVENT_HIDE_ATTENDEES != 0
+            && !viewer.is_owner()
+            && !EventAcl::for_calendars(resources, access_token, from_calendar_ids)
+                .may_write(EventOwnership::NotOwner)
+            && EventAcl::for_calendars(resources, access_token, to_calendar_ids)
+                .may_write(EventOwnership::NotOwner)
+    }
+
     pub fn resolve(acl: &EventAcl, identities: CalendarAddresses, event: &ICalendar) -> Self {
         if acl.may_write(identities.event_ownership(event)) {
             AttendeeView::All

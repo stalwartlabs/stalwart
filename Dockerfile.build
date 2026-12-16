@@ -129,6 +129,7 @@ COPY --from=builder /app/artifact /
 FROM --platform=$TARGETPLATFORM docker.io/library/debian:trixie-slim AS gnu
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
+    apt-get upgrade -yq && \
     apt-get install -yq --no-install-recommends ca-certificates curl tzdata libcap2-bin && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -r -g 2000 stalwart && \
@@ -151,7 +152,8 @@ CMD ["--config", "/etc/stalwart/config.json"]
 # Runtime image for musl targets
 # *****************
 FROM --platform=$TARGETPLATFORM alpine AS musl
-RUN apk add --update --no-cache ca-certificates curl tzdata libcap && \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates curl tzdata libcap && \
     rm -rf /var/cache/apk/* && \
     addgroup -S -g 2000 stalwart && \
     adduser -S -D -H -u 2000 -G stalwart -s /sbin/nologin stalwart && \

@@ -498,6 +498,17 @@ impl<T: SessionStream> Session<T> {
                             .into();
                     }
 
+                    if parsed_message.all_from().next().is_none() {
+                        trc::event!(
+                            Smtp(SmtpEvent::MessageParseFailed),
+                            SpanId = self.data.session_id,
+                            Reason = "Missing From header.",
+                        );
+
+                        return (&b"550 5.7.1 Missing author address in From header.\r\n"[..])
+                            .into();
+                    }
+
                     if parsed_message.all_from().any(|list| {
                         list.mailboxes()
                             .any(|mailbox| mailbox.address().is_some() || mailbox.name().is_none())

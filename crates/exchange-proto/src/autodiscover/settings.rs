@@ -9,7 +9,6 @@ pub enum SettingKind {
     String,
     WebClientUrls,
     ProtocolConnections,
-    AlternateMailboxes,
     Unsupported,
 }
 
@@ -113,7 +112,7 @@ user_setting_names! {
     ExternalUMUrl: "ExternalUMUrl" = String,
     ExternalWebClientUrls: "ExternalWebClientUrls" = WebClientUrls,
     CrossOrganizationSharingEnabled: "CrossOrganizationSharingEnabled" = String,
-    AlternateMailboxes: "AlternateMailboxes" = AlternateMailboxes,
+    AlternateMailboxes: "AlternateMailboxes" = Unsupported,
     CasVersion: "CasVersion" = String,
     EwsSupportedSchemas: "EwsSupportedSchemas" = String,
     InternalPop3Connections: "InternalPop3Connections" = ProtocolConnections,

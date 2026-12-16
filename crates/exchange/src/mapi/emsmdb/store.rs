@@ -34,6 +34,7 @@ use jmap_proto::request::capability::{Capabilities, Capability};
 use std::borrow::Cow;
 use types::special_use::SpecialUse;
 
+const MAX_EXTENDED_RULE_SIZE: u64 = 16 * 1024;
 const MAPI_STORE: i32 = 1;
 const DT_MAILUSER: u32 = 0;
 const KB: u64 = 1024;
@@ -260,12 +261,10 @@ pub async fn store_props(
             i32::try_from(messages.emails.len()).unwrap_or(i32::MAX),
         );
     }
-    if let Some(limit) = extended_rule_size_limit(server) {
-        props.push_i32(
-            tags::EXTENDED_RULE_SIZE_LIMIT,
-            i32::try_from(limit).unwrap_or(i32::MAX),
-        );
-    }
+    props.push_i32(
+        tags::EXTENDED_RULE_SIZE_LIMIT,
+        i32::try_from(extended_rule_size_limit(server)).unwrap_or(i32::MAX),
+    );
     let submit_kb = u64::try_from(server.core.email.mail_max_size).unwrap_or(u64::MAX) / KB;
     let submit_limit = match submit_kb {
         0 => UNLIMITED_KB,
@@ -310,7 +309,7 @@ fn mail_user_entry_id(dn: &LegacyDn) -> EntryId<'_> {
     })
 }
 
-pub fn extended_rule_size_limit(server: &Server) -> Option<u64> {
+pub fn extended_rule_size_limit(server: &Server) -> u64 {
     match server
         .core
         .jmap
@@ -318,8 +317,10 @@ pub fn extended_rule_size_limit(server: &Server) -> Option<u64> {
         .account
         .get(&Capability::Sieve)
     {
-        Some(Capabilities::SieveAccount(sieve)) => Some(sieve.max_script_size),
-        _ => None,
+        Some(Capabilities::SieveAccount(sieve)) => {
+            sieve.max_script_size.min(MAX_EXTENDED_RULE_SIZE)
+        }
+        _ => MAX_EXTENDED_RULE_SIZE,
     }
 }
 

@@ -18,19 +18,18 @@ pub use mobilesync::{
     MobileServer, MobileSyncAction, MobileSyncResponse, write_mobilesync_response,
 };
 pub use pox::{
-    AdAccount, AdUser, AltMailboxKind, AltMailboxTarget, AlternativeMailbox, AuthPackage,
-    Encryption, ExchangeProtocol, MailProtocol, MailboxAccess, OutlookRedirect, OutlookResponse,
-    OwaAuthMethods, OwaUrl, PoxErrorCode, PoxParseError, PoxParseErrorKind, PoxRequest, RpcBlocks,
-    UrlPair, WebBlock, WebBlocks, parse_pox_request, write_outlook_redirect,
-    write_outlook_response, write_pox_error,
+    AdAccount, AdUser, AuthPackage, Encryption, ExchangeProtocol, MailProtocol, MailboxAccess,
+    OutlookRedirect, OutlookResponse, OwaAuthMethods, OwaUrl, PoxErrorCode, PoxParseError,
+    PoxParseErrorKind, PoxRequest, RpcBlocks, UrlPair, WebBlock, WebBlocks, parse_pox_request,
+    write_outlook_redirect, write_outlook_response, write_pox_error,
 };
 pub use settings::{SettingKind, UserSettingName};
 pub use soap::{
-    AlternateMailbox, DomainResponse, DomainSettingName, ProtocolConnection, RequestedSetting,
-    SoapAdEnvelope, SoapAdRequest, SoapErrorCode, SoapOperation, SoapParseError,
-    SoapParseErrorKind, SoapParseOutcome, UserResponse, UserSettingValue, WebClientUrl,
-    parse_soap_request, write_federation_not_federated, write_get_domain_settings,
-    write_get_user_settings, write_soap_error, write_soap_fault,
+    DomainResponse, DomainSettingName, ProtocolConnection, RequestedSetting, SoapAdEnvelope,
+    SoapAdRequest, SoapErrorCode, SoapOperation, SoapParseError, SoapParseErrorKind,
+    SoapParseOutcome, UserResponse, UserSettingValue, WebClientUrl, parse_soap_request,
+    write_federation_not_federated, write_get_domain_settings, write_get_user_settings,
+    write_soap_error, write_soap_fault,
 };
 pub use v2::{
     V2ErrorCode, V2Protocol, V2Request, parse_v2_request, write_v2_error, write_v2_success,

@@ -48,6 +48,7 @@ use crate::{
         model::{LossKind, PatchReport, PropBag},
         tags::{self, KEYWORDS_NAME},
     },
+    ews::html::HtmlFilter,
     mapi::prop::{OwnedPropValue, PropKeyRef, sets::PS_PUBLIC_STRINGS},
 };
 
@@ -1858,11 +1859,14 @@ pub(super) fn set_html_description(
             Cow::Owned(text)
         }
     };
-    if html_description(component).is_none()
-        && first_text(component, &ICalendarProperty::Description)
-            .is_some_and(|stored| is_plain_text_echo(html, stored))
-    {
-        return;
+    match html_description(component) {
+        Some(stored) if stored != html && HtmlFilter::new().filter(stored) == html => return,
+        None if first_text(component, &ICalendarProperty::Description)
+            .is_some_and(|stored| is_plain_text_echo(html, stored)) =>
+        {
+            return;
+        }
+        _ => {}
     }
     component.entries.retain(|entry| {
         !matches!(

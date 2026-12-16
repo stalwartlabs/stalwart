@@ -8,10 +8,11 @@ use crate::{
     Server,
     auth::{
         ACCOUNT_IS_EQUIPMENT, ACCOUNT_IS_ROOM, ACCOUNT_IS_USER, ACCOUNT_TYPE_MASK, AccountCache,
-        AccountInfo, AccountStorage, ChangedBy, DOMAIN_FLAG_DKIM2_STRICT, DOMAIN_FLAG_DNS_MANAGED,
-        DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING, DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP,
-        DomainCache, EmailAddress, EmailAddressRef, EmailCache, MailingListCache, PermissionsGroup,
-        RECOVERY_ADMIN_ID, RoleCache, permissions::BuildPermissions,
+        AccountInfo, AccountStorage, ChangedBy, DOMAIN_FLAG_DISABLED, DOMAIN_FLAG_DKIM2_STRICT,
+        DOMAIN_FLAG_DNS_MANAGED, DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING,
+        DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP, DomainCache, EmailAddress, EmailAddressRef,
+        EmailCache, MailingListCache, PermissionsGroup, RECOVERY_ADMIN_ID, RoleCache,
+        permissions::BuildPermissions,
     },
     config::smtp::auth::DkimSigners,
     expr::{
@@ -78,7 +79,7 @@ impl Server {
                 // Domain no longer exists, remove from name cache
                 domain_names.remove(domain);
             }
-            Ok(result)
+            Ok(result.filter(|domain| domain.is_enabled()))
         } else {
             let domain_names_negative = &self.inner.cache.domain_names_negative;
             if domain_names_negative.get(domain).is_none() {
@@ -105,7 +106,7 @@ impl Server {
                         }
                     }
 
-                    Ok(domain)
+                    Ok(domain.filter(|domain| domain.is_enabled()))
                 } else {
                     // Cache negative result
                     domain_names_negative.insert(
@@ -153,6 +154,9 @@ impl Server {
                     return Ok(None);
                 };
                 let mut flags = 0;
+                if !domain.enable {
+                    flags |= DOMAIN_FLAG_DISABLED;
+                }
                 if domain.allow_relaying {
                     flags |= DOMAIN_FLAG_RELAY;
                 }
@@ -618,32 +622,13 @@ impl Server {
     pub async fn build_account_info(&self, account: Arc<AccountCache>) -> trc::Result<AccountInfo> {
         let mut addresses =
             Vec::with_capacity(account.id_member_of.len() + account.addresses.len());
-        for address in account.addresses.iter() {
-            if let Some(domain) = self.domain_by_id(address.domain_id).await? {
-                for name in domain.names.iter() {
-                    let mut addr = String::with_capacity(name.len() + address.local_part.len() + 1);
-                    addr.push_str(&address.local_part);
-                    addr.push('@');
-                    addr.push_str(name.as_ref());
-                    addresses.push(addr);
-                }
-            }
-        }
+        self.push_email_addresses(&account.addresses, &mut addresses)
+            .await?;
 
         for &group_id in &account.id_member_of {
             if let Some(group) = self.try_account(group_id).await? {
-                for address in group.addresses.iter() {
-                    if let Some(domain) = self.domain_by_id(address.domain_id).await? {
-                        for name in domain.names.iter() {
-                            let mut addr =
-                                String::with_capacity(name.len() + address.local_part.len() + 1);
-                            addr.push_str(&address.local_part);
-                            addr.push('@');
-                            addr.push_str(name.as_ref());
-                            addresses.push(addr);
-                        }
-                    }
-                }
+                self.push_email_addresses(&group.addresses, &mut addresses)
+                    .await?;
             }
         }
 
@@ -652,6 +637,25 @@ impl Server {
             account,
             addresses,
         })
+    }
+
+    pub async fn push_email_addresses(
+        &self,
+        addresses: &[EmailAddress],
+        out: &mut Vec<String>,
+    ) -> trc::Result<()> {
+        for address in addresses {
+            if let Some(domain) = self.domain_by_id(address.domain_id).await? {
+                for name in domain.names.iter() {
+                    let mut addr = String::with_capacity(name.len() + address.local_part.len() + 1);
+                    addr.push_str(&address.local_part);
+                    addr.push('@');
+                    addr.push_str(name.as_ref());
+                    out.push(addr);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn role(&self, id: u32) -> trc::Result<Arc<RoleCache>> {

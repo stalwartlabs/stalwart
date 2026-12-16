@@ -33,6 +33,7 @@ pub mod test_string;
 
 const MAX_SCAN_BYTES: usize = 192 << 20;
 const PART_VISIT_BYTES: usize = 512;
+const REGEX_COMPILE_BYTES: usize = 256;
 
 pub(crate) struct ScanMeter {
     budget: usize,
@@ -48,6 +49,13 @@ impl ScanMeter {
 
     pub(crate) fn remaining(&self) -> usize {
         self.budget.saturating_sub(self.spent)
+    }
+
+    pub(crate) fn charge_compile(&mut self, weight: usize) -> bool {
+        self.spent = weight
+            .saturating_mul(REGEX_COMPILE_BYTES)
+            .saturating_add(self.spent);
+        self.spent <= self.budget
     }
 
     pub(crate) fn charge_visit(&mut self) -> bool {

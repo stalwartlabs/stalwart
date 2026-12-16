@@ -363,7 +363,11 @@ async fn registry_object_set(
             if !errors.is_empty() {
                 set.failed(
                     modification,
-                    SetError::new(SetErrorType::ValidationFailed).with_validation_errors(errors),
+                    SetError::new(SetErrorType::ValidationFailed)
+                        .with_description(
+                            "Objects owned by a tenant or an account cannot read secrets from files or environment variables; provide the secret as a Value",
+                        )
+                        .with_validation_errors(errors),
                 );
                 continue 'outer;
             }
@@ -940,6 +944,14 @@ async fn registry_object_set(
     }
 
     // Finalize cache invalidation
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    server
+        .revoke_tenant_move_grants(&mut cache_invalidator)
+        .await;
+    // SPDX-SnippetEnd
     server.invalidate_caches(cache_invalidator).await?;
 
     if republish_mx && let Err(err) = schedule_mx_republish(server).await {

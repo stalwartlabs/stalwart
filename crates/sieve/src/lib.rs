@@ -24,6 +24,7 @@ mod regex;
 pub mod runtime;
 pub mod sieve;
 
+pub use regex::RegexDialect;
 pub use runtime::{
     Action as SieveAction, Arena, Handler, Input, Mailbox, MessageSource, Recipient, Reply, Script,
     Status,
@@ -48,6 +49,8 @@ pub struct Compiler {
     pub(crate) disabled_capabilities: AHashSet<Capability>,
     pub(crate) unknown_capabilities_disabled: bool,
     pub(crate) functions: AHashMap<String, (u32, u32)>,
+    pub(crate) regex_dialect: RegexDialect,
+    pub(crate) max_regex_weight: usize,
 }
 
 pub type Function = for<'x> fn(&Context<'x>, &[Variable<'x>]) -> Variable<'x>;
@@ -87,6 +90,7 @@ pub struct Runtime {
     pub(crate) vacation_use_orig_rcpt: bool,
     pub(crate) vacation_default_subject: Cow<'static, str>,
     pub(crate) vacation_subject_prefix: Cow<'static, str>,
+    pub(crate) regex_dialect: RegexDialect,
 }
 
 pub struct Context<'x> {
@@ -136,7 +140,7 @@ pub struct Context<'x> {
 
     pub(crate) has_changes: bool,
     pub(crate) oom: Cell<bool>,
-    pub(crate) dynamic_regexes: RefCell<AHashMap<&'x str, Option<fancy_regex::Regex>>>,
+    pub(crate) dynamic_regexes: RefCell<AHashMap<&'x str, Option<regex::CompiledRegex>>>,
     pub(crate) num_redirects: usize,
     pub(crate) num_instructions: usize,
     pub(crate) num_scanned_bytes: Cell<usize>,

@@ -267,6 +267,14 @@ impl ScimContext<'_> {
             RegistryWriteResult::Success(id) => {
                 let mut invalidator = CacheInvalidationBuilder::default();
                 invalidator.process_update(id, old_object, object);
+                // SPDX-SnippetBegin
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-License-Identifier: LicenseRef-SEL
+                #[cfg(feature = "enterprise")]
+                self.server
+                    .revoke_tenant_move_grants(&mut invalidator)
+                    .await;
+                // SPDX-SnippetEnd
                 self.server
                     .invalidate_caches(invalidator)
                     .await

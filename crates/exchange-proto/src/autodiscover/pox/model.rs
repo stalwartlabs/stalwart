@@ -39,7 +39,6 @@ pub struct AdAccount<'x> {
     pub pop3: Option<MailProtocol<'x>>,
     pub smtp: Option<MailProtocol<'x>>,
     pub public_folder_smtp: Option<Cow<'x, str>>,
-    pub alternative_mailboxes: Vec<AlternativeMailbox<'x>>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -225,38 +224,4 @@ impl Encryption {
             Encryption::Auto => "Auto",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlternativeMailbox<'x> {
-    pub kind: AltMailboxKind,
-    pub display_name: Cow<'x, str>,
-    pub target: AltMailboxTarget<'x>,
-    pub owner_smtp_address: Option<Cow<'x, str>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AltMailboxKind {
-    Archive,
-    Delegate,
-    TeamMailbox,
-}
-
-impl AltMailboxKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            AltMailboxKind::Archive => "Archive",
-            AltMailboxKind::Delegate => "Delegate",
-            AltMailboxKind::TeamMailbox => "TeamMailbox",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AltMailboxTarget<'x> {
-    Smtp(Cow<'x, str>),
-    LegacyDn {
-        legacy_dn: Cow<'x, str>,
-        server: Cow<'x, str>,
-    },
 }

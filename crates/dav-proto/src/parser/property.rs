@@ -637,6 +637,9 @@ impl DavProperty {
             (Namespace::CalendarServer, Element::Getctag) => {
                 Some(DavProperty::WebDav(WebDavProperty::GetCTag))
             }
+            (Namespace::CalendarServer, Element::EmailAddressSet) => {
+                Some(DavProperty::Principal(PrincipalProperty::EmailAddressSet))
+            }
             (Namespace::AppleICal, Element::CalendarColor) => {
                 Some(DavProperty::CalDav(CalDavProperty::CalendarColor))
             }

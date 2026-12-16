@@ -24,6 +24,7 @@ use groupware::{
     calendar::{
         alerts::DefaultAlertsResolver,
         attendee_view::AttendeeViewResolver,
+        participants::AttendeeCount,
         privacy::EventPrivacy,
         write::{EventCreate, EventWrite, EventWriter, ItipMode},
     },
@@ -120,6 +121,8 @@ impl CalendarUpdateRequestHandler for Server {
             .account_info(account_id)
             .await
             .caused_by(trc::location!())?;
+        let max_attendees = self.core.groupware.max_ical_attendees_per_instance;
+        let attendees = ical.max_attendees_per_component();
         let writer = EventWriter {
             server: self,
             access_token,
@@ -140,6 +143,18 @@ impl CalendarUpdateRequestHandler for Server {
                 .prepare_update(parent_id, resource.document_id(), &ical)
                 .await?;
             let event = stored.event().caused_by(trc::location!())?;
+            if attendees > max_attendees
+                && attendees
+                    > stored
+                        .content()
+                        .caused_by(trc::location!())?
+                        .inner
+                        .data
+                        .event
+                        .max_attendees_per_component()
+            {
+                return Err(too_many_attendees(max_attendees));
+            }
 
             match self
                 .validate_headers(
@@ -213,6 +228,9 @@ impl CalendarUpdateRequestHandler for Server {
                 return Err(DavError::Code(StatusCode::METHOD_NOT_ALLOWED));
             }
 
+            if attendees > max_attendees {
+                return Err(too_many_attendees(max_attendees));
+            }
             let new = writer.prepare_create(parent.document_id(), &ical).await?;
 
             self.validate_headers(
@@ -249,4 +267,14 @@ impl CalendarUpdateRequestHandler for Server {
             Err(DavError::Code(StatusCode::CONFLICT))?
         }
     }
+}
+
+#[cold]
+fn too_many_attendees(max_attendees: usize) -> DavError {
+    DavError::Condition(
+        DavErrorCondition::new(StatusCode::FORBIDDEN, CalCondition::MaxAttendeesPerInstance)
+            .with_details(format!(
+                "An event cannot have more than {max_attendees} attendees per instance."
+            )),
+    )
 }

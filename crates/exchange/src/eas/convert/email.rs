@@ -5,7 +5,7 @@
  */
 
 use super::{
-    body::{BodyChoice, char_prefix},
+    body::BodyChoice,
     flag::{LastVerb, StoredMail, rendered_flag},
 };
 use crate::{
@@ -65,7 +65,6 @@ const EML_EXTENSION: &str = ".eml";
 pub(crate) const NATIVE_PLAIN: u8 = 1;
 pub(crate) const NATIVE_HTML: u8 = 2;
 const CONVERSATION_ID_LEN: usize = 16;
-const FIND_PREVIEW_CHARS: usize = 255;
 const ADDRESS_SEPARATOR: &str = ", ";
 const REPLY_TO_SEPARATOR: &str = ";";
 
@@ -104,12 +103,6 @@ impl<'a> MailFlags<'a> {
 
     fn category_list<const ITEM: u16>(&self) -> List<Cow<'a, str>, ITEM> {
         List(self.names.resolve(self.categories).collect())
-    }
-
-    pub fn change(&self) -> Email<'a> {
-        let mut email = Email::default();
-        self.apply(&mut email);
-        email
     }
 }
 
@@ -276,7 +269,6 @@ impl<'a> MailSource<'a, '_> {
     pub fn find(&self, flags: MailFlags<'a>, draft: bool) -> FindMailProperties<'a> {
         let root = self.meta.root();
         let envelope = root.envelope();
-        let preview = char_prefix(self.meta.preview().trim(), FIND_PREVIEW_CHARS);
         FindMailProperties {
             subject: envelope.subject().map(Cow::Borrowed),
             date_received: Some(self.received_date()),
@@ -286,7 +278,6 @@ impl<'a> MailSource<'a, '_> {
             importance: Some(self.importance()),
             read: Some(flags.read),
             is_draft: Some(draft),
-            preview: (!preview.is_empty()).then_some(Cow::Borrowed(preview)),
             has_attachments: Some(root.attachments().next().is_some()),
             from: format_addresses(envelope.addresses(AddressHeader::From, Occurrence::Last)),
         }

@@ -9,10 +9,7 @@ use super::{
     SoapParseErrorKind, UserResponse, UserSettingValue,
 };
 use crate::{
-    autodiscover::{
-        pox::{AltMailboxTarget, Encryption},
-        settings::UserSettingName,
-    },
+    autodiscover::{pox::Encryption, settings::UserSettingName},
     ews::version::ServerVersionInfo,
     xml::{Ns, XmlWriter},
 };
@@ -147,7 +144,6 @@ fn write_user_setting(w: &mut XmlWriter<'_>, name: UserSettingName, value: &User
         UserSettingValue::String(_) => "StringSetting",
         UserSettingValue::ProtocolConnections(_) => "ProtocolConnectionCollectionSetting",
         UserSettingValue::WebClientUrls(_) => "WebClientUrlCollectionSetting",
-        UserSettingValue::AlternateMailboxes(_) => "AlternateMailboxCollectionSetting",
     };
     w.start("", "UserSetting")
         .attr("i:type", xsi_type)
@@ -179,31 +175,6 @@ fn write_user_setting(w: &mut XmlWriter<'_>, name: UserSettingName, value: &User
                 w.end("", "WebClientUrl");
             }
             w.end("", "WebClientUrls");
-        }
-        UserSettingValue::AlternateMailboxes(mailboxes) => {
-            w.start("", "AlternateMailboxes").close_start();
-            for mailbox in mailboxes {
-                w.start("", "AlternateMailbox").close_start();
-                w.leaf("", "Type", mailbox.kind.as_str());
-                w.leaf("", "DisplayName", &mailbox.display_name);
-                match &mailbox.target {
-                    AltMailboxTarget::Smtp(smtp) => {
-                        nil(w, "LegacyDN");
-                        nil(w, "Server");
-                        w.leaf("", "SmtpAddress", smtp);
-                    }
-                    AltMailboxTarget::LegacyDn { legacy_dn, server } => {
-                        w.leaf("", "LegacyDN", legacy_dn);
-                        w.leaf("", "Server", server);
-                        nil(w, "SmtpAddress");
-                    }
-                }
-                if let Some(owner) = &mailbox.owner_smtp_address {
-                    w.leaf("", "OwnerSmtpAddress", owner);
-                }
-                w.end("", "AlternateMailbox");
-            }
-            w.end("", "AlternateMailboxes");
         }
     }
     w.end("", "UserSetting");

@@ -58,8 +58,8 @@ impl PrincipalGet for Server {
         mut request: GetRequest<Principal>,
         access_token: &AccessToken,
     ) -> trc::Result<GetResponse<Principal>> {
-        let can_query_accounts = access_token.has_permission(Permission::SysAccountQuery);
-        let allow_directory_query = self.core.groupware.allow_directory_query || can_query_accounts;
+        let allow_directory_query = self.core.groupware.allow_directory_query
+            || access_token.has_permission(Permission::SysAccountQuery);
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let properties = request.unwrap_properties(&[
             PrincipalProperty::Id,
@@ -210,7 +210,7 @@ impl PrincipalGet for Server {
                                     Key::Borrowed("mayGetAvailability"),
                                     Value::Bool(
                                         has_availability_permission
-                                            && (can_query_accounts
+                                            && (access_token.may_query_any_account()
                                                 || principal.is_same_tenant(access_token)),
                                     ),
                                 ),

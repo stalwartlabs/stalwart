@@ -427,12 +427,16 @@ impl From<EventWriteError> for DavError {
             EventWriteError::ScheduleTagMismatch => DavError::Code(StatusCode::PRECONDITION_FAILED),
             EventWriteError::UserData(err) => user_data_error(err),
             EventWriteError::TooManyRecipients => DavError::Condition(DavErrorCondition::new(
-                StatusCode::PRECONDITION_FAILED,
+                StatusCode::FORBIDDEN,
                 CalCondition::MaxAttendeesPerInstance,
             )),
             EventWriteError::Scheduling(precondition, err) => DavError::Condition(
                 DavErrorCondition::new(
-                    StatusCode::PRECONDITION_FAILED,
+                    if precondition == SchedulingPrecondition::MaxAttendeesPerInstance {
+                        StatusCode::FORBIDDEN
+                    } else {
+                        StatusCode::PRECONDITION_FAILED
+                    },
                     match precondition {
                         SchedulingPrecondition::SameOrganizerInAllComponents => {
                             CalCondition::SameOrganizerInAllComponents

@@ -304,7 +304,7 @@ pub(super) async fn write_associated(
 
 pub(super) fn fai_message(
     content: &MessageContent,
-    rule_size_limit: Option<u64>,
+    rule_size_limit: u64,
 ) -> Result<FaiMessage, ItemError> {
     fai_record(content, rule_size_limit, FaiKind::Associated).map_err(|err| match err {
         FaiRecordError::Attachments => ItemError::AssociatedAttachments,

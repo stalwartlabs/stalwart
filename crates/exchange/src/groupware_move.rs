@@ -25,7 +25,7 @@ use groupware::{
     calendar::{
         CalendarEvent, CalendarEventContent, SupportedComponent,
         alerts::DefaultAlertsResolver,
-        attendee_view::{AttendeeViewResolver, AttendeeViewTarget},
+        attendee_view::{AttendeeView, AttendeeViewResolver, AttendeeViewTarget},
         privacy::EventViewer,
         schedule::{AlarmTasks, EventAlarmScheduler},
         storage::{DirectChangeNotification, NotificationQuota},
@@ -358,6 +358,20 @@ impl<'x> GroupwareMover<'x> {
             .names
             .iter()
             .any(|name| name.parent_id == self.to);
+        if AttendeeView::is_widened_by_refiling(
+            flags,
+            EventViewer::new(is_owner),
+            resources,
+            self.access_token,
+            event.inner.calendar_ids(),
+            event
+                .inner
+                .calendar_ids()
+                .filter(|calendar_id| *calendar_id != self.from)
+                .chain((!filed).then_some(self.to)),
+        ) {
+            return Ok(GroupwareMove::Refused(WriteFailure::Forbidden));
+        }
         if !filed
             && let Err(err) = assert_unique_event_uid(
                 resources,

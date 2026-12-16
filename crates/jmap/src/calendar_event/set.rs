@@ -59,11 +59,13 @@ use groupware::{
         CalendarEvent, CalendarEventContent, CalendarEventData, EVENT_DRAFT, EVENT_HIDE_ATTENDEES,
         EVENT_INVITE_OTHERS, EVENT_INVITE_SELF,
         alerts::{DefaultAlertsResolver, DefaultAlertsView, ICalendarDefaultAlerts},
+        attendee_view::AttendeeView,
         expand::{CalendarEventExpansion, ComponentRecurrenceId, RecurrenceKey, resolve_local},
         identity::{CalendarAddresses, ParticipantIdentityAddresses},
         index::ICalendarObjectUid,
         itip::ItipSendStatus,
         notification::{NotificationAudience, may_have_viewers},
+        participants::AttendeeCount,
         privacy::{EventPrivacy, EventViewer},
         rights::{EventAcl, EventChanges},
         schedule::{AlarmTasks, EventAlarmScheduler, EventAlarmUsers},
@@ -983,6 +985,7 @@ impl CalendarEventSet for Server {
                     .groupware
                     .max_ical_attendees_per_instance
                     .saturating_sub(hidden_additions.map_or(0, |additions| additions.ignored)),
+                Some(&previous_event),
             ) {
                 update.fail(&mut response, err);
                 continue 'update;
@@ -1032,6 +1035,31 @@ impl CalendarEventSet for Server {
                     );
                     continue 'update;
                 }
+            }
+            if (new_calendar_event
+                .added_calendar_ids(calendar_event.inner)
+                .next()
+                .is_some()
+                || new_calendar_event
+                    .removed_calendar_ids(calendar_event.inner)
+                    .next()
+                    .is_some())
+                && AttendeeView::is_widened_by_refiling(
+                    calendar_event.inner.flags.to_native(),
+                    EventViewer::new(is_owner),
+                    &cache,
+                    access_token,
+                    calendar_event.inner.calendar_ids(),
+                    new_calendar_event.calendar_ids(),
+                )
+            {
+                update.fail(
+                    &mut response,
+                    SetError::forbidden().with_description(
+                        "Moving this event would reveal participants hidden from you.",
+                    ),
+                );
+                continue 'update;
             }
 
             // Check size and quota
@@ -1853,9 +1881,11 @@ impl CalendarEventSet for Server {
             clamp_created(&mut ical, now);
         }
 
-        if let Err(err) =
-            assert_participants_limit(&ical, self.core.groupware.max_ical_attendees_per_instance)
-        {
+        if let Err(err) = assert_participants_limit(
+            &ical,
+            self.core.groupware.max_ical_attendees_per_instance,
+            None,
+        ) {
             return Ok(Err(err));
         }
 
@@ -2174,15 +2204,12 @@ fn clamp_created(ical: &mut ICalendar, timestamp: i64) {
 fn assert_participants_limit(
     ical: &ICalendar,
     max_participants: usize,
+    previous: Option<&ICalendar>,
 ) -> Result<(), SetError<JSCalendarProperty<Id>>> {
-    if ical.components.iter().any(|component| {
-        component
-            .entries
-            .iter()
-            .filter(|entry| entry.name == ICalendarProperty::Attendee)
-            .count()
-            > max_participants
-    }) {
+    let participants = ical.max_attendees_per_component();
+    if participants > max_participants
+        && previous.is_none_or(|previous| participants > previous.max_attendees_per_component())
+    {
         Err(SetError::invalid_properties()
             .with_property(JSCalendarProperty::Participants)
             .with_description(format!(

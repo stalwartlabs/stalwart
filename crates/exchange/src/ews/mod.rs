@@ -171,7 +171,7 @@ impl EwsHandler for Server {
         match &envelope.request {
             EwsRequest::GetServerTimeZones(request) => Ok(get_server_time_zones(&ctx, request)),
             EwsRequest::ConvertId(request) => Ok(convert_id(&ctx, request)),
-            EwsRequest::GetFolder(request) => get_folder(self, &ctx, request).await,
+            EwsRequest::GetFolder(request) => get_folder(self, &ctx, caller, request).await,
             EwsRequest::FindFolder(request) => find_folder(self, &ctx, request).await,
             EwsRequest::GetItem(request) => get_item(self, &ctx, request).await,
             EwsRequest::ExportItems(request) => export_items(self, &ctx, request).await,

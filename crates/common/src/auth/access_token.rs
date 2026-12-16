@@ -685,6 +685,18 @@ impl AccessToken {
             || self.has_permission(Permission::Impersonate)
     }
 
+    pub fn may_query_any_account(&self) -> bool {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.inner.tenant_id.is_some() {
+            return false;
+        }
+        // SPDX-SnippetEnd
+        self.has_permission(Permission::SysAccountQuery)
+    }
+
     pub fn is_account_id(&self, account_id: u32) -> bool {
         self.inner.account_id == account_id
     }

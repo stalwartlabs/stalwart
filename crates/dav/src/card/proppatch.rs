@@ -170,12 +170,16 @@ impl CardPropPatchRequestHandler for Server {
                 .to_unarchived::<AddressBook>()
                 .caused_by(trc::location!())?;
             let personal_id = access_token.personal_id(account_id, Collection::AddressBook);
+            let is_member = access_token.is_member(account_id);
 
             // Apply live properties
             let new_book = if has_live_changes {
                 let mut new_book = archive
                     .deserialize::<AddressBook>()
                     .caused_by(trc::location!())?;
+                if is_member {
+                    new_book.inherit_owner_preferences(account_id, personal_id);
+                }
                 for op in request.ops {
                     match op {
                         PropertyUpdateOp::Set(value) => self.apply_addressbook_properties(
@@ -224,6 +228,9 @@ impl CardPropPatchRequestHandler for Server {
                         .caused_by(trc::location!())?;
                 }
                 if let Some(mut new_book) = new_book {
+                    if is_member {
+                        new_book.sync_owner_preferences(account_id, personal_id);
+                    }
                     if let Some(dead_write) = &dead_write {
                         new_book.set_metadata_kinds(dead_write.kinds);
                     }

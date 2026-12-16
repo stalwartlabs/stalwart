@@ -6,7 +6,7 @@
 
 use super::{
     context::EasContext,
-    device::{PolicyKey, WipeState, stored_eas_device},
+    device::{PolicyKey, WipeState},
     response::EasResponse,
 };
 use crate::store::eas::EasStore;
@@ -132,31 +132,18 @@ async fn eas_policy(
         });
     }
 
-    let stored = stored_eas_device(server, ctx.account_id, ctx.device.slot)
-        .await?
-        .map(|device| PolicyKey::from_stored(device.policy_key));
-    match (stored, policy.policy_key) {
-        (Some(PolicyKey::Temporary(issued)), Some(sent)) if issued == sent => {
-            let key = PolicyKey::new_permanent();
-            server
-                .update_eas_device(ctx.device_account, ctx.device.slot, |device| {
-                    device.policy_key = key;
-                })
-                .await?;
-            Ok(PolicyResponse {
-                policy_type: POLICY_TYPE_WBXML,
-                status: PolicyStatus::SUCCESS,
-                policy_key: Some(key),
-                document: None,
-            })
-        }
-        _ => Ok(PolicyResponse {
-            policy_type: POLICY_TYPE_WBXML,
-            status: PolicyStatus::WRONG_POLICY_KEY,
-            policy_key: None,
-            document: None,
-        }),
-    }
+    let key = PolicyKey::new_permanent();
+    server
+        .update_eas_device(ctx.device_account, ctx.device.slot, |device| {
+            device.policy_key = key;
+        })
+        .await?;
+    Ok(PolicyResponse {
+        policy_type: POLICY_TYPE_WBXML,
+        status: PolicyStatus::SUCCESS,
+        policy_key: Some(key),
+        document: None,
+    })
 }
 
 fn encode(ctx: &EasContext<'_>, response: &ProvisionResponse<'_>) -> EasResponse {

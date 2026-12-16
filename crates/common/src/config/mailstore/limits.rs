@@ -8,7 +8,7 @@ use jmap_proto::{
     error::set::{SetError, SetErrorType},
     object::email::EmailProperty,
 };
-use mail_parser::Message;
+use mail_parser::{Message, PartFlags};
 use std::fmt::Display;
 use types::keyword::Keyword;
 
@@ -32,6 +32,7 @@ pub enum EmailLimitError {
     TooManyHeaders { max: usize },
     TooManyMessageHeaders { max: usize },
     HeaderTooLarge { max: usize },
+    HeaderLimitReached,
 }
 
 impl EmailLimits {
@@ -142,6 +143,11 @@ impl EmailLimits {
             Err(EmailLimitError::HeaderTooLarge {
                 max: self.header_size,
             })
+        } else if message
+            .parts()
+            .any(|part| part.flags().contains(PartFlags::HEADER_LIMIT))
+        {
+            Err(EmailLimitError::HeaderLimitReached)
         } else {
             Ok(())
         }
@@ -163,7 +169,8 @@ impl From<EmailLimitError> for SetError<EmailProperty> {
             }
             EmailLimitError::TooManyHeaders { .. }
             | EmailLimitError::TooManyMessageHeaders { .. }
-            | EmailLimitError::HeaderTooLarge { .. } => SetError::too_large(),
+            | EmailLimitError::HeaderTooLarge { .. }
+            | EmailLimitError::HeaderLimitReached => SetError::too_large(),
         }
         .with_description(err.to_string())
     }
@@ -192,6 +199,12 @@ impl Display for EmailLimitError {
             }
             EmailLimitError::HeaderTooLarge { max } => {
                 write!(f, "An email header cannot exceed {max} bytes.")
+            }
+            EmailLimitError::HeaderLimitReached => {
+                write!(
+                    f,
+                    "An email exceeds the header field, size or value limits in one of its parts."
+                )
             }
         }
     }

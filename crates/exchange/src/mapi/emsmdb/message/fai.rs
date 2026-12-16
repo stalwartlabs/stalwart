@@ -103,18 +103,25 @@ pub(crate) fn creation_stamp() -> FileTime {
 
 pub(crate) fn fai_record(
     content: &MessageContent,
-    rule_size_limit: Option<u64>,
+    rule_size_limit: u64,
     kind: FaiKind,
 ) -> Result<FaiMessage, FaiRecordError> {
     if !content.attachments.is_empty() {
         return Err(FaiRecordError::Attachments);
     }
-    if let Some(limit) = rule_size_limit
-        && let Some(OwnedPropValue::Binary(condition)) = content
-            .props
-            .get_any(PropKeyRef::Tag(tags::EXTENDED_RULE_MESSAGE_CONDITION.id()))
-        && u64::try_from(condition.len()).unwrap_or(u64::MAX) > limit
-    {
+    let rule_size = [
+        tags::EXTENDED_RULE_MESSAGE_CONDITION,
+        tags::EXTENDED_RULE_MESSAGE_ACTIONS,
+    ]
+    .into_iter()
+    .filter_map(
+        |tag| match content.props.get_any(PropKeyRef::Tag(tag.id())) {
+            Some(OwnedPropValue::Binary(value)) => Some(value.len()),
+            _ => None,
+        },
+    )
+    .fold(0usize, usize::saturating_add);
+    if u64::try_from(rule_size).unwrap_or(u64::MAX) > rule_size_limit {
         return Err(FaiRecordError::RuleTooLarge);
     }
     let message_class = match content

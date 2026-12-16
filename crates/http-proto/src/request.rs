@@ -6,15 +6,19 @@
 
 use std::{borrow::Cow, time::Duration};
 
-use compact_str::{CompactString, ToCompactString};
+use compact_str::{CompactString, ToCompactString, format_compact};
 use http_body_util::BodyExt;
-use hyper::body::Body;
+use hyper::{
+    body::Body,
+    header::{AUTHORIZATION, COOKIE, HeaderMap, PROXY_AUTHORIZATION},
+};
 
 use crate::HttpRequest;
 
 const MIN_FIRST_BODY_ALLOCATION: usize = 4 * 1024;
 const MIN_BODY_GROWTH: usize = 64 * 1024;
 const BODY_GROWTH_FACTOR: usize = 4;
+const REDACTED: &str = "[redacted]";
 #[cfg(not(stalwart_tests))]
 const BODY_FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(stalwart_tests)]
@@ -81,14 +85,7 @@ pub async fn fetch_body(
                 trc::event!(
                     Http(trc::HttpEvent::RequestBody),
                     SpanId = session_id,
-                    Headers = req
-                        .headers()
-                        .iter()
-                        .map(|(k, v)| trc::Value::Array(vec![
-                            k.as_str().to_compact_string().into(),
-                            v.to_str().unwrap_or_default().to_compact_string().into()
-                        ]))
-                        .collect::<Vec<_>>(),
+                    Headers = trace_headers(req.headers()),
                     Contents =
                         CompactString::from(std::str::from_utf8(&bytes).unwrap_or("[binary data]")),
                     Size = bytes.len(),
@@ -103,17 +100,36 @@ pub async fn fetch_body(
     trc::event!(
         Http(trc::HttpEvent::RequestBody),
         SpanId = session_id,
-        Headers = req
-            .headers()
-            .iter()
-            .map(|(k, v)| trc::Value::Array(vec![
-                k.as_str().to_compact_string().into(),
-                v.to_str().unwrap_or_default().to_compact_string().into()
-            ]))
-            .collect::<Vec<_>>(),
+        Headers = trace_headers(req.headers()),
         Contents = CompactString::from(std::str::from_utf8(&bytes).unwrap_or("[binary data]")),
         Size = bytes.len(),
     );
 
     bytes.into()
 }
+
+fn trace_headers(headers: &HeaderMap) -> Vec<trc::Value> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = value.to_str().unwrap_or_default();
+            let value = if name == AUTHORIZATION || name == PROXY_AUTHORIZATION {
+                value
+                    .split_once(' ')
+                    .map_or(CompactString::const_new(REDACTED), |(scheme, _)| {
+                        format_compact!("{scheme} {REDACTED}")
+                    })
+            } else if name == COOKIE {
+                CompactString::const_new(REDACTED)
+            } else {
+                value.to_compact_string()
+            };
+            trc::Value::Array(vec![name.as_str().to_compact_string().into(), value.into()])
+        })
+        .collect()
+}
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../stalwart-tests/unit/http-proto/src/request/tests.rs"]
+mod tests;

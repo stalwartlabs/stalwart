@@ -18955,7 +18955,7 @@ impl Pickle for Calendar {
         let field2: u64 = if block.has(2) {
             Pickle::unpickle(stream)?
         } else {
-            20u64
+            100u64
         };
         let field3: u64 = if block.has(3) {
             Pickle::unpickle(stream)?
@@ -19082,7 +19082,7 @@ impl Default for Calendar {
         Self {
             default_display_name: Some("Stalwart Calendar ({account})".to_string()),
             default_href_name: Some("default".to_string()),
-            max_attendees: 20u64,
+            max_attendees: 100u64,
             max_recurrence_expansions: 3000u64,
             max_i_calendar_size: 524288,
             max_calendars: Some(250u64),

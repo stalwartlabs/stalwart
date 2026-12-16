@@ -8,6 +8,7 @@ use mail_parser::HeaderName;
 use std::fmt::Display;
 
 use self::{expr::Expression, instruction::CompilerState};
+use crate::regex::{CompiledRegex, RegexError};
 
 use super::{
     CompileError, ErrorType, Glob, RawValue, Regex, Value,
@@ -538,8 +539,18 @@ impl CompilerState<'_> {
                             continue;
                         }
                     };
-                    match crate::regex::build(&expr) {
-                        Ok(_) => keys.push(Value::Regex(Regex::new(expr))),
+                    match CompiledRegex::build(&expr, self.compiler.regex_dialect).and_then(
+                        |compiled| {
+                            self.regex_weight =
+                                self.regex_weight.saturating_add(compiled.cost.compile);
+                            if self.regex_weight <= self.compiler.max_regex_weight {
+                                Ok(())
+                            } else {
+                                Err(RegexError::TooComplex)
+                            }
+                        },
+                    ) {
+                        Ok(()) => keys.push(Value::Regex(Regex::new(expr))),
                         Err(err) => {
                             return Err(self
                                 .tokens

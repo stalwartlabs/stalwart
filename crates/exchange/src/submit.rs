@@ -51,7 +51,6 @@ pub struct Submission<'x> {
     pub instance: &'x Arc<ServerInstance>,
     pub session_id: u64,
     pub message: Outgoing,
-    pub recipients: Recipients,
     pub options: SubmitOptions,
 }
 
@@ -116,12 +115,6 @@ pub enum AfterSend {
     Delete {
         from: u32,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Recipients {
-    Headers,
-    Explicit(Vec<String>),
 }
 
 #[derive(Debug)]
@@ -258,7 +251,6 @@ impl ExchangeSubmit for Server {
             instance,
             session_id,
             message,
-            recipients,
             options,
         } = submission;
         if !access_token.is_member(account_id)
@@ -275,7 +267,7 @@ impl ExchangeSubmit for Server {
             session_id,
             options,
         };
-        match tokio::spawn(task.run(message, recipients)).await {
+        match tokio::spawn(task.run(message)).await {
             Ok(result) => result,
             Err(_) => Err(trc::EventType::Server(trc::ServerEvent::ThreadError)
                 .into_err()
@@ -361,11 +353,7 @@ impl SubmitOnce {
 }
 
 impl SubmitTask {
-    async fn run(
-        self,
-        message: Outgoing,
-        recipients: Recipients,
-    ) -> trc::Result<Result<Submitted, SubmitError>> {
+    async fn run(self, message: Outgoing) -> trc::Result<Result<Submitted, SubmitError>> {
         let claim = match self.options.once {
             Some(once) => match once
                 .claim(&self.server, self.access_token.account_id())
@@ -377,7 +365,7 @@ impl SubmitTask {
             },
             None => None,
         };
-        let queued = self.enqueue(message, recipients).await;
+        let queued = self.enqueue(message).await;
         if let Some(key) = &claim {
             if matches!(queued, Ok(Ok(_))) {
                 SubmitOnce::mark_sent(&self.server, key).await;
@@ -394,7 +382,6 @@ impl SubmitTask {
     async fn enqueue(
         &self,
         message: Outgoing,
-        recipients: Recipients,
     ) -> trc::Result<Result<(QueueId, AfterQueue), SubmitError>> {
         let server = &self.server;
         let account_id = self.account_id;
@@ -444,14 +431,9 @@ impl SubmitTask {
             Disposition::Stored { .. } => FromName::AsWritten,
             Disposition::Discard | Disposition::SaveCopy(_) => FromName::Account,
         };
-        let envelope = match Envelope::parse(
-            &raw,
-            &account,
-            caller.as_ref(),
-            recipients,
-            from_name,
-            || server.core.network.message_id(),
-        ) {
+        let envelope = match Envelope::parse(&raw, &account, caller.as_ref(), from_name, || {
+            server.core.network.message_id()
+        }) {
             Ok(envelope) => envelope,
             Err(err) => {
                 if let SubmitError::Recipients(invalid) = &err {
@@ -747,7 +729,6 @@ impl Envelope {
         raw: &[u8],
         account: &AccountInfo,
         caller: Option<&AccountInfo>,
-        recipients: Recipients,
         from_name: FromName,
         message_id: impl FnOnce() -> String,
     ) -> Result<Self, SubmitError> {
@@ -823,34 +804,21 @@ impl Envelope {
 
         let mut rcpt_to = Vec::new();
         let mut invalid = Vec::new();
-        match recipients {
-            Recipients::Headers => {
-                for list in headers
-                    .all_to()
-                    .chain(headers.all_cc())
-                    .chain(headers.all_bcc())
-                {
-                    for mailbox in list.mailboxes() {
-                        match mailbox.address().and_then(sanitize_envelope_address) {
-                            Some(address) => rcpt_to.push(address),
-                            None => invalid.push(RejectedRecipient::invalid(
-                                mailbox
-                                    .address()
-                                    .or(mailbox.name())
-                                    .unwrap_or_default()
-                                    .into(),
-                            )),
-                        }
-                    }
-                }
-            }
-            Recipients::Explicit(addresses) => {
-                rcpt_to.reserve(addresses.len());
-                for address in addresses {
-                    match sanitize_envelope_address(&address) {
-                        Some(address) => rcpt_to.push(address),
-                        None => invalid.push(RejectedRecipient::invalid(address.into_boxed_str())),
-                    }
+        for list in headers
+            .all_to()
+            .chain(headers.all_cc())
+            .chain(headers.all_bcc())
+        {
+            for mailbox in list.mailboxes() {
+                match mailbox.address().and_then(sanitize_envelope_address) {
+                    Some(address) => rcpt_to.push(address),
+                    None => invalid.push(RejectedRecipient::invalid(
+                        mailbox
+                            .address()
+                            .or(mailbox.name())
+                            .unwrap_or_default()
+                            .into(),
+                    )),
                 }
             }
         }
@@ -928,7 +896,7 @@ impl Envelope {
     }
 }
 
-fn extend_without(out: &mut Vec<u8>, raw: &[u8], removed: &[Range<usize>]) {
+pub(crate) fn extend_without(out: &mut Vec<u8>, raw: &[u8], removed: &[Range<usize>]) {
     let mut position = 0;
     for range in removed {
         if let Some(kept) = raw.get(position..range.start) {
