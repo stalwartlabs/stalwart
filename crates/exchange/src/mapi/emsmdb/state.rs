@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -677,13 +677,19 @@ impl EmsmdbState {
     }
 
     pub fn attach_staged(&mut self, from: Handle, mailbox_id: u32, message: u64, id: u32) {
-        let own = matches!(self.get(from), Some(ServerObject::Message(_))).then_some(from.index());
+        let own =
+            matches!(self.get(from), Some(ServerObject::Message(object)) if object.path.is_empty())
+                .then_some(from.index());
         let targets = self
             .objects
             .iter_mut()
             .enumerate()
             .filter_map(|(index, slot)| match slot.object.as_mut()? {
-                ServerObject::Message(_) if own.is_some_and(|own| own != index) => None,
+                ServerObject::Message(object)
+                    if object.path.is_empty() && own.is_some_and(|own| own != index) =>
+                {
+                    None
+                }
                 object => object.message_object_mut(),
             });
         for target in targets {

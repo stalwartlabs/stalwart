@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -191,7 +191,7 @@ impl InMemorySwapStore {
             #[cfg(feature = "keep")]
             CacheSwapStore::Keep(client) => Ok(ChunkStore::Keep(client)),
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(all(feature = "enterprise", feature = "redis"))]
             CacheSwapStore::Sharded(store) => match store.get_store(route) {

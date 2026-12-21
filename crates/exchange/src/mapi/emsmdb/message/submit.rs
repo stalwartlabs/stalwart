@@ -1,10 +1,14 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{meeting_decline::DeclinedMeeting, save::SaveMode};
+use super::{
+    meeting_counter::ProposedResponse,
+    meeting_decline::DeclinedMeeting,
+    save::{Delivery, SaveMode},
+};
 use crate::{
     folders::{FolderNode, SpecialFolder},
     mail::CommitOutcome,
@@ -220,12 +224,30 @@ impl RopContext<'_, '_> {
             .contains(DataType::CalendarEvent)
             .then(|| DeclinedMeeting::of(&content))
             .flatten();
+        let counter = match ProposedResponse::of(&content)? {
+            Some(proposed) => Some(
+                Box::pin(self.response_counter(&content, message.mailbox_id, proposed))
+                    .await?
+                    .message
+                    .to_string(),
+            ),
+            None => None,
+        };
+        let forward = Box::pin(self.meeting_forward(&content, message.mailbox_id)).await?;
         drop(content);
+        if (counter.is_some() || forward.is_some()) && message.staged.is_none() {
+            message = self.stage_handle(handle).await?;
+        }
+        let delivery = match (&counter, &forward) {
+            (Some(text), _) => Delivery::Counter(text),
+            (None, Some(text)) => Delivery::Forward(text),
+            (None, None) => Delivery::Submit,
+        };
         if route == SubmitRoute::Transport {
             props.delete_after = true;
         }
         if let Some(staged_id) = message.staged {
-            self.commit_staged(&message, staged_id, SaveMode::Checked)
+            self.commit_staged(&message, staged_id, SaveMode::Checked, delivery)
                 .await?;
             message = self.message_object(handle)?;
             check_submittable(&message)?;
@@ -247,7 +269,7 @@ impl RopContext<'_, '_> {
             && route == SubmitRoute::Transport
             && let Some(id) = message.id()
             && let Err(RopError::Internal(err)) = self
-                .remove_message_ids(message.mailbox_id, message.folder, &[id.to_eid()])
+                .remove_message_ids(message.mailbox_id, message.folder, &[id.to_eid()], None)
                 .await
         {
             trc::error!(err.details("MAPI transport copy removal failed"));

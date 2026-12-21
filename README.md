@@ -54,7 +54,7 @@ Key features:
     * Inbound throttling and filtering with granular configuration rules, sieve scripting, MTA hooks and milter integration.
     * Distributed virtual queues with delayed delivery, priority delivery, quotas, routing rules and throttling support.
     * Envelope rewriting and message modification.
-  - Microsoft Exchange (drop-in replacement for Outlook and ActiveSync clients):
+  - Microsoft Exchange protocols (Outlook and ActiveSync clients):
     * [MAPI over HTTP](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcmapihttp/d502edcf-0b22-42f2-8500-019f00d60245) for classic Outlook for Windows, in cached and online mode.
     * Exchange Web Services (EWS) for Outlook for Mac and Apple Mail, Calendar and Contacts.
     * [Exchange ActiveSync](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-ashttp/4cbf28dc-2876-41c6-9d87-ba9db86cd40d) 14.1 and 16.1 for phones and tablets.
@@ -221,4 +221,4 @@ Each file in this project contains a license notice at the top, indicating the a
 
 ## Copyright
 
-Copyright (C) 2020, Stalwart Labs LLC
+Copyright (C) 2020, Stalwart Labs

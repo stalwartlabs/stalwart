@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -265,6 +265,8 @@ impl<'x, T: JmapObject> ResolveSetReference for SetRequest<'x, T> {
         max_depth: usize,
         eval_strings: bool,
     ) -> trc::Result<()> {
+        self.validate(response.max_objects_in_set)?;
+
         // Resolve create references
         if let Some(create) = &mut self.create {
             let mut graph = AHashMap::new();
@@ -415,6 +417,9 @@ impl ResolveReference for GetSearchSnippetRequest {
 
 impl ResolveReference for BlobUploadRequest {
     fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
+        if self.create.len() > response.max_objects_in_set {
+            return Err(trc::JmapEvent::RequestTooLarge.into_err());
+        }
         let mut graph = AHashMap::<String, Vec<String>>::new();
         for (create_id, object) in self.create.iter_mut() {
             for data in &mut object.data {

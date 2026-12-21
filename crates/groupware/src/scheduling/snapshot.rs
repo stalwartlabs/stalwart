@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -11,9 +11,9 @@ use crate::scheduling::{
     RecurrenceId,
 };
 use ahash::AHashMap;
-use calcard::common::DateTimeResult;
+use calcard::common::{DateTimeResult, PartialDateTime, timezone::Tz};
 use calcard::icalendar::{
-    ICalendar, ICalendarDuration, ICalendarParameterName, ICalendarParameterValue,
+    ICalendar, ICalendarDuration, ICalendarEntry, ICalendarParameterName, ICalendarParameterValue,
     ICalendarParticipationStatus, ICalendarProperty, ICalendarScheduleAgentValue, ICalendarValue,
     Uri,
 };
@@ -400,7 +400,7 @@ impl<'x> ItipSnapshots<'x> {
             })
     }
 
-    pub fn main_instance(&self) -> Option<&ItipSnapshot<'_>> {
+    pub fn main_instance(&self) -> Option<&ItipSnapshot<'x>> {
         self.components.get(&InstanceId::Main)
     }
 
@@ -528,6 +528,34 @@ impl<'x> ItipSnapshots<'x> {
 
         fields
     }
+
+    pub fn build_reply_summary(
+        &self,
+        instance_ids: &[impl Borrow<InstanceId>],
+        include_guests: Option<&Organizer<'_>>,
+        reply: &ICalendar,
+    ) -> Vec<ItipField> {
+        let mut fields = self.build_instances_summary(instance_ids, include_guests, &[]);
+        for comment in reply
+            .components
+            .iter()
+            .filter(|component| component.component_type.is_scheduling_object())
+            .flat_map(|component| component.entries.iter())
+            .filter(|entry| entry.name == ICalendarProperty::Comment)
+            .filter_map(|entry| entry.values.first().and_then(|value| value.as_text()))
+        {
+            if !fields.iter().any(|field| {
+                field.name == ICalendarProperty::Comment
+                    && matches!(&field.value, ItipValue::Text(text) if text == comment)
+            }) {
+                fields.push(ItipField {
+                    name: ICalendarProperty::Comment,
+                    value: ItipValue::Text(comment.to_string()),
+                });
+            }
+        }
+        fields
+    }
 }
 
 const SUMMARY_IDENTITY: [ICalendarProperty; 4] = [
@@ -538,6 +566,25 @@ const SUMMARY_IDENTITY: [ICalendarProperty; 4] = [
 ];
 
 impl<'x> ItipSnapshot<'x> {
+    pub(crate) fn recurrence_entry(
+        &self,
+        recurrence_id: &RecurrenceId,
+    ) -> Option<&'x ICalendarEntry> {
+        self.comp.entries.get(usize::from(recurrence_id.entry_id))
+    }
+
+    pub(crate) fn has_known_recurrence_zone(&self, entry: &ICalendarEntry) -> bool {
+        entry
+            .values
+            .first()
+            .and_then(ICalendarValue::as_partial_date_time)
+            .is_some_and(PartialDateTime::has_zone)
+            || self
+                .recurrence_time
+                .and_then(|time| Tz::from_id(time.tz_id))
+                .is_some_and(|tz| !tz.is_floating())
+    }
+
     pub fn length(&self) -> Option<ICalendarDuration> {
         let mut start = None;
         let mut end = None;
@@ -594,7 +641,8 @@ impl<'x> ItipSnapshot<'x> {
     pub fn local_attendee(&self) -> Option<&Attendee<'_>> {
         self.attendees
             .iter()
-            .find(|attendee| attendee.email.is_local)
+            .filter(|attendee| attendee.email.is_local)
+            .min_by_key(|attendee| attendee.local_order())
     }
 
     pub fn external_attendees(&self) -> impl Iterator<Item = &Attendee<'_>> + '_ {

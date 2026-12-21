@@ -1,15 +1,15 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::blob::download::BlobDownload;
+use crate::{api::budget::GetBudget, blob::download::BlobDownload};
 use calcard::{
     icalendar::ICalendar,
     jscalendar::{JSCALENDAR_VERSION, JSCalendar, JSCalendarProperty, import::ImportOptions},
 };
-use common::{Server, auth::AccessToken};
+use common::{Server, auth::AccessToken, network::memory::MemoryReservation};
 use jmap_proto::{
     method::parse::{ParseRequest, ParseResponse},
     object::calendar_event::CalendarEvent,
@@ -24,6 +24,7 @@ pub trait CalendarEventParse: Sync + Send {
         &self,
         request: ParseRequest<CalendarEvent>,
         access_token: &AccessToken,
+        reservation: &mut MemoryReservation,
     ) -> impl Future<Output = trc::Result<ParseResponse<CalendarEvent>>> + Send;
 }
 
@@ -32,6 +33,7 @@ impl CalendarEventParse for Server {
         &self,
         request: ParseRequest<CalendarEvent>,
         access_token: &AccessToken,
+        reservation: &mut MemoryReservation,
     ) -> trc::Result<ParseResponse<CalendarEvent>> {
         if request.blob_ids.len() > self.core.jmap.calendar_parse_max_items {
             return Err(trc::JmapEvent::RequestTooLarge.into_err());
@@ -50,6 +52,7 @@ impl CalendarEventParse for Server {
             not_found: vec![],
         };
 
+        let mut budget = GetBudget::new(reservation);
         for blob_id in request.blob_ids.into_valid() {
             // Fetch raw message to parse
             let raw_ical = match self.blob_download(&blob_id, access_token).await? {
@@ -59,11 +62,26 @@ impl CalendarEventParse for Server {
                     continue;
                 }
             };
+            if raw_ical.len() > self.core.jmap.request_max_size {
+                response.not_parsable.push(blob_id);
+                continue;
+            }
+            let mut file = budget.add_file(raw_ical.len())?;
             let Ok(ical) = ICalendar::parse(std::str::from_utf8(&raw_ical).unwrap_or_default())
             else {
+                budget.release_file(file);
                 response.not_parsable.push(blob_id);
                 continue;
             };
+            budget.add_parsed(
+                &mut file,
+                ical.components.len(),
+                ical.components
+                    .iter()
+                    .flat_map(|component| &component.entries)
+                    .map(|entry| 1 + entry.params.len() + entry.values.len())
+                    .sum(),
+            )?;
             let Some(Value::Array(mut js_calendar_entries)) = ical
                 .into_jscalendar_with::<Id, BlobId, _>(ImportOptions::new())
                 .ok()
@@ -77,6 +95,7 @@ impl CalendarEventParse for Server {
                     })
                 })
             else {
+                budget.release_file(file);
                 response.not_parsable.push(blob_id);
                 continue;
             };
@@ -110,6 +129,7 @@ impl CalendarEventParse for Server {
                 .append(blob_id, Value::Array(js_calendar_entries));
         }
 
+        budget.commit();
         Ok(response)
     }
 }

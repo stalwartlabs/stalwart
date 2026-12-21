@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -175,7 +175,7 @@ impl<T: AsRef<[BroadcastEvent]>> BroadcastBatch<T> {
                             CacheInvalidation::Account(id) => (3u8, *id),
                             CacheInvalidation::DkimSignature(id) => (4u8, *id),
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             CacheInvalidation::Tenant(id) => (5u8, *id),
@@ -184,7 +184,7 @@ impl<T: AsRef<[BroadcastEvent]>> BroadcastBatch<T> {
                             CacheInvalidation::List(id) => (7u8, *id),
                             CacheInvalidation::DomainBrand(id) => (8u8, *id),
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             CacheInvalidation::TenantBrand(id) => (9u8, *id),
@@ -363,7 +363,7 @@ impl BroadcastBatch<&[u8]> {
                             3 => CacheInvalidation::Account(id),
                             4 => CacheInvalidation::DkimSignature(id),
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             5 => CacheInvalidation::Tenant(id),
@@ -372,7 +372,7 @@ impl BroadcastBatch<&[u8]> {
                             7 => CacheInvalidation::List(id),
                             8 => CacheInvalidation::DomainBrand(id),
                             // SPDX-SnippetBegin
-                            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                             // SPDX-License-Identifier: LicenseRef-SEL
                             #[cfg(feature = "enterprise")]
                             9 => CacheInvalidation::TenantBrand(id),

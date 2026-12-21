@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,7 +9,7 @@ use crate::{
     task_manager::{outcome::Outcome, tasks::rebuild_shares::RebuildSharesTask},
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::index_queue::reindex::reindex_telemetry;
@@ -47,7 +47,7 @@ use registry::{
     types::EnumImpl,
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use registry::schema::{enums::TaskTenantMaintenanceType, structs::TaskTenantMaintenance};
@@ -83,7 +83,7 @@ pub(crate) trait MaintenanceTask: Sync + Send {
         task: &TaskAccountMaintenance,
     ) -> impl Future<Output = Outcome> + Send;
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     fn tenant_maintenance(
@@ -120,7 +120,7 @@ impl MaintenanceTask for Server {
     }
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     async fn tenant_maintenance(&self, task: &TaskTenantMaintenance) -> Outcome {
@@ -139,7 +139,7 @@ impl MaintenanceTask for Server {
 async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc::Result<Outcome> {
     match task.maintenance_type {
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         TaskStoreMaintenanceType::ResetTenantQuotas => {
@@ -217,7 +217,7 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
             }
         }
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         TaskStoreMaintenanceType::ReindexTelemetry => {
@@ -307,7 +307,7 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
                 .caused_by(trc::location!())?;
 
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             {
@@ -512,7 +512,7 @@ async fn account_maintenance(
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 async fn tenant_maintenance(server: &Server, task: &TaskTenantMaintenance) -> trc::Result<Outcome> {
@@ -619,7 +619,7 @@ async fn recalculate_quota(server: &Server, account_id: u32) -> trc::Result<()> 
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 async fn recalculate_tenant_quota(server: &Server, tenant_id: u32) -> trc::Result<()> {

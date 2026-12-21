@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -66,6 +66,35 @@ impl WatchProbes {
             Probe::Groupware(probe) => {
                 account.groupware.push(probe);
                 account.groupware_slots.push(slot);
+            }
+        }
+    }
+
+    pub fn set(&mut self, account_id: u32, slot: usize, probe: Probe) {
+        let Some(account) = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.account_id == account_id)
+        else {
+            return self.push(account_id, slot, probe);
+        };
+        match probe {
+            Probe::Mail(probe) => match account.mail_slots.iter().position(|held| *held == slot) {
+                Some(index) => {
+                    account.mail.replace(index, probe);
+                    account.seen = None;
+                }
+                None => self.push(account_id, slot, Probe::Mail(probe)),
+            },
+            Probe::Groupware(probe) => {
+                match account
+                    .groupware_slots
+                    .iter()
+                    .position(|held| *held == slot)
+                {
+                    Some(index) => account.groupware.replace(index, probe),
+                    None => self.push(account_id, slot, Probe::Groupware(probe)),
+                }
             }
         }
     }

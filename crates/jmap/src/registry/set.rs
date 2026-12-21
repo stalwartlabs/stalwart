@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -92,7 +92,7 @@ use utils::{
     outbound::{OutboundPolicy, OutboundTarget},
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::registry::mapping::{
@@ -131,7 +131,7 @@ async fn registry_object_set(
     let is_singleton = (object_flags & OBJ_SINGLETON) != 0;
     let has_account_id = (object_flags & OBJ_FILTER_ACCOUNT) != 0;
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let is_tenant_filtered = set.is_tenant_filtered;
@@ -139,7 +139,7 @@ async fn registry_object_set(
     let can_set_tenant = access_token.tenant_id().is_none();
     // SPDX-SnippetEnd
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let is_tenant_removed =
@@ -187,7 +187,7 @@ async fn registry_object_set(
             .caused_by(trc::location!())?
         {
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             let is_tenant_mismatch = is_tenant_filtered
@@ -268,7 +268,7 @@ async fn registry_object_set(
             let ptr = JsonPointer::new(vec![]);
             let patch = JsonPointerPatch::new(&ptr).with_create(true);
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             let patch = patch.with_can_set_tenant(can_set_tenant);
@@ -289,7 +289,7 @@ async fn registry_object_set(
 
             // Add tenantId for tenant filtered objects
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             if is_tenant_filtered && let Some(tenant_id) = set.access_token.tenant_id() {
@@ -317,7 +317,7 @@ async fn registry_object_set(
                 // Patch object
                 let patch = JsonPointerPatch::new(&ptr).with_create(false);
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 let patch = patch.with_can_set_tenant(can_set_tenant);
@@ -345,7 +345,7 @@ async fn registry_object_set(
         // Validate objects
         let mut tasks = Vec::new();
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let outbound_policy = OutboundPolicy::for_tenant(new_object.inner.member_tenant_id());
@@ -353,7 +353,7 @@ async fn registry_object_set(
         #[cfg(not(feature = "enterprise"))]
         let outbound_policy = OutboundPolicy::Trusted;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if outbound_policy == OutboundPolicy::PublicOnly || new_object.inner.account_id().is_some()
@@ -477,7 +477,7 @@ async fn registry_object_set(
                     BrandTarget {
                         parent: Some(Property::Branding),
                         // SPDX-SnippetBegin
-                        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                         // SPDX-License-Identifier: LicenseRef-SEL
                         #[cfg(feature = "enterprise")]
                         locks: {
@@ -518,7 +518,7 @@ async fn registry_object_set(
                     BrandTarget {
                         parent: None,
                         // SPDX-SnippetBegin
-                        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                         // SPDX-License-Identifier: LicenseRef-SEL
                         #[cfg(feature = "enterprise")]
                         locks: BrandLocks::None,
@@ -535,7 +535,7 @@ async fn registry_object_set(
                 .map(|()| ObjectResponse::default())
             }
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ObjectInner::Alert(alert) => {
@@ -856,7 +856,7 @@ async fn registry_object_set(
             .caused_by(trc::location!())?
             .filter(|object| {
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 let is_tenant_mismatch = is_tenant_filtered
@@ -945,7 +945,7 @@ async fn registry_object_set(
 
     // Finalize cache invalidation
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     server
@@ -1041,7 +1041,7 @@ impl RegistrySet for Server {
         let is_singleton = (object_flags & OBJ_SINGLETON) != 0;
         let has_account_id = (object_flags & OBJ_FILTER_ACCOUNT) != 0;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let is_tenant_filtered =
@@ -1102,7 +1102,7 @@ impl RegistrySet for Server {
             object_type,
             response,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             is_tenant_filtered,
@@ -1219,7 +1219,7 @@ impl RegistrySet for Server {
             | ObjectType::PollResponse
             | ObjectType::MaskedEmail => registry_object_set(set).await,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ObjectType::AiModel
@@ -1238,7 +1238,7 @@ impl RegistrySet for Server {
             | ObjectType::TlsInternalReport => report_set(set).await.map(|set| set.into_response()),
 
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ObjectType::ArchivedItem => super::mapping::archived_item::archived_item_set(set)
@@ -1296,7 +1296,7 @@ impl RegistrySet for Server {
                 .map(|set| set.into_response()),
 
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ObjectType::Metric | ObjectType::Trace => {
@@ -1483,7 +1483,7 @@ impl Modification {
     }
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     fn as_messaging_gateway(&self) -> Option<&MessagingGateway> {
@@ -1586,7 +1586,7 @@ pub(crate) fn map_write_error(err: RegistryWriteResult) -> SetError<Property> {
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 fn tenant_grants_impersonate(tenant: &Tenant) -> bool {

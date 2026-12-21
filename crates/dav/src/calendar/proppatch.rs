@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -120,16 +120,17 @@ impl CalendarPropPatchRequestHandler for Server {
         if !is_owner {
             let (acl, document_id) = if resource.is_container() {
                 let is_personal = request.ops.iter().all(|op| {
+                    let (PropertyUpdateOp::Set(DavPropertyValue { property, .. })
+                    | PropertyUpdateOp::Remove(property)) = op;
                     matches!(
-                        op,
-                        PropertyUpdateOp::Set(DavPropertyValue {
-                            property: DavProperty::CalDav(
-                                CalDavProperty::CalendarColor | CalDavProperty::CalendarOrder
-                            ),
-                            ..
-                        }) | PropertyUpdateOp::Remove(DavProperty::CalDav(
-                            CalDavProperty::CalendarColor | CalDavProperty::CalendarOrder
-                        ))
+                        property,
+                        DavProperty::WebDav(WebDavProperty::DisplayName)
+                            | DavProperty::CalDav(
+                                CalDavProperty::CalendarColor
+                                    | CalDavProperty::CalendarOrder
+                                    | CalDavProperty::CalendarTimezone
+                                    | CalDavProperty::TimezoneId
+                            )
                     )
                 });
                 (

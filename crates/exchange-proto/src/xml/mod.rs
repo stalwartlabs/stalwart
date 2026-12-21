@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,7 +10,7 @@ pub mod writer;
 
 pub use tokenizer::{Attr, Attrs, Token, Tokenizer, line_column};
 pub use value::XmlValue;
-pub use writer::{Base64Sink, XmlWrite, XmlWriter};
+pub use writer::{Base64Sink, NamespaceMap, XmlWrite, XmlWriter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ns {

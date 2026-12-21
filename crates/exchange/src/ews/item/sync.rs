@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -27,7 +27,7 @@ use crate::{
         reply::{RESPONSE_CAPACITY, ews_response},
         task::Tasks,
     },
-    folders::{ContainerClass, FolderNode, shared::shared_root},
+    folders::{ContainerClass, FolderNode, SpecialFolder, shared::shared_root},
     store::{FolderKind, FolderRef},
 };
 use common::Server;
@@ -86,13 +86,14 @@ pub(crate) async fn sync_folder_items(
     let selector = FolderSelector::from(&request.folder);
     let state = request.state.as_deref();
     let prepared = if names_shared_root(ctx, selector) {
-        prepare(ctx, shared_root(), &ContainerClass::Note, state).map_err(SyncError::status)
+        prepare(ctx, shared_root(), &ContainerClass::Note, None, state).map_err(SyncError::status)
     } else {
         match resolve_folder(server, ctx, &tree, selector).await? {
             Ok(entry) if !ctx.access.of(entry.node).reads_items() => {
                 Err(ItemError::Forbidden.status())
             }
-            Ok(entry) => prepare(ctx, entry.node, &entry.class, state).map_err(SyncError::status),
+            Ok(entry) => prepare(ctx, entry.node, &entry.class, entry.special, state)
+                .map_err(SyncError::status),
             Err(status) => Err(status),
         }
     };
@@ -341,6 +342,7 @@ fn prepare(
     ctx: &EwsContext,
     node: FolderNode,
     class: &ContainerClass,
+    special: Option<SpecialFolder>,
     state: Option<&str>,
 ) -> Result<(SyncSource, EwsItemsState), SyncError> {
     let source = match node {
@@ -368,17 +370,27 @@ fn prepare(
     let Some((kind, container)) = node.object_id() else {
         return Err(SyncError::NotSyncable);
     };
+    let initial = || EwsItemsState {
+        container,
+        kind,
+        change_id: 0,
+        after: u32::MAX,
+        pinned: 0,
+        held: RoaringBitmap::new(),
+    };
     let state = match state.filter(|state| !state.is_empty()) {
-        None => EwsItemsState {
-            container,
-            kind,
-            change_id: 0,
-            after: u32::MAX,
-            pinned: 0,
-            held: RoaringBitmap::new(),
-        },
+        None => initial(),
         Some(text) => match EwsItemsState::decode(text) {
             Some(state) if state.container == container && state.kind == kind => state,
+            Some(state)
+                if special.is_some_and(|special| {
+                    special.mailbox_on_write()
+                        && FolderNode::Special(special).object_id()
+                            == Some((state.kind, state.container))
+                }) =>
+            {
+                initial()
+            }
             _ => return Err(SyncError::InvalidState),
         },
     };

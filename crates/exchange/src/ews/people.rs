@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -52,6 +52,7 @@ use exchange_proto::{
     ids::ews::EwsPersonaId,
 };
 use http_proto::HttpResponse;
+use registry::schema::enums::ResourceKind;
 use std::borrow::Cow;
 use types::type_state::DataType;
 
@@ -368,7 +369,11 @@ fn person(query: &GalQuery<'_>, entry: &AbView<'_>) -> bool {
 fn directory_persona(entry: &AbEntry, fields: PersonaFieldSet) -> Option<PersonaEntry<'_>> {
     let principal = entry.principal.account_id()?;
     let id = persona_id(EwsPersonaId::Directory { principal });
-    let mut persona = PersonaEntry::new(fields, id, PersonaKind::Person);
+    let kind = match &entry.resource {
+        Some(resource) if resource.kind == ResourceKind::Room => PersonaKind::Room,
+        _ => PersonaKind::Person,
+    };
+    let mut persona = PersonaEntry::new(fields, id, kind);
     persona.display_name = Some(Cow::Borrowed(&entry.display_name));
     if persona.wants_addresses() {
         let name = Some(&*entry.display_name);

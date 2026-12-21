@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,8 +7,11 @@
 use super::{
     access::LogonAccess,
     execute::{MailboxView, RopContext, RopError, RopResult},
+    message::{fai::fai_props, save::resolved_mime},
     props::{PropBag, PropOut},
+    resolve::DirectoryResolver,
     state::{TableObject, mail_container},
+    store::StoreGuids,
     table::TableRow,
 };
 use crate::{
@@ -17,14 +20,20 @@ use crate::{
     mail::category::{AccountCategories, CategoryNames, CategoryUse},
     mapi::ids::MapiId,
     rules::{
-        RulesWrite, has_rules, load_rule_set, load_rules, map::can_map, rule_addresses, save_rules,
+        RulesWrite, has_rules, load_rule_set, load_rules, map::can_map, reply::server_reply,
+        rule_addresses, save_rules,
     },
-    store::{FolderKind, FolderRef, named::AccountNamedProps},
+    store::{
+        FolderKind, FolderRef,
+        folder::{FaiMessage, FolderStore},
+        named::AccountNamedProps,
+    },
 };
+use common::{Server, auth::AccessToken};
 use email::{cache::mailbox::MailboxCacheAccess, mailbox::INBOX_ID};
 use exchange_proto::{
     common::Utf16Le,
-    ids::Eid,
+    ids::{Eid, ews::EwsObjectId},
     mapi::{
         ErrorCode, MapiLimits,
         prop::{PropTag, PropValue, tags},
@@ -37,10 +46,12 @@ use exchange_proto::{
     },
     rules::{
         Action, DelegateRecipient, DelegateRule, DeliverMode, MAX_VALUES, ManagedRule, MapiRule,
-        Predicate, RuleBody, RuleId, RuleLogic, RuleSet, RuleState,
+        Predicate, RuleBody, RuleId, RuleLogic, RuleSet, RuleState, ServerReply,
     },
 };
+use mail_parser::MessageParser;
 use std::mem;
+use store::write::{Archive, ArchiveBytes};
 use trc::AddContext;
 use types::special_use::SpecialUse;
 
@@ -58,6 +69,7 @@ pub const RULE_COLUMNS: [PropTag; 10] = [
 ];
 
 const RULE_ORGANIZER: &str = "RuleOrganizer";
+const REPLY_TEMPLATE_CLASS: &str = "IPM.Note.Rules.ReplyTemplate.Microsoft";
 const MAILBOX_RULES_PROVIDER: &str = "ExchangeMailboxRules14";
 const UNMAPPED_PROVIDER: &str = "Stalwart Rules";
 const MODIFY_RULES_REPLACE: u8 = 0x01;
@@ -520,6 +532,16 @@ impl RopContext<'_, '_> {
                         None => return Ok(RuleBody::StoredOnly),
                     }
                 }
+                MappedAction::Reply {
+                    folder_id,
+                    message_id,
+                } => match self
+                    .reply_template(view, account_id, folder_id, message_id)
+                    .await?
+                {
+                    Some(reply) => Action::ServerReply(Box::new(reply)),
+                    None => return Ok(RuleBody::StoredOnly),
+                },
             });
         }
         let (Some(conditions), Some(exceptions)) = (
@@ -540,6 +562,52 @@ impl RopContext<'_, '_> {
         } else {
             RuleBody::StoredOnly
         })
+    }
+
+    async fn reply_template(
+        &self,
+        view: &MailboxView,
+        account_id: u32,
+        folder_id: u64,
+        message_id: u64,
+    ) -> trc::Result<Option<ServerReply>> {
+        let (Some(node), Some(id)) = (
+            MapiId::from_eid(Eid::from_le_u64(folder_id))
+                .and_then(|folder| folder.to_folder(&view.exchange)),
+            MapiId::from_eid(Eid::from_le_u64(message_id)).and_then(MapiId::from_client_fai),
+        ) else {
+            return Ok(None);
+        };
+        let (Ok(folder), Some((folder_kind, folder_object))) =
+            (self.fai_folder(account_id, node), node.object_id())
+        else {
+            return Ok(None);
+        };
+        let server = self.request.server;
+        let Some(row) = server
+            .fai_message(account_id, folder, id.id)
+            .await
+            .caused_by(trc::location!())?
+        else {
+            return Ok(None);
+        };
+        let guids = StoreGuids::new(view.exchange.store_instance, account_id);
+        let Some(raw) = reply_template_mime(server, self.request.access_token, guids, &row).await?
+        else {
+            return Ok(None);
+        };
+        let template = EwsObjectId::Associated {
+            account: account_id,
+            folder_kind,
+            folder: folder_object,
+            id: id.id,
+        }
+        .encode()
+        .as_str()
+        .to_string();
+        Ok(MessageParser::new()
+            .parse(&raw)
+            .and_then(|message| server_reply(template, &message).ok()))
     }
 
     async fn mapped_predicates(
@@ -602,7 +670,7 @@ impl RopContext<'_, '_> {
             return Ok(None);
         };
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if self
@@ -706,6 +774,29 @@ impl RopContext<'_, '_> {
 
     pub(super) async fn has_rules(&mut self, account_id: u32) -> trc::Result<bool> {
         has_rules(self.request.server, account_id).await
+    }
+}
+
+pub(crate) async fn reply_template_mime(
+    server: &Server,
+    access_token: &AccessToken,
+    guids: StoreGuids,
+    row: &Archive<ArchiveBytes>,
+) -> trc::Result<Option<Vec<u8>>> {
+    let fai = row.unarchive::<FaiMessage>().caused_by(trc::location!())?;
+    if !fai
+        .message_class
+        .as_str()
+        .eq_ignore_ascii_case(REPLY_TEMPLATE_CLASS)
+    {
+        return Ok(None);
+    }
+    let content = fai_props(fai);
+    let resolver = DirectoryResolver::for_content(server, access_token, &content).await?;
+    match resolved_mime(server, &resolver, &content, guids, None, None) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(RopError::Internal(err)) => Err(err),
+        Err(RopError::Code(_) | RopError::Overflow) => Ok(None),
     }
 }
 

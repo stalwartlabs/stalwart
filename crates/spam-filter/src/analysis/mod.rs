@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -40,7 +40,7 @@ pub mod subject;
 pub mod url;
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 pub mod ai;
@@ -166,8 +166,16 @@ pub(crate) async fn is_trusted_domain(server: &Server, domain: &str, span_id: u6
 }
 
 pub(crate) async fn is_url_redirector(server: &Server, url: &str, span_id: u64) -> bool {
-    if let Some(store) = server.get_lookup_store("url-redirectors") {
-        match store.key_exists(url).await {
+    is_listed(server, "url-redirectors", url, span_id).await
+}
+
+pub(crate) async fn is_url_rewriter(server: &Server, rewriter: &str, span_id: u64) -> bool {
+    is_listed(server, "url-rewriters", rewriter, span_id).await
+}
+
+async fn is_listed(server: &Server, list: &str, key: &str, span_id: u64) -> bool {
+    if let Some(store) = server.get_lookup_store(list) {
+        match store.key_exists(key).await {
             Ok(result) => result,
             Err(err) => {
                 trc::error!(err.span_id(span_id).caused_by(trc::location!()));

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -27,8 +27,8 @@ pub mod types;
 pub mod version;
 
 pub use envelope::{
-    BodyWriter, Envelope, EnvelopeWriter, MessageBodyWriter, MessagesWriter, XmlDecl,
-    parse_request, write_envelope,
+    BodyWriter, Envelope, EnvelopeWriter, MessageBodyWriter, MessagesWriter, STREAM_SEPARATOR,
+    XmlDecl, parse_request, write_envelope,
 };
 pub use fault::{Fault, write_fault};
 pub use header::{ConnectingSid, SoapHeader};

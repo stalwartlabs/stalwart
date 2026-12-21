@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -23,8 +23,8 @@ use crate::{
         Email, InstanceId, ItipEntryValue, ItipError, ItipMessage, ItipSnapshots,
         format::hyperlink,
         inbound::{
-            MergeAction, MergeResult, itip_add_uninvited_attendee, itip_import_message,
-            itip_merge_changes, itip_method, itip_process_message,
+            MergeAction, MergeResult, UninvitedReply, itip_add_uninvited_attendee,
+            itip_import_message, itip_merge_changes, itip_method, itip_process_message,
         },
         itip::{itip_add_tz, itip_build_envelope},
         recipient::RecipientPolicy,
@@ -527,6 +527,7 @@ impl ItipIngest for Server {
                     reply_snapshots,
                     rsvp.attendee.clone(),
                     RecipientPolicy::new(&self.core.groupware, event.flags),
+                    UninvitedReply::Refuse,
                 )
             });
         let changes = match merge {
@@ -623,7 +624,7 @@ impl ItipIngest for Server {
 
         // Microsoft Exchange does not include the organizer in REPLY, assume it is the recipient.
         // This will be validated against the stored event anyway.
-        if itip.components[0]
+        let add_organizer = itip.components[0]
             .property(&ICalendarProperty::Method)
             .and_then(|v| v.values.first())
             .is_some_and(|v| {
@@ -631,28 +632,29 @@ impl ItipIngest for Server {
                     v,
                     ICalendarValue::Method(ICalendarMethod::Reply | ICalendarMethod::Request)
                 )
-            })
-        {
-            for comp in &mut itip.components {
-                if comp.component_type.is_scheduling_object() {
-                    let mut has_organizer = false;
-                    let mut has_attendee = false;
+            });
+        for comp in &mut itip.components {
+            if comp.component_type.is_scheduling_object() {
+                let mut has_organizer = false;
+                let mut has_attendee = false;
 
-                    for entry in &comp.entries {
-                        match entry.name {
-                            ICalendarProperty::Organizer => has_organizer = true,
-                            ICalendarProperty::Attendee => has_attendee = true,
-                            _ => {}
-                        }
+                for entry in &mut comp.entries {
+                    match entry.name {
+                        ICalendarProperty::Organizer => has_organizer = true,
+                        ICalendarProperty::Attendee => has_attendee = true,
+                        _ => continue,
                     }
+                    entry.params.retain(|param| {
+                        !matches!(param.name, ICalendarParameterName::ScheduleForceSend)
+                    });
+                }
 
-                    if has_attendee && !has_organizer {
-                        comp.entries.push(ICalendarEntry {
-                            name: ICalendarProperty::Organizer,
-                            params: vec![],
-                            values: [ICalendarValue::Text(format!("mailto:{recipient}"))].into(),
-                        });
-                    }
+                if add_organizer && has_attendee && !has_organizer {
+                    comp.entries.push(ICalendarEntry {
+                        name: ICalendarProperty::Organizer,
+                        params: vec![],
+                        values: [ICalendarValue::Text(format!("mailto:{recipient}"))].into(),
+                    });
                 }
             }
         }
@@ -679,8 +681,18 @@ impl ItipIngest for Server {
                     ));
                 }
             }
-            ICalendarMethod::Request
-            | ICalendarMethod::Add
+            ICalendarMethod::Request => {
+                if itip_snapshots.organizer.email.email != sender
+                    && !itip_snapshots.components.values().all(|instance| {
+                        instance.attendee_by_email(sender).is_some_and(|attendee| {
+                            attendee.delegated_to.iter().any(|to| to.is_local)
+                        })
+                    })
+                {
+                    return Err(ItipIngestError::Message(ItipError::SenderIsNotOrganizer));
+                }
+            }
+            ICalendarMethod::Add
             | ICalendarMethod::Cancel
             | ICalendarMethod::Publish
             | ICalendarMethod::Declinecounter => {
@@ -696,9 +708,14 @@ impl ItipIngest for Server {
         } else {
             ChangedBy::CalendarAddress(sender.into())
         };
+        let uninvited = match (origin, &changed_by) {
+            (ItipOrigin::Submission, ChangedBy::PrincipalId(_)) => UninvitedReply::Merge,
+            _ => UninvitedReply::Refuse,
+        };
         let is_request = itip_method(&itip)? == &ICalendarMethod::Request;
+        let from_organizer = itip_snapshots.organizer.email.email == sender;
         let booking = booking_policy
-            .filter(|_| is_request)
+            .filter(|_| is_request && from_organizer)
             .map(|policy| BookingRequest {
                 policy,
                 organizer_is_local: matches!(changed_by, ChangedBy::PrincipalId(_)),
@@ -751,6 +768,7 @@ impl ItipIngest for Server {
                     itip_snapshots,
                     sender.to_string(),
                     RecipientPolicy::new(&self.core.groupware, event.flags),
+                    uninvited,
                 )? {
                     MergeResult::Actions(changes) => {
                         self.commit_itip_merge(
@@ -775,6 +793,8 @@ impl ItipIngest for Server {
             } else {
                 Err(ItipIngestError::Message(ItipError::EventNotFound))
             }
+        } else if is_request && !from_organizer {
+            Err(ItipIngestError::Message(ItipError::SenderIsNotOrganizer))
         } else {
             // Verify that auto-adding invitations is allowed
             if auto_add == ItipAutoAdd::Policy
@@ -877,7 +897,7 @@ impl ItipIngest for Server {
         let account_id = account_info.account_id();
         let account = self.account(account_id).await?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         // Validate quota
         #[cfg(feature = "enterprise")]
@@ -1058,7 +1078,7 @@ impl ItipIngest for Server {
 
         let account = self.account(account_id).await?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         // Validate quota
         #[cfg(feature = "enterprise")]

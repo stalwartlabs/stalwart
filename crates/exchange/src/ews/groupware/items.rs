@@ -1,14 +1,22 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{EventView, GroupwareFields, GroupwareKind, VersionedArchives, change_id_of};
+use super::{
+    EventView, GroupwareFields, GroupwareKind, ItemFile, VersionedArchives, archived_send_state,
+    change_id_of,
+};
 use crate::{
-    ews::{context::EwsContext, folder::folder_id, item::ItemError},
+    ews::{
+        context::EwsContext,
+        folder::{folder_id, item_effective_rights},
+        item::ItemError,
+    },
     folders::{FolderNode, access::ViewRights},
-    identity::org_dn,
+    groupware_write::event_flags_send_state,
+    identity::{account_zone, org_dn},
     store::FolderRef,
 };
 use bytes::Bytes;
@@ -20,10 +28,11 @@ use common::{
 use exchange_proto::{
     convert::{
         context::{BodyPreference, ConvertOptions, TnefPolicy},
-        ical::{EventOccurrences, EventParts},
+        ical::{EventOccurrences, EventParts, SendState},
         model::{MessageContent, PropBag},
     },
     ews::types::{
+        common::EffectiveRights,
         ids::{BaseItemId, EwsIdStr, FolderId, ItemId},
         item::Item,
     },
@@ -44,6 +53,7 @@ use groupware::{
 };
 use std::{marker::PhantomData, sync::Arc};
 use store::{
+    ValueKey,
     roaring::RoaringBitmap,
     write::{Archive, ArchiveBytes},
 };
@@ -64,6 +74,7 @@ pub(crate) struct LoadedItem {
     pub content: Option<MessageContent>,
     pub occurrences: Option<Box<EventOccurrences>>,
     pub mime: Option<Bytes>,
+    pub files: Vec<ItemFile>,
 }
 
 struct HiddenAttendees {
@@ -75,7 +86,9 @@ pub(crate) struct GroupwareItems<F> {
     pub account_id: u32,
     pub resources: Arc<GroupwareResources>,
     pub request_zone: Tz,
+    pub zone: Tz,
     view: ViewRights,
+    caller: AccessToken,
     hidden_attendees: Option<HiddenAttendees>,
     account_info: OnceCell<AccountInfo>,
     org: OrgDn,
@@ -117,12 +130,18 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         } else {
             None
         };
+        let zone = match F::KIND {
+            GroupwareKind::Task => account_zone(server, account_id).await?,
+            GroupwareKind::Event | GroupwareKind::Contact => Tz::UTC,
+        };
         Ok(Ok(GroupwareItems {
             account_id,
             resources,
             request_zone: ctx.time_zone,
+            zone,
             hidden_attendees,
             view: ctx.access.clone(),
+            caller: ctx.caller.clone(),
             account_info: OnceCell::new(),
             org,
             fields: PhantomData,
@@ -185,6 +204,13 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 }
             }
         }
+    }
+
+    fn cached_send_state(&self, document_id: u32) -> SendState {
+        self.resources
+            .item_by_id(document_id)
+            .and_then(|item| item.event_flags())
+            .map_or(SendState::Unrecorded, event_flags_send_state)
     }
 
     fn hidden_attendees_view(&self, document_id: u32) -> EventView<'_> {
@@ -304,7 +330,9 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 &content,
                 self.event_view(item.document_id),
                 fields.event_parts(),
+                archived_send_state(F::KIND.collection(), &archive)?,
                 &self.options(),
+                self.zone,
             ) {
                 Some(converted) => Ok(LoadedItem {
                     item,
@@ -312,6 +340,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                     content: Some(converted.content),
                     occurrences: converted.occurrences,
                     mime: converted.mime,
+                    files: converted.files,
                 }),
                 None => Err(ItemError::Unparsable),
             },
@@ -344,13 +373,15 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             let Some(change_id) = archives.change_id(item.document_id) else {
                 continue;
             };
-            let (content, occurrences, mime) = if fields.needs_content() {
+            let (content, occurrences, mime, files) = if fields.needs_content() {
                 let Some(converted) = archives.content(item.document_id).and_then(|content| {
                     F::KIND.convert(
                         content,
                         self.event_view(item.document_id),
                         fields.event_parts(),
+                        archives.send_state(item.document_id),
                         &options,
+                        self.zone,
                     )
                 }) else {
                     continue;
@@ -359,6 +390,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                     Some(converted.content),
                     converted.occurrences,
                     converted.mime,
+                    converted.files,
                 )
             } else if fields.needs_kind() {
                 (
@@ -367,9 +399,10 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                         .and_then(|content| F::KIND.kind_only(content)),
                     None,
                     None,
+                    Vec::new(),
                 )
             } else {
-                (None, None, None)
+                (None, None, None, Vec::new())
             };
             loaded.push(LoadedItem {
                 item: *item,
@@ -377,6 +410,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 content,
                 occurrences,
                 mime,
+                files,
             });
         }
         Ok(loaded)
@@ -404,7 +438,9 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                         &archive,
                         self.event_view(document_id),
                         EventParts::NO_DATA,
+                        self.cached_send_state(document_id),
                         &options,
+                        self.zone,
                     ) {
                         visit(
                             GroupwareRef {
@@ -445,6 +481,19 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         })
     }
 
+    pub async fn change_id(&self, server: &Server, item: GroupwareRef) -> trc::Result<Option<u64>> {
+        Ok(server
+            .store()
+            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
+                self.account_id,
+                F::KIND.collection(),
+                item.document_id,
+            ))
+            .await
+            .caused_by(trc::location!())?
+            .map(|archive| change_id_of(archive.version)))
+    }
+
     pub fn unversioned_id(&self, item: GroupwareRef) -> ItemId<'static> {
         ItemId {
             id: self.encode(item),
@@ -477,15 +526,19 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         }
     }
 
+    fn container(&self, loaded: &LoadedItem) -> FolderNode {
+        FolderNode::Stored(FolderRef {
+            kind: F::KIND.folder_kind(),
+            id: loaded.item.container,
+        })
+    }
+
     pub fn parent_id(&self, loaded: &LoadedItem) -> FolderId<'static> {
-        folder_id(
-            self.account_id,
-            FolderNode::Stored(FolderRef {
-                kind: F::KIND.folder_kind(),
-                id: loaded.item.container,
-            }),
-            loaded.change_id,
-        )
+        folder_id(self.account_id, self.container(loaded), loaded.change_id)
+    }
+
+    pub fn effective_rights(&self, loaded: &LoadedItem) -> EffectiveRights {
+        item_effective_rights(&self.view, &self.caller, self.container(loaded))
     }
 
     pub fn render<'c>(&self, loaded: &'c LoadedItem, fields: F) -> Item<'c> {

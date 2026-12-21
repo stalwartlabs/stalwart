@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,7 +9,8 @@ use crate::task_manager::{
     tasks::{SmtpRejection, append_error, logo_part},
 };
 use calcard::icalendar::{
-    ICalendar, ICalendarParameterName, ICalendarParticipationStatus, ICalendarProperty,
+    ICalendar, ICalendarMethod, ICalendarParameterName, ICalendarParticipationStatus,
+    ICalendarProperty,
 };
 use common::{
     Server,
@@ -466,6 +467,19 @@ impl<'x> ItipTemplate<'x> {
                 (fields, None)
             }
             ItipSummary::Update {
+                method: ICalendarMethod::Counter,
+                current,
+                previous,
+            } => {
+                subject = format!("{}: ", locale.calendar_new_time_proposed);
+                variables.insert_single(
+                    CalendarTemplateVariable::Header,
+                    locale.calendar_participant_proposed.replace("$name", from),
+                );
+                variables.insert_single(CalendarTemplateVariable::Color, "warning".to_string());
+                (current, Some(previous))
+            }
+            ItipSummary::Update {
                 current, previous, ..
             } => {
                 subject = format!("{}: ", locale.calendar_updated_invitation);
@@ -541,6 +555,7 @@ impl<'x> ItipTemplate<'x> {
             ICalendarProperty::Rrule,
             ICalendarProperty::Location,
             ICalendarProperty::Conference,
+            ICalendarProperty::Comment,
         ] {
             let mut old_entries = old_fields.into_iter().flatten().filter(|e| e.name == field);
 
@@ -551,6 +566,7 @@ impl<'x> ItipTemplate<'x> {
                     ICalendarProperty::Dtstart | ICalendarProperty::Rrule => locale.calendar_when,
                     ICalendarProperty::Location => locale.calendar_location,
                     ICalendarProperty::Conference => locale.calendar_conference,
+                    ICalendarProperty::Comment => locale.calendar_comment,
                     _ => continue,
                 };
                 let value = formatter.field_to_string(&entry.value, DateStyle::Long);
@@ -699,7 +715,11 @@ impl<'x> ItipTemplate<'x> {
             template,
             locale,
             variables,
-            has_rsvp: matches!(summary, ItipSummary::Invite(_) | ItipSummary::Update { .. }),
+            has_rsvp: match summary {
+                ItipSummary::Invite(_) => true,
+                ItipSummary::Update { method, .. } => *method != ICalendarMethod::Counter,
+                ItipSummary::Cancel(_) | ItipSummary::Rsvp { .. } => false,
+            },
             recurring: fields.iter().any(|e| e.name == ICalendarProperty::Rrule),
             rsvp_links: Vec::new(),
             subject,

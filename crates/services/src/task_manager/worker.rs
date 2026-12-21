@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -25,7 +25,7 @@ use crate::task_manager::{
     },
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::task_manager::tasks::restore_item::RestoreItemTask;
@@ -356,7 +356,7 @@ async fn execute(server: &Server, task: &Task, server_instance: Arc<ServerInstan
                 .await
         }
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         Task::RestoreArchivedItem(task) => server.restore_item(task).await,
@@ -364,7 +364,7 @@ async fn execute(server: &Server, task: &Task, server_instance: Arc<ServerInstan
         Task::DestroyAccount(task) => server.destroy_account(task).await,
         Task::AccountMaintenance(task) => server.account_maintenance(task).await,
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         Task::TenantMaintenance(task) => server.tenant_maintenance(task).await,

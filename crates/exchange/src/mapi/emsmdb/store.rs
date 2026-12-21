@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,12 +13,16 @@ use crate::{
     identity::{legacy_dn, mailbox_guid, replica_guid},
     mapi::ids::{IdSpace, MapiId, fixed},
 };
-use common::{MessageStoreCache, Server, auth::AccountInfo, cache::exchange::foreign_replid};
+use common::{
+    MessageStoreCache, Server,
+    auth::AccountInfo,
+    cache::exchange::{FIRST_FOREIGN_REPLID, foreign_replica_id, foreign_replid},
+};
 use email::cache::mailbox::MailboxCacheAccess;
 use exchange_proto::{
     common::{Guid, LeWriter},
     ids::{
-        Gid, ReplGuid, ReplId,
+        Eid, Gid, ReplGuid, ReplId,
         entryid::{
             AddressBookEntryId, EntryId, FolderEntryId, MessageEntryId, StoreEntryId, object_type,
             provider, wrapped_type,
@@ -121,6 +125,53 @@ impl SpecialFolders {
 pub struct StoreGuids {
     pub mailbox: Guid,
     pub replica: ReplGuid,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Replicas<'x> {
+    own: ReplGuid,
+    foreign: &'x [[u8; 16]],
+}
+
+impl<'x> Replicas<'x> {
+    pub const fn new(own: ReplGuid, foreign: &'x [[u8; 16]]) -> Self {
+        Replicas { own, foreign }
+    }
+
+    pub const fn own(self) -> ReplGuid {
+        self.own
+    }
+
+    pub fn guid(self, replid: ReplId) -> Option<ReplGuid> {
+        if replid == ReplId::LOCAL {
+            return Some(self.own);
+        }
+        replid
+            .0
+            .checked_sub(FIRST_FOREIGN_REPLID)
+            .and_then(|index| self.foreign.get(usize::from(index)))
+            .map(|guid| ReplGuid(Guid(*guid)))
+    }
+
+    pub fn replid(self, guid: ReplGuid) -> Option<ReplId> {
+        if guid == self.own {
+            Some(ReplId::LOCAL)
+        } else {
+            foreign_replica_id(self.foreign, &guid.0.0).map(ReplId)
+        }
+    }
+
+    pub fn gid(self, eid: Eid) -> Option<Gid> {
+        self.guid(eid.replid).map(|guid| Gid {
+            guid,
+            counter: eid.counter,
+        })
+    }
+
+    pub fn eid(self, gid: Gid) -> Option<Eid> {
+        self.replid(gid.guid)
+            .map(|replid| Eid::new(replid, gid.counter))
+    }
 }
 
 impl StoreGuids {

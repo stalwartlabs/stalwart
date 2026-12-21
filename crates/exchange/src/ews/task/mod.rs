@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -59,6 +59,15 @@ impl GroupwareFields for TaskFieldSet {
         }
         if self.has(TaskFieldSet::PARENT) {
             item.item.parent_folder_id = Some(tasks.parent_id(loaded));
+        }
+        if self.has(TaskFieldSet::EFFECTIVE_RIGHTS) {
+            item.item.effective_rights = Some(tasks.effective_rights(loaded));
+        }
+        if self.has(TaskFieldSet::HAS_ATTACHMENTS) {
+            item.item.has_attachments = Some(!loaded.files.is_empty());
+        }
+        if self.has(TaskFieldSet::ATTACHMENTS) {
+            item.item.attachments = tasks.file_list(loaded);
         }
         Item::Task(Box::new(item))
     }

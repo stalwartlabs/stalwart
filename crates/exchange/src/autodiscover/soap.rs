@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -354,8 +354,6 @@ pub(super) fn supported_schemas(max: ExchangeVersion) -> String {
 fn is_internal_version(version: ExchangeVersion) -> bool {
     matches!(
         version,
-        ExchangeVersion::Exchange2009
-            | ExchangeVersion::Exchange2012
-            | ExchangeVersion::Exchange2015
+        ExchangeVersion::Exchange2012 | ExchangeVersion::Exchange2015
     )
 }

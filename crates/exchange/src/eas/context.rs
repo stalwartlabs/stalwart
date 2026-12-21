@@ -1,15 +1,19 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use crate::folders::{
-    FolderNode,
-    access::LogonAccess,
-    shared::{FolderOwner, ScopedNode},
+use crate::{
+    folders::{
+        FolderNode,
+        access::LogonAccess,
+        shared::{FolderOwner, ScopedNode},
+    },
+    identity::account_zone,
 };
-use common::{auth::AccessToken, cache::exchange::ExchangeDevice};
+use calcard::common::timezone::Tz;
+use common::{Server, auth::AccessToken, cache::exchange::ExchangeDevice};
 use exchange_proto::{
     common::token::TokenBuf,
     eas::{http::RequestParams, tokens::ProtocolVersion},
@@ -20,6 +24,7 @@ use exchange_proto::{
 };
 use http_proto::HttpSessionData;
 use std::borrow::Cow;
+use tokio::sync::OnceCell;
 use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
@@ -50,6 +55,7 @@ pub struct EasContext<'x> {
     pub params: RequestParams<'x>,
     pub data_types: Bitmap<DataType>,
     pub session: &'x HttpSessionData,
+    zone: OnceCell<Tz>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +96,15 @@ impl<'x> EasContext<'x> {
             params,
             data_types,
             session,
+            zone: OnceCell::new(),
         }
+    }
+
+    pub async fn zone(&self, server: &Server) -> trc::Result<Tz> {
+        self.zone
+            .get_or_try_init(|| account_zone(server, self.account_id))
+            .await
+            .copied()
     }
 
     pub fn allows(&self, kind: EasDataKind) -> bool {
@@ -121,6 +135,7 @@ impl<'x> EasContext<'x> {
             _ if owner == self.owner() => Some(Cow::Borrowed(self)),
             FolderOwner::Own => Some(Cow::Owned(EasContext {
                 account_id: self.device_account,
+                zone: OnceCell::new(),
                 ..self.clone()
             })),
             FolderOwner::Shared(account_id) => (LogonAccess::of(&self.access_token, account_id)
@@ -128,6 +143,7 @@ impl<'x> EasContext<'x> {
             .then(|| {
                 Cow::Owned(EasContext {
                     account_id,
+                    zone: OnceCell::new(),
                     ..self.clone()
                 })
             }),

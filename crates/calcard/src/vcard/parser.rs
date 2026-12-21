@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -495,24 +495,24 @@ impl Parser<'_> {
                             {
                                 params.encoding = Some(Encoding::Base64);
                             } else {
+                                let repeats = self
+                                    .name_budget
+                                    .take(param_name.len(), self.token_buf.len().saturating_sub(1));
                                 let name = VCardParameterName::Other(name_token.into_string());
-                                let mut tokens = self.token_buf.drain(..);
-                                match tokens.next_back() {
-                                    Some(last) => {
-                                        param_values.extend(tokens.map(|token| {
-                                            VCardParameter::new(
-                                                name.clone(),
-                                                VCardParameterValue::Text(token.into_string()),
-                                            )
-                                        }));
-                                        param_values.push(VCardParameter::new(
-                                            name,
-                                            VCardParameterValue::Text(last.into_string()),
-                                        ));
-                                    }
-                                    None => param_values
-                                        .push(VCardParameter::new(name, VCardParameterValue::Null)),
-                                }
+                                let mut values = self
+                                    .token_buf
+                                    .drain(..)
+                                    .map(|token| VCardParameterValue::Text(token.into_string()));
+                                param_values.extend(
+                                    values
+                                        .by_ref()
+                                        .take(repeats)
+                                        .map(|value| VCardParameter::new(name.clone(), value)),
+                                );
+                                param_values.push(VCardParameter::new(
+                                    name,
+                                    values.next().unwrap_or(VCardParameterValue::Null),
+                                ));
                             }
                         }
                     },

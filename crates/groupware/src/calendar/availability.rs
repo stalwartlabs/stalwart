@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -117,7 +117,7 @@ impl DefaultFreeBusy {
         }
 
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let granted = server
@@ -144,6 +144,19 @@ impl CalendarAccess {
         match self {
             CalendarAccess::All => true,
             CalendarAccess::Shared(calendar_ids) => calendar_ids.contains(calendar_id),
+        }
+    }
+
+    fn overlaps(&self, other: &CalendarAccess) -> bool {
+        match (self, other) {
+            (CalendarAccess::All, CalendarAccess::All) => true,
+            (CalendarAccess::All, CalendarAccess::Shared(calendar_ids))
+            | (CalendarAccess::Shared(calendar_ids), CalendarAccess::All) => {
+                !calendar_ids.is_empty()
+            }
+            (CalendarAccess::Shared(left), CalendarAccess::Shared(right)) => {
+                !left.is_disjoint(right)
+            }
         }
     }
 }
@@ -182,6 +195,9 @@ impl<'x> AvailabilityCalendars<'x> {
                 true,
             )),
         };
+        if !free_busy.overlaps(&subscribable) {
+            return None;
+        }
         Some(Self::build(
             resources,
             account_id,

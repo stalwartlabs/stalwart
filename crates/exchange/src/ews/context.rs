@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -9,7 +9,7 @@ use calcard::common::timezone::Tz;
 use common::{Server, auth::AccessToken};
 use exchange_proto::ews::{
     ServerVersionInfo, definition_zone,
-    envelope::{EnvelopeWriter, XmlDecl},
+    envelope::{EnvelopeWriter, MessagesWriter, XmlDecl},
     header::SoapHeader,
     schema::DateTimePrecision,
 };
@@ -35,6 +35,7 @@ pub(crate) struct EwsContext {
     pub version: ServerVersionInfo,
     pub precision: DateTimePrecision,
     pub time_zone: Tz,
+    pub has_time_zone: bool,
     pub account: EwsAccount,
     pub caller: AccessToken,
     pub access: ViewRights,
@@ -76,6 +77,7 @@ impl EwsContext {
         header: &SoapHeader<'_>,
         access_token: &AccessToken,
     ) -> Self {
+        let zone = header.time_zone.as_ref().and_then(definition_zone);
         EwsContext {
             version,
             account: EwsAccount::new(access_token),
@@ -87,11 +89,8 @@ impl EwsContext {
             precision: header
                 .date_time_precision
                 .unwrap_or(DateTimePrecision::Seconds),
-            time_zone: header
-                .time_zone
-                .as_ref()
-                .and_then(definition_zone)
-                .unwrap_or(Tz::UTC),
+            time_zone: zone.unwrap_or(Tz::UTC),
+            has_time_zone: zone.is_some(),
         }
     }
 
@@ -148,13 +147,19 @@ impl EwsContext {
         self.with_precision(EnvelopeWriter::begin(out, &self.version, XmlDecl::Emit))
     }
 
-    pub fn stream_envelope<'o>(&self, out: &'o mut Vec<u8>, decl: XmlDecl) -> EnvelopeWriter<'o> {
-        self.with_precision(EnvelopeWriter::begin_stream(out, &self.version, decl))
+    pub fn stream_messages<'o>(&self, out: &'o mut Vec<u8>) -> MessagesWriter<'o> {
+        let mut messages = MessagesWriter::begin_stream(out, &self.version);
+        messages.set_millis(self.millis());
+        messages
     }
 
     fn with_precision<'o>(&self, mut envelope: EnvelopeWriter<'o>) -> EnvelopeWriter<'o> {
-        envelope.set_millis(self.precision == DateTimePrecision::Milliseconds);
+        envelope.set_millis(self.millis());
         envelope
+    }
+
+    fn millis(&self) -> bool {
+        self.precision == DateTimePrecision::Milliseconds
     }
 }
 

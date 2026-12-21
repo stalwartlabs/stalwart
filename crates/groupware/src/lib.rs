@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -17,7 +17,7 @@ use types::{
 };
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 pub(crate) mod archive;
@@ -50,7 +50,7 @@ impl Disposal {
     #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
     pub fn retention(self, server: &Server, collection: Collection) -> Option<Duration> {
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if self == Disposal::Archive {
@@ -74,6 +74,28 @@ impl SizeWriter {
     pub fn ical(ical: &calcard::icalendar::ICalendar) -> usize {
         let mut writer = SizeWriter(0);
         let _ = ical.write_to(&mut writer);
+        writer.0
+    }
+
+    pub fn ical_component(component: &calcard::icalendar::ICalendarComponent) -> usize {
+        "BEGIN:\r\nEND:\r\n".len()
+            + 2 * component.component_type.as_str().len()
+            + SizeWriter::ical_entries(&component.entries)
+    }
+
+    pub fn ical_parameter(parameter: &calcard::icalendar::ICalendarParameter) -> usize {
+        let value_size = match &parameter.value {
+            calcard::icalendar::ICalendarParameterValue::Uri(uri) => uri.size(),
+            value => value.as_text().map_or(0, str::len),
+        };
+        ";=".len() + parameter.name.as_str().len() + value_size
+    }
+
+    pub fn ical_entries(entries: &[calcard::icalendar::ICalendarEntry]) -> usize {
+        let mut writer = SizeWriter(0);
+        for entry in entries {
+            let _ = entry.write_to(&mut writer);
+        }
         writer.0
     }
 

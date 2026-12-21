@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -12,10 +12,12 @@ use crate::{
         context::{EwsCaller, EwsContext},
         filter::{Filter, PropValue},
         folder::folder_id,
+        rules::inbox_fai,
     },
     folders::{FolderNode, access::ViewRights},
+    junk::{NO_JUNK_LISTS, apply_junk_rule, junk_baseline, revert_junk_changes, shift_junk_lists},
     mapi::emsmdb::message::{
-        fai::{FaiRecordError, creation_stamp, fai_record},
+        fai::{FaiRecordError, creation_stamp, fai_props, fai_record, row_junk_lists},
         object_row::{carry_creation_time, decode_property, encode_key, stamp_creation_time},
     },
     store::{
@@ -43,7 +45,10 @@ use exchange_proto::{
         ews::{EwsChangeKey, EwsObjectId},
         token::ObjectKind,
     },
-    mapi::prop::{OwnedPropValue, PropKey, PropKeyRef, tags},
+    mapi::{
+        junk_rule::JunkRule,
+        prop::{OwnedPropValue, PropKey, PropKeyRef, tags},
+    },
 };
 use std::borrow::Cow;
 use store::write::{Archive, ArchiveBytes};
@@ -210,9 +215,11 @@ pub(crate) async fn delete_associated(
         Ok(folder) => folder,
         Err(err) => return Ok(Err(err)),
     };
+    let access_token = caller.access_token;
     let owner = server
-        .exchange_quota_owner(caller.access_token, target.account)
+        .exchange_quota_owner(access_token, target.account)
         .await?;
+    let rules_folder = folder == inbox_fai();
     for _ in 0..MAX_STATE_ATTEMPTS {
         let Some(row) = server
             .fai_message(target.account, folder, target.id)
@@ -220,11 +227,32 @@ pub(crate) async fn delete_associated(
         else {
             return Ok(Err(ItemError::NotFound));
         };
+        let lists = if rules_folder {
+            row_junk_lists(&row)?
+        } else {
+            None
+        };
+        let undo = match &lists {
+            Some(lists) => {
+                shift_junk_lists(
+                    server,
+                    access_token,
+                    target.account,
+                    &[(lists, &NO_JUNK_LISTS)],
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
         let change = FaiChange::Delete {
             id: target.id,
             previous: &row,
         };
-        match server.commit_fai(owner, folder, change).await {
+        let result = server.commit_fai(owner, folder, change).await;
+        if !matches!(result, Ok(FaiCommit::Written { .. })) {
+            revert_junk_changes(server, access_token, target.account, &undo).await;
+        }
+        match result {
             Ok(FaiCommit::Written { .. }) => return Ok(Ok(())),
             Ok(FaiCommit::Conflict) => {}
             Err(err) => return ingest_error(err).map(Err),
@@ -237,24 +265,33 @@ pub(super) async fn write_associated(
     server: &Server,
     ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    node: FolderNode,
-    existing: Option<u32>,
+    (node, existing): (FolderNode, Option<u32>),
     mut record: FaiMessage,
+    junk: Option<&JunkRule>,
 ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
     let account_id = ctx.account.account_id;
     let folder = match fai_folder_of(ctx, node) {
         Ok(folder) => folder,
         Err(err) => return Ok(Err(err)),
     };
+    let access_token = caller.access_token;
     let owner = server
-        .exchange_quota_owner(caller.access_token, account_id)
+        .exchange_quota_owner(access_token, account_id)
         .await?;
+    let junk = junk.filter(|_| folder == inbox_fai());
     if existing.is_none() {
         stamp_creation_time(&mut record.properties, creation_stamp());
     }
     for _ in 0..MAX_STATE_ATTEMPTS {
+        let mut undo = None;
         let committed = match existing {
             None => {
+                if let Some(junk) = junk {
+                    undo = Some(
+                        apply_junk_rule(server, access_token, account_id, junk, &NO_JUNK_LISTS)
+                            .await?,
+                    );
+                }
                 server
                     .commit_fai(
                         owner,
@@ -270,11 +307,15 @@ pub(super) async fn write_associated(
                 let Some(row) = server.fai_message(account_id, folder, id).await? else {
                     return Ok(Err(ItemError::NotFound));
                 };
+                let previous = row.unarchive::<FaiMessage>()?;
                 let mut message = record.clone();
-                carry_creation_time(
-                    &mut message.properties,
-                    row.unarchive::<FaiMessage>()?.properties.iter(),
-                );
+                carry_creation_time(&mut message.properties, previous.properties.iter());
+                if let Some(junk) = junk {
+                    let baseline = junk_baseline(&fai_props(previous).props);
+                    undo = Some(
+                        apply_junk_rule(server, access_token, account_id, junk, &baseline).await?,
+                    );
+                }
                 server
                     .commit_fai(
                         owner,
@@ -289,6 +330,9 @@ pub(super) async fn write_associated(
                     .await
             }
         };
+        if !matches!(committed, Ok(FaiCommit::Written { .. })) {
+            revert_junk_changes(server, access_token, account_id, undo.as_slice()).await;
+        }
         match committed {
             Ok(FaiCommit::Written { id, change }) => {
                 return Ok(AssociatedId::new(account_id, node, id)

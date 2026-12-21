@@ -1,11 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::scheduling::{
-    Email, InstanceId, ItipEntries, ItipEntryValue, ItipError, ItipMessage, ItipSnapshot,
+    Attendee, Email, InstanceId, ItipEntries, ItipEntryValue, ItipError, ItipMessage, ItipSnapshot,
     ItipSnapshots, ItipSummary, RecurrenceId,
     itip::{
         ItipExportAs, can_attendee_modify_property, itip_add_tz, itip_build_envelope,
@@ -121,6 +121,7 @@ pub(crate) fn attendee_handle_update(
 
                     // Send participation status update
                     if local_attendee.is_server_scheduling
+                        && local_attendee.expects_reply()
                         && ((local_attendee.part_stat != old_local_attendee.part_stat)
                             || local_attendee.force_send.is_some()
                             || send_update)
@@ -155,14 +156,16 @@ pub(crate) fn attendee_handle_update(
 
                         let comp_id = message.components.len() as u32;
                         message.components[0].component_ids.push(comp_id);
-                        message.components.push(itip_export_component(
+                        let mut reply = itip_export_component(
                             instance.comp,
                             new_itip.uid,
                             &dt_stamp,
                             instance.sequence.unwrap_or_default(),
                             ItipExportAs::Attendee(attendee_entry_uids),
                             None,
-                        ));
+                        );
+                        drop_unchanged_comments(&mut reply, Some(old_instance.comp), instance.comp);
+                        message.components.push(reply);
                         mail_from = Some(&local_attendee.email.email);
                         replied_instances.push(instance_id.clone());
                     }
@@ -198,6 +201,9 @@ pub(crate) fn attendee_handle_update(
             .local_attendee()
             .filter(|_| instance_id != &InstanceId::Main)
         {
+            if !local_attendee.expects_reply() {
+                continue;
+            }
             let mut attendee_entry_uids = vec![local_attendee.entry_id];
             for external_attendee in instance.external_attendees() {
                 if external_attendee.is_delegated_from(local_attendee) {
@@ -217,14 +223,23 @@ pub(crate) fn attendee_handle_update(
             // A new instance has been added
             let comp_id = message.components.len() as u32;
             message.components[0].component_ids.push(comp_id);
-            message.components.push(itip_export_component(
+            let mut reply = itip_export_component(
                 instance.comp,
                 new_itip.uid,
                 &dt_stamp,
                 instance.sequence.unwrap_or_default(),
                 ItipExportAs::Attendee(attendee_entry_uids),
                 None,
-            ));
+            );
+            drop_unchanged_comments(
+                &mut reply,
+                old_itip
+                    .components
+                    .get(&InstanceId::Main)
+                    .map(|main| main.comp),
+                instance.comp,
+            );
+            message.components.push(reply);
             mail_from = Some(&local_attendee.email.email);
             replied_instances.push(instance_id.clone());
         } else {
@@ -273,10 +288,10 @@ pub(crate) fn attendee_handle_update(
             to: email_rcpt.into_iter().map(|e| e.to_string()).collect(),
             summary: ItipSummary::Rsvp {
                 part_stat: part_stat.clone(),
-                current: new_itip.build_instances_summary(
+                current: new_itip.build_reply_summary(
                     &replied_instances,
                     Some(&new_itip.organizer),
-                    &[],
+                    &message,
                 ),
             },
             message,
@@ -320,13 +335,13 @@ pub(crate) fn attendee_decline<'x>(
         component_ids: vec![],
     };
 
-    let mut local_attendee = None;
+    let mut local_attendee: Option<&Attendee<'_>> = None;
     let mut delegated_from = None;
 
     for attendee in &comp.attendees {
         if attendee.email.is_local {
             if attendee.is_server_scheduling
-                && attendee.rsvp.is_none_or(|rsvp| rsvp)
+                && attendee.expects_reply()
                 && match attendee.part_stat {
                     Some(
                         ICalendarParticipationStatus::Declined
@@ -335,6 +350,8 @@ pub(crate) fn attendee_decline<'x>(
                     Some(ICalendarParticipationStatus::NeedsAction) => !skip_needs_action,
                     _ => true,
                 }
+                && local_attendee
+                    .is_none_or(|current| attendee.local_order() < current.local_order())
             {
                 local_attendee = Some(attendee);
             }
@@ -390,6 +407,26 @@ pub(crate) fn attendee_decline<'x>(
 
         (cancel_comp, &local_attendee.email)
     })
+}
+
+fn drop_unchanged_comments(
+    reply: &mut ICalendarComponent,
+    old: Option<&ICalendarComponent>,
+    new: &ICalendarComponent,
+) {
+    if old.is_some_and(|old| comments(old).eq(comments(new))) {
+        reply
+            .entries
+            .retain(|entry| entry.name != ICalendarProperty::Comment);
+    }
+}
+
+fn comments(component: &ICalendarComponent) -> impl Iterator<Item = &[ICalendarValue]> {
+    component
+        .entries
+        .iter()
+        .filter(|entry| entry.name == ICalendarProperty::Comment)
+        .map(|entry| entry.values.as_slice())
 }
 
 pub(crate) struct OrganizerSequences(Vec<(u16, Option<i64>)>);

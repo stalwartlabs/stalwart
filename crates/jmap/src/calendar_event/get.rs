@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -36,7 +36,10 @@ use groupware::{
         ArchivedCalendarEventContent, CalendarEventContent, CalendarEventData, EVENT_DRAFT,
         EVENT_HIDE_ATTENDEES, EVENT_INVITE_OTHERS, EVENT_INVITE_SELF, EVENT_SECRET,
         alerts::{DefaultAlertsResolver, DefaultAlertsView, ICalendarDefaultAlerts},
-        expand::{CalendarEventExpansion, SECONDS_PER_DAY, resolve_local},
+        expand::{
+            CalendarEventExpansion, ComponentRecurrenceId, RecurrenceZone, SECONDS_PER_DAY,
+            SeriesRecurrence, resolve_local,
+        },
         identity::{CalendarAddresses, EventOwnership, ParticipantIdentityAddresses},
         participants::VisibleParticipants,
         privacy::{EventPrivacy, ICalendarPrivacy},
@@ -1303,7 +1306,21 @@ impl EventInstanceBuilder for CalendarEventData {
 
         if is_recurrent || recurrence_id.is_some() {
             let instance_id = expansion.recurrence_id();
-            if let Some(entry) = recurrence_id
+            let recurrence = source.series_recurrence(expansion.start_tz, || self.series_tz());
+            if let Some((
+                entry,
+                SeriesRecurrence {
+                    zone: RecurrenceZone::Series(tz),
+                    ..
+                },
+            )) = recurrence_id.zip(recurrence)
+            {
+                entries.push(entry.with_date_time_in(
+                    ICalendarProperty::RecurrenceId,
+                    instance_id.naive,
+                    Some(tz),
+                ));
+            } else if let Some(entry) = recurrence_id
                 .map(|entry| (entry, InstanceParameters::All))
                 .or_else(|| dtstart.map(|entry| (entry, InstanceParameters::TimeZone)))
             {

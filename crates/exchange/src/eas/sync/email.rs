@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,6 +14,7 @@ use crate::eas::{
     convert::{
         body::BodyChoice,
         email::{MailFlags, MailSource, MeetingPart, ParsedMeeting},
+        event_attachment::AttachmentReply,
         flag::{FlagKeys, MailRow, StoredFlags},
     },
     folder_sync::MAX_STATE_ATTEMPTS,
@@ -23,6 +24,7 @@ use crate::{
     cache::ExchangeCacheFetch,
     folders::{ContainerClass, shared::FolderOwner},
     mail::{AccountCategories, CategoryOutcome, CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
+    receipt::{ReceiptAction, ReceiptBatch, ReceiptKind, may_send_receipts, receipt_pending},
     store::{
         QuotaOwner,
         account::ExchangeAccountStore,
@@ -92,11 +94,13 @@ pub enum ItemReply {
         server_id: Option<TokenBuf>,
         status: SyncStatus,
         uid: Option<String>,
+        attachments: Vec<AttachmentReply>,
     },
     Change {
         server_id: String,
         instance_id: Option<EasDateTime>,
         status: SyncStatus,
+        attachments: Vec<AttachmentReply>,
     },
     Delete {
         server_id: String,
@@ -247,9 +251,16 @@ pub async fn apply_mail_commands(
     let mut exchange: Option<Arc<ExchangeAccountCache>> = None;
     let mut owner: Option<QuotaOwner> = None;
     let mut flag_keys: Option<FlagKeys> = None;
+    let may_receipt = may_send_receipts(&ctx.access_token, ctx.account_id)
+        && cache
+            .mailbox_by_role(&SpecialUse::Junk)
+            .is_none_or(|junk| junk.document_id != target.mailbox_id);
+    let mut receipts = ReceiptBatch::new(ReceiptAction::Send);
+    let mut sent = SmallVec::<[u32; 4]>::new();
     for _ in 0..MAX_STATE_ATTEMPTS {
         replies.clear();
         planned.clear();
+        sent.clear();
         let mut edits = MailEdits::new(ctx.account_id);
         let mut edited = RoaringBitmap::new();
         for (slot, command) in commands.iter().enumerate() {
@@ -260,6 +271,7 @@ pub async fn apply_mail_commands(
                         server_id: server_id.to_string(),
                         instance_id: None,
                         status: SyncStatus::CONVERSION_ERROR,
+                        attachments: Vec::new(),
                     });
                 }
                 ClientCommand::Delete { server_id, .. } if !may_delete => {
@@ -338,6 +350,7 @@ pub async fn apply_mail_commands(
                             server_id: server_id.to_string(),
                             instance_id: None,
                             status,
+                            attachments: Vec::new(),
                         });
                     }
                 }
@@ -349,6 +362,7 @@ pub async fn apply_mail_commands(
                     server_id: None,
                     status: SyncStatus::CONVERSION_ERROR,
                     uid: None,
+                    attachments: Vec::new(),
                 }),
                 ClientCommand::Fetch { server_id } => replies.push(ItemReply::Fetch {
                     server_id: server_id.to_string(),
@@ -368,7 +382,7 @@ pub async fn apply_mail_commands(
                             Some(SyncStatus::CONFLICT)
                         }
                         (Some(document_id), Ok(ApplicationData::Email(email))) => {
-                            let edit = FlagEdit {
+                            let mut edit = FlagEdit {
                                 read: email.read,
                                 flagged: email.flag.as_ref().map(|flag| {
                                     flag.status
@@ -381,6 +395,23 @@ pub async fn apply_mail_commands(
                             match cache.message_data(document_id) {
                                 None => Some(SyncStatus::OBJECT_NOT_FOUND),
                                 Some(data) => {
+                                    if may_receipt
+                                        && email.read == Some(true)
+                                        && receipt_pending(data.keywords)
+                                    {
+                                        let exchange: &ExchangeAccountCache = match exchange {
+                                            Some(ref exchange) => exchange,
+                                            None => exchange.insert(
+                                                server.get_cached_exchange(ctx.account_id).await?,
+                                            ),
+                                        };
+                                        if receipts
+                                            .prepare(server, exchange, ctx.account_id, document_id)
+                                            .await
+                                        {
+                                            edit.mdn_sent = Some(true);
+                                        }
+                                    }
                                     let row = match &email.flag {
                                         Some(flag) => {
                                             let exchange: &ExchangeAccountCache = match exchange {
@@ -422,14 +453,34 @@ pub async fn apply_mail_commands(
                                             .iter()
                                             .map(|name| name.as_ref())
                                             .collect::<SmallVec<[&str; 8]>>();
-                                        match edits.set_categories(
+                                        let categories = AccountCategories::new(exchange);
+                                        let mut outcome = edits.set_categories(
                                             limits,
                                             document_id,
                                             &data,
                                             edit,
                                             &names,
-                                            AccountCategories::new(exchange),
-                                        )? {
+                                            categories,
+                                        )?;
+                                        if outcome == CategoryOutcome::KeywordLimit
+                                            && edit.mdn_sent.is_some()
+                                        {
+                                            edit.mdn_sent = None;
+                                            outcome = edits.set_categories(
+                                                limits,
+                                                document_id,
+                                                &data,
+                                                edit,
+                                                &names,
+                                                categories,
+                                            )?;
+                                        }
+                                        if outcome == CategoryOutcome::Changed
+                                            && edit.mdn_sent.is_some()
+                                        {
+                                            sent.push(document_id);
+                                        }
+                                        match outcome {
                                             CategoryOutcome::Changed => Some(true),
                                             CategoryOutcome::Renamed
                                             | CategoryOutcome::Unchanged => Some(false),
@@ -437,7 +488,25 @@ pub async fn apply_mail_commands(
                                             | CategoryOutcome::InvalidName => None,
                                         }
                                     } else {
-                                        match edits.set_flags(limits, document_id, &data, edit)? {
+                                        let mut outcome =
+                                            edits.set_flags(limits, document_id, &data, edit)?;
+                                        if outcome == FlagOutcome::KeywordLimit
+                                            && edit.mdn_sent.is_some()
+                                        {
+                                            edit.mdn_sent = None;
+                                            outcome = edits.set_flags(
+                                                limits,
+                                                document_id,
+                                                &data,
+                                                edit,
+                                            )?;
+                                        }
+                                        if outcome == FlagOutcome::Changed
+                                            && edit.mdn_sent.is_some()
+                                        {
+                                            sent.push(document_id);
+                                        }
+                                        match outcome {
                                             FlagOutcome::Changed => Some(true),
                                             FlagOutcome::Unchanged => Some(false),
                                             FlagOutcome::KeywordLimit => None,
@@ -487,6 +556,7 @@ pub async fn apply_mail_commands(
                             server_id: server_id.to_string(),
                             instance_id: None,
                             status,
+                            attachments: Vec::new(),
                         });
                     }
                 }
@@ -564,6 +634,16 @@ pub async fn apply_mail_commands(
                         }
                     }
                 }
+                receipts
+                    .send(
+                        server,
+                        &ctx.session.instance,
+                        ctx.account_id,
+                        ctx.session.session_id,
+                        ReceiptKind::Displayed,
+                        &sent,
+                    )
+                    .await;
                 let cache = server.get_cached_messages(ctx.account_id).await?;
                 replies.extend(notes.replies);
                 return Ok(ClientResult {
@@ -620,7 +700,11 @@ pub async fn load_mail(
         (body, part) => body.or(part),
     };
     let body_loaded = range.is_some();
-    let meeting = MeetingPart::find(meta, server.core.groupware.itip_inbound_max_ical_size);
+    let meeting = MeetingPart::find(
+        meta,
+        server.core.groupware.itip_inbound_max_ical_size,
+        ctx.version,
+    );
     let range = match meeting.map(|meeting| meeting.blob_end()) {
         Some(end) => Some(range.map_or(0..end, |range| 0..range.end.max(end))),
         None => range,

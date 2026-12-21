@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -70,6 +70,33 @@ impl WipeState {
     pub const fn is_evictable(self) -> bool {
         matches!(self, WipeState::None | WipeState::Wiped)
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WipeState::None => "none",
+            WipeState::Device => "device",
+            WipeState::AccountOnly => "accountOnly",
+            WipeState::Wiped => "wiped",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        hashify::map!(value.as_bytes(), WipeState,
+            "none" => WipeState::None,
+            "device" => WipeState::Device,
+            "accountOnly" => WipeState::AccountOnly,
+            "wiped" => WipeState::Wiped,
+        )
+        .copied()
+    }
+
+    pub const fn can_request(self, next: WipeState) -> bool {
+        !matches!(self, WipeState::Wiped) && !matches!(next, WipeState::Wiped)
+    }
+
+    pub fn owner_may_request(self, next: WipeState) -> bool {
+        self == WipeState::None || self == next
+    }
 }
 
 pub trait EasDeviceAccess: Sync + Send {
@@ -115,6 +142,11 @@ impl EasDeviceAccess for Server {
 
     async fn eas_gate(&self, ctx: &EasContext<'_>, command: Command) -> trc::Result<DeviceGate> {
         match WipeState::from_code(ctx.device.wipe) {
+            WipeState::AccountOnly if !ctx.version.is_16() => {
+                return Ok(DeviceGate::Refuse(EasResponse::Http(
+                    HttpOutcome::Forbidden,
+                )));
+            }
             WipeState::Wiped => {
                 return Ok(DeviceGate::Refuse(EasResponse::Http(
                     HttpOutcome::Forbidden,

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -26,12 +26,15 @@ use crate::{
     convert::{
         ConvertError,
         ical::{
-            patch::{TimeTarget, remove_other, set_html_description, set_text, set_value},
+            patch::{
+                TimeTarget, derive_descriptions, remove_other, set_html_description, set_text,
+                set_value,
+            },
             props::{
                 CDO_IMPORTANCE_NAME, PERSONAL_CLASS, REMINDER_DESCRIPTION, importance, sensitivity,
             },
             series::{Series, TimeForm, time_form},
-            task::task_anchor,
+            task::{in_zone, shift_start_due, task_anchor},
         },
     },
     eas::{
@@ -56,19 +59,28 @@ pub struct TaskUpdate<'x> {
     pub description_html: Option<&'x str>,
     pub write: TaskWrite,
     pub now: Timestamp,
+    pub zone: Tz,
 }
 
-pub fn todo_from_eas(ical: &mut ICalendar, update: &TaskUpdate<'_>) -> Result<bool, ConvertError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskWritten {
+    Unchanged,
+    Changed,
+    Adjusted,
+}
+
+pub fn todo_from_eas(
+    ical: &mut ICalendar,
+    update: &TaskUpdate<'_>,
+) -> Result<TaskWritten, ConvertError> {
     let plan = Plan::new(ical, update)?;
     let before = matches!(plan.start, Some(Edit::Remove))
-        .then(|| rendered_fire(ical))
+        .then(|| rendered_fire(ical, update.zone))
         .transpose()?
         .flatten();
     let mut changed = !plan.is_empty();
-    if changed {
-        plan.apply(ical, update.now)?;
-    }
-    changed |= reminder(ical, update.task, before)?;
+    let adjusted = changed && plan.apply(ical, update.now, update.zone)?;
+    changed |= reminder(ical, update.task, before, update.zone)?;
     if changed {
         let index = main_index(ical)?;
         let component = ical
@@ -80,8 +92,13 @@ pub fn todo_from_eas(ical: &mut ICalendar, update: &TaskUpdate<'_>) -> Result<bo
         ));
         set_value(component, ICalendarProperty::LastModified, stamp.clone());
         set_value(component, ICalendarProperty::Dtstamp, stamp);
+        derive_descriptions(ical);
     }
-    Ok(changed)
+    Ok(match (changed, adjusted) {
+        (_, true) => TaskWritten::Adjusted,
+        (true, false) => TaskWritten::Changed,
+        (false, false) => TaskWritten::Unchanged,
+    })
 }
 
 pub(super) enum Edit<T> {
@@ -128,7 +145,7 @@ impl Plan {
             task: current,
             description,
             description_html,
-        } = todo_to_eas(ical).ok_or(ConvertError::Unsupported)?;
+        } = todo_to_eas(ical, update.zone).ok_or(ConvertError::Unsupported)?;
         let given = update.task;
         let mut plan = Plan::default();
 
@@ -195,12 +212,26 @@ impl Plan {
         let untimed = [start, due]
             .into_iter()
             .flatten()
-            .all(Moment::is_local_date);
+            .all(|moment| moment.is_local_date(update.zone));
         if !keeps_anchor && !Moment::matches(start, current.utc_start_date, current.start_date) {
-            plan.start = time_edit(&series, main, ICalendarProperty::Dtstart, start, untimed)?;
+            plan.start = time_edit(
+                &series,
+                main,
+                ICalendarProperty::Dtstart,
+                start,
+                untimed,
+                update.zone,
+            )?;
         }
         if !Moment::matches(due, current.utc_due_date, current.due_date) {
-            plan.due = time_edit(&series, main, ICalendarProperty::Due, due, untimed)?;
+            plan.due = time_edit(
+                &series,
+                main,
+                ICalendarProperty::Due,
+                due,
+                untimed,
+                update.zone,
+            )?;
         }
         if (plan.start.is_some() || plan.due.is_some())
             && main.property(&ICalendarProperty::Duration).is_some()
@@ -208,7 +239,14 @@ impl Plan {
             plan.drop_duration = true;
             if plan.due.is_none() {
                 let kept = Moment::of(current.utc_due_date, None);
-                plan.due = time_edit(&series, main, ICalendarProperty::Due, kept, untimed)?;
+                plan.due = time_edit(
+                    &series,
+                    main,
+                    ICalendarProperty::Due,
+                    kept,
+                    untimed,
+                    update.zone,
+                )?;
             }
         }
 
@@ -222,11 +260,12 @@ impl Plan {
             }
             Some(recurrence) => {
                 let edit = rule_edit(recurrence)?;
-                if current
-                    .recurrence
-                    .as_ref()
-                    .and_then(|current| Pattern::from_task(current).ok())
-                    != Some(edit.pattern)
+                if plan.start.is_some()
+                    || current
+                        .recurrence
+                        .as_ref()
+                        .and_then(|current| Pattern::from_task(current).ok())
+                        != Some(edit.pattern)
                 {
                     plan.rule = Some(Edit::Set(edit));
                 }
@@ -251,7 +290,7 @@ impl Plan {
             && self.rule.is_none()
     }
 
-    fn apply(self, ical: &mut ICalendar, now: Timestamp) -> Result<(), ConvertError> {
+    fn apply(self, ical: &mut ICalendar, now: Timestamp, zone: Tz) -> Result<bool, ConvertError> {
         let index = main_index(ical)?;
         let component = ical
             .components
@@ -330,7 +369,7 @@ impl Plan {
         if self.drop_duration {
             remove_all(component, &ICalendarProperty::Duration);
         }
-        match self.rule {
+        let adjusted = match self.rule {
             Some(Edit::Set(edit)) => {
                 if component.property(&ICalendarProperty::Dtstart).is_none() {
                     let anchor = match component.property(&ICalendarProperty::Due) {
@@ -351,8 +390,12 @@ impl Plan {
                     rule.until = Some(until_value(until, form));
                 }
                 remove_all(component, &ICalendarProperty::Rrule);
-                if let Some(anchor) =
-                    todo_parts(ical).and_then(|(series, main)| task_anchor(&series, main))
+                let anchor = todo_parts(ical).and_then(|(series, main)| task_anchor(&series, main));
+                let shift = anchor
+                    .filter(|anchor| anchor.is_same_day_in(zone))
+                    .and_then(|anchor| anchor.pattern_shift(&rule));
+                if shift.is_none()
+                    && let Some(anchor) = anchor
                 {
                     anchor.count_start(&mut rule);
                 }
@@ -360,16 +403,23 @@ impl Plan {
                     .components
                     .get_mut(index)
                     .ok_or(ConvertError::Unsupported)?;
+                if let Some(shift) = shift {
+                    shift_start_due(component, shift);
+                }
                 component.entries.push(ICalendarEntry {
                     name: ICalendarProperty::Rrule,
                     params: Vec::new(),
                     values: smallvec![ICalendarValue::RecurrenceRule(Box::new(rule))],
                 });
+                shift.is_some()
             }
-            Some(Edit::Remove) => remove_all(component, &ICalendarProperty::Rrule),
-            None => {}
-        }
-        Ok(())
+            Some(Edit::Remove) => {
+                remove_all(component, &ICalendarProperty::Rrule);
+                false
+            }
+            None => false,
+        };
+        Ok(adjusted)
     }
 }
 
@@ -393,16 +443,56 @@ impl Moment {
         }
     }
 
-    fn is_local_date(self) -> bool {
+    fn is_local_date(self, zone: Tz) -> bool {
         match (self.utc, self.local) {
-            (Some(utc), Some(local)) => utc != local && local.rem_euclid(SECONDS_PER_DAY) == 0,
+            (Some(utc), Some(local)) if local.rem_euclid(SECONDS_PER_DAY) == 0 => {
+                utc != local
+                    || Timestamp::from_second(local)
+                        .ok()
+                        .and_then(|wall| {
+                            zone.from_local(wall.to_zoned_datetime(TimeZone::UTC).datetime())
+                        })
+                        .is_some_and(|midnight| midnight.timestamp() == utc)
+            }
             _ => false,
         }
     }
 
-    fn instant(self, target: &TimeTarget, all_day: bool) -> Option<Timestamp> {
+    fn target(self, zone: Tz) -> TimeTarget {
+        let fits = matches!(zone, Tz::Iana(_))
+            && !zone.is_utc()
+            && match self.utc {
+                Some(utc) => Timestamp::from_second(utc).ok().is_some_and(|utc| {
+                    match self.local {
+                        Some(local) => Timestamp::from_second(local)
+                            .ok()
+                            .map(|local| local.to_zoned_datetime(TimeZone::UTC).datetime()),
+                        None => Some(zone.from_timestamp(utc).naive_local()),
+                    }
+                    .and_then(|wall| zone.from_local(wall))
+                    .is_some_and(|zoned| zoned.to_timestamp() == utc)
+                }),
+                None => true,
+            };
+        match fits.then(|| zone.name()).flatten() {
+            Some(name) => TimeTarget {
+                tz: zone,
+                tzid: Some(name.into_owned()),
+            },
+            None => TimeTarget::utc(),
+        }
+    }
+
+    fn instant(self, target: &TimeTarget, all_day: bool, zone: Tz) -> Option<Timestamp> {
         match (self.utc, self.local, all_day) {
-            (Some(utc), _, false) | (Some(utc), None, true) => Timestamp::from_second(utc).ok(),
+            (Some(utc), _, false) => Timestamp::from_second(utc).ok(),
+            (Some(utc), None, true) => {
+                let wall = zone.from_timestamp(Timestamp::from_second(utc).ok()?);
+                target
+                    .tz
+                    .from_local(wall.naive_local())
+                    .map(|zoned| zoned.to_timestamp())
+            }
             (_, Some(local), _) => {
                 let wall = Timestamp::from_second(local)
                     .ok()?
@@ -421,6 +511,7 @@ fn time_edit(
     name: ICalendarProperty,
     moment: Option<Moment>,
     untimed: bool,
+    zone: Tz,
 ) -> Result<Option<Edit<ICalendarEntry>>, ConvertError> {
     let Some(moment) = moment else {
         return Ok(main.property(&name).map(|_| Edit::Remove));
@@ -441,16 +532,11 @@ fn time_edit(
                 form == Some(TimeForm::Date),
             )
         }
-        None => (
-            TimeTarget {
-                tz: Tz::UTC,
-                tzid: None,
-            },
-            untimed,
-        ),
+        None if untimed => (TimeTarget::utc(), true),
+        None => (moment.target(zone), false),
     };
     let instant = moment
-        .instant(&target, all_day)
+        .instant(&target, all_day, zone)
         .ok_or(ConvertError::Unsupported)?;
     let entry = target.entry(name, instant, all_day);
     Ok((main.property(&entry.name) != Some(&entry)).then_some(Edit::Set(entry)))
@@ -478,8 +564,10 @@ pub(super) fn rule_edit(recurrence: &TaskRecurrence) -> Result<RuleEdit, Convert
     })
 }
 
-fn rendered_fire(ical: &ICalendar) -> Result<Option<i64>, ConvertError> {
-    let current = todo_to_eas(ical).ok_or(ConvertError::Unsupported)?.task;
+fn rendered_fire(ical: &ICalendar, zone: Tz) -> Result<Option<i64>, ConvertError> {
+    let current = todo_to_eas(ical, zone)
+        .ok_or(ConvertError::Unsupported)?
+        .task;
     Ok(current
         .reminder_time
         .filter(|_| current.reminder_set == Some(true))
@@ -490,12 +578,14 @@ fn reminder(
     ical: &mut ICalendar,
     task: &Task<'_>,
     before: Option<i64>,
+    zone: Tz,
 ) -> Result<bool, ConvertError> {
     set_reminder(
         ical,
         task.reminder_set,
         task.reminder_time.map(seconds),
         before,
+        zone,
     )
 }
 
@@ -504,11 +594,12 @@ pub(in crate::convert::ical) fn set_reminder(
     set: Option<bool>,
     time: Option<i64>,
     before: Option<i64>,
+    zone: Tz,
 ) -> Result<bool, ConvertError> {
     if set.is_none() && before.is_none() {
         return Ok(false);
     }
-    let current_fire = rendered_fire(ical)?;
+    let current_fire = rendered_fire(ical, zone)?;
     let fire = match (set, time) {
         (Some(false), _) => None,
         (Some(true), Some(time)) => Some(time),
@@ -536,7 +627,7 @@ pub(in crate::convert::ical) fn set_reminder(
             let resolve = |property: &ICalendarProperty| {
                 main.property(property)
                     .and_then(|entry| series.resolve_first(entry))
-                    .map(|zoned| zoned.to_timestamp())
+                    .map(|zoned| in_zone(zoned, zone).to_timestamp())
             };
             Ok::<_, ConvertError>(
                 match (

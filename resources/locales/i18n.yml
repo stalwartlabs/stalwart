@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+# SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 # SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
 
 calendar.alarm_subject_prefix:
@@ -390,6 +390,45 @@ calendar.conference:
   ar-SA: مؤتمر
   he-IL: שיחת ועידה
   fa-IR: کنفرانس
+
+calendar.comment:
+  en-US: Comment
+  es-ES: Comentario
+  fr-FR: Commentaire
+  de-DE: Kommentar
+  it-IT: Commento
+  pt-PT: Comentário
+  nl-NL: Opmerking
+  da-DK: Kommentar
+  ca-ES: Comentari
+  el-GR: Σχόλιο
+  sv-SE: Kommentar
+  pl-PL: Komentarz
+  pt-BR: Comentário
+  ru-RU: Комментарий
+  uk-UA: Коментар
+  bg-BG: Коментар
+  cs-CZ: Komentář
+  sk-SK: Komentár
+  sl-SI: Komentar
+  hr-HR: Komentar
+  lt-LT: Komentaras
+  hu-HU: Megjegyzés
+  ro-RO: Comentariu
+  fi-FI: Kommentti
+  nb-NO: Kommentar
+  tr-TR: Yorum
+  zh-CN: 备注
+  zh-TW: 備註
+  ja-JP: コメント
+  ko-KR: 메모
+  th-TH: ความคิดเห็น
+  vi-VN: Ghi chú
+  id-ID: Komentar
+  hi-IN: टिप्पणी
+  ar-SA: تعليق
+  he-IL: הערה
+  fa-IR: یادداشت
 
 calendar.invitation:
   en-US: Invitation
@@ -819,6 +858,84 @@ calendar.participant_tentative:
   ar-SA: قبل المشارك $name الدعوة مبدئيًا
   he-IL: המשתתף $name אישר את ההזמנה באופן זמני
   fa-IR: شرکت‌کننده $name دعوت را به‌طور موقت پذیرفت
+
+calendar.new_time_proposed:
+  en-US: New time proposed
+  es-ES: Nueva hora propuesta
+  fr-FR: Nouvel horaire proposé
+  de-DE: Neue Zeit vorgeschlagen
+  it-IT: Nuovo orario proposto
+  pt-PT: Nova hora proposta
+  nl-NL: Nieuwe tijd voorgesteld
+  da-DK: Nyt tidspunkt foreslået
+  ca-ES: Nova hora proposada
+  el-GR: Προτάθηκε νέα ώρα
+  sv-SE: Ny tid föreslagen
+  pl-PL: Zaproponowano nowy termin
+  pt-BR: Novo horário proposto
+  ru-RU: Предложено новое время
+  uk-UA: Запропоновано новий час
+  bg-BG: Предложено е ново време
+  cs-CZ: Navržen nový čas
+  sk-SK: Navrhnutý nový čas
+  sl-SI: Predlagan nov čas
+  hr-HR: Predloženo novo vrijeme
+  lt-LT: Pasiūlytas naujas laikas
+  hu-HU: Új időpont javasolva
+  ro-RO: Oră nouă propusă
+  fi-FI: Uutta aikaa ehdotettu
+  nb-NO: Nytt tidspunkt foreslått
+  tr-TR: Yeni zaman önerildi
+  zh-CN: 已建议新时间
+  zh-TW: 已建議新時間
+  ja-JP: 新しい日時の提案
+  ko-KR: 새 시간 제안
+  th-TH: เสนอเวลาใหม่
+  vi-VN: Đề xuất thời gian mới
+  id-ID: Waktu baru diusulkan
+  hi-IN: नया समय प्रस्तावित
+  ar-SA: تم اقتراح وقت جديد
+  he-IL: הוצע מועד חדש
+  fa-IR: زمان جدید پیشنهاد شد
+
+calendar.participant_proposed:
+  en-US: Participant $name proposed a new time for this event
+  es-ES: El participante $name propuso una nueva hora para este evento
+  fr-FR: Le participant $name a proposé un nouvel horaire pour cet événement
+  de-DE: Teilnehmer $name hat eine neue Zeit für dieses Ereignis vorgeschlagen
+  it-IT: Il partecipante $name ha proposto un nuovo orario per questo evento
+  pt-PT: O participante $name propôs uma nova hora para este evento
+  nl-NL: Deelnemer $name heeft een nieuwe tijd voor dit evenement voorgesteld
+  da-DK: Deltager $name har foreslået et nyt tidspunkt for denne begivenhed
+  ca-ES: El participant $name ha proposat una nova hora per a aquest esdeveniment
+  el-GR: Το συμμετέχον πρόσωπο $name πρότεινε νέα ώρα για αυτή την εκδήλωση
+  sv-SE: Deltagaren $name har föreslagit en ny tid för den här händelsen
+  pl-PL: Uczestnik $name zaproponował nowy termin tego wydarzenia
+  pt-BR: O participante $name propôs um novo horário para este evento
+  ru-RU: Участник $name предложил новое время для этого события
+  uk-UA: Учасник $name запропонував новий час для цієї події
+  bg-BG: Участникът $name предложи ново време за това събитие
+  cs-CZ: Účastník $name navrhl pro tuto událost nový čas
+  sk-SK: Účastník $name navrhol pre túto udalosť nový čas
+  sl-SI: Udeleženec $name je predlagal nov čas za ta dogodek
+  hr-HR: Sudionik $name predložio je novo vrijeme za ovaj događaj
+  lt-LT: Dalyvis $name pasiūlė naują šio įvykio laiką
+  hu-HU: $name résztvevő új időpontot javasolt ehhez az eseményhez
+  ro-RO: Participantul $name a propus o oră nouă pentru acest eveniment
+  fi-FI: Osallistuja $name ehdotti tälle tapahtumalle uutta aikaa
+  nb-NO: Deltakeren $name har foreslått et nytt tidspunkt for denne hendelsen
+  tr-TR: Katılımcı $name bu etkinlik için yeni bir zaman önerdi
+  zh-CN: 参与者 $name 为此活动建议了新时间
+  zh-TW: 參與者 $name 為此活動建議了新時間
+  ja-JP: 参加者 $name がこの予定の新しい日時を提案しました
+  ko-KR: 참석자 $name 님이 이 일정의 새 시간을 제안했습니다
+  th-TH: ผู้เข้าร่วม $name เสนอเวลาใหม่สำหรับกิจกรรมนี้
+  vi-VN: Người tham dự $name đã đề xuất thời gian mới cho sự kiện này
+  id-ID: Peserta $name mengusulkan waktu baru untuk acara ini
+  hi-IN: प्रतिभागी $name ने इस इवेंट के लिए नया समय प्रस्तावित किया
+  ar-SA: اقترح المشارك $name وقتًا جديدًا لهذا الحدث
+  he-IL: המשתתף $name הציע מועד חדש לאירוע זה
+  fa-IR: شرکت‌کننده $name زمان جدیدی برای این رویداد پیشنهاد داد
 
 calendar.delegated:
   en-US: Delegated

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,6 +13,7 @@ use super::{
     notify::activates_view,
     staged::StagedSlot,
     state::{EmsmdbState, Handle, MAX_LOGON_MAILBOXES, ServerObject},
+    store::{Replicas, StoreGuids},
     stream_write::WriteForm,
     table::RowCache,
 };
@@ -20,14 +21,20 @@ use crate::{
     cache::ExchangeCacheFetch,
     ews::delegate::Representing,
     folders::{ExchangeFolders, FolderNode, FolderTree},
+    identity::account_zone,
     mapi::ids::{IdSpace, MapiId},
     store::{FolderKind, FolderRef, alias::GroupwareKind},
 };
 use ahash::AHashMap;
-use common::{MessageStoreCache, auth::AccountInfo, cache::exchange::ExchangeAccountCache};
+use calcard::common::timezone::Tz;
+use common::{
+    MessageStoreCache,
+    auth::AccountInfo,
+    cache::exchange::{ExchangeAccountCache, ItemKey},
+};
 use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
 use exchange_proto::convert::model::PropBag as ContentBag;
-use exchange_proto::ids::Eid;
+use exchange_proto::ids::{Eid, ReplId};
 use exchange_proto::mapi::{
     ErrorCode, MapiLimits, StatusCode,
     emsmdb::{ExecuteFlags, ExecuteRequest, ExecuteResponseMark},
@@ -151,6 +158,7 @@ pub struct RopContext<'x, 'o> {
     pub staged: StagedSlot<'x>,
     pack: Option<Packing>,
     account_info: Option<AccountInfo>,
+    zone: Option<(u32, Tz)>,
     pub(crate) representing: Representing,
     pub completed_searches: SmallVec<[(u32, MapiId); 1]>,
     pub(super) attendee_views: AttendeeViewResolver,
@@ -204,7 +212,7 @@ impl MailboxView {
         match GroupwareKind::from_folder(kind) {
             Some(groupware) => self
                 .exchange
-                .groupware_document(groupware.folder(container), id.id)
+                .groupware_document(groupware.folder(container), ItemKey::local(id.id))
                 .map(|document_id| MapiId::new(IdSpace::of_groupware(groupware), document_id)),
             None if kind == FolderKind::Mailbox => Some(MapiId::new(
                 IdSpace::Email,
@@ -218,13 +226,50 @@ impl MailboxView {
         match GroupwareKind::from_folder(folder.kind) {
             Some(groupware) => self
                 .exchange
-                .groupware_item(groupware.folder(folder.id), document_id)
+                .groupware_key(groupware.folder(folder.id), document_id)
+                .filter(|key| key.is_local())
                 .map_or(
                     MapiId::new(IdSpace::of_groupware(groupware), document_id),
-                    |item| MapiId::new(IdSpace::Email, item),
+                    |key| MapiId::new(IdSpace::Email, key.item),
                 ),
             None => MapiId::new(IdSpace::Email, self.email_item(folder.id, document_id)),
         }
+    }
+
+    pub fn client_eid(&self, folder: FolderRef, document_id: u32) -> Eid {
+        match GroupwareKind::from_folder(folder.kind) {
+            Some(groupware) => self
+                .exchange
+                .groupware_key(groupware.folder(folder.id), document_id)
+                .filter(|key| key.is_local() || self.exchange.replica_guid(key.replid).is_some())
+                .map_or(
+                    MapiId::new(IdSpace::of_groupware(groupware), document_id).to_eid(),
+                    MapiId::item_eid,
+                ),
+            None => self.client_item(folder, document_id).to_eid(),
+        }
+    }
+
+    pub fn replicas(&self) -> Replicas<'_> {
+        Replicas::new(
+            StoreGuids::new(self.exchange.store_instance, self.id).replica,
+            &self.exchange.replicas,
+        )
+    }
+
+    pub fn item_id(&self, folder: u64, eid: Eid) -> Option<MapiId> {
+        if eid.replid == ReplId::LOCAL {
+            return MapiId::from_eid(eid);
+        }
+        let Some(FolderNode::Stored(FolderRef { kind, id })) =
+            MapiId::from_counter(folder).and_then(MapiId::to_node)
+        else {
+            return None;
+        };
+        let groupware = GroupwareKind::from_folder(kind)?;
+        self.exchange
+            .groupware_document(groupware.folder(id), MapiId::item_key(eid)?)
+            .map(|document_id| MapiId::new(IdSpace::of_groupware(groupware), document_id))
     }
 }
 
@@ -282,6 +327,17 @@ impl<'o> RopContext<'_, 'o> {
         Ok(self.account_info.insert(info))
     }
 
+    pub async fn cached_zone(&mut self, account_id: u32) -> trc::Result<Tz> {
+        if let Some((id, zone)) = self.zone
+            && id == account_id
+        {
+            return Ok(zone);
+        }
+        let zone = account_zone(self.request.server, account_id).await?;
+        self.zone = Some((account_id, zone));
+        Ok(zone)
+    }
+
     pub async fn folder_id(&mut self, mailbox_id: u32, eid: Eid) -> Result<MapiId, RopError> {
         let id = MapiId::from_eid(eid).ok_or(ErrorCode::NOT_FOUND)?;
         if id.space.is_folder() {
@@ -295,17 +351,27 @@ impl<'o> RopContext<'_, 'o> {
         Err(RopError::Code(ErrorCode::NOT_FOUND))
     }
 
+    pub(super) async fn message_id(
+        &mut self,
+        mailbox_id: u32,
+        folder: u64,
+        eid: Eid,
+    ) -> Result<MapiId, RopError> {
+        let id = if eid.replid == ReplId::LOCAL {
+            MapiId::from_eid(eid)
+        } else {
+            self.mailbox(mailbox_id).await?.item_id(folder, eid)
+        };
+        id.filter(|id| !id.space.is_folder())
+            .ok_or(RopError::Code(ErrorCode::NOT_FOUND))
+    }
+
     pub async fn folder_tree(&mut self, id: u32) -> trc::Result<Arc<FolderTree>> {
         if let Some(tree) = self.view(id).and_then(|view| view.tree.clone()) {
             return Ok(tree);
         }
         self.mailbox(id).await?;
-        let tree = Arc::new(
-            self.request
-                .server
-                .exchange_folder_tree(id, self.types)
-                .await?,
-        );
+        let tree = Arc::new(self.request.server.mapi_folder_tree(id, self.types).await?);
         if let Some(view) = self.view_mut(id) {
             view.tree = Some(tree.clone());
         }
@@ -506,6 +572,7 @@ pub async fn run(
         staged: StagedSlot::new(request.server, account_id, session),
         pack: None,
         account_info: None,
+        zone: None,
         representing: Representing::default(),
         completed_searches: SmallVec::new(),
         attendee_views: AttendeeViewResolver::default(),

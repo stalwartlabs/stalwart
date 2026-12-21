@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -157,6 +157,7 @@ impl PrincipalGetAvailability for Server {
         let mut components = Vec::new();
         let mut events = AHashMap::new();
         let mut can_read_principal = false;
+        let mut has_free_busy_access = false;
         let projection = show_details
             .then(|| {
                 ProjectionRequest::new(
@@ -204,6 +205,7 @@ impl PrincipalGetAvailability for Server {
             let Some(mut calendars) = calendars else {
                 continue;
             };
+            has_free_busy_access = true;
             can_read_principal |= account_id == principal_id;
             let mut projector = match &projection {
                 Some(projection) => {
@@ -343,6 +345,12 @@ impl PrincipalGetAvailability for Server {
                     }
                 }
             }
+        }
+
+        if !has_free_busy_access {
+            return Err(trc::JmapEvent::Forbidden
+                .into_err()
+                .details("No free/busy access to this principal."));
         }
 
         let mut busy_periods = Vec::with_capacity(intervals.len());

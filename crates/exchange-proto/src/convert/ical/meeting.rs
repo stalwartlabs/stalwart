@@ -1,11 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
     ConvertError, RecurrenceId,
+    counter::CounterProposal,
     patch::{target, vevents_mut},
     series::{Series, sequence},
     to_message::{address, first_text, intended_status},
@@ -52,6 +53,14 @@ pub struct InvitationSpan<'x> {
     pub all_day: bool,
     pub location: Option<&'x str>,
     pub intended_status: i32,
+    pub proposal: Option<CounterProposal>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvitationAttendee<'x> {
+    pub role: AttendeeRole,
+    pub email: &'x str,
+    pub name: Option<&'x str>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -302,6 +311,23 @@ pub fn event_invitation(ical: &ICalendar) -> Option<Invitation<'_>> {
     })
 }
 
+pub fn event_attendees(ical: &ICalendar) -> impl Iterator<Item = InvitationAttendee<'_>> {
+    Series::new(ical)
+        .and_then(|series| series.component(series.main))
+        .into_iter()
+        .flat_map(|component| component.properties(&ICalendarProperty::Attendee))
+        .filter_map(|entry| {
+            Some(InvitationAttendee {
+                role: AttendeeRole::of(entry),
+                email: address(entry)?,
+                name: entry
+                    .parameter(&ICalendarParameterName::Cn)
+                    .and_then(ICalendarParameterValue::as_text)
+                    .filter(|name| !name.is_empty()),
+            })
+        })
+}
+
 pub fn event_response_requested(ical: &ICalendar) -> bool {
     Series::new(ical)
         .and_then(|series| series.component(series.main))
@@ -328,6 +354,7 @@ pub fn event_invitation_span(ical: &ICalendar) -> Option<InvitationSpan<'_>> {
         all_day: span.all_day,
         location: first_text(main, &ICalendarProperty::Location),
         intended_status: intended_status(main),
+        proposal: CounterProposal::with_span(&series, main, &span),
     })
 }
 

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -18,7 +18,7 @@ use mail_builder::{
 use mail_parser::html_to_text;
 
 use super::{
-    CalendarPart,
+    CalendarPart, auto_response,
     body::{Bodies, decode_rtf},
     ends_with_ignore_case,
     mdn::{
@@ -169,10 +169,11 @@ pub(super) fn message(
     content: &MessageContent,
     resolver: &dyn AddressResolver,
     opts: &ConvertOptions<'_>,
+    subject: Option<&str>,
     calendar: Option<CalendarPart<'_>>,
     out: &mut Vec<u8>,
 ) -> Result<(), ConvertError> {
-    Exporter { resolver, opts }.write(content, 0, calendar, out)
+    Exporter { resolver, opts }.write(content, 0, subject, calendar, out)
 }
 
 impl Exporter<'_, '_> {
@@ -180,6 +181,7 @@ impl Exporter<'_, '_> {
         &self,
         content: &MessageContent,
         depth: u8,
+        subject: Option<&str>,
         calendar: Option<CalendarPart<'_>>,
         out: &mut Vec<u8>,
     ) -> Result<(), ConvertError> {
@@ -229,7 +231,7 @@ impl Exporter<'_, '_> {
         if !reply_to.is_empty() {
             builder = builder.reply_to(MimeAddress::new_list(reply_to));
         }
-        if let Some(subject) = props.subject() {
+        if let Some(subject) = subject.map(Cow::Borrowed).or_else(|| props.subject()) {
             builder = builder.subject(subject);
         }
         if let Some(OwnedPropValue::Time(time)) = props.get(
@@ -263,6 +265,11 @@ impl Exporter<'_, '_> {
         };
         if let Some(sensitivity) = sensitivity {
             builder = builder.header("Sensitivity", Raw::new(sensitivity));
+        }
+        if let Some(tokens) =
+            int_prop(props, tags::AUTO_RESPONSE_SUPPRESS).and_then(auto_response::to_header)
+        {
+            builder = builder.header(auto_response::HEADER, Raw::new(tokens));
         }
         if let Some(index) = binary_prop(props, tags::CONVERSATION_INDEX)
             .filter(|index| ConversationIndex::is_well_formed(index))
@@ -419,7 +426,7 @@ impl Exporter<'_, '_> {
                     return Err(ConvertError::TooLarge);
                 }
                 let mut nested = Vec::new();
-                self.write(embedded, depth.saturating_add(1), None, &mut nested)?;
+                self.write(embedded, depth.saturating_add(1), None, None, &mut nested)?;
                 MimePart::new(MESSAGE_RFC822, BodyPart::from(nested)).transfer_encoding(SEVEN_BIT)
             }
             AttachData::Deferred(_) => return Err(ConvertError::Unsupported),
@@ -618,7 +625,7 @@ fn mime_address<'c>(name: Option<Cow<'c, str>>, email: Cow<'c, str>) -> MimeAddr
     MimeAddress::new_address(name, email)
 }
 
-fn mime_tag(props: &PropBag) -> &str {
+pub fn mime_tag(props: &PropBag) -> &str {
     let Some(tag) = props
         .text(tags::ATTACH_MIME_TAG)
         .filter(|tag| tag.contains('/'))
@@ -706,7 +713,7 @@ pub fn reference_ids(ids: &str) -> impl Iterator<Item = &str> {
     ids.split_ascii_whitespace().map(unbracket)
 }
 
-fn unbracket(id: &str) -> &str {
+pub(super) fn unbracket(id: &str) -> &str {
     let id = id.trim();
     id.strip_prefix('<')
         .and_then(|id| id.strip_suffix('>'))

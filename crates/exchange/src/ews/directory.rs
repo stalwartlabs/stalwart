@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,7 +7,7 @@
 use super::{
     contact::{
         Contacts,
-        resolve::{CardMatch, CardMatches, CardQuery, resolve_address_book},
+        resolve::{CardMatch, CardMatches, CardQuery, resolve_address_books},
     },
     context::{EwsCaller, EwsContext},
     groupware::{GroupwareKind, items::decode_item_id},
@@ -17,7 +17,9 @@ use crate::{
     eas::directory::{GalQuery, MAX_GAL_RESULTS},
     identity::directory_ref_from_dn,
     mapi::nspi::{
-        book::{AbEntry, Book, BookError, BookResult, Members, directory_entry},
+        book::{
+            AbEntry, Book, BookError, BookResult, Members, ResourceDetail, directory_entry_detail,
+        },
         page::{AbKind, Page, RowKey, RowRef},
         scan::{AbView, Detail, ScanScope, directory_ref_from_email},
     },
@@ -239,6 +241,7 @@ impl<'q> NameQuery<'q> {
         &self,
         server: &Server,
         caller: EwsCaller<'_>,
+        detail: ResourceDetail,
     ) -> trc::Result<Option<Option<AbEntry>>> {
         let principal = match self {
             NameQuery::Address(address, Match::Exact) => {
@@ -252,7 +255,7 @@ impl<'q> NameQuery<'q> {
             return Ok(Some(None));
         };
         Ok(Some(
-            directory_entry(server, caller.access_token, principal)
+            directory_entry_detail(server, caller.access_token, principal, detail)
                 .await?
                 .filter(|entry| self.matches(&entry.view())),
         ))
@@ -315,7 +318,12 @@ pub(crate) async fn resolve_names(
             complete: !searches_directory,
         }
     } else {
-        match directory_matches(server, ctx, caller, &query, remaining).await? {
+        let detail = if request.return_full_contact_data {
+            ResourceDetail::Full
+        } else {
+            ResourceDetail::Kind
+        };
+        match directory_matches(server, ctx, caller, &query, remaining, detail).await? {
             Ok(found) => found,
             Err(status) => {
                 messages.message(&MessageResult::<ResolveNamesMessage> { status, body: None });
@@ -385,7 +393,7 @@ pub(crate) async fn resolve_names(
 
 struct Personal {
     contacts: Contacts,
-    address_book: u32,
+    address_books: Vec<u32>,
 }
 
 impl Personal {
@@ -397,16 +405,16 @@ impl Personal {
         let Ok(contacts) = Contacts::load(server, ctx).await? else {
             return Ok(Ok(None));
         };
-        Ok(resolve_address_book(
+        Ok(resolve_address_books(
             server,
             ctx,
             request.parent_folder_ids.as_deref().unwrap_or_default(),
         )
         .await?
-        .map(|address_book| {
+        .map(|address_books| {
             Some(Personal {
                 contacts,
-                address_book,
+                address_books,
             })
         }))
     }
@@ -418,7 +426,7 @@ impl Personal {
         limit: usize,
     ) -> trc::Result<CardMatches> {
         self.contacts
-            .match_cards(server, self.address_book, query, limit)
+            .match_cards(server, &self.address_books, query, limit)
             .await
     }
 
@@ -444,6 +452,7 @@ async fn directory_matches(
     caller: EwsCaller<'_>,
     query: &NameQuery<'_>,
     limit: usize,
+    detail: ResourceDetail,
 ) -> trc::Result<Result<Found, Status<'static>>> {
     if !ctx.account.data_types.contains(DataType::Principal) {
         return Ok(Ok(Found {
@@ -451,13 +460,14 @@ async fn directory_matches(
             complete: true,
         }));
     }
-    if let Some(single) = query.principal(server, caller).await? {
+    if let Some(single) = query.principal(server, caller, detail).await? {
         return Ok(Ok(Found {
             entries: single.into_iter().collect(),
             complete: true,
         }));
     }
     let mut book = Book::new(server, caller.access_token);
+    book.set_resource_detail(detail);
     match Found::window(&mut book, Detail::Addresses, limit, |view| {
         query.matches(view)
     })
@@ -815,6 +825,12 @@ fn contact(entry: &AbEntry) -> ContactItem<'_> {
                     .collect(),
             )),
             contact_source: Some(ContactSource::ActiveDirectory),
+            office_location: entry
+                .resource
+                .as_ref()
+                .and_then(|resource| resource.details())
+                .and_then(|details| details.location.as_deref())
+                .map(Cow::Borrowed),
             ..Default::default()
         },
         ..Default::default()

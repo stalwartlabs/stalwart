@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,6 +13,15 @@ use crate::common::{
 pub const XML_DECL: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>";
 
 const BASE64_TAIL_RESERVE: usize = 4096;
+const DEFAULT_NS_DEPTH: usize = 16;
+const UNMAPPED: u8 = u8::MAX;
+
+pub type NamespaceMap = &'static [(&'static str, &'static str)];
+
+struct DefaultNamespaces {
+    map: NamespaceMap,
+    open: Vec<u8>,
+}
 
 pub trait XmlWrite {
     fn write(&self, w: &mut XmlWriter<'_>);
@@ -22,6 +31,7 @@ pub struct XmlWriter<'o> {
     out: &'o mut Vec<u8>,
     open: bool,
     millis: bool,
+    defaults: Option<DefaultNamespaces>,
 }
 
 impl<'o> XmlWriter<'o> {
@@ -30,7 +40,17 @@ impl<'o> XmlWriter<'o> {
             out,
             open: false,
             millis: false,
+            defaults: None,
         }
+    }
+
+    pub fn with_default_namespaces(&mut self, map: NamespaceMap, write: impl FnOnce(&mut Self)) {
+        let previous = self.defaults.replace(DefaultNamespaces {
+            map,
+            open: Vec::with_capacity(DEFAULT_NS_DEPTH),
+        });
+        write(self);
+        self.defaults = previous;
     }
 
     pub fn set_millis(&mut self, millis: bool) {
@@ -61,7 +81,15 @@ impl<'o> XmlWriter<'o> {
     pub fn start(&mut self, prefix: &str, local: &str) -> &mut Self {
         self.close_start();
         self.out.push(b'<');
-        self.name(prefix, local);
+        match self.open_default(prefix) {
+            Some((uri, inherited)) => {
+                self.out.extend_from_slice(local.as_bytes());
+                if !inherited {
+                    self.ns_decl("", uri);
+                }
+            }
+            None => self.name(prefix, local),
+        }
         self.open = true;
         self
     }
@@ -136,6 +164,7 @@ impl<'o> XmlWriter<'o> {
         if self.open {
             self.out.extend_from_slice(b"/>");
             self.open = false;
+            self.close_default();
         }
     }
 
@@ -183,10 +212,9 @@ impl<'o> XmlWriter<'o> {
         if self.open {
             self.out.extend_from_slice(b"/>");
             self.open = false;
+            self.close_default();
         } else {
-            self.out.extend_from_slice(b"</");
-            self.name(prefix, local);
-            self.out.push(b'>');
+            self.end_closed(prefix, local);
         }
     }
 
@@ -232,8 +260,30 @@ impl<'o> XmlWriter<'o> {
 
     fn end_closed(&mut self, prefix: &str, local: &str) {
         self.out.extend_from_slice(b"</");
-        self.name(prefix, local);
+        match self.close_default() {
+            Some(index) if index != UNMAPPED => self.out.extend_from_slice(local.as_bytes()),
+            _ => self.name(prefix, local),
+        }
         self.out.push(b'>');
+    }
+
+    fn open_default(&mut self, prefix: &str) -> Option<(&'static str, bool)> {
+        let defaults = self.defaults.as_mut()?;
+        let found = defaults
+            .map
+            .iter()
+            .zip(0u8..)
+            .find(|((name, _), _)| *name == prefix);
+        let index = found.map_or(UNMAPPED, |(_, index)| index);
+        let inherited = defaults.open.last() == Some(&index);
+        defaults.open.push(index);
+        found.map(|((_, uri), _)| (*uri, inherited))
+    }
+
+    fn close_default(&mut self) -> Option<u8> {
+        self.defaults
+            .as_mut()
+            .and_then(|defaults| defaults.open.pop())
     }
 
     fn name(&mut self, prefix: &str, local: &str) {

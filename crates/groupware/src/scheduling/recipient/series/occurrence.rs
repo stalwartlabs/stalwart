@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -41,16 +41,12 @@ impl Series<'_> {
             .component
             .property(&ICalendarProperty::Dtstart)?;
         let series_form = self.date_form(series_start)?;
-        let series_tz = self.tz.resolve_or_default(series_start.tz_id());
-        let original = match self.entry_zoned(recurrence_id) {
-            Some(original) if original.timestamp() == original_start => original,
-            _ => series_tz.from_timestamp(Timestamp::from_second(original_start).ok()?),
-        }
-        .with_timezone(series_tz);
+        let series_tz = self.entry_zoned(series_start)?.timezone();
+        let original = self.original(recurrence_id, original_start, series_tz)?;
         let source_original = component
             .property(&ICalendarProperty::RecurrenceId)
             .and_then(|entry| self.entry_zoned(entry))
-            .map(|source_original| source_original.with_timezone(series_tz));
+            .map(|source_original| in_zone(source_original, series_tz));
         let has_start = component.has_property(&ICalendarProperty::Dtstart);
         let has_end = [
             ICalendarProperty::Dtend,
@@ -105,22 +101,52 @@ impl Series<'_> {
             None => None,
         };
         component.entries.extend(end);
-        component.entries.push(ICalendarEntry {
-            name: ICalendarProperty::RecurrenceId,
-            params: itip_date_params(series_start)
-                .into_iter()
-                .chain(
-                    recurrence_id
-                        .params
-                        .iter()
-                        .filter(|param| param.name == ICalendarParameterName::Range)
-                        .cloned(),
-                )
-                .collect(),
-            values: [ICalendarValue::PartialDateTime(series_form.value(original))].into(),
-        });
+        component.entries.push(recurrence_entry(
+            series_start,
+            recurrence_id,
+            series_form.value(original),
+        ));
 
         Some(self.with_subcomponents(component))
+    }
+
+    pub(crate) fn recurrence_id(
+        &self,
+        recurrence_id: &ICalendarEntry,
+        original_start: i64,
+    ) -> Option<ICalendarEntry> {
+        let series_start = self
+            .master
+            .as_ref()?
+            .component
+            .property(&ICalendarProperty::Dtstart)?;
+        let series_form = self.date_form(series_start)?;
+        if matches!(series_form, DateForm::Zoned(tz) if tz.is_floating()) {
+            return None;
+        }
+        let series_tz = self.entry_zoned(series_start)?.timezone();
+        let original = self.original(recurrence_id, original_start, series_tz)?;
+        Some(recurrence_entry(
+            series_start,
+            recurrence_id,
+            series_form.value(original),
+        ))
+    }
+
+    fn original(
+        &self,
+        recurrence_id: &ICalendarEntry,
+        original_start: i64,
+        series_tz: Tz,
+    ) -> Option<ZonedDateTime> {
+        match self.entry_zoned(recurrence_id) {
+            Some(original)
+                if original.timezone() == series_tz && original.timestamp() == original_start =>
+            {
+                Some(original)
+            }
+            _ => Some(series_tz.from_timestamp(Timestamp::from_second(original_start).ok()?)),
+        }
     }
 
     fn end(
@@ -272,9 +298,38 @@ impl DateForm {
             DateForm::Floating => PartialDateTime::from_naive_timestamp(instant.naive_timestamp()),
             DateForm::Utc => PartialDateTime::from_utc_timestamp(instant.timestamp()),
             DateForm::Zoned(tz) => {
-                PartialDateTime::from_naive_timestamp(instant.with_timezone(tz).naive_timestamp())
+                PartialDateTime::from_naive_timestamp(in_zone(instant, tz).naive_timestamp())
             }
         }
+    }
+}
+
+fn in_zone(value: ZonedDateTime, tz: Tz) -> ZonedDateTime {
+    if value.timezone() == tz {
+        value
+    } else {
+        tz.from_timestamp(value.to_timestamp())
+    }
+}
+
+fn recurrence_entry(
+    series_start: &ICalendarEntry,
+    recurrence_id: &ICalendarEntry,
+    value: PartialDateTime,
+) -> ICalendarEntry {
+    ICalendarEntry {
+        name: ICalendarProperty::RecurrenceId,
+        params: itip_date_params(series_start)
+            .into_iter()
+            .chain(
+                recurrence_id
+                    .params
+                    .iter()
+                    .filter(|param| param.name == ICalendarParameterName::Range)
+                    .cloned(),
+            )
+            .collect(),
+        values: [ICalendarValue::PartialDateTime(value)].into(),
     }
 }
 

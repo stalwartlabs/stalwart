@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -546,20 +546,33 @@ macro_rules! enum_set {
     };
     ($(#[$meta:meta])* $vis:vis struct $name:ident($enum:ty) list $label:literal) => {
         $crate::ews::types::value::enum_set!($(#[$meta])* $vis struct $name($enum));
-
+        $crate::ews::types::value::enum_set!(@list $name |p, text| {
+            text.split_ascii_whitespace()
+                .map(|name| {
+                    <$enum>::parse(name.as_bytes()).ok_or_else(|| {
+                        p.error($crate::ews::parser::ParseErrorKind::InvalidValue($label))
+                    })
+                })
+                .collect()
+        });
+    };
+    ($(#[$meta:meta])* $vis:vis struct $name:ident($enum:ty) list known) => {
+        $crate::ews::types::value::enum_set!($(#[$meta])* $vis struct $name($enum));
+        $crate::ews::types::value::enum_set!(@list $name |p, text| {
+            Ok(text
+                .split_ascii_whitespace()
+                .filter_map(|name| <$enum>::parse(name.as_bytes()))
+                .collect())
+        });
+    };
+    (@list $name:ident |$p:ident, $text:ident| $parse:block) => {
         impl<'x> $crate::ews::types::value::EwsValue<'x> for $name {
             fn parse(
-                p: &mut $crate::ews::parser::Parser<'x>,
+                $p: &mut $crate::ews::parser::Parser<'x>,
                 _: &$crate::xml::Attrs<'x>,
             ) -> $crate::ews::parser::Result<Self> {
-                let text = p.text()?;
-                let mut set = Self::default();
-                for name in text.split_ascii_whitespace() {
-                    set.insert(<$enum>::parse(name.as_bytes()).ok_or_else(|| {
-                        p.error($crate::ews::parser::ParseErrorKind::InvalidValue($label))
-                    })?);
-                }
-                Ok(set)
+                let $text = $p.text()?;
+                $parse
             }
 
             fn write(&self, w: &mut $crate::xml::XmlWriter<'_>, local: &str) {

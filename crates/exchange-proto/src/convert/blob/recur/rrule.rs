@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -28,8 +28,8 @@ const MONTHS_PER_YEAR: i32 = 12;
 const EPOCH_YEAR: i32 = 1601;
 const EPOCH_WEEKDAY: i32 = 1;
 const CUTOFF_DAY: i32 = days_from_civil(4501, 1, 1);
-const MAX_COUNT: u32 = 999;
-const MAX_DAILY_INTERVAL: u16 = 999;
+pub(crate) const MAX_COUNT: u32 = 999;
+pub(crate) const MAX_DAILY_INTERVAL: u16 = 999;
 const MAX_WEEKLY_INTERVAL: u16 = 99;
 const MAX_MONTHLY_INTERVAL: u16 = 99;
 const MAX_YEARLY_INTERVAL: u16 = 8;

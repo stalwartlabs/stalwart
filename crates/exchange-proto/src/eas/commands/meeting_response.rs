@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -157,7 +157,7 @@ impl MeetingResponseResponse<'_> {
                 enc.text_str(mr::CALENDAR_ID, calendar_id);
             }
             if let Some(instance_id) = result.instance_id
-                && enc.allows(mr::INSTANCE_ID)
+                && enc.version() >= ProtocolVersion::V160
             {
                 enc.text_with(mr::INSTANCE_ID, |out| {
                     instance_id.write(out, EasDateForm::Punctuated)

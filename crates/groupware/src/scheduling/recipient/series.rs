@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -188,6 +188,42 @@ impl<'x> Series<'x> {
             || (master.has_rule && is_rule_instance())
             || (!master.has_rule && !master.rdates.is_empty() && master.start == Some(start));
         is_instance && !self.is_exdate(start)
+    }
+
+    pub(crate) fn named_occurrence(
+        &self,
+        recurrence_id: &ICalendarEntry,
+        start: i64,
+        is_known: impl Fn(i64) -> bool,
+    ) -> Option<i64> {
+        let is_date = self.master.as_ref().is_some_and(|master| {
+            matches!(master.start_form, StartForm::Date) && master.tz_id.is_none()
+        });
+        let is_occurrence = |start: i64| {
+            (!is_date || start.rem_euclid(SECONDS_PER_DAY) == 0)
+                && (is_known(start) || self.has_occurrence(start))
+        };
+        let wall_clock = self
+            .wall_clock(recurrence_id)
+            .filter(|wall_clock| *wall_clock != start && is_occurrence(*wall_clock));
+        match (wall_clock, is_occurrence(start)) {
+            (Some(wall_clock), false) => Some(wall_clock),
+            (None, true) => Some(start),
+            (Some(_), true) | (None, false) => None,
+        }
+    }
+
+    fn wall_clock(&self, recurrence_id: &ICalendarEntry) -> Option<i64> {
+        let date = recurrence_id.values.first()?.as_partial_date_time()?;
+        if date.has_zone() {
+            return None;
+        }
+        let start = date.to_date_time_with_tz(Tz::Floating)?.timestamp();
+        match self.master.as_ref()?.start_form {
+            StartForm::Date if start.rem_euclid(SECONDS_PER_DAY) != 0 => None,
+            StartForm::Date | StartForm::Floating => Some(start),
+            StartForm::Utc => None,
+        }
     }
 
     fn is_rdate(&self, start: i64) -> bool {

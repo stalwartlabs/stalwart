@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -9,22 +9,19 @@ use super::{
     convert::{
         body::BodyChoice,
         compose::{
-            SmartMode, SmartOutcome, SourceThread, attach_message, quote_message, smart_message,
-            thread_message,
+            SmartMode, SmartOutcome, attach_invitation, attach_message, quote_message,
+            smart_message,
         },
         event::{EventMessage, quoted_original},
-        flag::{LastVerb, MailRow, VerbState},
+        flag::LastVerb,
     },
-    folder_sync::MAX_STATE_ATTEMPTS,
     response::EasResponse,
     sync::groupware::{GroupwareKind, load_item},
 };
 use crate::{
-    access::{WriteOp, allows_write},
-    cache::ExchangeCacheFetch,
     folders::{FolderNode, access::LogonAccess, shared::FolderOwner},
-    mail::{CommitOutcome, FlagEdit, FlagOutcome, MailEdits},
-    store::{FolderKind, FolderRef, account::ExchangeAccountStore, object::OwnerStamp},
+    original::{mark_original, threaded},
+    store::{FolderKind, FolderRef},
     submit::{
         DeliveryReport, ExchangeSubmit, Outgoing, SaveCopy, Submission, SubmitError, SubmitOnce,
         SubmitOptions,
@@ -36,9 +33,9 @@ use ::email::{
 };
 use common::{MessageStoreCache, Server};
 use exchange_proto::{
-    common::time::{FileTime, UtcSeconds},
-    convert::conversation::ConversationIndex,
-    convert::ical::{ForwardError, Organizer, RecurrenceId, event_text, forwarded_event, publish},
+    convert::ical::{
+        ForwardError, Organizer, RecurrenceId, event_text, forwarded_event, publish, request,
+    },
     eas::{
         commands::send_mail::{ComposeCommand, ComposeRequest, Source},
         http::Command,
@@ -52,13 +49,12 @@ use groupware::cache::GroupwareCache;
 use jiff::Timestamp;
 use mail_parser::MessageParser;
 use std::{borrow::Cow, fmt::Debug};
-use store::{ValueKey, blake3, rand, write::now};
+use store::{ValueKey, blake3};
 use trc::{AddContext, EventType, LimitEvent};
 use types::{
     collection::{Collection, SyncCollection},
     field::EmailField,
     special_use::SpecialUse,
-    type_state::DataType,
 };
 use utils::sanitize_email;
 
@@ -259,99 +255,24 @@ impl EasCompose for Server {
         {
             Ok(_) => {
                 if let Some((mode, SourceItem::Mail { document_id, .. })) = source {
-                    mark_source(self, source_ctx, document_id, mode).await;
+                    mark_original(
+                        self,
+                        &ctx.access_token,
+                        ctx.session.session_id,
+                        source_ctx.account_id,
+                        document_id,
+                        match mode {
+                            SmartMode::Reply => LastVerb::ReplyToSender,
+                            SmartMode::Forward => LastVerb::Forward,
+                        },
+                    )
+                    .await;
                 }
                 Ok(EasResponse::Empty)
             }
             Err(err) => failed(submit_status(&err, ctx.version), &err),
         }
     }
-}
-
-async fn mark_source(server: &Server, ctx: &EasContext<'_>, document_id: u32, mode: SmartMode) {
-    if !allows_write(&ctx.access_token, DataType::Email, WriteOp::Update) {
-        return;
-    }
-    let (edit, verb) = match mode {
-        SmartMode::Reply => (
-            FlagEdit {
-                read: Some(true),
-                answered: Some(true),
-                ..Default::default()
-            },
-            LastVerb::ReplyToSender,
-        ),
-        SmartMode::Forward => (
-            FlagEdit {
-                read: Some(true),
-                forwarded: Some(true),
-                ..Default::default()
-            },
-            LastVerb::Forward,
-        ),
-    };
-    let verb = VerbState {
-        verb,
-        time: Some(EasDateTime(
-            UtcSeconds(i64::try_from(now()).unwrap_or(i64::MAX)),
-            0,
-        )),
-    };
-    for _ in 0..MAX_STATE_ATTEMPTS {
-        match mark_source_once(server, ctx, document_id, edit, verb)
-            .await
-            .caused_by(trc::location!())
-        {
-            Ok(CommitOutcome::Conflict) => {}
-            Ok(CommitOutcome::Committed(_)) => return,
-            Err(err) => {
-                trc::error!(err);
-                return;
-            }
-        }
-    }
-}
-
-async fn mark_source_once(
-    server: &Server,
-    ctx: &EasContext<'_>,
-    document_id: u32,
-    edit: FlagEdit,
-    verb: VerbState,
-) -> trc::Result<CommitOutcome> {
-    let cache = server.get_cached_messages(ctx.account_id).await?;
-    let Some(data) = cache.message_data(document_id) else {
-        return Ok(CommitOutcome::Committed(None));
-    };
-    let mut edits = MailEdits::new(ctx.account_id);
-    let logged = match edits.set_flags(&server.core.email.limits, document_id, &data, edit)? {
-        FlagOutcome::Changed => true,
-        FlagOutcome::Unchanged => false,
-        FlagOutcome::KeywordLimit => return Ok(CommitOutcome::Committed(None)),
-    };
-    let exchange = server.get_cached_exchange(ctx.account_id).await?;
-    let max_size = server.core.exchange.max_object_size;
-    let mut row = MailRow::load(server, &exchange, ctx.account_id, document_id).await?;
-    if verb.write(&mut row.next) && !row.next.exceeds(max_size) {
-        let owner = server
-            .exchange_quota_owner(&ctx.access_token, ctx.account_id)
-            .await?;
-        edits.write_object(row.write(
-            owner,
-            document_id,
-            if logged {
-                OwnerStamp::Logged
-            } else {
-                OwnerStamp::Email {
-                    thread_id: data.thread_id,
-                }
-            },
-            max_size,
-        ))?;
-    }
-    edits
-        .commit(server, &ctx.access_token, ctx.session.session_id)
-        .await
 }
 
 #[derive(Debug)]
@@ -518,6 +439,7 @@ async fn merge_event(
         server,
         ctx.account_id,
         GroupwareKind::Calendar,
+        container_id,
         document_id,
         BodyChoice::select(None, false),
     )
@@ -547,25 +469,40 @@ async fn merge_event(
                 quote_message(client, &original)
             })));
     }
-    let account;
-    let fallback = match text.organizer {
+    let account = server.account_info(ctx.account_id).await?;
+    let stored = match text.organizer {
         Some(_) => None,
-        None => match event_text(ical).and_then(|stored| stored.organizer) {
-            Some(organizer) => Some(organizer),
-            None => {
-                account = server.account_info(ctx.account_id).await?;
-                let Some(address) = account.addresses().first() else {
-                    return Ok(Ok(SmartOutcome::Unmerged));
-                };
-                Some(Organizer {
-                    address,
-                    name: account.description(),
-                })
-            }
-        },
+        None => event_text(ical).and_then(|stored| stored.organizer),
+    };
+    if let Some(organizer) = text.organizer.or(stored)
+        && !account
+            .addresses()
+            .iter()
+            .any(|address| address.eq_ignore_ascii_case(organizer.address))
+    {
+        let mut event = event.into_owned();
+        if !request(&mut event, stored) {
+            return Ok(Ok(SmartOutcome::Unmerged));
+        }
+        return Ok(Ok(attach_invitation(client, event.to_string().as_bytes())));
+    }
+    let fallback = match (text.organizer, stored) {
+        (Some(_), _) => None,
+        (None, Some(organizer)) => Some(organizer),
+        (None, None) => {
+            let Some(address) = account.addresses().first() else {
+                return Ok(Ok(SmartOutcome::Unmerged));
+            };
+            Some(Organizer {
+                address,
+                name: account.description(),
+            })
+        }
     };
     let mut event = event.into_owned();
-    publish(&mut event, fallback);
+    if !publish(&mut event, fallback) {
+        return Ok(Ok(SmartOutcome::Unmerged));
+    }
     let Some((text, sender)) = event_text(&event).and_then(|text| Some((text, text.organizer?)))
     else {
         return Ok(Ok(SmartOutcome::Unmerged));
@@ -592,40 +529,6 @@ async fn source_metadata(
         ))
         .await
         .caused_by(trc::location!())
-}
-
-fn threaded(
-    row: &MetadataRow,
-    raw: Vec<u8>,
-    mode: SmartMode,
-    thread_id: u32,
-    received_at: u64,
-) -> trc::Result<Vec<u8>> {
-    let meta = row.unarchive().caused_by(trc::location!())?;
-    let headers = row.raw_headers().caused_by(trc::location!())?;
-    let root = meta.root();
-    let part = root.root_part();
-    let list = part.headers();
-    let header = |name: &str| {
-        list.last_named(name, &headers)
-            .and_then(|header| header.raw_value(&headers))
-            .map(<[u8]>::trim_ascii)
-    };
-    let index = ConversationIndex::resolve(
-        header("Thread-Index"),
-        UtcSeconds(i64::try_from(received_at).unwrap_or(i64::MAX)),
-        thread_id,
-    )
-    .child(
-        FileTime::from_utc(UtcSeconds(i64::try_from(now()).unwrap_or(i64::MAX)), 0),
-        rand::random(),
-    );
-    let source = SourceThread {
-        message_id: root.envelope().message_id().last(),
-        references: header("References").or_else(|| header("In-Reply-To")),
-        index,
-    };
-    Ok(thread_message(raw, &source, mode))
 }
 
 async fn merge_original(

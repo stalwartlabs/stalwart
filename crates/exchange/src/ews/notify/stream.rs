@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -21,8 +21,7 @@ use common::{
     ipc::{PushNotification, ViewerStateChange},
 };
 use exchange_proto::ews::{
-    MessageResult, Operation, Status,
-    envelope::XmlDecl,
+    MessageResult, STREAM_SEPARATOR, Status,
     requests::notification::GetStreamingEvents,
     responses::notification::{GetStreamingEventsMessage, Notification},
     schema::{ConnectionStatus, ResponseCode},
@@ -41,6 +40,7 @@ use tokio::time::{Instant, sleep_until};
 use utils::map::bitmap::Bitmap;
 
 const MAX_STREAM_SUBSCRIPTIONS: usize = 200;
+const NO_BUFFERING: &str = "X-NoBuffering";
 #[cfg(not(stalwart_tests))]
 const KEEPALIVE: Duration = Duration::from_secs(45);
 #[cfg(stalwart_tests)]
@@ -95,18 +95,17 @@ pub(crate) async fn get_streaming_events(
 ) -> trc::Result<HttpResponse> {
     if request.subscription_ids.len() > MAX_STREAM_SUBSCRIPTIONS {
         let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-        let mut messages = ctx
-            .stream_envelope(&mut out, XmlDecl::Emit)
-            .shape_a(Operation::GetStreamingEvents);
+        let mut messages = ctx.stream_messages(&mut out);
         messages
             .begin_message(&Status::error(ResponseCode::ErrorInvalidRequest, TOO_MANY))
             .finish();
         messages.finish();
-        return Ok(ews_response(out));
+        return Ok(ews_response(out).with_header(NO_BUFFERING, "1"));
     }
     let mut subscriptions: Vec<Arc<EwsSubscription>> =
         Vec::with_capacity(request.subscription_ids.len());
     let mut invalid = Vec::new();
+    let mut stale = true;
     for id in &request.subscription_ids {
         match lookup(server, ctx, principal, id) {
             Ok(subscription) if subscription.is_streaming() => {
@@ -117,26 +116,33 @@ pub(crate) async fn get_streaming_events(
                     subscriptions.push(subscription);
                 }
             }
-            Ok(_) | Err(Lookup::NotFound | Lookup::Denied) => {
+            Err(Lookup::NotFound) => {
+                invalid.push(SubscriptionId(Cow::Owned(id.0.as_ref().into())));
+            }
+            Ok(_) | Err(Lookup::Malformed | Lookup::Denied) => {
+                stale = false;
                 invalid.push(SubscriptionId(Cow::Owned(id.0.as_ref().into())));
             }
         }
     }
     if !invalid.is_empty() || subscriptions.is_empty() {
         let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-        let mut messages = ctx
-            .stream_envelope(&mut out, XmlDecl::Emit)
-            .shape_a(Operation::GetStreamingEvents);
+        let mut messages = ctx.stream_messages(&mut out);
         messages.message(&MessageResult {
-            status: Status::error(ResponseCode::ErrorInvalidSubscription, INVALID),
+            status: if stale && !invalid.is_empty() {
+                Lookup::NotFound.status()
+            } else {
+                Status::error(ResponseCode::ErrorInvalidSubscription, INVALID)
+            },
             body: Some(GetStreamingEventsMessage {
                 error_subscription_ids: invalid,
                 ..Default::default()
             }),
         });
         messages.finish();
-        write_closed(ctx, &mut out, XmlDecl::Omit);
-        return Ok(ews_response(out));
+        out.extend_from_slice(STREAM_SEPARATOR);
+        write_closed(ctx, &mut out);
+        return Ok(ews_response(out).with_header(NO_BUFFERING, "1"));
     }
 
     let mut types = Bitmap::default();
@@ -167,16 +173,19 @@ pub(crate) async fn get_streaming_events(
         pending: true,
     };
     let body = async_stream::stream! {
-        let mut decl = XmlDecl::Emit;
+        let mut separate = false;
         loop {
             let wake = if stream.pending { Wake::Changed } else { stream.wait().await };
             let (chunk, open) = if wake == Wake::End {
-                (stream.closed(decl), false)
+                (stream.closed(), false)
             } else {
-                stream.chunk(decl, wake).await
+                stream.chunk(wake).await
             };
-            decl = XmlDecl::Omit;
-            yield Ok::<_, hyper::Error>(Frame::data(chunk));
+            if separate {
+                yield Ok::<_, hyper::Error>(Frame::data(Bytes::from_static(STREAM_SEPARATOR)));
+            }
+            separate = true;
+            yield Ok(Frame::data(chunk));
             if !open {
                 break;
             }
@@ -185,6 +194,7 @@ pub(crate) async fn get_streaming_events(
     Ok(HttpResponse::new(StatusCode::OK)
         .with_content_type(EWS_CONTENT_TYPE)
         .with_no_store()
+        .with_header(NO_BUFFERING, "1")
         .with_stream_body(BoxBody::new(StreamBody::new(body))))
 }
 
@@ -236,7 +246,7 @@ impl EventStream {
         }
     }
 
-    async fn chunk(&mut self, decl: XmlDecl, wake: Wake) -> (Bytes, bool) {
+    async fn chunk(&mut self, wake: Wake) -> (Bytes, bool) {
         let mut dropped = self.retain_live();
         self.pending = false;
         let mut notifications = Vec::new();
@@ -249,7 +259,7 @@ impl EventStream {
                 }
                 Err(err) => {
                     trc::error!(err.details("Failed to scan EWS streaming subscriptions"));
-                    let chunk = self.write(decl, notifications, dropped, ConnectionStatus::Closed);
+                    let chunk = self.write(notifications, dropped, ConnectionStatus::Closed);
                     return (chunk, false);
                 }
             }
@@ -260,7 +270,7 @@ impl EventStream {
         } else {
             ConnectionStatus::Closed
         };
-        (self.write(decl, notifications, dropped, status), open)
+        (self.write(notifications, dropped, status), open)
     }
 
     async fn scan(&self) -> trc::Result<Scanned> {
@@ -294,9 +304,9 @@ impl EventStream {
         }
     }
 
-    fn closed(&self, decl: XmlDecl) -> Bytes {
+    fn closed(&self) -> Bytes {
         let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-        write_closed(&self.ctx, &mut out, decl);
+        write_closed(&self.ctx, &mut out);
         Bytes::from(out)
     }
 
@@ -327,16 +337,12 @@ impl EventStream {
 
     fn write(
         &self,
-        decl: XmlDecl,
         notifications: Vec<Notification<'static>>,
         dropped: Dropped,
         status: ConnectionStatus,
     ) -> Bytes {
         let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-        let mut messages = self
-            .ctx
-            .stream_envelope(&mut out, decl)
-            .shape_a(Operation::GetStreamingEvents);
+        let mut messages = self.ctx.stream_messages(&mut out);
         messages.message(&MessageResult {
             status: Status::SUCCESS,
             body: Some(GetStreamingEventsMessage {
@@ -371,10 +377,8 @@ impl EventStream {
     }
 }
 
-fn write_closed(ctx: &EwsContext, out: &mut Vec<u8>, decl: XmlDecl) {
-    let mut messages = ctx
-        .stream_envelope(out, decl)
-        .shape_a(Operation::GetStreamingEvents);
+fn write_closed(ctx: &EwsContext, out: &mut Vec<u8>) {
+    let mut messages = ctx.stream_messages(out);
     messages.message(&MessageResult {
         status: Status::SUCCESS,
         body: Some(GetStreamingEventsMessage {

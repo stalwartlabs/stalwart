@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -16,7 +16,7 @@ use jiff::{Timestamp, civil::Date};
 
 use super::{
     STATUS_EXTENSION, due_of, mapped_recurrence,
-    patch::{mark_done, remove_all, shift_dates},
+    patch::{mark_done, remove_all, shift_start_due},
     rrule_of, status,
     to_message::task_status,
 };
@@ -104,11 +104,7 @@ pub fn advance_recurring_todo(ical: &mut ICalendar, completed_at: Timestamp) -> 
     });
     match advanced {
         Some((passed, shift, instance)) => {
-            shift_dates(
-                component,
-                &[ICalendarProperty::Dtstart, ICalendarProperty::Due],
-                shift,
-            );
+            shift_start_due(component, shift);
             if final_instance {
                 component.entries.retain(|entry| {
                     !matches!(

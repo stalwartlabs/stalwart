@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -44,6 +44,7 @@ pub(crate) struct EditRound<'c> {
     pub edits: MailEdits,
     pub cache: &'c MessageStoreCache,
     pub attempt: Attempt,
+    pub receipts: Vec<u32>,
     account_id: u32,
     planned: RoaringBitmap,
     previous: &'c RoaringBitmap,
@@ -58,6 +59,7 @@ pub(crate) struct CarriedEdit {
 pub(crate) struct Committed {
     pub outcomes: Vec<Result<Edited, ItemError>>,
     pub change_id: Option<u64>,
+    pub receipts: Vec<u32>,
 }
 
 impl<'c> EditRound<'c> {
@@ -71,6 +73,7 @@ impl<'c> EditRound<'c> {
             edits: MailEdits::new(account_id),
             cache,
             attempt,
+            receipts: Vec::new(),
             account_id,
             planned: RoaringBitmap::new(),
             previous,
@@ -121,7 +124,11 @@ pub(crate) async fn commit_edits<T>(
         for item in items {
             outcomes.push(plan(&mut round, item)?);
         }
-        let EditRound { mut edits, .. } = round;
+        let EditRound {
+            mut edits,
+            receipts,
+            ..
+        } = round;
         let touched = edits.take_touched();
         match edits
             .commit(server, caller.access_token, caller.session.session_id)
@@ -131,6 +138,7 @@ pub(crate) async fn commit_edits<T>(
                 return Ok(Committed {
                     outcomes,
                     change_id,
+                    receipts,
                 });
             }
             CommitOutcome::Conflict => {
@@ -146,6 +154,7 @@ pub(crate) async fn commit_edits<T>(
             .map(|outcome| outcome.and(Err(ItemError::Conflict)))
             .collect(),
         change_id: None,
+        receipts: Vec::new(),
     })
 }
 

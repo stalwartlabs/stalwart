@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -400,6 +400,15 @@ pub(crate) async fn empty_folder(
                 continue;
             }
         };
+        if let FolderNode::Special(special) = entry.node
+            && special.mailbox_on_write()
+        {
+            statuses.push(match mail_allowed(ctx) {
+                Ok(()) => Status::SUCCESS,
+                Err(err) => err.status(),
+            });
+            continue;
+        }
         let Some(mailbox_id) = mailbox_of(entry.node) else {
             statuses.push(Status::error(
                 ResponseCode::ErrorCannotEmptyFolder,

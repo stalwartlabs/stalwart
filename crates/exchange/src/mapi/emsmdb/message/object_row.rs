@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -25,8 +25,9 @@ const LID_CATEGORIES: u32 = 0x2328;
 const FLAG_STATUS_COMPLETE: i32 = 1;
 const FLAG_STATUS_KEY: PropKeyRef<'static> = PropKeyRef::Tag(tags::FLAG_STATUS.id());
 const MESSAGE_FLAGS_KEY: PropKeyRef<'static> = PropKeyRef::Tag(tags::MESSAGE_FLAGS.id());
+pub(super) const CODE_PAGE_KEY: PropKeyRef<'static> = PropKeyRef::Tag(tags::INTERNET_CODEPAGE.id());
 
-const NOT_CARRIED: [PropId; 29] = [
+const NOT_CARRIED: [PropId; 30] = [
     tags::MID.id(),
     tags::FOLDER_ID.id(),
     tags::PARENT_FOLDER_ID.id(),
@@ -56,6 +57,7 @@ const NOT_CARRIED: [PropId; 29] = [
     tags::NATIVE_BODY.id(),
     tags::RTF_IN_SYNC.id(),
     tags::HTML.id(),
+    tags::INTERNET_CODEPAGE.id(),
 ];
 
 pub fn is_carried(key: PropKeyRef<'_>) -> bool {
@@ -135,7 +137,10 @@ pub fn fai_properties(props: &ContentBag) -> Vec<ExchangeProperty> {
             matches!(value, OwnedPropValue::Time(_))
         }
         PropKeyRef::Tag(id) => {
-            id == tags::HTML.id() || BODY_SOURCES.contains(&id) || is_carried(key)
+            id == tags::HTML.id()
+                || id == tags::INTERNET_CODEPAGE.id()
+                || BODY_SOURCES.contains(&id)
+                || is_carried(key)
         }
         PropKeyRef::Lid { .. } | PropKeyRef::Name { .. } => true,
     })
@@ -318,8 +323,26 @@ pub fn merge_properties<'x>(
     properties: impl IntoIterator<Item = &'x ArchivedExchangeProperty>,
     bag: &mut ContentBag,
 ) {
+    merge_kept(properties, bag, |_| true);
+}
+
+pub fn merge_message_properties<'x>(
+    properties: impl IntoIterator<Item = &'x ArchivedExchangeProperty>,
+    bag: &mut ContentBag,
+) {
+    merge_kept(properties, bag, |key| key != CODE_PAGE_KEY);
+}
+
+fn merge_kept<'x>(
+    properties: impl IntoIterator<Item = &'x ArchivedExchangeProperty>,
+    bag: &mut ContentBag,
+    keep: impl Fn(PropKeyRef<'_>) -> bool,
+) {
     let mut parts = CarriedParts::default();
     for (key, value) in decoded_properties(properties) {
+        if !keep(key.as_ref()) {
+            continue;
+        }
         let Some(value) = parts.take(key.as_ref(), value) else {
             continue;
         };

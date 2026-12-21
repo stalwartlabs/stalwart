@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -204,7 +204,7 @@ pub(crate) async fn action_set(
                 } else {
                     let error = SetError::invalid_properties();
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     let error = error.with_property(Property::Body);
@@ -452,7 +452,7 @@ async fn classify_spam(server: &Server, mut request: SpamClassify) -> Option<Spa
     };
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     {
@@ -481,7 +481,8 @@ async fn classify_spam(server: &Server, mut request: SpamClassify) -> Option<Spa
         let (score, disposition) = match server.core.spam.lists.scores.get(&tag) {
             Some(SpamFilterAction::Allow(score)) => (*score, SpamClassifyTagDisposition::Score),
             Some(SpamFilterAction::Discard) => (0.0, SpamClassifyTagDisposition::Discard),
-            _ => (0.0, SpamClassifyTagDisposition::Reject),
+            Some(SpamFilterAction::Reject) => (0.0, SpamClassifyTagDisposition::Reject),
+            None | Some(SpamFilterAction::Disabled) => (0.0, SpamClassifyTagDisposition::Score),
         };
         request.tags.append(
             tag.into_string(),

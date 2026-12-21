@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,6 +14,7 @@ use std::ops::RangeInclusive;
 pub const MAX_VALUES: usize = 64;
 pub const MAX_STRING_LEN: usize = 255;
 pub const MAX_ADDRESS_LEN: usize = 320;
+pub const MAX_REPLY_BODY_LEN: usize = 2048;
 pub const STORED_ID_BASE: u64 = 1 << 62;
 pub const RECEIVED_SECONDS: RangeInclusive<i64> = 0..=253_402_300_799;
 
@@ -411,6 +412,8 @@ impl Action {
                 !reply.template.is_empty()
                     && reply.template.len() <= MAX_STRING_LEN
                     && reply.subject.as_deref().is_none_or(is_valid_text)
+                    && is_valid_reply_body(&reply.text_body)
+                    && reply.html_body.as_deref().is_none_or(is_valid_reply_body)
             }
             Action::Move { .. }
             | Action::Copy { .. }
@@ -424,6 +427,10 @@ impl Action {
 
 pub fn is_valid_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_STRING_LEN && !value.contains(['\r', '\n'])
+}
+
+pub fn is_valid_reply_body(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_REPLY_BODY_LEN
 }
 
 pub fn is_valid_address(value: &str) -> bool {

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -392,7 +392,10 @@ impl TreeBuilder {
         match adopted {
             Some((_, pending)) => {
                 pending.special = Some(folder);
-                pending.class = folder.class();
+                let class = folder.class();
+                if !class.as_str().is_empty() {
+                    pending.class = class;
+                }
                 self.specials |= folder.bit();
                 pending.node
             }
@@ -417,6 +420,22 @@ impl TreeBuilder {
 
     pub fn has_special(&self, folder: SpecialFolder) -> bool {
         self.specials & folder.bit() != 0
+    }
+
+    pub fn push_special_beneath(
+        &mut self,
+        folder: SpecialFolder,
+        parent: SpecialFolder,
+        change_id: u64,
+    ) {
+        if let Some(node) = self
+            .pending
+            .iter()
+            .find(|pending| pending.special == Some(parent))
+            .map(|pending| pending.node)
+        {
+            self.push_special_under(folder, node, change_id);
+        }
     }
 
     pub fn build(self, version: HierarchyVersion) -> FolderTree {

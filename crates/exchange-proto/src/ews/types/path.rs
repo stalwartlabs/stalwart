@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,12 +10,14 @@ use super::{
 };
 use crate::{
     ews::{
-        parser::{Child, ParseErrorKind, Parser, Result},
+        parser::{Child, ParseError, ParseErrorKind, Parser, Result},
         schema::{DictionaryField, UnindexedField},
     },
     xml::{Attrs, XmlWriter},
 };
 use std::borrow::Cow;
+
+const FIELD_URI: &str = "FieldURI";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Path<'a> {
@@ -34,8 +36,8 @@ impl<'a> Path<'a> {
                 p.expect_types(child)?;
                 p.count_path()?;
                 Path::Field(
-                    p.attr_enum(&child.attrs, "FieldURI", UnindexedField::parse)?
-                        .ok_or_else(|| p.error(ParseErrorKind::MissingAttribute("FieldURI")))?,
+                    p.attr_enum(&child.attrs, FIELD_URI, UnindexedField::parse)?
+                        .ok_or_else(|| p.error(ParseErrorKind::MissingAttribute(FIELD_URI)))?,
                 )
             },
             "IndexedFieldURI" => {
@@ -43,8 +45,8 @@ impl<'a> Path<'a> {
                 p.count_path()?;
                 Path::Indexed {
                     field: p
-                        .attr_enum(&child.attrs, "FieldURI", DictionaryField::parse)?
-                        .ok_or_else(|| p.error(ParseErrorKind::MissingAttribute("FieldURI")))?,
+                        .attr_enum(&child.attrs, FIELD_URI, DictionaryField::parse)?
+                        .ok_or_else(|| p.error(ParseErrorKind::MissingAttribute(FIELD_URI)))?,
                     index: p.attr_required(&child.attrs, "FieldIndex")?,
                 }
             },
@@ -77,12 +79,12 @@ impl<'a> Path<'a> {
         match self {
             Path::Field(field) => {
                 w.start(T, "FieldURI")
-                    .attr("FieldURI", field.as_str())
+                    .attr(FIELD_URI, field.as_str())
                     .empty();
             }
             Path::Indexed { field, index } => {
                 w.start(T, "IndexedFieldURI")
-                    .attr("FieldURI", field.as_str())
+                    .attr(FIELD_URI, field.as_str())
                     .attr("FieldIndex", index)
                     .empty();
             }
@@ -98,9 +100,14 @@ impl<'a> EwsValue<'a> for Paths<'a> {
     fn parse(p: &mut Parser<'a>, _: &Attrs<'a>) -> Result<Self> {
         let mut list = Vec::new();
         while let Some(child) = p.child()? {
-            match Path::parse_child(p, &child)? {
-                Some(path) => list.push(path),
-                None => p.skip()?,
+            match Path::parse_child(p, &child) {
+                Ok(Some(path)) => list.push(path),
+                Ok(None) => p.skip()?,
+                Err(ParseError {
+                    kind: ParseErrorKind::InvalidValue(FIELD_URI),
+                    ..
+                }) => p.skip_rest()?,
+                Err(err) => return Err(err),
             }
         }
         Ok(Paths(list))

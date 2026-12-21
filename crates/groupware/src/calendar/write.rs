@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,7 +22,7 @@ use super::{
     },
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::SizeWriter;
@@ -31,10 +31,10 @@ use crate::{
     DestroyArchive, Disposal,
     cache::GroupwareCache,
     scheduling::{
-        ItipError, ItipMessages,
+        ItipError, ItipMessage, ItipMessages,
         event_create::{itip_create, itip_unscheduled_update},
         event_update::{itip_retain_changed, itip_update},
-        itip::itip_set_unreachable_status,
+        itip::{itip_set_unreachable_status, itip_strip_force_send},
         recipient::RecipientPolicy,
     },
 };
@@ -114,6 +114,11 @@ pub enum EventWriteError {
     TooManyRecipients,
     Scheduling(SchedulingPrecondition, ItipError),
     Store(trc::Error),
+}
+
+enum ItipDispatch<'y> {
+    Except(&'y [String]),
+    Counter(ItipMessages),
 }
 
 pub struct StoredEvent {
@@ -249,7 +254,30 @@ impl EventWriter<'_> {
         itip: ItipMode,
         uid_change: UidChange,
     ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + '_ {
-        self.update_inner(stored, ical, if_schedule_tag, itip, uid_change, &[])
+        self.update_inner(
+            stored,
+            ical,
+            if_schedule_tag,
+            itip,
+            uid_change,
+            ItipDispatch::Except(&[]),
+        )
+    }
+
+    pub fn update_with_counter(
+        &self,
+        stored: StoredEvent,
+        ical: ICalendar,
+        counter: ItipMessage<ICalendar>,
+    ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + '_ {
+        self.update_inner(
+            stored,
+            ical,
+            None,
+            ItipMode::Suppress,
+            UidChange::Refuse,
+            ItipDispatch::Counter(ItipMessages::new(vec![counter])),
+        )
     }
 
     pub fn update_except<'y>(
@@ -259,7 +287,14 @@ impl EventWriter<'_> {
         itip: ItipMode,
         skip: &'y [String],
     ) -> impl Future<Output = EventWriteResult<EventWrite>> + Send + 'y {
-        self.update_inner(stored, ical, None, itip, UidChange::Refuse, skip)
+        self.update_inner(
+            stored,
+            ical,
+            None,
+            itip,
+            UidChange::Refuse,
+            ItipDispatch::Except(skip),
+        )
     }
 
     async fn update_inner(
@@ -269,7 +304,7 @@ impl EventWriter<'_> {
         if_schedule_tag: Option<u32>,
         itip: ItipMode,
         uid_change: UidChange,
-        skip: &[String],
+        dispatch: ItipDispatch<'_>,
     ) -> EventWriteResult<EventWrite> {
         let server = self.server;
         let access_token = self.access_token;
@@ -283,6 +318,18 @@ impl EventWriter<'_> {
         let content = stored.content()?;
 
         if ical == content.inner.data.event {
+            if let ItipDispatch::Counter(counter) = dispatch {
+                let mut batch = BatchBuilder::new();
+                batch
+                    .with_account_id(account_id)
+                    .with_collection(Collection::CalendarEvent)
+                    .with_document(document_id);
+                counter.queue(&mut batch).caused_by(trc::location!())?;
+                server
+                    .commit_batch(batch)
+                    .await
+                    .caused_by(trc::location!())?;
+            }
             return Ok(EventWrite::Unchanged);
         }
 
@@ -401,13 +448,13 @@ impl EventWriter<'_> {
                 }
                 let event_flags = event.inner.flags.to_native();
                 let sharee_view = sharee_view.unwrap_or_else(|| sharee_alerts_view(&new_content));
-                let mut changes = EventChanges::between(
-                    &sharee_view.into_jscalendar(),
-                    &ical.clone().into_jscalendar(),
-                    event_flags,
+                let mut changes = EventChanges::between_calendars(
+                    sharee_view,
+                    ical.clone(),
                     event_flags,
                     &identities,
-                );
+                )
+                .map_err(|_| EventWriteError::Forbidden)?;
                 changes.classify_recurrence_sets(&new_content.data.event, &ical);
                 changes
                     .assert_allowed(&acl, ownership, event_flags)
@@ -471,7 +518,10 @@ impl EventWriter<'_> {
             .await
             .caused_by(trc::location!())?;
 
-        let mut itip_messages = None;
+        let (mut itip_messages, skip) = match dispatch {
+            ItipDispatch::Except(skip) => (None, skip),
+            ItipDispatch::Counter(counter) => (Some(counter), [].as_slice()),
+        };
         let itip_status = if is_user_data_only || itip == ItipMode::Suppress {
             ItipSendStatus::NotRequested
         } else {
@@ -551,6 +601,9 @@ impl EventWriter<'_> {
                         DocumentId = document_id,
                         Reason = err.to_compact_string(),
                     );
+                    if !matches!(err, ItipError::NoSchedulingInfo) {
+                        itip_strip_force_send(&mut new_content.data.event);
+                    }
 
                     if let Some(schedule_tag) = &mut new_event.schedule_tag {
                         *schedule_tag += 1;
@@ -559,18 +612,21 @@ impl EventWriter<'_> {
             }
 
             itip_set_unreachable_status(&mut new_content.data.event, account_info.addresses());
-        } else if let Some(reason) = itip_status.reason() {
-            trc::event!(
-                Calendar(trc::CalendarEvent::ItipMessageError),
-                AccountId = account_id,
-                DocumentId = document_id,
-                Reason = reason,
-            );
+        } else {
+            if let Some(reason) = itip_status.reason() {
+                trc::event!(
+                    Calendar(trc::CalendarEvent::ItipMessageError),
+                    AccountId = account_id,
+                    DocumentId = document_id,
+                    Reason = reason,
+                );
+            }
+            itip_strip_force_send(&mut new_content.data.event);
         }
 
         let account = server.account(account_id).await?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let extra_bytes = (SizeWriter::ical(&new_content.data.event) as u64)
@@ -871,20 +927,26 @@ impl EventWriter<'_> {
                         AccountId = account_id,
                         Reason = err.to_compact_string(),
                     );
+                    if !matches!(err, ItipError::NoSchedulingInfo) {
+                        itip_strip_force_send(&mut content.data.event);
+                    }
                 }
             }
 
             itip_set_unreachable_status(&mut content.data.event, account_info.addresses());
-        } else if let Some(reason) = itip_status.reason() {
-            trc::event!(
-                Calendar(trc::CalendarEvent::ItipMessageError),
-                AccountId = account_id,
-                Reason = reason,
-            );
+        } else {
+            if let Some(reason) = itip_status.reason() {
+                trc::event!(
+                    Calendar(trc::CalendarEvent::ItipMessageError),
+                    AccountId = account_id,
+                    Reason = reason,
+                );
+            }
+            itip_strip_force_send(&mut content.data.event);
         }
 
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         {

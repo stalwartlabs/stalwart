@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -127,7 +127,7 @@ impl<'e> AbValue<'e> {
         value.fits(tag.ptype()).then_some(value)
     }
 
-    fn fits(&self, requested: PropType) -> bool {
+    pub(super) fn fits(&self, requested: PropType) -> bool {
         matches!(
             (self, requested),
             (_, PropType::Unspecified)
@@ -182,7 +182,7 @@ impl<'e> AbValue<'e> {
     }
 }
 
-fn i32_of(value: u32) -> i32 {
+pub(super) fn i32_of(value: u32) -> i32 {
     i32::from_le_bytes(value.to_le_bytes())
 }
 

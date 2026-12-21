@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -12,7 +12,7 @@ use crate::{
         folder::{FaiClientKey, FaiKey},
     },
 };
-use common::cache::exchange::{EXCHANGE_GROUPS, ExchangeAccountCache, FolderKey};
+use common::cache::exchange::{EXCHANGE_GROUPS, ExchangeAccountCache, FolderKey, ItemKey};
 use exchange_proto::ids::{Eid, Globcnt, ReplGuid, ReplId, Xid};
 use types::collection::SyncCollection;
 
@@ -113,6 +113,22 @@ impl MapiId {
         } else {
             None
         }
+    }
+
+    pub fn item_key(eid: Eid) -> Option<ItemKey> {
+        Self::from_counter(eid.counter.get())
+            .filter(|id| id.space == IdSpace::Email)
+            .map(|id| ItemKey {
+                replid: eid.replid.0,
+                item: id.id,
+            })
+    }
+
+    pub const fn item_eid(key: ItemKey) -> Eid {
+        Eid::new(
+            ReplId(key.replid),
+            MapiId::new(IdSpace::Email, key.item).to_eid().counter,
+        )
     }
 }
 

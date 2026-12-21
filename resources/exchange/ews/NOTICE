@@ -1,0 +1,13 @@
+EWS WSDL and XML schema files
+
+services.wsdl.zst, messages.xsd.zst and types.xsd.zst are licensed separately
+from the rest of this repository. They are merged, with corrections and a few
+additional names, from:
+
+- The Exchange Web Services schema files of Interop-TestSuites
+  (https://github.com/OfficeDev/Interop-TestSuites), Copyright (c) 2015 Office,
+  licensed under the MIT License. The licence text is in LICENSE-MIT.
+- The schemas published by Microsoft in the [MS-OXWS*] and related Exchange
+  Open Specifications documents, which permit their distribution, with or
+  without modification, in implementations of those protocols.
+  Copyright Microsoft Corporation.

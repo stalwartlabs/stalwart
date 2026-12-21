@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,7 +9,7 @@ use super::action_editheader::RemoveCrLf;
 use crate::runtime::platform;
 use crate::{
     Context, Envelope, Sieve,
-    bytecode::ops,
+    bytecode::{ops, rec::tag},
     compiler::grammar::{
         AddressPart,
         actions::action_redirect::{ByTime, Notify, Ret},
@@ -83,6 +83,7 @@ impl<'x> Context<'x> {
             return Ok(TestResult::Bool(false));
         }
 
+        let is_rule_reply = script.has_rule_replies() && test.handle.tag != tag::NONE;
         let mut found_rcpt = false;
         let mut received_count = 0;
         for header in self.root_headers() {
@@ -125,9 +126,15 @@ impl<'x> Context<'x> {
                     .eq_ignore_ascii_case("X-Auto-Response-Suppress") =>
                 {
                     if header.value().as_text().is_some_and(|v| {
-                        v.to_ascii_lowercase()
-                            .split(',')
-                            .any(|v| ["all", "oof"].contains(&v.trim()))
+                        v.split(',').any(|v| {
+                            hashify::fnc_map_ignore_case!(
+                                v.trim().as_bytes(),
+                                "all" => true,
+                                "oof" => true,
+                                "autoreply" => is_rule_reply,
+                                _ => false
+                            )
+                        })
                     }) {
                         return Ok(TestResult::Bool(false));
                     }

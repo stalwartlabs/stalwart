@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -9,10 +9,12 @@ use calcard::icalendar::{
     ICalendar, ICalendarMethod, ICalendarParticipationStatus, ICalendarProperty,
 };
 use common::Server;
+use exchange_proto::convert::ical::{RecurrenceId, response_component};
 use groupware::{
     calendar::write::ItipMode,
     scheduling::{
         ItipField, ItipMessage, ItipSummary, ItipValue,
+        counter::{TimeProposal, itip_counter},
         event_cancel::itip_cancel,
         event_create::{itip_create, itip_unscheduled_update},
         event_update::{itip_retain_changed, itip_update},
@@ -46,6 +48,10 @@ impl MeetingSend {
         }
     }
 
+    pub fn updates_all(self) -> bool {
+        matches!(self, MeetingSend::Send | MeetingSend::SendAndSave)
+    }
+
     pub fn saves_copy(self) -> bool {
         matches!(
             self,
@@ -72,6 +78,7 @@ impl<'x> CopyMaker<'x> {
                 visibility: AttendeeVisibility::All,
                 max_recipients: config.itip_outbound_max_recipients,
                 max_instances: config.max_ical_instances,
+                max_ical_size: config.max_ical_size,
             },
             itip,
         }
@@ -114,6 +121,23 @@ impl<'x> CopyMaker<'x> {
         } else {
             SentCopies::default()
         }
+    }
+
+    pub fn proposed(
+        &self,
+        mut ical: ICalendar,
+        instance: Option<RecurrenceId>,
+        proposal: &TimeProposal,
+        before: Scheduling,
+    ) -> SentCopies {
+        if !before.is_upcoming() {
+            return SentCopies::default();
+        }
+        response_component(&mut ical, instance)
+            .and_then(|index| u16::try_from(index).ok())
+            .and_then(|component| itip_counter(&ical, self.owner, component, proposal).ok())
+            .map(|message| SentCopies(vec![message]))
+            .unwrap_or_default()
     }
 
     pub fn deleted(&self, ical: &ICalendar, before: Scheduling) -> SentCopies {
@@ -182,6 +206,10 @@ fn subject_prefix(summary: &ItipSummary) -> Option<&'static str> {
             method: ICalendarMethod::Cancel,
             ..
         } => Some("Canceled"),
+        ItipSummary::Update {
+            method: ICalendarMethod::Counter,
+            ..
+        } => Some("New Time Proposed"),
         ItipSummary::Rsvp { part_stat, .. } => match part_stat {
             ICalendarParticipationStatus::Accepted => Some("Accepted"),
             ICalendarParticipationStatus::Declined => Some("Declined"),

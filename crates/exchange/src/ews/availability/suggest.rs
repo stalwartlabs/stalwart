@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -157,7 +157,7 @@ impl Suggestions {
     pub(super) fn build(
         &self,
         attendees: &[Attendee<'_>],
-        work_hours: Option<&WorkHours>,
+        work_hours: Option<&[WorkHours]>,
     ) -> Vec<SuggestionDayResult> {
         let count = self.slots.len().max(1);
         let levels = self.levels(attendees, count);
@@ -189,7 +189,7 @@ impl Suggestions {
                     continue;
                 }
                 let is_work_time =
-                    work_hours.is_none_or(|hours| within(hours, slot.utc, self.duration));
+                    work_hours.is_none_or(|periods| within(periods, slot.utc, self.duration));
                 let (taken, cap) = if is_work_time {
                     (&mut work, self.max_work)
                 } else {
@@ -292,20 +292,40 @@ fn date_of(time: &DateTime) -> Option<i64> {
     }
 }
 
-fn within(hours: &WorkHours, utc: i64, duration: i64) -> bool {
-    let Some(local) = RequestZone::Rule(hours.zone).local_naive(utc) else {
+fn within(periods: &[WorkHours], utc: i64, duration: i64) -> bool {
+    let Some(zone) = periods.first().map(|period| period.zone) else {
+        return true;
+    };
+    let Some(local) = RequestZone::Rule(zone).local_naive(utc) else {
         return true;
     };
     let naive = local.to_unix_seconds().0;
     let weekday = (naive.div_euclid(SECONDS_PER_DAY) + EPOCH_WEEKDAY).rem_euclid(DAYS_PER_WEEK);
     let minute = naive.rem_euclid(SECONDS_PER_DAY) / SECONDS_PER_MINUTE;
     let end = minute + duration / SECONDS_PER_MINUTE;
-    usize::try_from(weekday)
+    let Some(day) = usize::try_from(weekday)
         .ok()
         .and_then(|weekday| DayOfWeek::ALL.get(weekday))
-        .is_some_and(|day| hours.days.contains(*day))
-        && i64::from(hours.start_minutes) <= minute
-        && end <= i64::from(hours.end_minutes).min(MINUTES_PER_DAY)
+    else {
+        return false;
+    };
+    let mut covered = minute;
+    while let Some(reach) = periods
+        .iter()
+        .filter(|hours| {
+            hours.days.contains(*day)
+                && i64::from(hours.start_minutes) <= covered
+                && covered < i64::from(hours.end_minutes)
+        })
+        .map(|hours| i64::from(hours.end_minutes).min(MINUTES_PER_DAY))
+        .max()
+    {
+        if reach >= end {
+            return true;
+        }
+        covered = reach;
+    }
+    false
 }
 
 #[cfg(all(test, stalwart_tests))]

@@ -1,10 +1,13 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use crate::mapi::prop::{PropId, PropKeyRef, sets::PSETID_ADDRESS};
+use crate::mapi::prop::{
+    PropId, PropKeyRef,
+    sets::{PS_PUBLIC_STRINGS, PSETID_ADDRESS, PSETID_COMMON},
+};
 
 pub(crate) const CONTACT_CLASS: &str = "IPM.Contact";
 pub(crate) const PHOTO_FILE_STEM: &str = "ContactPicture";
@@ -68,6 +71,12 @@ pub(crate) const CHILDRENS_NAMES: PropId = PropId(0x3A58);
 pub(crate) const USER_X509_CERTIFICATE: PropId = PropId(0x3A70);
 pub(crate) const INITIALS: PropId = PropId(0x3A0A);
 pub(crate) const OFFICE_LOCATION: PropId = PropId(0x3A19);
+pub(crate) const GOVERNMENT_ID_NUMBER: PropId = PropId(0x3A07);
+pub(crate) const CUSTOMER_ID: PropId = PropId(0x3A4A);
+pub(crate) const GENDER: PropId = PropId(0x3A4D);
+pub(crate) const GENDER_UNSPECIFIED: i16 = 0;
+pub(crate) const GENDER_FEMALE: i16 = 1;
+pub(crate) const GENDER_MALE: i16 = 2;
 
 pub(crate) const LID_FILE_UNDER: u32 = 0x8005;
 pub(crate) const LID_FILE_UNDER_ID: u32 = 0x8006;
@@ -77,6 +86,7 @@ pub(crate) const LID_ADDRESS_BOOK_PROVIDER_EMAIL_LIST: u32 = 0x8028;
 pub(crate) const LID_ADDRESS_BOOK_PROVIDER_ARRAY_TYPE: u32 = 0x8029;
 pub(crate) const LID_YOMI_FIRST_NAME: u32 = 0x802C;
 pub(crate) const LID_YOMI_LAST_NAME: u32 = 0x802D;
+pub(crate) const LID_YOMI_COMPANY_NAME: u32 = 0x802E;
 pub(crate) const LID_BUSINESS_CARD_DISPLAY_DEFINITION: u32 = 0x8040;
 pub(crate) const LID_CONTACT_USER_FIELDS: [u32; 4] = [0x804F, 0x8050, 0x8051, 0x8052];
 pub(crate) const LID_INSTANT_MESSAGING_ADDRESS: u32 = 0x8062;
@@ -84,6 +94,38 @@ pub(crate) const LID_FREE_BUSY_LOCATION: u32 = 0x80D8;
 pub(crate) const LID_BIRTHDAY_LOCAL: u32 = 0x80DE;
 pub(crate) const LID_WEDDING_ANNIVERSARY_LOCAL: u32 = 0x80DF;
 pub(crate) const LID_CATEGORIES: u32 = 0x2328;
+const LID_COMPANIES: u32 = 0x8539;
+pub(crate) const COMPANIES: PropKeyRef<'static> = PropKeyRef::Lid {
+    set: PSETID_COMMON,
+    lid: LID_COMPANIES,
+};
+
+pub(crate) const IM_ADDRESS2_NAME: &str = "X-MS-IMADDRESS2";
+pub(crate) const IM_ADDRESS3_NAME: &str = "X-MS-IMADDRESS3";
+pub(crate) const ALIAS_NAME: &str = "X-MS-ALIAS";
+pub(crate) const PHONETIC_FULL_NAME_NAME: &str = "X-PHONETIC-FULL-NAME";
+pub(crate) const PHONETIC_NICKNAME_NAME: &str = "X-PHONETIC-NICKNAME";
+pub(crate) const URLS_NAME: &str = "X-MS-URLS";
+pub(crate) const IM_ADDRESSES: [PropKeyRef<'static>; 3] = [
+    address_lid(LID_INSTANT_MESSAGING_ADDRESS),
+    public_name(IM_ADDRESS2_NAME),
+    public_name(IM_ADDRESS3_NAME),
+];
+pub(crate) const IM_PROP_IDS: [&str; 3] = ["im1", "im2", "im3"];
+pub(crate) const ALIAS: PropKeyRef<'static> = public_name(ALIAS_NAME);
+pub(crate) const PHONETIC_FULL_NAME: PropKeyRef<'static> = public_name(PHONETIC_FULL_NAME_NAME);
+pub(crate) const PHONETIC_NICKNAME: PropKeyRef<'static> = public_name(PHONETIC_NICKNAME_NAME);
+pub(crate) const URLS: PropKeyRef<'static> = public_name(URLS_NAME);
+pub(crate) const URL_SEPARATOR: char = '\u{1f}';
+pub(crate) const URL_TYPE_PARAM: &str = "X-MS-URL-TYPE";
+pub(crate) const URL_NAME_PARAM: &str = "X-MS-URL-NAME";
+
+const fn public_name(name: &'static str) -> PropKeyRef<'static> {
+    PropKeyRef::Name {
+        set: PS_PUBLIC_STRINGS,
+        name,
+    }
+}
 
 pub(crate) const HOME_ADDRESS_STREET: PropId = PropId(0x3A5D);
 pub(crate) const HOME_ADDRESS_CITY: PropId = PropId(0x3A59);

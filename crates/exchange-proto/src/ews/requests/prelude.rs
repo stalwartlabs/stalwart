@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -12,8 +12,7 @@ pub use crate::{
             ConversationQueryTraversal, DeliverMeetingRequests, DisposalType, FolderQueryTraversal,
             IdFormat, ItemQueryTraversal, MailboxSearchLocation, MessageDisposition, ReminderKind,
             ResolveNamesSearchScope, SendMeetingInvitations, SendMeetingInvitationsOrCancellations,
-            ServiceConfigurationName, SyncFolderItemsScope, UserPhotoSize, UserPhotoType,
-            ViewFilter,
+            SyncFolderItemsScope, UserPhotoSize, ViewFilter,
         },
         types::{
             address::EmailAddress,
@@ -35,9 +34,8 @@ pub use crate::{
                 Item,
                 attachment::{Attachment, Attachments},
             },
-            mailtip::MailTipSet,
+            mailtip::{MailTipSet, RequestedConfiguration},
             oof::UserOofSettings,
-            path::{Path, Paths},
             persona::{ContextProperty, PersonaShape, QueryString},
             reminder::ReminderItemAction,
             restriction::Restriction,

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,16 +10,23 @@ use calcard::{
     icalendar::{
         ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarMethod,
         ICalendarParameterName, ICalendarParameterValue, ICalendarParticipationRole,
-        ICalendarParticipationStatus, ICalendarProperty, ICalendarRelated, ICalendarStatus,
-        ICalendarTransparency, ICalendarUserTypes, ICalendarValue, utils::strip_mailto_scheme,
+        ICalendarParticipationStatus, ICalendarProperty, ICalendarRecurrenceRule, ICalendarRelated,
+        ICalendarStatus, ICalendarTransparency, ICalendarUserTypes, ICalendarValue,
+        utils::strip_mailto_scheme,
     },
 };
-use jiff::{SignedDuration, Timestamp, civil::DateTime, tz::TimeZone};
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{DateTime, Time},
+    tz::TimeZone,
+};
 use mail_parser::decoders::html::html_to_text;
 
 use super::{
-    EventParts, RecurrenceId,
+    EventParts, RecurrenceId, SendState,
     alarm::{AlarmState, SIGNAL_NEVER, current_state, is_reminder, occurrence_state},
+    carrier::{Carrier, RenderedPattern},
+    counter::CounterProposal,
     method_class,
     patch::{HTML_CONTENT_TYPE, PLAIN_CONTENT_TYPE},
     props::*,
@@ -72,6 +79,7 @@ struct Fields<'c> {
 struct Writer<'s, 'c> {
     series: &'s Series<'c>,
     parts: EventParts,
+    send: SendState,
     resolver: &'s dyn AddressResolver,
     method: Option<&'c ICalendarMethod>,
     class: &'static str,
@@ -98,6 +106,7 @@ pub(super) fn event(
     series: &Series<'_>,
     instance: Option<RecurrenceId>,
     parts: EventParts,
+    send: SendState,
     resolver: &dyn AddressResolver,
 ) -> Result<MessageContent, ConvertError> {
     let method = series
@@ -118,6 +127,7 @@ pub(super) fn event(
     let writer = Writer {
         series,
         parts,
+        send,
         resolver,
         method,
         class,
@@ -180,9 +190,9 @@ impl<'c> Writer<'_, 'c> {
         let recurring = match view {
             View::Master => {
                 let recurring = if self.parts.has(EventParts::RECURRENCE) {
-                    self.recurrence(&mut content, component, &span, &fields)
+                    self.recurrence(&mut content, &span, &fields)
                 } else {
-                    self.plan(component, &span).is_some()
+                    recur_plan(self.series, &span).is_some()
                 };
                 set_bool(&mut content.props, RECURRING, recurring);
                 set_bool(&mut content.props, IS_RECURRING, recurring);
@@ -370,6 +380,28 @@ impl<'c> Writer<'_, 'c> {
         }
         if self.method == Some(&ICalendarMethod::Counter) {
             set_bool(bag, COUNTER_PROPOSAL, true);
+            if let Some(proposal) = CounterProposal::of(self.series, component) {
+                set_time(bag, PROPOSED_START.key(), proposal.start);
+                set_time(bag, PROPOSED_END.key(), proposal.end);
+                set_minutes(bag, PROPOSED_DURATION, proposal.start, proposal.end);
+                if let Some((start, end)) = proposal.original {
+                    for key in [
+                        START_WHOLE.key(),
+                        COMMON_START.key(),
+                        PropKey::tag(tags::START_DATE),
+                    ] {
+                        set_time(bag, key, start);
+                    }
+                    for key in [
+                        END_WHOLE.key(),
+                        COMMON_END.key(),
+                        PropKey::tag(tags::END_DATE),
+                    ] {
+                        set_time(bag, key, end);
+                    }
+                    set_minutes(bag, DURATION, start, end);
+                }
+            }
         }
     }
 
@@ -416,7 +448,12 @@ impl<'c> Writer<'_, 'c> {
         let scheduled = self
             .method
             .is_some_and(|method| *method != ICalendarMethod::Publish);
-        set_bool(bag, F_INVITED, meeting && (scheduled || !is_draft(main)));
+        let unsent = match self.send {
+            SendState::Draft => draft_marker(main) != Some(false),
+            SendState::Sent => false,
+            SendState::Unrecorded => draft_marker(main) == Some(true),
+        };
+        set_bool(bag, F_INVITED, meeting && (scheduled || !unsent));
         if let Some(last) =
             other_text(main, LAST_SEQUENCE_NAME).and_then(|value| value.trim().parse::<i32>().ok())
         {
@@ -474,79 +511,12 @@ impl<'c> Writer<'_, 'c> {
         );
     }
 
-    fn plan(&self, master: &ICalendarComponent, span: &Span) -> Option<RecurPlan<'c>> {
-        let recur = appointment_recur(self.series, master, span)?;
-        let series = self.series;
-        let first = recur.pattern.start_date;
-        let mut deleted: Vec<u32> = series
-            .exdates()
-            .filter_map(|zoned| midnight(series.local(zoned.to_timestamp())))
-            .filter(|day| *day >= first)
-            .collect();
-        let max = usize::from(BlobLimits::DEFAULT.max_exceptions);
-        if deleted.len() > max {
-            return None;
-        }
-        let mut exceptions = Vec::new();
-        let mut instances: Vec<RecurrenceId> = series.overrides().map(|(_, _, id)| id).collect();
-        series.retain_instances(&mut instances);
-        for (index, component, id) in series.overrides() {
-            if instances.binary_search(&id).is_err() {
-                continue;
-            }
-            if exceptions.len() >= max {
-                return None;
-            }
-            let Some(span) = series.span(component) else {
-                continue;
-            };
-            let Some(original) =
-                local_minutes(series.local(id.0)).filter(|minutes| *minutes >= first)
-            else {
-                continue;
-            };
-            let Some(start) = local_minutes(series.local(span.start.to_timestamp())) else {
-                continue;
-            };
-            let Some(end) = local_minutes(series.local(span.end.to_timestamp())) else {
-                continue;
-            };
-            exceptions.push(PlannedException {
-                index,
-                component,
-                id,
-                span,
-                start,
-                end,
-                original,
-            });
-        }
-        deleted.extend(
-            exceptions
-                .iter()
-                .map(|exception| exception.original - exception.original % MINUTES_PER_DAY),
-        );
-        deleted.sort_unstable();
-        deleted.dedup();
-        (deleted.len() <= max).then_some(RecurPlan {
-            recur,
-            deleted,
-            exceptions,
-        })
-    }
-
-    fn recurrence(
-        &self,
-        content: &mut MessageContent,
-        master: &ICalendarComponent,
-        span: &Span,
-        fields: &Fields<'_>,
-    ) -> bool {
+    fn recurrence(&self, content: &mut MessageContent, span: &Span, fields: &Fields<'_>) -> bool {
         let Some(RecurPlan {
             mut recur,
             deleted,
             exceptions: planned,
-        }) = self.plan(master, span)
+        }) = recur_plan(self.series, span)
         else {
             return false;
         };
@@ -680,7 +650,14 @@ impl<'c> Writer<'_, 'c> {
             PropKey::tag(EXCEPTION_END_TIME),
             minutes_file_time(end),
         );
-        set_time(&mut props, PropKey::tag(EXCEPTION_REPLACE_TIME), id.0);
+        let replaced = if local_minutes(self.series.local(id.0)) == Some(original) {
+            id.0
+        } else {
+            local_from_minutes(original)
+                .and_then(|local| self.series.tz.from_local(local))
+                .map_or(id.0, |zoned| zoned.to_timestamp())
+        };
+        set_time(&mut props, PropKey::tag(EXCEPTION_REPLACE_TIME), replaced);
         (
             info,
             Attachment {
@@ -796,18 +773,174 @@ impl<'c> Writer<'_, 'c> {
 
 const TZ_RECUR_YEARS: i16 = 10;
 
-pub(super) fn appointment_recur(
+fn recur_plan<'c>(series: &Series<'c>, span: &Span) -> Option<RecurPlan<'c>> {
+    match series.rendered_pattern()? {
+        RenderedPattern::Rule(rule) => rule_plan(series, span, rule),
+        RenderedPattern::Carrier(carrier) => carrier_plan(series, span, &carrier),
+    }
+}
+
+fn rule_plan<'c>(
+    series: &Series<'c>,
+    span: &Span,
+    rule: &ICalendarRecurrenceRule,
+) -> Option<RecurPlan<'c>> {
+    let recur = appointment_recur(series, rule, span)?;
+    let first = recur.pattern.start_date;
+    let has_rdate = series
+        .master
+        .and_then(|index| series.component(index))
+        .is_some_and(|master| master.property(&ICalendarProperty::Rdate).is_some());
+    let mut excluded: Vec<RecurrenceId> = series
+        .exdates()
+        .map(|zoned| RecurrenceId(zoned.to_timestamp()))
+        .collect();
+    if has_rdate {
+        excluded.sort_unstable();
+        series.retain_rule_instances(rule, &mut excluded);
+    }
+    let mut deleted: Vec<u32> = excluded
+        .into_iter()
+        .filter_map(|id| midnight(series.local(id.0)))
+        .filter(|day| *day >= first)
+        .collect();
+    let max = usize::from(BlobLimits::DEFAULT.max_exceptions);
+    if deleted.len() > max {
+        return None;
+    }
+    let mut exceptions = Vec::new();
+    let mut instances: Vec<RecurrenceId> = series.overrides().map(|(_, _, id)| id).collect();
+    series.retain_instances(&mut instances);
+    if has_rdate {
+        series.retain_rule_instances(rule, &mut instances);
+    }
+    for (index, component, id) in series.overrides() {
+        if instances.binary_search(&id).is_err() {
+            continue;
+        }
+        if exceptions.len() >= max {
+            return None;
+        }
+        let Some(span) = series.span(component) else {
+            continue;
+        };
+        let Some(original) = local_minutes(series.local(id.0)).filter(|minutes| *minutes >= first)
+        else {
+            continue;
+        };
+        let Some(start) = local_minutes(series.local(span.start.to_timestamp())) else {
+            continue;
+        };
+        let Some(end) = local_minutes(series.local(span.end.to_timestamp())) else {
+            continue;
+        };
+        exceptions.push(PlannedException {
+            index,
+            component,
+            id,
+            span,
+            start,
+            end,
+            original,
+        });
+    }
+    deleted.extend(
+        exceptions
+            .iter()
+            .map(|exception| exception.original - exception.original % MINUTES_PER_DAY),
+    );
+    deleted.sort_unstable();
+    deleted.dedup();
+    (deleted.len() <= max).then_some(RecurPlan {
+        recur,
+        deleted,
+        exceptions,
+    })
+}
+
+fn carrier_plan<'c>(series: &Series<'c>, span: &Span, carrier: &Carrier) -> Option<RecurPlan<'c>> {
+    let recur = appointment_recur(series, &carrier.rule(), span)?;
+    let master_index = series.master?;
+    let master = series.component(master_index)?;
+    let max = usize::from(BlobLimits::DEFAULT.max_exceptions);
+    let mut deleted: Vec<u32> = carrier
+        .deleted_days()
+        .filter_map(|day| local_minutes(day.to_datetime(Time::midnight())))
+        .collect();
+    let mut overrides: Vec<(usize, &'c ICalendarComponent, RecurrenceId)> =
+        series.overrides().collect();
+    overrides.sort_unstable_by_key(|(_, _, id)| *id);
+    let mut exceptions = Vec::new();
+    for slot in carrier.slots().iter().filter(|slot| !slot.excluded) {
+        let id = RecurrenceId(slot.instance);
+        let pattern_start = slot.day.to_datetime(carrier.time());
+        let (index, component, span) = match overrides
+            .binary_search_by_key(&id, |(_, _, other)| *other)
+            .ok()
+            .and_then(|position| overrides.get(position))
+        {
+            Some((index, component, _)) => {
+                let Some(span) = series.span(component) else {
+                    continue;
+                };
+                (*index, *component, span)
+            }
+            None => {
+                if !slot.moved {
+                    continue;
+                }
+                let start = series.at(slot.instance);
+                let end = start.checked_add(span.duration())?;
+                (
+                    master_index,
+                    master,
+                    Span {
+                        start,
+                        end,
+                        all_day: span.all_day,
+                    },
+                )
+            }
+        };
+        if exceptions.len() >= max {
+            return None;
+        }
+        exceptions.push(PlannedException {
+            index,
+            component,
+            id,
+            span,
+            start: local_minutes(series.local(span.start.to_timestamp()))?,
+            end: local_minutes(series.local(span.end.to_timestamp()))?,
+            original: local_minutes(pattern_start)?,
+        });
+    }
+    deleted.extend(
+        exceptions
+            .iter()
+            .map(|exception| exception.original - exception.original % MINUTES_PER_DAY),
+    );
+    deleted.sort_unstable();
+    deleted.dedup();
+    (deleted.len() <= max).then_some(RecurPlan {
+        recur,
+        deleted,
+        exceptions,
+    })
+}
+
+pub(super) fn appointment_pattern(series: &Series<'_>, span: &Span) -> Option<AppointmentRecur> {
+    match series.rendered_pattern()? {
+        RenderedPattern::Rule(rule) => appointment_recur(series, rule, span),
+        RenderedPattern::Carrier(carrier) => appointment_recur(series, &carrier.rule(), span),
+    }
+}
+
+fn appointment_recur(
     series: &Series<'_>,
-    master: &ICalendarComponent,
+    rule: &ICalendarRecurrenceRule,
     span: &Span,
 ) -> Option<AppointmentRecur> {
-    let rule = master
-        .property(&ICalendarProperty::Rrule)
-        .and_then(|entry| entry.values.first())
-        .and_then(|value| match value {
-            ICalendarValue::RecurrenceRule(rule) => Some(rule),
-            _ => None,
-        })?;
     let anchor = RecurAnchor {
         start: span.start.naive_local(),
         duration_minutes: u32::try_from(span.duration().as_secs() / SECONDS_PER_MINUTE)
@@ -885,12 +1018,30 @@ impl Trigger {
 pub(super) fn partstat(component: &ICalendarComponent) -> Option<&ICalendarParticipationStatus> {
     component
         .properties(&ICalendarProperty::Attendee)
-        .find_map(
-            |entry| match entry.parameter(&ICalendarParameterName::Partstat) {
-                Some(ICalendarParameterValue::Partstat(partstat)) => Some(partstat),
-                _ => None,
-            },
-        )
+        .find_map(entry_partstat)
+}
+
+pub(super) fn sender_partstat<'c>(
+    component: &'c ICalendarComponent,
+    sender: Option<&str>,
+) -> Option<&'c ICalendarParticipationStatus> {
+    sender
+        .and_then(|sender| {
+            component
+                .properties(&ICalendarProperty::Attendee)
+                .filter(|entry| {
+                    address(entry).is_some_and(|smtp| smtp.eq_ignore_ascii_case(sender))
+                })
+                .find_map(entry_partstat)
+        })
+        .or_else(|| partstat(component))
+}
+
+fn entry_partstat(entry: &ICalendarEntry) -> Option<&ICalendarParticipationStatus> {
+    match entry.parameter(&ICalendarParameterName::Partstat) {
+        Some(ICalendarParameterValue::Partstat(partstat)) => Some(partstat),
+        _ => None,
+    }
 }
 
 pub(super) fn address(entry: &ICalendarEntry) -> Option<&str> {
@@ -971,8 +1122,15 @@ pub(super) fn disallows_counter(component: &ICalendarComponent) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case(DISALLOW_COUNTER_TRUE))
 }
 
-fn is_draft(component: &ICalendarComponent) -> bool {
-    other_text(component, DRAFT_NAME).is_some_and(|value| value.eq_ignore_ascii_case(DRAFT_TRUE))
+fn draft_marker(component: &ICalendarComponent) -> Option<bool> {
+    let value = other_text(component, DRAFT_NAME)?.trim();
+    if value.eq_ignore_ascii_case(DRAFT_TRUE) {
+        Some(true)
+    } else if value.eq_ignore_ascii_case(DRAFT_FALSE) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 pub(super) fn intended_status(component: &ICalendarComponent) -> i32 {
@@ -1109,7 +1267,7 @@ fn set_tzdef(bag: &mut PropBag, lid: Lid, definition: &TzDefinition) {
 }
 
 fn midnight(local: DateTime) -> Option<u32> {
-    local_minutes(local.date().to_datetime(jiff::civil::Time::midnight()))
+    local_minutes(local.date().to_datetime(Time::midnight()))
 }
 
 fn minutes_file_time(minutes: u32) -> FileTime {
@@ -1126,6 +1284,14 @@ fn set_time(bag: &mut PropBag, key: PropKey, instant: Timestamp) {
 
 fn set_file_time(bag: &mut PropBag, key: PropKey, time: FileTime) {
     bag.set(key, OwnedPropValue::Time(time));
+}
+
+fn set_minutes(bag: &mut PropBag, lid: Lid, start: Timestamp, end: Timestamp) {
+    let minutes = end.duration_since(start).as_secs() / SECONDS_PER_MINUTE;
+    bag.set(
+        lid.key(),
+        OwnedPropValue::I32(i32::try_from(minutes).unwrap_or(i32::MAX)),
+    );
 }
 
 fn set_bool(bag: &mut PropBag, lid: Lid, value: bool) {

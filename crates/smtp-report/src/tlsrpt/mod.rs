@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -30,6 +30,7 @@ pub struct TlsReport {
     /// Name of the reporting organization (`organization-name`).
     #[serde(rename = "organization-name")]
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_name: Option<String>,
 
     /// Reporting period (`date-range`).
@@ -39,6 +40,7 @@ pub struct TlsReport {
     /// Contact address of the reporting organization (`contact-info`).
     #[serde(rename = "contact-info")]
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_info: Option<String>,
 
     /// Unique identifier of the report (`report-id`).
@@ -122,14 +124,17 @@ pub struct FailureDetails {
     #[serde(rename = "sending-mta-ip")]
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_ip")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sending_mta_ip: Option<IpAddr>,
 
     /// Host name of the receiving MX (`receiving-mx-hostname`).
     #[serde(rename = "receiving-mx-hostname")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receiving_mx_hostname: Option<String>,
 
     /// Greeting name announced by the receiving MX (`receiving-mx-helo`).
     #[serde(rename = "receiving-mx-helo")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receiving_mx_helo: Option<String>,
 
     /// IP address of the receiving MX (`receiving-ip`). An empty or
@@ -137,6 +142,7 @@ pub struct FailureDetails {
     #[serde(rename = "receiving-ip")]
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_ip")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receiving_ip: Option<IpAddr>,
 
     /// Number of sessions that failed this way (`failed-session-count`).
@@ -147,10 +153,12 @@ pub struct FailureDetails {
     /// URI pointing to more information about the failure
     /// (`additional-information`).
     #[serde(rename = "additional-information")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_information: Option<String>,
 
     /// Free-form failure reason, such as a TLS alert (`failure-reason-code`).
     #[serde(rename = "failure-reason-code")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_reason_code: Option<String>,
 }
 

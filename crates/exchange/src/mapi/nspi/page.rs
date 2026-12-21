@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,11 +10,14 @@ use exchange_proto::mapi::nspi::{
     MinimalId,
     tags::{DT_DISTLIST, DT_MAILUSER, MAPI_DISTLIST, MAPI_MAILUSER},
 };
+use smallvec::SmallVec;
 use std::{
     cmp::{Ordering, Reverse},
     collections::BinaryHeap,
+    iter,
     sync::Arc,
 };
+use unicode_normalization::char::{canonical_combining_class, decompose_compatible};
 use utils::cache::CacheItemWeight;
 
 pub const MAX_WINDOW: usize = 8192;
@@ -146,7 +149,7 @@ impl PartialOrd for RowKey {
 
 impl Ord for RowKey {
     fn cmp(&self, other: &Self) -> Ordering {
-        fold_cmp(self.display_name(), other.display_name())
+        sort_cmp(self.display_name(), other.display_name())
             .then_with(|| self.mid().cmp(&other.mid()))
     }
 }
@@ -195,9 +198,7 @@ pub fn fold(text: &str) -> String {
 
 pub fn fold_cmp(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
-        a.bytes()
-            .map(|byte| byte.to_ascii_lowercase())
-            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        ascii_fold_cmp(a, b.bytes().map(|byte| byte.to_ascii_lowercase()))
     } else {
         a.chars()
             .flat_map(char::to_lowercase)
@@ -205,11 +206,70 @@ pub fn fold_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+pub fn sort_key(text: &str) -> String {
+    let mut key = String::with_capacity(text.len());
+    key.extend(sort_chars(text));
+    key
+}
+
+pub fn sort_cmp(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        ascii_fold_cmp(a, b.bytes().map(|byte| byte.to_ascii_lowercase()))
+    } else {
+        sort_chars(a)
+            .cmp(sort_chars(b))
+            .then_with(|| fold_cmp(a, b))
+    }
+}
+
+pub fn sort_cmp_key(text: &str, key: &str) -> Ordering {
+    if text.is_ascii() {
+        ascii_fold_cmp(text, key.bytes())
+    } else {
+        sort_chars(text).cmp(key.chars())
+    }
+}
+
+fn ascii_fold_cmp(text: &str, other: impl Iterator<Item = u8>) -> Ordering {
+    text.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(other)
+}
+
+fn sort_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(sort_letters)
+}
+
+fn sort_letters(ch: char) -> SmallVec<[char; 4]> {
+    let mut letters = SmallVec::new();
+    if ch.is_ascii() {
+        letters.push(ch.to_ascii_lowercase());
+    } else {
+        decompose_compatible(ch, |part| {
+            if canonical_combining_class(part) == 0 {
+                letters.extend(part.to_lowercase().flat_map(base_letters));
+            }
+        });
+    }
+    letters
+}
+
+fn base_letters(ch: char) -> impl Iterator<Item = char> {
+    let (first, second) = match ch {
+        '\u{df}' => ('s', Some('s')),
+        '\u{e6}' => ('a', Some('e')),
+        '\u{153}' => ('o', Some('e')),
+        '\u{f8}' => ('o', None),
+        '\u{111}' => ('d', None),
+        '\u{142}' => ('l', None),
+        _ => (ch, None),
+    };
+    iter::once(first).chain(second)
+}
+
 pub fn fold_cmp_folded(text: &str, folded: &str) -> Ordering {
     if text.is_ascii() {
-        text.bytes()
-            .map(|byte| byte.to_ascii_lowercase())
-            .cmp(folded.bytes())
+        ascii_fold_cmp(text, folded.bytes())
     } else {
         text.chars()
             .flat_map(char::to_lowercase)
@@ -231,7 +291,7 @@ impl Anchor {
             Anchor::Start => false,
             Anchor::End => true,
             Anchor::Row(anchor) => key < anchor,
-            Anchor::Prefix(folded) => fold_cmp_folded(key.display_name(), folded).is_lt(),
+            Anchor::Prefix(sort_key) => sort_cmp_key(key.display_name(), sort_key).is_lt(),
         }
     }
 }

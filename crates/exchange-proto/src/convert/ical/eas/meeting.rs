@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -17,12 +17,15 @@ use crate::{
     convert::{
         blob::GlobalObjectId,
         ical::{
+            event_counter_proposal,
             meeting::requests_response,
             series::{Series, sequence},
         },
     },
     eas::{
-        commands::appdata::{List, MeetingRecurrence, MeetingRequest, Recurrence, base::Location},
+        commands::appdata::{
+            Compact, List, MeetingRecurrence, MeetingRequest, Recurrence, base::Location,
+        },
         tokens::ProtocolVersion,
         types::EasDateTime,
     },
@@ -48,6 +51,7 @@ mod message_type {
 pub enum MeetingKind {
     Request,
     Cancellation,
+    Counter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -125,7 +129,25 @@ pub fn meeting_request_to_eas(
         }
         Cow::Owned(out)
     });
-    let response_requested = requests_response(main);
+    let counter = kind == MeetingKind::Counter;
+    let (start_time, end_time, proposed_start_time, proposed_end_time) = if counter {
+        let proposal = event_counter_proposal(ical)?;
+        let shown = version >= ProtocolVersion::V161;
+        (
+            None,
+            None,
+            shown.then(|| Compact(utc(proposal.start))),
+            shown.then(|| Compact(utc(proposal.end))),
+        )
+    } else {
+        (
+            calendar.start_time.map(|time| time.0),
+            calendar.end_time.map(|time| time.0),
+            None,
+            None,
+        )
+    };
+    let response_requested = !counter && requests_response(main);
     let sequence = sequence(main);
     let legacy = version < ProtocolVersion::V160;
     let uid = calendar.uid.as_deref();
@@ -150,9 +172,9 @@ pub fn meeting_request_to_eas(
     };
     Some(MeetingRequest {
         all_day_event: calendar.all_day_event,
-        start_time: calendar.start_time.map(|time| time.0),
+        start_time,
         dt_stamp: calendar.dt_stamp.map(|time| time.0),
-        end_time: calendar.end_time.map(|time| time.0),
+        end_time,
         instance_type: Some(instance_type),
         location,
         location_details,
@@ -160,6 +182,7 @@ pub fn meeting_request_to_eas(
         recurrence_id,
         reminder: calendar
             .reminder
+            .filter(|_| !counter)
             .and_then(|reminder| reminder.0)
             .map(|minutes| minutes.saturating_mul(SECONDS_PER_MINUTE)),
         response_requested: Some(u8::from(response_requested)),
@@ -177,7 +200,7 @@ pub fn meeting_request_to_eas(
             .filter(|_| legacy)
             .map(|uid| global_obj_id(uid, instance_date)),
         meeting_message_type: (version >= ProtocolVersion::V141).then_some(match kind {
-            MeetingKind::Cancellation => message_type::UNSPECIFIED,
+            MeetingKind::Cancellation | MeetingKind::Counter => message_type::UNSPECIFIED,
             MeetingKind::Request => match history {
                 MeetingHistory::Outdated => message_type::OUTDATED,
                 MeetingHistory::Updated => message_type::FULL_UPDATE,
@@ -189,6 +212,8 @@ pub fn meeting_request_to_eas(
         uid: uid
             .filter(|_| !legacy)
             .map(|uid| Cow::Owned(uid.to_string())),
+        proposed_start_time,
+        proposed_end_time,
         ..Default::default()
     })
 }

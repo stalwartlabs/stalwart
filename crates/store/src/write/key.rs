@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -470,7 +470,7 @@ impl ValueClass {
                     .write(event.due)
                     .write(event.queue_id),
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 QueueClass::TenantMessage {
@@ -508,7 +508,7 @@ impl ValueClass {
                 .write(account_id)
                 .write(*object as u8),
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ValueClass::TenantQuota(tenant_id) => serializer
@@ -707,7 +707,7 @@ const MAILBOX_COLLECTION: u8 = Collection::Mailbox as u8;
 const METADATA_COLLECTION: u8 = Collection::Metadata as u8;
 const EMAIL_COLLECTION: u8 = Collection::Email as u8;
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 const REG_ARCHIVED_ITEM: u16 = ObjectType::ArchivedItem as u16;
@@ -716,7 +716,7 @@ const REG_SPAM_SAMPLE: u16 = ObjectType::SpamTrainingSample as u16;
 const REG_ACCOUNT: u16 = ObjectType::Account as u16;
 const REG_DOMAIN: u16 = ObjectType::Domain as u16;
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 const REG_TENANT: u16 = ObjectType::Tenant as u16;
@@ -775,7 +775,7 @@ impl ValueClass {
                 QueueClass::Message(_) => U64_LEN,
                 QueueClass::MessageEvent(_) => QueueEvent::KEY_LEN,
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 QueueClass::TenantMessage { .. } => QueueEvent::KEY_LEN,
@@ -790,7 +790,7 @@ impl ValueClass {
             }
             ValueClass::Quota => U32_LEN + 1,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ValueClass::TenantQuota(_) => U32_LEN + 1,
@@ -856,7 +856,7 @@ impl ValueClass {
                     | REG_MASKED_EMAIL
                     | REG_CALENDAR_SETTINGS => Subspace::Directory,
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     REG_TENANT => Subspace::Directory,
@@ -883,7 +883,7 @@ impl ValueClass {
                 QueueClass::Message(_) => Subspace::QueueMessage,
                 QueueClass::MessageEvent(_) => Subspace::QueueEvent,
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 QueueClass::TenantMessage { .. } => Subspace::QueueEvent,
@@ -899,7 +899,7 @@ impl ValueClass {
             | ValueClass::Quota
             | ValueClass::ObjectCount(_) => Subspace::Counter,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ValueClass::TenantQuota(_) => Subspace::Counter,
@@ -1082,7 +1082,7 @@ pub enum CounterKind {
     Quota = 0x03,
     MailboxUid = 0x04,
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     TenantQuota = 0x05,
@@ -1113,7 +1113,7 @@ pub enum SystemKind {
     SchemaVersion = 0x00,
     NodeId = 0x01,
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     BlobMirrorRepair = 0x02,

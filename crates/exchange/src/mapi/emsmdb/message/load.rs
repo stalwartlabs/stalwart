@@ -1,14 +1,20 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
-    MAX_EMBED_DEPTH, attach_row::merge_attachment_properties, fill_conversation_index,
-    object_row::merge_properties, recipient_order::merge_recipient_order, save::meeting_message,
+    MAX_EMBED_DEPTH,
+    attach_row::merge_attachment_properties,
+    event_files::{FileData, push_event_files},
+    fill_conversation_index,
+    object_row::merge_message_properties,
+    recipient_order::merge_recipient_order,
+    save::meeting_message,
 };
 use crate::{
+    groupware_write::event_send_state,
     identity::org_dn,
     mail::fetch_raw_message,
     mapi::{
@@ -37,8 +43,11 @@ use exchange_proto::{
     convert::{
         ConvertError, Receiver, ReceiverScope, clear_received_representing,
         context::{BodyPreference, ConvertOptions, NoDirectory, StoreIds, TnefPolicy},
-        ical::{event_to_message, set_meeting_state, task_to_message},
-        mime::mime_to_message,
+        ical::{
+            EventParts, SendState, event_parts_to_message, set_meeting_state,
+            set_occurrence_answers, task_to_message,
+        },
+        mime::{mime_to_message, received_to_message},
         model::{AttachData, MessageContent},
         set_received_representing, set_receiver,
         vcard::{contact_to_message, is_contact_group},
@@ -73,7 +82,7 @@ pub const MAX_DECODED: u32 = 64 * 1024 * 1024;
 const OBJECT_VERSION: u64 = 1 << 63;
 const SHAREE_VIEW_VERSION: u64 = 1 << 62;
 const ROW_HASH_MASK: u32 = 0x7FFF_FFFF;
-const DECODED_PER_SOURCE_BYTE: u64 = 2;
+pub(in crate::mapi::emsmdb) const DECODED_PER_SOURCE_BYTE: u64 = 2;
 const GROUPWARE_ITEM_SIZE: u32 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,7 +232,7 @@ impl RopContext<'_, '_> {
                         }
                     };
                     if let Some((_, row)) = archived {
-                        merge_properties(row.properties.iter(), &mut content.props);
+                        merge_message_properties(row.properties.iter(), &mut content.props);
                         merge_attachment_properties(row, &mut content);
                         merge_recipient_order(row, &mut content);
                     }
@@ -365,7 +374,18 @@ impl RopContext<'_, '_> {
                 let parsed = MessageParser::new()
                     .parse(&raw)
                     .ok_or(ErrorCode::NOT_FOUND)?;
-                let mut converted = mime_to_message(&parsed, &NoDirectory, &opts);
+                let sent = mailbox
+                    .messages
+                    .as_ref()
+                    .and_then(|messages| messages.mailboxes.mailbox_by_role(&SpecialUse::Sent))
+                    .map(|mailbox| mailbox.document_id);
+                let received = item.keywords() & (1 << DRAFT) == 0
+                    && !sent.is_some_and(|sent| item.has_mailbox_id(sent));
+                let mut converted = if received {
+                    received_to_message(&parsed, &NoDirectory, &opts)
+                } else {
+                    mime_to_message(&parsed, &NoDirectory, &opts)
+                };
                 if let Ok(message) = &mut converted {
                     fill_conversation_index(&mut message.props, item);
                     clear_received_representing(&mut message.props);
@@ -374,14 +394,7 @@ impl RopContext<'_, '_> {
                         .all(FORWARDED_BY_HEADER)
                         .last()
                         .and_then(|header| str::from_utf8(header.raw_value()).ok());
-                    let sent = mailbox
-                        .messages
-                        .as_ref()
-                        .and_then(|messages| messages.mailboxes.mailbox_by_role(&SpecialUse::Sent))
-                        .map(|mailbox| mailbox.document_id);
-                    if item.keywords() & (1 << DRAFT) == 0
-                        && !sent.is_some_and(|sent| item.has_mailbox_id(sent))
-                    {
+                    if received {
                         let scope = if marker.is_some() {
                             ReceiverScope::ReceivedBy
                         } else {
@@ -466,14 +479,21 @@ impl RopContext<'_, '_> {
                     }
                 };
                 let ical = &content.data.event;
-                let converted = if ical
+                let mut converted = if ical
                     .components
                     .iter()
                     .any(|component| component.component_type == ICalendarComponentType::VTodo)
                 {
-                    task_to_message(ical, &opts)
+                    task_to_message(ical, &opts, self.cached_zone(mailbox_id).await?)
                 } else {
-                    let mut converted = event_to_message(ical, None, &NoDirectory, &opts);
+                    let mut converted = event_parts_to_message(
+                        ical,
+                        None,
+                        EventParts::ALL,
+                        event.map_or(SendState::Unrecorded, event_send_state),
+                        &NoDirectory,
+                        &opts,
+                    );
                     if let (Ok(message), LoadDepth::Full) = (&mut converted, depth)
                         && ical.components.iter().any(|component| {
                             component.property(&ICalendarProperty::Organizer).is_some()
@@ -484,9 +504,17 @@ impl RopContext<'_, '_> {
                             .await
                             .caused_by(trc::location!())?;
                         set_meeting_state(&mut message.props, ical, account_info.addresses());
+                        set_occurrence_answers(message, ical, account_info.addresses());
                     }
                     converted
                 };
+                if let Ok(message) = &mut converted {
+                    let data = match depth {
+                        LoadDepth::Full => FileData::Included,
+                        LoadDepth::Envelope => FileData::Omitted,
+                    };
+                    push_event_files(message, ical, data);
+                }
                 (converted, change_id, modified)
             }
             IdSpace::Contact if self.types.contains(DataType::ContactCard) => {

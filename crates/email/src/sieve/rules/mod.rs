@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -45,10 +45,10 @@ pub const MAX_SENDER_ENTRIES: usize = 1024;
 
 pub(crate) const JUNK_FLAG: &str = "$junk";
 const MAX_ADDRESS_VALUE_LEN: usize = 320;
-pub(crate) const FORMAT_VERSION: &str = "1";
+pub const FORMAT_VERSION: &str = "1";
 pub(crate) const HEADER_VAR: &str = "rule";
 pub(crate) const DOLLAR_VAR: &str = "d";
-pub(crate) const SENDERS_HEADER: &str = "senders";
+pub const SENDERS_HEADER: &str = "senders";
 pub(crate) const FORWARDED_BY_HEADER: &str = "X-Forwarded-By";
 const FORWARDER_ID_CONTEXT: &str = "Stalwart mail rules X-Forwarded-By";
 pub(crate) const DEFAULT_VACATION_TEXT: &str = "I am away.";

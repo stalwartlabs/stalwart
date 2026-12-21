@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -29,7 +29,7 @@ use crate::{
         object::{ConflictState, ObjectVersion, StoredPlacement},
     },
 };
-use common::cache::exchange::Placement;
+use common::cache::exchange::{ItemKey, Placement};
 use email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use exchange_proto::{
     convert::{model::MessageContent, tags::message_flags},
@@ -54,7 +54,7 @@ use types::type_state::DataType;
 const KNOWN_IMPORT_FLAGS: u8 = ImportFlags::ASSOCIATED | ImportFlags::FAIL_ON_CONFLICT;
 
 pub(super) struct ImportHeader<'x> {
-    pub(super) source_key: &'x [u8],
+    pub(super) source: Gid,
     change_key: &'x [u8],
     pcl: Pcl,
 }
@@ -131,6 +131,14 @@ enum ImportTarget {
 }
 
 impl<'x> ImportHeader<'x> {
+    pub(super) fn of_version(source: Gid, version: &'x ConflictState) -> Self {
+        ImportHeader {
+            source,
+            change_key: &version.change_key,
+            pcl: Pcl::decode(&version.pcl).unwrap_or_default(),
+        }
+    }
+
     fn parse(request: &SynchronizationImportMessageChange<'x>) -> Option<Self> {
         let mut values = request.property_values.iter();
         let (
@@ -157,11 +165,11 @@ impl<'x> ImportHeader<'x> {
             return None;
         }
         let change = Xid::decode(change_key)?;
-        Gid::from_wire(source_key)?;
+        let source = Gid::from_wire(source_key)?;
         let mut pcl = Pcl::decode(pcl).ok().filter(|pcl| !pcl.is_empty())?;
         pcl.merge(&change);
         Some(ImportHeader {
-            source_key,
+            source,
             change_key,
             pcl,
         })
@@ -253,7 +261,8 @@ impl RopContext<'_, '_> {
         let account_id = folder.mailbox_id;
         let view = self.mailbox(account_id).await?;
         let guids = StoreGuids::new(view.exchange.store_instance, account_id);
-        let target = match guids.local_id(header.source_key) {
+        let source = header.source;
+        let target = match guids.local_gid(source) {
             Some(id) if id.space == IdSpace::Email => {
                 let live = view
                     .client_document(container, id.id)
@@ -314,9 +323,11 @@ impl RopContext<'_, '_> {
         staged.import = Some(Box::new(MessageImport {
             collector,
             version,
-            item,
+            source,
+            item: item.map(ItemKey::local),
             resolution,
             stored_change: None,
+            flags,
         }));
         self.stage_import(rop, index, folder, message, staged)
     }
@@ -514,7 +525,7 @@ impl RopContext<'_, '_> {
                 .await?;
             (document_id, alias.unwrap_or(document_id), moved)
         };
-        let item = Some(MapiId::new(IdSpace::Email, item));
+        let item = guids.gid(MapiId::new(IdSpace::Email, item));
         let version = order.resolved(
             pcl,
             (&change_number, request.change_number),
@@ -538,7 +549,7 @@ impl RopContext<'_, '_> {
         self.record_import_change(
             collector,
             change.filter(|_| !version.is_successor()),
-            item,
+            Some(item),
             (guids.replica, ChangeSpace::Email),
         )?;
         if matches!(order, MoveOrder::ClientNewer) {

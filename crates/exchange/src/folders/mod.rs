@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -31,7 +31,7 @@ use store::write::metadata::ExchangeFolder;
 use types::type_state::DataType;
 
 macro_rules! special_folders {
-    ($($variant:ident = $code:literal, $name:literal, $class:ident;)+) => {
+    ($($variant:ident = $code:literal, $name:literal, $class:tt;)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum SpecialFolder {
             $($variant),+
@@ -73,6 +73,7 @@ macro_rules! special_folders {
         }
     };
     (@class None) => { ContainerClass::Other(Box::default()) };
+    (@class $class:literal) => { ContainerClass::Other(Box::from($class)) };
     (@class $class:ident) => { ContainerClass::$class };
 }
 
@@ -103,6 +104,9 @@ special_folders! {
     DeferredAction = 23, "Deferred Action", None;
     SpoolerQueue = 24, "Spooler Queue", None;
     SharedFolders = 25, "Shared Folders", Note;
+    Scheduled = 26, "Scheduled", Note;
+    ConversationHistory = 27, "Conversation History", None;
+    RecipientCache = 28, "Recipient Cache", "IPF.Contact.RecipientCache";
 }
 
 pub(crate) const SYNC_ISSUES_FOLDERS: [SpecialFolder; 3] = [
@@ -128,6 +132,13 @@ impl SpecialFolder {
                 | SpecialFolder::Shortcuts
                 | SpecialFolder::DeferredAction
                 | SpecialFolder::SpoolerQueue
+        )
+    }
+
+    pub const fn mailbox_on_write(self) -> bool {
+        matches!(
+            self,
+            SpecialFolder::Notes | SpecialFolder::Scheduled | SpecialFolder::ConversationHistory
         )
     }
 

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -71,26 +71,32 @@ impl TaskFieldSet {
     pub const REMINDER_MINUTES: u32 = 1 << 19;
     pub const REMINDER_DUE_BY: u32 = 1 << 20;
     pub const REMINDER_NEXT_TIME: u32 = 1 << 21;
+    pub const ATTACHMENTS: u32 = 1 << 23;
+    pub const EFFECTIVE_RIGHTS: u32 = 1 << 24;
 
     const LAST: u32 = Self::RECURRENCE;
     const ALL: u32 = ((Self::LAST << 1) - 1)
         | Self::REMINDER_IS_SET
         | Self::REMINDER_MINUTES
         | Self::REMINDER_DUE_BY
-        | Self::REMINDER_NEXT_TIME;
+        | Self::REMINDER_NEXT_TIME
+        | Self::ATTACHMENTS
+        | Self::EFFECTIVE_RIGHTS;
     const DEFAULT: u32 = Self::ALL
         & !(Self::BODY
             | Self::REMINDER_IS_SET
             | Self::REMINDER_MINUTES
             | Self::REMINDER_DUE_BY
-            | Self::REMINDER_NEXT_TIME);
-    const GET_ONLY: u32 = Self::BODY | Self::RECURRENCE;
+            | Self::REMINDER_NEXT_TIME
+            | Self::ATTACHMENTS
+            | Self::EFFECTIVE_RIGHTS);
+    const GET_ONLY: u32 = Self::BODY | Self::RECURRENCE | Self::ATTACHMENTS;
 
     pub fn from_shape(shape: &ItemShape<'_>) -> Self {
         let mut fields = match shape.base {
             BaseShape::IdOnly => Self::ID,
             BaseShape::Default => Self::DEFAULT,
-            BaseShape::AllProperties | BaseShape::PcxPeopleSearch => Self::ALL,
+            BaseShape::AllProperties => Self::ALL,
         };
         for path in &shape.additional {
             if let Path::Field(field) = path {
@@ -122,7 +128,13 @@ impl TaskFieldSet {
     }
 
     pub const fn needs_content(self) -> bool {
-        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::BODY_TEXT) != 0
+        self.0
+            & !(Self::ID
+                | Self::PARENT
+                | Self::BODY_HTML
+                | Self::BODY_TEXT
+                | Self::EFFECTIVE_RIGHTS)
+            != 0
     }
 
     fn of_field(field: UnindexedField) -> u32 {
@@ -136,6 +148,8 @@ impl TaskFieldSet {
             UnindexedField::ItemCategories => Self::CATEGORIES,
             UnindexedField::ItemImportance => Self::IMPORTANCE,
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
+            UnindexedField::ItemAttachments => Self::ATTACHMENTS,
+            UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
             UnindexedField::ItemReminderIsSet => Self::REMINDER_IS_SET,
             UnindexedField::ItemReminderMinutesBeforeStart => Self::REMINDER_MINUTES,
             UnindexedField::ItemReminderDueBy => Self::REMINDER_DUE_BY,
@@ -280,7 +294,7 @@ impl<'p> TaskProps<'p> {
             task.complete_date = self.date_time(keys::DATE_COMPLETED);
         }
         if fields.has(TaskFieldSet::DUE_DATE) {
-            task.due_date = self.date_time(keys::DUE_DATE);
+            task.due_date = self.due().map(utc_date_time);
         }
         if fields.has(TaskFieldSet::IS_COMPLETE) {
             task.is_complete = Some(self.status() == status::COMPLETE);
@@ -295,7 +309,7 @@ impl<'p> TaskProps<'p> {
             });
         }
         if fields.has(TaskFieldSet::START_DATE) {
-            task.start_date = self.date_time(keys::START_DATE);
+            task.start_date = self.start().map(utc_date_time);
         }
         if fields.has(TaskFieldSet::STATUS) {
             task.status = Some(self.task_status());
@@ -318,8 +332,8 @@ impl<'p> TaskProps<'p> {
             TaskField::Importance => Some(TaskValue::Importance(self.importance())),
             TaskField::Status => Some(TaskValue::Status(self.task_status())),
             TaskField::IsComplete => Some(TaskValue::Bool(self.status() == status::COMPLETE)),
-            TaskField::StartDate => self.time(keys::START_DATE).map(TaskValue::Time),
-            TaskField::DueDate => self.time(keys::DUE_DATE).map(TaskValue::Time),
+            TaskField::StartDate => self.start().map(TaskValue::Time),
+            TaskField::DueDate => self.due().map(TaskValue::Time),
             TaskField::CompleteDate => self.time(keys::DATE_COMPLETED).map(TaskValue::Time),
         }
     }
@@ -334,7 +348,7 @@ impl<'p> TaskProps<'p> {
 
     pub fn reminder(self, item_id: ItemId<'static>) -> Option<Reminder<'static>> {
         let reminder_time = self.reminder_signal()?;
-        let start_date = self.date_time(keys::START_DATE).unwrap_or(reminder_time);
+        let start_date = self.start().map_or(reminder_time, utc_date_time);
         Some(Reminder {
             subject: Cow::Owned(
                 self.str(PropKeyRef::Tag(NORMALIZED_SUBJECT))
@@ -344,7 +358,7 @@ impl<'p> TaskProps<'p> {
             location: None,
             reminder_time,
             start_date,
-            end_date: self.date_time(keys::DUE_DATE).unwrap_or(start_date),
+            end_date: self.due().map_or(start_date, utc_date_time),
             uid: Cow::Owned(item_id.id.as_str().to_owned()),
             item_id,
             recurring_master_item_id: None,
@@ -414,8 +428,21 @@ impl<'p> TaskProps<'p> {
     }
 
     fn date_time(self, key: PropKeyRef<'_>) -> Option<DateTime> {
-        self.time(key).map(|time| DateTime::utc(time.to_utc().0))
+        self.time(key).map(utc_date_time)
     }
+
+    fn start(self) -> Option<FileTime> {
+        self.time(keys::START)
+            .or_else(|| self.time(keys::START_DATE))
+    }
+
+    fn due(self) -> Option<FileTime> {
+        self.time(keys::DUE).or_else(|| self.time(keys::DUE_DATE))
+    }
+}
+
+fn utc_date_time(time: FileTime) -> DateTime {
+    DateTime::utc(time.to_utc().0)
 }
 
 #[cfg(all(test, stalwart_tests))]

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -32,7 +32,7 @@ use registry::schema::{
     structs::OAuthClient,
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use jmap::registry::mapping::principal::validate_tenant_quota;
@@ -47,7 +47,7 @@ use store::{
 };
 use trc::{AddContext, AuthEvent};
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use types::id::Id;
@@ -171,7 +171,7 @@ impl ClientRegistrationHandler for Server {
         let access_token = self.authenticate_headers(req, &session).await?.access_token;
         access_token.enforce_permission(Permission::SysOAuthClientCreate)?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let tenant_id = access_token.tenant_id();
@@ -220,7 +220,7 @@ impl ClientRegistrationHandler for Server {
             description: request.client_name.clone(),
             contacts: request.contacts.clone().into(),
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             member_tenant_id: tenant_id.map(|id| Id::new(id as u64)),
@@ -237,7 +237,7 @@ impl ClientRegistrationHandler for Server {
             return Ok(registration_error(err));
         }
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if validate_tenant_quota(self, tenant_id, TenantStorageQuota::MaxOauthClients)

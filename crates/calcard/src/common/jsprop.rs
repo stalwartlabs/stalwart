@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,10 +7,14 @@
 use jmap_tools::{Element, JsonPointer, JsonPointerItem, Property, Value};
 use std::{io::Write, iter::repeat_n};
 
+pub(crate) mod converted;
 pub(crate) mod ordered;
+pub(crate) mod patch;
 pub(crate) mod text;
 
 const KEY_CAPACITY: usize = 16;
+pub(crate) const MAX_ID_LENGTH: usize = 255;
+pub(crate) const MAX_UNCHARGED_ID_LENGTH: usize = 2 * MAX_ID_LENGTH;
 
 macro_rules! property_names {
     ($property:ident, $($name:literal => $variant:ident,)*) => {

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,6 +7,8 @@
 use crate::{
     common::{
         IanaParse, LinkRelation, PartialDateTime,
+        export::OutputBudget,
+        jsprop::converted::ConvertedQuery,
         parser::Boolean,
         timezone::{Tz, ZonedDateTime},
     },
@@ -27,8 +29,9 @@ impl ICalendarEntry {
         self,
         path: &[JSCalendarProperty<I>],
         conversions: &mut Option<ConvertedComponent<'_, I, B>>,
+        output: &mut OutputBudget,
     ) -> Self {
-        self.import_converted_with_id(path, conversions, None)
+        self.import_converted_with_id(path, conversions, None, output)
     }
 
     pub(super) fn import_converted_with_id<I: JSCalendarId, B: JSCalendarId>(
@@ -36,6 +39,7 @@ impl ICalendarEntry {
         path: &[JSCalendarProperty<I>],
         conversions: &mut Option<ConvertedComponent<'_, I, B>>,
         id: Option<&str>,
+        output: &mut OutputBudget,
     ) -> Self {
         let Some(conversions) = conversions
             .as_mut()
@@ -54,7 +58,21 @@ impl ICalendarEntry {
 
         let mut matched_once = false;
 
-        'outer: for (keys, value) in conversions.converted_props.iter_mut() {
+        let candidates = conversions.converted_lookup.candidates(
+            &conversions.converted_props,
+            None,
+            ConvertedQuery {
+                language: None,
+                path,
+                id: jsid,
+                excluded: None,
+            },
+        );
+        'outer: for (keys, value) in conversions
+            .converted_props
+            .get_mut(candidates)
+            .unwrap_or_default()
+        {
             if matches!(value, Value::Null) {
                 continue;
             }
@@ -80,7 +98,7 @@ impl ICalendarEntry {
                 .map(Key::Borrowed)
                 .is_none_or(|prop_id| keys.iter().any(|k| k.same_key(&prop_id)))
             {
-                self.import_converted_properties(std::mem::take(value));
+                self.import_converted_properties(std::mem::take(value), output);
                 conversions.converted_props_count += 1;
                 break;
             }
@@ -112,6 +130,7 @@ impl ICalendarEntry {
     pub(super) fn import_converted_properties<I: JSCalendarId, B: JSCalendarId>(
         &mut self,
         props: Value<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+        output: &mut OutputBudget,
     ) {
         for (key, value) in props.into_expanded_object() {
             match key {
@@ -122,7 +141,7 @@ impl ICalendarEntry {
                     }
                 }
                 Key::Property(JSCalendarProperty::Parameters) => {
-                    self.import_jcal_params(value);
+                    self.import_jcal_params(value, output);
                 }
                 _ => {}
             }
@@ -132,6 +151,7 @@ impl ICalendarEntry {
     pub(super) fn import_jcal_params<I: JSCalendarId, B: JSCalendarId>(
         &mut self,
         params: Value<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+        output: &mut OutputBudget,
     ) {
         for (key, value) in params.into_expanded_object() {
             let (first, rest) = match value {
@@ -153,6 +173,9 @@ impl ICalendarEntry {
                 let key = key.into_owned();
 
                 for value in values {
+                    if !output.take(key.len()) {
+                        return;
+                    }
                     self.params.push(ICalendarParameter {
                         name: ICalendarParameterName::Other(key.to_ascii_uppercase()),
                         value: value.into_string().into_owned().into(),
@@ -496,6 +519,7 @@ impl ICalendarComponent {
         text: Cow<'_, str>,
         content_type: Option<Cow<'_, str>>,
         conversions: &mut Option<ConvertedComponent<'_, I, B>>,
+        output: &mut OutputBudget,
     ) {
         let (content_type, derived) = match content_type
             .map(|content_type| (DescriptionFormat::of(&content_type), content_type))
@@ -504,7 +528,7 @@ impl ICalendarComponent {
                 self.entries.push(
                     ICalendarEntry::new(ICalendarProperty::Description)
                         .with_value(text.into_owned())
-                        .import_converted(&[JSCalendarProperty::Description], conversions),
+                        .import_converted(&[JSCalendarProperty::Description], conversions, output),
                 );
                 return;
             }
@@ -521,7 +545,7 @@ impl ICalendarComponent {
             ICalendarEntry::new(ICalendarProperty::StyledDescription)
                 .with_param(ICalendarParameter::fmttype(content_type.into_owned()))
                 .with_value(text.into_owned())
-                .import_converted(&[JSCalendarProperty::Description], conversions),
+                .import_converted(&[JSCalendarProperty::Description], conversions, output),
         );
         if let Some(mut derived) = derived {
             derived.truncate(derived.trim_end().len());

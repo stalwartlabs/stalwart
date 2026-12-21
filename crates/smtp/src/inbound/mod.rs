@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -132,6 +132,10 @@ impl FilterResponse {
             disconnect: true,
             ..self
         }
+    }
+
+    pub fn is_accepted(&self) -> bool {
+        self.message.starts_with('2')
     }
 
     pub fn into_bytes(self) -> Cow<'static, [u8]> {

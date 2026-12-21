@@ -1,18 +1,21 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use calcard::icalendar::ICalendar;
 use exchange_proto::convert::ical::clear_event_draft;
-use groupware::calendar::{
-    ArchivedCalendarEvent,
-    privacy::{EventViewer, ICalendarPrivacy},
-    write::{
-        EventWrite, EventWriteError, EventWriteResult, EventWriter, ItipMode, StoredEvent,
-        UidChange,
+use groupware::{
+    calendar::{
+        ArchivedCalendarEvent,
+        privacy::{EventViewer, ICalendarPrivacy},
+        write::{
+            EventWrite, EventWriteError, EventWriteResult, EventWriter, ItipMode, StoredEvent,
+            UidChange,
+        },
     },
+    scheduling::ItipMessage,
 };
 use store::write::{Archive, serialize::rkyv_deserialize};
 use trc::AddContext;
@@ -64,6 +67,21 @@ impl<'x> EventEdit<'x> {
         }
         self.writer
             .update_with(self.stored, ical, None, itip, uid_change)
+            .await
+    }
+
+    pub async fn commit_counter(
+        self,
+        mut ical: ICalendar,
+        counter: ItipMessage<ICalendar>,
+    ) -> EventWriteResult<EventWrite> {
+        clear_event_draft(&mut ical);
+        let viewer = EventViewer::of(self.writer.access_token, self.writer.account_id);
+        if !ical.privacy().may_be_set_by(viewer) {
+            return Err(EventWriteError::Forbidden);
+        }
+        self.writer
+            .update_with_counter(self.stored, ical, counter)
             .await
     }
 }

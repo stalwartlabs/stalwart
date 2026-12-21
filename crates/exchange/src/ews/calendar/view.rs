@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,7 +7,7 @@
 use super::Events;
 use crate::ews::{
     groupware::{
-        VersionedArchives,
+        VersionedArchives, item_files,
         items::{GroupwareRef, LoadedItem},
     },
     item::ItemError,
@@ -18,7 +18,7 @@ use exchange_proto::{
     common::XsDateTime,
     convert::{
         context::{ConvertOptions, NoDirectory},
-        ical::event_parts_to_message,
+        ical::{SendState, event_parts_to_message},
     },
     ews::{
         MessageResult, Status,
@@ -134,6 +134,7 @@ pub(crate) async fn find_view(
             Ok(content) => parsed.push((
                 document_id,
                 change_id,
+                archives.send_state(document_id),
                 events.event_view(document_id).apply(content.data.event),
             )),
             Err(err) => {
@@ -160,7 +161,7 @@ pub(crate) async fn find_view(
         let Ok(at) = parsed.binary_search_by_key(&instance.document_id, |(id, ..)| *id) else {
             continue;
         };
-        let Some((document_id, change_id, ical)) = parsed.get(at) else {
+        let Some((document_id, change_id, send, ical)) = parsed.get(at) else {
             continue;
         };
         let item = GroupwareRef {
@@ -169,12 +170,14 @@ pub(crate) async fn find_view(
         };
         match instance.recurrence {
             Some(recurrence) => {
-                if let Some(loaded) = events.instance(ical, item, *change_id, recurrence, fields) {
+                if let Some(loaded) =
+                    events.instance(ical, item, *change_id, *send, recurrence, fields)
+                {
                     events.render_instance(&loaded, fields).write(w);
                 }
             }
             None => {
-                if let Some(loaded) = master(ical, item, *change_id, fields, &options) {
+                if let Some(loaded) = master(ical, item, *change_id, *send, fields, &options) {
                     events.render(&loaded, fields).write(w);
                 }
             }
@@ -243,18 +246,27 @@ pub(crate) fn master(
     ical: &ICalendar,
     item: GroupwareRef,
     change_id: u64,
+    send: SendState,
     fields: CalendarFieldSet,
     options: &ConvertOptions<'_>,
 ) -> Option<LoadedItem> {
-    event_parts_to_message(ical, None, fields.event_parts(), &NoDirectory, options)
-        .ok()
-        .map(|content| LoadedItem {
-            item,
-            change_id,
-            content: Some(content),
-            occurrences: None,
-            mime: None,
-        })
+    event_parts_to_message(
+        ical,
+        None,
+        fields.event_parts(),
+        send,
+        &NoDirectory,
+        options,
+    )
+    .ok()
+    .map(|content| LoadedItem {
+        item,
+        change_id,
+        content: Some(content),
+        occurrences: None,
+        mime: None,
+        files: item_files(ical),
+    })
 }
 
 fn view_error(

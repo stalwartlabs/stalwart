@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -27,13 +27,17 @@ use crate::{
             write::{destination, saved_destination},
         },
         reply::{RESPONSE_CAPACITY, ews_response},
+        rules::inbox_fai,
         task::{Tasks, write::task_destination},
     },
     folders::FolderNode,
+    identity::account_zone,
+    junk::junk_rule,
     mapi::emsmdb::store::extended_rule_size_limit,
+    store::folder::FaiFolder,
 };
 use ahash::AHashSet;
-use calcard::icalendar::ICalendarComponentType;
+use calcard::{common::timezone::Tz, icalendar::ICalendarComponentType};
 use common::Server;
 use exchange_proto::{
     ews::{
@@ -129,6 +133,7 @@ struct Sides {
     tasks: OnceCell<Result<Tasks, ItemError>>,
     contacts: OnceCell<Result<Contacts, ItemError>>,
     org: OnceCell<OrgDn>,
+    zone: OnceCell<Tz>,
 }
 
 struct Uploader<'x> {
@@ -405,16 +410,40 @@ impl<'x> Uploader<'x> {
                     .org
                     .get_or_try_init(|| async { organization() })
                     .await?;
-                native_content(record, &convert_options(org))
+                let zone = match record {
+                    BulkRecord::Task { .. } => {
+                        *sides
+                            .zone
+                            .get_or_try_init(|| {
+                                account_zone(self.server, self.ctx.account.account_id)
+                            })
+                            .await?
+                    }
+                    _ => Tz::UTC,
+                };
+                native_content(record, &convert_options(org), zone)
             }
         };
-        let message = match content
-            .and_then(|content| fai_message(&content, extended_rule_size_limit(self.server)))
-        {
+        let content = match content {
+            Ok(content) => content,
+            Err(err) => return Ok(Err(err)),
+        };
+        let message = match fai_message(&content, extended_rule_size_limit(self.server)) {
             Ok(message) => message,
             Err(err) => return Ok(Err(err)),
         };
-        write_associated(self.server, self.ctx, self.caller, node, existing, message).await
+        let junk = (FaiFolder::new(node) == Some(inbox_fai()))
+            .then(|| junk_rule(&content.props, self.ctx.account.account_id))
+            .flatten();
+        write_associated(
+            self.server,
+            self.ctx,
+            self.caller,
+            (node, existing),
+            message,
+            junk.as_ref(),
+        )
+        .await
     }
 
     async fn parent(

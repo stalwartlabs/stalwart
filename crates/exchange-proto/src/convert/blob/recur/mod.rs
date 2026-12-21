@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -15,8 +15,8 @@ use crate::{
 };
 
 pub(crate) use rrule::{
-    ALL_DAYS, RuleCount, WEEKDAYS, WEEKEND_DAYS, WORK_DAYS, clamped_month_day, local_from_minutes,
-    local_minutes, with_seconds_of,
+    ALL_DAYS, MAX_COUNT, MAX_DAILY_INTERVAL, RuleCount, WEEKDAYS, WEEKEND_DAYS, WORK_DAYS,
+    clamped_month_day, local_from_minutes, local_minutes, with_seconds_of,
 };
 pub use rrule::{RecurAnchor, Unmappable};
 pub use task::{TaskAnchor, TaskRecur, TaskRecurError};

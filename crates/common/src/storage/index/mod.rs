@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -32,7 +32,7 @@ pub enum RevokeCleanup {
 pub struct ObjectIndexBuilder<C, N> {
     changed_by: u32,
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     tenant_id: Option<u32>,
@@ -55,7 +55,7 @@ impl<C, N> ObjectIndexBuilder<C, N> {
             current: None,
             changes: None,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             tenant_id: None,
@@ -105,7 +105,7 @@ impl<C, N> ObjectIndexBuilder<C, N> {
 
     pub fn with_changed_by(mut self, ids: ChangedBy) -> Self {
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         {
@@ -117,7 +117,7 @@ impl<C, N> ObjectIndexBuilder<C, N> {
     }
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     pub fn with_tenant_id(mut self, tenant_id: Option<u32>) -> Self {
@@ -139,7 +139,7 @@ impl<C: CurrentObject, N: SerializableObject> IntoOperations for ObjectIndexBuil
                 // Insertion
                 for item in changes.index_values() {
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     build_index(
@@ -168,7 +168,7 @@ impl<C: CurrentObject, N: SerializableObject> IntoOperations for ObjectIndexBuil
                             ))
                     {
                         // SPDX-SnippetBegin
-                        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                         // SPDX-License-Identifier: LicenseRef-SEL
                         #[cfg(feature = "enterprise")]
                         merge_index(
@@ -212,7 +212,7 @@ impl<C: CurrentObject, N: SerializableObject> IntoOperations for ObjectIndexBuil
                 current.assert(batch);
                 for item in current.index_values() {
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     build_index(batch, item, self.changed_by, self.tenant_id, false, None);

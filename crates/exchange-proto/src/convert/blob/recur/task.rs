@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -131,13 +131,19 @@ impl TaskAnchor {
             return;
         };
         let (start, _, _) = self.frame();
-        let off_start = TaskRecur::mapped(rule, self, RuleCount::Pattern)
-            .ok()
-            .and_then(|recur| local_from_minutes(recur.0.start_date))
-            .is_some_and(|first| first.date() != start.date());
-        if off_start {
+        if self
+            .first_pattern_date(rule)
+            .is_some_and(|first| first != start.date())
+        {
             rule.count = Some(count.saturating_add(1));
         }
+    }
+
+    pub(crate) fn first_pattern_date(self, rule: &ICalendarRecurrenceRule) -> Option<Date> {
+        TaskRecur::mapped(rule, self, RuleCount::Pattern)
+            .ok()
+            .and_then(|recur| local_from_minutes(recur.0.start_date))
+            .map(|first| first.date())
     }
 }
 

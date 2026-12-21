@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -132,33 +132,28 @@ impl RopContext<'_, '_> {
         for member in &members {
             let email = match &member.target {
                 DistTarget::Message { entry, .. } => {
-                    if let Some(uid) = (entry.provider == guids.mailbox
-                        && entry.message.guid == guids.replica)
-                        .then(|| {
-                            MapiId::from_eid(Eid {
-                                replid: ReplId::LOCAL,
-                                counter: entry.message.counter,
-                            })
-                        })
-                        .flatten()
-                        .and_then(|id| match id.space {
-                            IdSpace::Contact => Some(id.id),
-                            IdSpace::Email => MapiId::from_eid(Eid {
-                                replid: ReplId::LOCAL,
-                                counter: entry.folder.counter,
-                            })
-                            .and_then(|folder| folder.to_folder(&view.exchange))
-                            .and_then(|folder| match folder {
-                                FolderNode::Stored(FolderRef {
-                                    kind: FolderKind::AddressBook,
-                                    id: address_book,
-                                }) => view.exchange.groupware_document(
-                                    GroupwareKind::Contact.folder(address_book),
-                                    id.id,
-                                ),
-                                _ => None,
-                            }),
-                            _ => None,
+                    if let Some(uid) = (entry.provider == guids.mailbox)
+                        .then_some(entry.message)
+                        .and_then(|message| view.replicas().eid(message))
+                        .and_then(|message| match MapiId::from_eid(message) {
+                            Some(id) if id.space == IdSpace::Contact => Some(id.id),
+                            _ => {
+                                let key = MapiId::item_key(message)?;
+                                let folder = MapiId::from_eid(Eid {
+                                    replid: ReplId::LOCAL,
+                                    counter: entry.folder.counter,
+                                })?;
+                                match folder.to_folder(&view.exchange)? {
+                                    FolderNode::Stored(FolderRef {
+                                        kind: FolderKind::AddressBook,
+                                        id: address_book,
+                                    }) => view.exchange.groupware_document(
+                                        GroupwareKind::Contact.folder(address_book),
+                                        key,
+                                    ),
+                                    _ => None,
+                                }
+                            }
                         })
                         .and_then(|document_id| resources.item_by_id(document_id))
                         .filter(|item| {

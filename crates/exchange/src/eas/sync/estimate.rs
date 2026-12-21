@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -126,6 +126,14 @@ impl MailProbes {
 
     pub fn is_empty(&self) -> bool {
         self.probes.is_empty()
+    }
+
+    pub fn replace(&mut self, index: usize, probe: FolderProbe) {
+        if let Some((_, held)) = self.probes.get_mut(index)
+            && held.mailbox_id == probe.mailbox_id
+        {
+            *held = probe;
+        }
     }
 
     pub fn clear(&mut self) {

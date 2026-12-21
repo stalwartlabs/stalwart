@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -20,7 +20,7 @@ use super::super::NORMAL_SENSITIVITY;
 use super::{
     super::{
         EasEvent, Render, attendee as rendered_attendee, attendee_type, component_calendar,
-        meeting_status, render_event, same_properties,
+        declined_by, hides_declined, meeting_status, render_event, same_properties,
         todo::{Edit, class, non_empty},
         utc,
     },
@@ -33,11 +33,14 @@ use crate::{
     convert::{
         ConvertError,
         ical::{
-            MeetingRole, RecurrenceId, event_meeting_role,
+            MeetingRole, RecurrenceId,
+            carrier::{Carrier, RenderedPattern},
+            event_meeting_role,
             patch::{
-                TimeTarget, clear_exceptions, clear_recurrence, exclude_instance,
-                remove_components, same_rule, set_busy_status, set_disallow_counter,
-                set_html_description, set_text, set_value, start_exception, target,
+                TimeTarget, clear_exceptions, clear_recurrence, derive_descriptions,
+                exclude_instance, remove_components, same_rule, set_busy_status,
+                set_disallow_counter, set_html_description, set_text, set_value, start_exception,
+                target,
             },
             series::{Series, Span, TimeForm, time_form},
             to_message::{
@@ -48,7 +51,7 @@ use crate::{
     },
     eas::{
         commands::{
-            appdata::{Attendee, Calendar, CalendarException, List, calendar::Categories},
+            appdata::{Attendee, Calendar, CalendarException, Compact, List, calendar::Categories},
             sync::Ghosting,
         },
         tokens::{ProtocolVersion, tag::calendar as cal},
@@ -450,6 +453,7 @@ impl<'x> Plan<'x> {
             ));
             set_value(component, ICalendarProperty::LastModified, stamp.clone());
             set_value(component, ICalendarProperty::Dtstamp, stamp);
+            derive_descriptions(ical);
         }
         Ok(changed)
     }
@@ -481,9 +485,24 @@ fn recurring_instance(
         .filter(|master| master.is_recurrent())
         .and_then(|master| series.span(master))
         .ok_or(ConvertError::Unsupported)?;
-    let candidates = Candidates::of(zone, &span, instant(instance)?)?;
+    let original = instant(instance)?;
+    if let Some(RenderedPattern::Carrier(carrier)) = series.rendered_pattern() {
+        return carrier
+            .instance_on(&series, original)
+            .ok_or(ConvertError::Unsupported);
+    }
+    let candidates = Candidates::of(zone, &span, original)?;
     let occurrences = Occurrences::new(&series, candidates.iter().collect());
     Ok(candidates.pick(&occurrences))
+}
+
+fn same_carrier(carrier: &Carrier, rule: &ICalendarRecurrenceRule) -> bool {
+    let mut given = rule.clone();
+    given.wkst = None;
+    if given.interval == Some(1) {
+        given.interval = None;
+    }
+    given == carrier.rule()
 }
 
 fn is_canceled(ical: &ICalendar) -> Result<bool, ConvertError> {
@@ -535,7 +554,13 @@ fn recurrence_edit(
             let all_day = all_day(given, current);
             let zone = change_zone(ical, given, all_day, change.version)?;
             let rule = recurrence_rule(recurrence, start.0, &zone, form)?;
-            if same_rule(&series, master, &rule, start_entry) {
+            let same = same_rule(&series, master, &rule, start_entry)
+                || (times.is_none()
+                    && matches!(
+                        series.rendered_pattern(),
+                        Some(RenderedPattern::Carrier(carrier)) if same_carrier(&carrier, &rule)
+                    ));
+            if same {
                 return Ok(None);
             }
             check_occurrences(recurrence)?;
@@ -932,10 +957,29 @@ fn apply_exceptions(
             .and_then(|component| series.span(component))
             .ok_or(ConvertError::Unsupported)?;
         let zone = change_zone(ical, change.calendar, span.all_day, change.version)?;
+        let carrier = match series.rendered_pattern() {
+            Some(RenderedPattern::Carrier(carrier)) => Some(carrier),
+            _ => None,
+        };
         let mut resolved = Vec::with_capacity(exceptions.len());
         for exception in latest_exceptions(exceptions)? {
             let original = exception_start(exception)?;
-            resolved.push((exception, original, Candidates::of(&zone, &span, original)?));
+            let Some(carrier) = &carrier else {
+                resolved.push((exception, original, Candidates::of(&zone, &span, original)?));
+                continue;
+            };
+            match carrier.instance_on(&series, original) {
+                Some(id) => resolved.push((
+                    exception,
+                    id.0,
+                    Candidates {
+                        direct: id,
+                        mapped: None,
+                    },
+                )),
+                None if exception.deleted == Some(DELETED) => {}
+                None => return Err(ConvertError::Unsupported),
+            }
         }
         let occurrences = Occurrences::new(
             &series,
@@ -944,6 +988,12 @@ fn apply_exceptions(
                 .flat_map(|(_, _, candidates)| candidates.iter())
                 .collect(),
         );
+        let hides = resolved
+            .iter()
+            .any(|(exception, _, _)| exception.deleted == Some(DELETED))
+            && series
+                .component(series.main)
+                .is_some_and(|main| hides_declined(main, change.owner));
         let mut edits = Vec::with_capacity(resolved.len());
         for (exception, original, candidates) in resolved.into_iter().rev() {
             let id = candidates.pick(&occurrences);
@@ -951,9 +1001,21 @@ fn apply_exceptions(
                 continue;
             }
             let edit = if exception.deleted == Some(DELETED) {
+                if hides
+                    && series
+                        .find_override(id)
+                        .and_then(|index| series.component(index))
+                        .is_some_and(|component| declined_by(component, change.owner))
+                {
+                    continue;
+                }
                 ExceptionEdit::Exclude
             } else if occurrences.is_override(id) {
                 ExceptionEdit::Update(exception)
+            } else if carrier.is_some()
+                && echoes_instance(ical, change, exception, inherit, &series, original)?
+            {
+                continue;
             } else {
                 ExceptionEdit::Create(original, exception)
             };
@@ -1024,35 +1086,7 @@ fn update_override(
         let component = series.component(index).ok_or(ConvertError::Unsupported)?;
         let span = series.span(component).ok_or(ConvertError::Unsupported)?;
         let current = component_calendar(&series, index, component, &span, change.version);
-        let location = match (&exception.location, &exception.location_details) {
-            (None, None) => inherit.location(current.location.as_deref()),
-            (location, _) => location.clone(),
-        };
-        calendar = Calendar {
-            timezone: change.calendar.timezone.clone(),
-            subject: exception
-                .subject
-                .clone()
-                .or_else(|| inherit.subject(current.subject.as_deref())),
-            start_time: exception.start_time,
-            end_time: exception.end_time,
-            location,
-            location_details: exception.location_details.clone(),
-            categories: exception
-                .categories
-                .clone()
-                .or_else(|| inherit.categories(current.categories.as_ref())),
-            sensitivity: exception
-                .sensitivity
-                .or_else(|| inherit.sensitivity(current.sensitivity)),
-            busy_status: exception.busy_status,
-            all_day_event: exception.all_day_event,
-            reminder: exception.reminder,
-            attendees: exception_attendees(exception).cloned(),
-            organizer_email: change.calendar.organizer_email.clone(),
-            organizer_name: change.calendar.organizer_name.clone(),
-            ..Default::default()
-        };
+        calendar = exception_calendar(change, exception, inherit, &current);
         occurrence = EventChange {
             calendar: &calendar,
             description: description.as_deref(),
@@ -1071,6 +1105,80 @@ fn update_override(
         return Ok(false);
     }
     plan.apply(ical, Target::Occurrence(id), &occurrence)
+}
+
+fn exception_calendar<'a>(
+    change: &EventChange<'a>,
+    exception: &CalendarException<'a>,
+    inherit: &'a Inherit,
+    current: &Calendar<'_>,
+) -> Calendar<'a> {
+    let location = match (&exception.location, &exception.location_details) {
+        (None, None) => inherit.location(current.location.as_deref()),
+        (location, _) => location.clone(),
+    };
+    Calendar {
+        timezone: change.calendar.timezone.clone(),
+        subject: exception
+            .subject
+            .clone()
+            .or_else(|| inherit.subject(current.subject.as_deref())),
+        start_time: exception.start_time,
+        end_time: exception.end_time,
+        location,
+        location_details: exception.location_details.clone(),
+        categories: exception
+            .categories
+            .clone()
+            .or_else(|| inherit.categories(current.categories.as_ref())),
+        sensitivity: exception
+            .sensitivity
+            .or_else(|| inherit.sensitivity(current.sensitivity)),
+        busy_status: exception.busy_status,
+        all_day_event: exception.all_day_event,
+        reminder: exception.reminder,
+        attendees: exception_attendees(exception).cloned(),
+        organizer_email: change.calendar.organizer_email.clone(),
+        organizer_name: change.calendar.organizer_name.clone(),
+        ..Default::default()
+    }
+}
+
+fn echoes_instance(
+    ical: &ICalendar,
+    change: &EventChange<'_>,
+    exception: &CalendarException<'_>,
+    inherit: &Inherit,
+    series: &Series<'_>,
+    instance: Timestamp,
+) -> Result<bool, ConvertError> {
+    if exception_attendees(exception).is_some() {
+        return Ok(false);
+    }
+    let main = series
+        .component(series.main)
+        .ok_or(ConvertError::Unsupported)?;
+    let span = series.span(main).ok_or(ConvertError::Unsupported)?;
+    let mut current = component_calendar(series, series.main, main, &span, change.version);
+    let end = instance
+        .checked_add(span.duration())
+        .map_err(|_| ConvertError::Unsupported)?;
+    current.start_time = Some(Compact(utc(instance)));
+    current.end_time = Some(Compact(utc(end)));
+    let mut calendar = exception_calendar(change, exception, inherit, &current);
+    calendar.reminder = calendar.reminder.or(current.reminder);
+    let description = exception.body.as_ref().and_then(|body| body.description());
+    let occurrence = EventChange {
+        calendar: &calendar,
+        description: description.as_deref(),
+        description_html: None,
+        owner: change.owner,
+        version: change.version,
+        ghosting: Ghosting::Except(&[]),
+        now: change.now,
+    };
+    let stored = first_text(main, &ICalendarProperty::Description);
+    Ok(Plan::fields(ical, &occurrence, &current, stored, None)?.is_empty())
 }
 
 fn follow_master(

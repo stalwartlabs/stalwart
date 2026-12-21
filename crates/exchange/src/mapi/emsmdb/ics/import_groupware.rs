@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,18 +10,19 @@ use super::{
 };
 use crate::{
     ews::groupware::change_id_of,
-    folders::FolderNode,
+    folders::{FolderNode, rights::FolderRights},
     groupware_write::WriteFailure,
     mapi::{
         emsmdb::{
             execute::{MailboxView, RopContext, RopError, RopResult},
+            logon::ZERO_REPL_GUID,
             message::{
                 edit::GroupwareContainer,
                 groupware_import::PinnedRow,
                 groupware_move::{GroupwareMove, GroupwareRoute},
             },
             staged::{ImportResolution, MessageImport, StagedMessage},
-            state::{FolderObject, UNSAVED},
+            state::{FolderObject, MessageObject, UNSAVED},
             store::StoreGuids,
         },
         ids::{ChangeSpace, IdSpace, MapiId},
@@ -29,12 +30,14 @@ use crate::{
     store::{
         FolderRef,
         alias::{GroupwareAlias, GroupwareKind, set_groupware_alias},
+        object::ConflictState,
     },
 };
-use common::cache::exchange::GroupwarePlacement;
+use common::cache::exchange::{GroupwarePlacement, ItemKey};
 use exchange_proto::{
     convert::model::MessageContent,
     ics::flags::ImportFlags,
+    ids::{Eid, Gid, ReplId},
     mapi::{
         ErrorCode,
         rop::{
@@ -47,10 +50,19 @@ use std::sync::Arc;
 use trc::AddContext;
 use types::{field::Field, type_state::DataType};
 
+fn is_client_item(gid: &Gid) -> bool {
+    MapiId::item_key(Eid::new(ReplId::LOCAL, gid.counter)).is_some()
+}
+
 #[derive(Clone, Copy)]
 enum GroupwareImportTarget {
-    Existing { document_id: u32, item: Option<u32> },
-    New { item: Option<u32> },
+    Existing {
+        document_id: u32,
+        item: Option<ItemKey>,
+    },
+    New {
+        item: Option<ItemKey>,
+    },
 }
 
 impl RopContext<'_, '_> {
@@ -63,10 +75,12 @@ impl RopContext<'_, '_> {
         flags: ImportFlags,
     ) -> RopResult {
         let folder_id = MapiId::from_counter(folder.counter).ok_or(ErrorCode::NOT_SUPPORTED)?;
-        let Some(FolderNode::Stored(FolderRef {
-            kind,
-            id: container,
-        })) = folder_id.to_node()
+        let Some(
+            node @ FolderNode::Stored(FolderRef {
+                kind,
+                id: container,
+            }),
+        ) = folder_id.to_node()
         else {
             return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
         };
@@ -82,18 +96,8 @@ impl RopContext<'_, '_> {
         let account_id = folder.mailbox_id;
         let view = self.mailbox(account_id).await?;
         let guids = StoreGuids::new(view.exchange.store_instance, account_id);
-        let local = guids.local_id(header.source_key);
-        let streamed = match local {
-            Some(id) if id.space == IdSpace::Email => self
-                .stream_aliases(collector)?
-                .document(GroupwarePlacement {
-                    folder: groupware.folder(container),
-                    item: id.id,
-                })
-                .map(|document_id| MapiId::new(space, document_id)),
-            _ => None,
-        };
-        let target = match local {
+        let source = header.source;
+        let target = match guids.local_gid(source) {
             Some(id) if id.space == space => {
                 if !self.message_in_folder(account_id, folder_id, id).await? {
                     return Err(RopError::Code(ErrorCode::SYNC_OBJECT_DELETED));
@@ -103,30 +107,45 @@ impl RopContext<'_, '_> {
                     item: None,
                 }
             }
-            Some(id) if id.space == IdSpace::Email => {
-                match streamed.or_else(|| view.stored_item(folder.counter, id)) {
-                    Some(stored)
-                        if self
-                            .message_in_folder(account_id, folder_id, stored)
-                            .await? =>
-                    {
-                        GroupwareImportTarget::Existing {
-                            document_id: stored.id,
-                            item: Some(id.id),
-                        }
-                    }
-                    Some(_) => return Err(RopError::Code(ErrorCode::SYNC_OBJECT_DELETED)),
-                    None if header.has_server_change(&guids) => {
-                        return Err(RopError::Code(ErrorCode::SYNC_OBJECT_DELETED));
-                    }
-                    None if self.free_client_key(collector, &view, id.id).await? => {
-                        GroupwareImportTarget::New { item: Some(id.id) }
-                    }
-                    None => return Err(RopError::Code(ErrorCode::INVALID_PARAM)),
-                }
+            Some(id) if id.space != IdSpace::Email => {
+                return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
             }
-            Some(_) => return Err(RopError::Code(ErrorCode::NOT_SUPPORTED)),
-            None => GroupwareImportTarget::New { item: None },
+            _ => match self.import_key(&view, node, source).await? {
+                Some(key) => {
+                    let placement = GroupwarePlacement::new(groupware.folder(container), key);
+                    let stored = self
+                        .stream_aliases(collector)?
+                        .document(placement)
+                        .or_else(|| view.exchange.groupware_aliases.document(placement));
+                    match stored {
+                        Some(document_id)
+                            if self
+                                .message_in_folder(
+                                    account_id,
+                                    folder_id,
+                                    MapiId::new(space, document_id),
+                                )
+                                .await? =>
+                        {
+                            GroupwareImportTarget::Existing {
+                                document_id,
+                                item: Some(key),
+                            }
+                        }
+                        Some(_) => return Err(RopError::Code(ErrorCode::SYNC_OBJECT_DELETED)),
+                        None if header.has_server_change(&guids) => {
+                            return Err(RopError::Code(ErrorCode::SYNC_OBJECT_DELETED));
+                        }
+                        None if !key.is_local()
+                            || self.free_client_key(collector, &view, key.item).await? =>
+                        {
+                            GroupwareImportTarget::New { item: Some(key) }
+                        }
+                        None => return Err(RopError::Code(ErrorCode::INVALID_PARAM)),
+                    }
+                }
+                None => GroupwareImportTarget::New { item: None },
+            },
         };
         let (version, resolution, stored_change) = match target {
             GroupwareImportTarget::Existing { document_id, .. } => {
@@ -149,7 +168,9 @@ impl RopContext<'_, '_> {
         let (base, item, message) = match target {
             GroupwareImportTarget::Existing { document_id, item } => {
                 let stored = MapiId::new(space, document_id);
-                let client = item.map_or(stored, |item| MapiId::new(IdSpace::Email, item));
+                let client = item
+                    .filter(|key| key.is_local())
+                    .map_or(stored, |key| MapiId::new(IdSpace::Email, key.item));
                 (Some(stored), None, client.counter())
             }
             GroupwareImportTarget::New { item } => (None, item, UNSAVED),
@@ -158,9 +179,11 @@ impl RopContext<'_, '_> {
         staged.import = Some(Box::new(MessageImport {
             collector,
             version,
+            source,
             item,
             resolution,
             stored_change,
+            flags,
         }));
         self.stage_import(rop, index, folder, message, staged)
     }
@@ -201,14 +224,13 @@ impl RopContext<'_, '_> {
         let view = self.mailbox(account_id).await?;
         let guids = StoreGuids::new(view.exchange.store_instance, account_id);
         let space = IdSpace::of_groupware(groupware);
-        let source = guids
-            .local_id(request.source_message_id)
+        let source = Gid::from_wire(request.source_message_id)
+            .and_then(|gid| view.replicas().eid(gid))
+            .and_then(|eid| view.item_id(source_folder, eid))
             .and_then(|id| view.stored_item(source_folder, id))
             .filter(|id| id.space == space)
             .ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
-        let given = guids
-            .local_id(request.destination_message_id)
-            .filter(|id| id.space == IdSpace::Email);
+        let given = Gid::from_wire(request.destination_message_id).filter(is_client_item);
         let Some(route) = route else {
             if self
                 .destroy_groupware_item(account_id, source_folder, source.id)
@@ -221,16 +243,28 @@ impl RopContext<'_, '_> {
         };
         let target = given.ok_or(ErrorCode::INVALID_PARAM)?;
         let container = route.target();
-        let placement = GroupwarePlacement {
-            folder: groupware.folder(container),
-            item: target.id,
-        };
-        if self
+        let node = FolderNode::Stored(FolderRef {
+            kind,
+            id: container,
+        });
+        let key = self
+            .import_key(&view, node, target)
+            .await?
+            .ok_or(ErrorCode::INVALID_PARAM)?;
+        let placement = GroupwarePlacement::new(groupware.folder(container), key);
+        let taken = self
             .stream_aliases(collector)?
             .document(placement)
             .is_some()
-            || !self.free_client_key(collector, &view, target.id).await?
-        {
+            || if key.is_local() {
+                !self.free_client_key(collector, &view, key.item).await?
+            } else {
+                view.exchange
+                    .groupware_aliases
+                    .document(placement)
+                    .is_some()
+            };
+        if taken {
             return Err(RopError::Code(ErrorCode::INVALID_PARAM));
         }
         let (_, server) = self
@@ -263,7 +297,7 @@ impl RopContext<'_, '_> {
                 kind: groupware,
                 container,
                 document_id: source.id,
-                item: target.id,
+                key,
             },
         )
         .await
@@ -293,6 +327,52 @@ impl RopContext<'_, '_> {
             (guids.replica, change_space),
         )?;
         self.respond(rop, index, &SynchronizationImportMessageMoveResponse)
+    }
+
+    async fn import_key(
+        &mut self,
+        view: &MailboxView,
+        node: FolderNode,
+        gid: Gid,
+    ) -> Result<Option<ItemKey>, RopError> {
+        if let Some(eid) = view.replicas().eid(gid) {
+            return Ok(MapiId::item_key(eid));
+        }
+        if gid.guid == ZERO_REPL_GUID || !is_client_item(&gid) {
+            return Ok(None);
+        }
+        let rights = self.view_rights(view.id).await?.of(node);
+        if !rights.contains(FolderRights::CREATE) && !rights.edits_items(node) {
+            return Ok(None);
+        }
+        Ok(self
+            .register_replica(view.id, gid.guid.0.0)
+            .await?
+            .and_then(|replid| MapiId::item_key(Eid::new(ReplId(replid), gid.counter))))
+    }
+
+    pub(in crate::mapi::emsmdb) async fn resolve_uid_match(
+        &mut self,
+        stored: &MessageObject,
+        (groupware, document_id): (GroupwareKind, u32),
+        change_space: ChangeSpace,
+        (source, uploaded, flags): (Gid, &ConflictState, ImportFlags),
+    ) -> Result<(ConflictState, ImportResolution), RopError> {
+        self.message_root(stored).await?;
+        let change_id = self
+            .loaded_for(stored)
+            .and_then(|loaded| loaded.change)
+            .ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
+        let cn = change_space
+            .cn(change_id.max(1))
+            .ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
+        let view = self.mailbox(stored.mailbox_id).await?;
+        let guids = StoreGuids::new(view.exchange.store_instance, stored.mailbox_id);
+        let client = self
+            .groupware_client(&view, (groupware, document_id), change_id)
+            .await?;
+        let server = Versions::of(client.as_ref(), cn, guids.replica).pcl();
+        ImportHeader::of_version(source, uploaded).resolve(Some(&server), flags)
     }
 
     async fn stored_versions(

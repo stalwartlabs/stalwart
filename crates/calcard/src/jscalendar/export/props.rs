@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,7 +7,9 @@
 use crate::{
     Parser,
     common::{
-        CalendarScale, IanaParse, IanaType, PartialDateTime, jsprop::text::ConvertedKeys,
+        CalendarScale, IanaParse, IanaType, PartialDateTime,
+        export::OutputBudget,
+        jsprop::{converted::ConvertedLookup, text::ConvertedKeys},
         parser::Integer,
     },
     icalendar::*,
@@ -21,9 +23,10 @@ impl<I: JSCalendarId, B: JSCalendarId> ConvertedComponent<'_, I, B> {
         self,
         mut component: ICalendarComponent,
         ical: &mut ICalendar,
+        output: &mut OutputBudget,
     ) -> ICalendarComponent {
         if !self.properties.is_empty() {
-            component.import_properties(self.properties);
+            component.import_properties(self.properties, output);
         }
         if !self.components.is_empty() {
             let mut jcal_components = self.components.into_iter();
@@ -48,7 +51,7 @@ impl<I: JSCalendarId, B: JSCalendarId> ConvertedComponent<'_, I, B> {
                                 ICalendarComponentType::Other(name.to_ascii_uppercase())
                             }),
                         );
-                        sub_component.import_properties(properties);
+                        sub_component.import_properties(properties, output);
                         if !child_components.is_empty() {
                             stack.push((jcal_components, component));
                             jcal_components = child_components.into_iter();
@@ -98,6 +101,7 @@ impl ICalendarComponent {
     pub(super) fn import_properties<I: JSCalendarId, B: JSCalendarId>(
         &mut self,
         props: Vec<Value<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>>,
+        output: &mut OutputBudget,
     ) {
         for prop in props.into_iter().flat_map(|prop| prop.into_array()) {
             let mut prop = prop.into_iter();
@@ -144,7 +148,7 @@ impl ICalendarComponent {
             };
 
             let mut entry = ICalendarEntry::new(name);
-            entry.import_jcal_params(params);
+            entry.import_jcal_params(params, output);
             entry.values = values;
             if convert_type != default_type {
                 entry.params.push(ICalendarParameter::value(value_type));
@@ -342,6 +346,7 @@ impl<'x, I: JSCalendarId, B: JSCalendarId> ConvertedComponent<'x, I, B> {
             name: ICalendarComponentType::Other(String::new()),
             converted_props: Vec::new(),
             converted_props_count: 0,
+            converted_lookup: ConvertedLookup::default(),
             properties: Vec::new(),
             components: Vec::new(),
         };

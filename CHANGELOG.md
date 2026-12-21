@@ -2,6 +2,90 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [1.3.2] - 2026-12-21
+
+## Added
+- Calendar scheduling: attendees can propose a new time for a meeting (iTIP `COUNTER`). The organizer receives the proposal by mail, which records only the attendee's answer, and accepts it by changing the event.
+- Exchange:
+  - Outlook, EWS clients and ActiveSync 16.1 devices can propose a new meeting time, and organizers see the proposal in their Inbox.
+  - Files on calendar items and tasks can be added, read and removed over EWS, MAPI (Outlook desktop) and ActiveSync, and are stored as iCalendar attachments.
+  - Recurring events with RDATE dates show every occurrence in Outlook, EWS clients and ActiveSync devices, and edits to them are saved on the same event.
+  - EWS clients such as Outlook for Mac can save and send replies and forwards, and the original message is marked as answered or forwarded.
+  - EWS scheduled send (such as Outlook for Mac's Schedule Send), mail tips for automatic replies and unknown recipients, and MarkAsJunk updates to the blocked and safe sender lists.
+  - EWS and ActiveSync send read receipts, and EWS also sends "deleted" receipts, following the same consent rules as Outlook (MAPI).
+  - A JSON API on the ActiveSync endpoint lists a user's ActiveSync devices, requests a remote wipe and removes devices, using the same tokens as the web admin. Users manage their own devices; cancelling a pending wipe or removing a wiped device needs `sysAccountUpdate`.
+
+## Changed
+- Calendar scheduling:
+  - A note an attendee adds when answering an invitation (iCalendar `COMMENT`) is sent to the organizer in the iTIP REPLY and shown in the response e-mail.
+  - A local user who answers a forwarded invitation from their own account is added to the organizer's event, unless they decline. Answers from uninvited outside addresses are still refused.
+- Exchange:
+  - Working hours are shared with JMAP, CalDAV and the web admin: Outlook and EWS free/busy show them, and working hours saved in Outlook or by EWS clients in the default calendar update them.
+  - Meetings: notes typed when answering through EWS or ActiveSync 16.x reach the organizer, invitations forwarded from ActiveSync devices and Outlook (MAPI) can be accepted by the new recipient, and EWS meeting requests for recurring meetings include the series fields.
+  - Contacts keep more fields when edited through EWS, ActiveSync or Outlook (additional IM and web addresses, phonetic names, nickname, companies, gender, office location and identifiers), and an Outlook save keeps the contact, event and task fields that Outlook does not show.
+  - The address book and EWS `ResolveNames` sort names ignoring case and accents, and `ResolveNames` searches every address book of the mailbox.
+  - Room finder data in the address book, EWS `FindPeople` and `ResolveNames` matches Exchange.
+  - A message sent to an unknown local recipient is delivered to the other recipients and the sender gets a non-delivery report, instead of the whole send failing.
+  - Outlook shows HTML task descriptions and the RTF view of HTML bodies with their formatting, lists unsorted folder views newest first, and shows the signature of S/MIME messages read over EWS.
+  - Outlook for Mac compatibility: EWS and Autodiscover report Exchange 2016 CU23, which enables Schedule Send, and draft edits, sending, contact reads, free/busy lookups and streaming subscription errors are handled as on Exchange.
+  - EWS serves WSDL and schema files merged from the published protocol schemas, leaves out requested fields, mail tips and configuration properties it does not know, and answers unknown operations with `ErrorInvalidOperation` instead of a SOAP fault.
+  - The default maximum request size is 64 MiB (was 50 MiB), and larger EWS requests are refused with HTTP 413 before their body is read.
+  - EWS recipients and senders with a blank display name are written as a bare address.
+  - EWS returns item `EffectiveRights`, so Outlook for Mac enables Edit and Delete on contacts.
+  - Outlook for Windows downloads a colleague's shared calendar for offline use.
+  - EWS clients cannot forward a mail that has attachments.
+  - MAPI keeps the read and flag state of mails moved or copied in Outlook for Windows.
+  - MAPI saves edits to existing sticky notes made in Outlook for Windows.
+- E-mail: `Email.maxHeaderSize` is limited to 1 MiB; larger values count as 1 MiB and log a warning.
+- JMAP:
+  - Calendar shares report `mayReadFreeBusy` and `mayWriteAll` when the access they grant already allows it, such as shares made over EWS and resource delegates.
+  - Files created or replaced over JMAP cannot exceed `FileStorage.maxSize`, as over WebDAV, and uploads that declare more than `maxUploadSize` are refused before their body is read.
+- OAuth: dynamically registered clients that ask for full access must sign in through the browser (authorization code) instead of the device authorization grant.
+
+## Fixed
+- Authorization: app passwords and API keys created or changed for another account are checked against the permissions of that account.
+- CalDAV: read-only sharees of a calendar can set their own name, sort order and time zone for it, so Apple Calendar offers rename and reorder.
+- Calendar scheduling:
+  - A delegate who already holds the organizer's invitation accepts the delegator's forwarded REQUEST and records the delegation (RFC 5546 3.2.2.3).
+  - `SCHEDULE-FORCE-SEND` is never stored, so a later edit cannot send an unwanted reply, and `SCHEDULE-FORCE-SEND=REQUEST` resends the invitation even when nothing changed (RFC 6638 7.2).
+  - Attendees whose organizer asked for no reply (`RSVP=FALSE`) send no automatic REPLY.
+  - A user invited together with one of their groups always answers as their own address, instead of failing at random or answering as the group.
+  - An answer, counter proposal or cancellation for one date of a series kept in UTC applies to that date when the message names it in another time zone, instead of adding an extra one.
+  - The same applies to all-day series and series without a time zone, which are matched by the date and time the sender sees, and an update for one date is stored with its `RECURRENCE-ID` in the form of the series.
+  - When the organizer changes one date of a series, the attendee's reminders for the series also apply to that date.
+  - The event size limit also applies while an update to a series is being merged.
+- Calendar and contact parser: stricter handling of unknown parameters and control characters.
+- Encryption at rest: a rejected `x:AccountSettings/set` update no longer applies part of the change.
+- JMAP:
+  - Contacts and calendar events are converted in linear time, and `ContactCard/parse` and `CalendarEvent/parse` return files over `maxSizeRequest` in `notParsable`.
+  - The id and `recurrenceId` of a changed calendar occurrence follow the time zone of its series, also when the stored `RECURRENCE-ID` names another one or is in UTC.
+  - `/set` and `Blob/upload` calls over `maxObjectsInSet` are refused before their creation references are resolved, which are now ordered in linear time.
+  - `Principal/getAvailability` returns `forbidden` instead of an empty list when the caller may not see the principal's free/busy.
+- Sieve:
+  - The output of variable modifiers such as `:replace` is limited to the maximum variable size.
+  - `notify` counts against the outgoing message limit, and a `mailto:` notification accepts at most 16 recipients.
+- SMTP:
+  - Messages sent over JMAP, EWS, ActiveSync or MAPI that the spam filter, a milter, an MTA hook or the DATA stage script discards are accepted like over SMTP, instead of being reported as failed.
+  - Outgoing TLS reports always include a valid `contact-info` address, `postmaster@` the report submitter unless `contactInfo` is set, and leave out fields without a value instead of writing `null`.
+  - DKIM2 verification checks `mf=` and `rt=` against the envelope exactly as received, so forwarded, aliased and mailing list mail no longer fails or has its DKIM2 chain restarted.
+- Spam filter:
+  - `enableSpamFilter` also applies to authenticated sessions, ClassifySpam reports unscored tags as scored, and `RCVD_VIA_SMTP_AUTH` is set for authenticated hops, which changes some inbound scores.
+  - Links rewritten by a service in the `url-rewriters` list, such as Microsoft Defender Safe Links, are checked for `PHISHING` by their original destination. Existing installations need a rule set update.
+- Exchange:
+  - New Outlook for Mac syncs, receives new mail and changes through EWS streaming, and shows message subjects and previews. Messages it had already cached stay blank until its cache is rebuilt.
+  - Outlook for Mac: meeting requests list their attendees, meeting updates reach every attendee, and notes can be saved, moved, filed by rules and emptied before the Notes folder exists.
+  - Cached-mode Outlook shows calendar events, contacts and tasks changed elsewhere right away, including those in group and shared mailboxes.
+  - Outlook (MAPI): moving messages between user and group mailboxes, "Send Update" for meetings sent from other clients, non-ASCII text in saved messages, changes inside attached messages and the read or unread state of a message moved right after marking it now work correctly.
+  - Outlook (MAPI): updates and answers for one occurrence of a series name the right date, so other calendar programs match it, and a reminder changed or switched off for one occurrence is saved.
+  - Forwarded meetings and invitations (ActiveSync, Outlook MAPI) leave out the forwarding user's own answer note, categories, color, busy status, reminder, files and guest details, and define every time zone they name.
+  - Outlook (MAPI): events, tasks and contacts in a colleague's shared folder can be changed, moved and deleted right after they are created, and deleted ones go to the user's own Deleted Items.
+  - Event and task descriptions edited in Outlook are saved or cleared, and HTML-only descriptions gain a plain-text version for CalDAV and JMAP clients.
+  - Rules: the "my name is in the Cc box" condition, replies with a message template and the junk e-mail sender lists behave as on Exchange, and messages sent with automatic replies suppressed get no template reply.
+  - Tasks: date-only tasks show on the right day in every time zone, and recurring tasks that start off their pattern begin on the first pattern day.
+  - Meeting responses sent through EWS or ActiveSync reach the organizer even when no reply was requested, and a declined occurrence disappears from ActiveSync devices.
+  - ActiveSync: contact edits keep the file-as name, phone numbers without a type are shown, events in group calendars can be edited, and devices are no longer woken by their own changes.
+  - Custom default calendar and address book names are shown, clearing a contact's department removes it, and users without folder access can be added as delegates.
+
 ## [1.3.1] - 2026-12-16
 
 ## Added

@@ -1,10 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use std::{borrow::Cow, str::FromStr};
+use std::str::FromStr;
 
 use bytes::Bytes;
 
@@ -29,12 +29,16 @@ use super::{
     RecurrenceId, RecurrenceSet,
     alarm::{
         AlarmState, SIGNAL_NEVER, SeriesSnoozes, TargetAlarms, clear_acknowledged, current_state,
-        ensure_uid, set_acknowledged, snooze_alarm, triggers_at,
+        ensure_uid, occurrence_state, set_acknowledged, snooze_alarm, triggers_at,
     },
+    carrier::{Carrier, CarrierSlot, RenderedPattern},
     props::*,
     series::{Series, TimeForm, recurrence_rules, time_form},
     signal::SignalEdit,
-    to_message::{alarm_fire, first_text, html_description, other_text, tz_definition},
+    to_message::{
+        alarm_fire, first_text, html_description, other_text, reminder as reminder_delta,
+        tz_definition,
+    },
 };
 use crate::{
     common::time::FileTime,
@@ -195,13 +199,19 @@ struct Pending<'b> {
     tz_recur: Option<&'b [u8]>,
 }
 
+impl Pending<'_> {
+    fn sets_reminder(&self) -> bool {
+        self.reminder_set.unwrap_or(self.reminder_delta.is_some())
+    }
+}
+
 pub(super) fn event(
     ical: &mut ICalendar,
     instance: Option<RecurrenceId>,
     changes: &PropBag,
     mode: ReminderMode,
 ) -> Result<PatchReport, ConvertError> {
-    let target = target(ical, instance)?;
+    let mut target = target(ical, instance)?;
     let dismissed = matches!(mode, ReminderMode::Tracked(_))
         && target_state(ical, target) == Some(AlarmState::Dismissed);
     let mut report = PatchReport::default();
@@ -247,6 +257,9 @@ pub(super) fn event(
     if let Some(blob) = pending.recur {
         if is_master {
             replaced = rezone(ical, target, &mut pending, &mut report);
+            if pending.sets_reminder() && TargetAlarms::of(ical, target).reminder.is_none() {
+                set_trigger(ical, target, None, &pending, Rearm::KeepsAcknowledged);
+            }
             if let Some((start, end)) = recurrence(
                 ical,
                 target,
@@ -259,6 +272,9 @@ pub(super) fn event(
                 pending.start = Some(start);
                 pending.end = Some(end);
             }
+            target = Series::new(ical)
+                .and_then(|series| series.master)
+                .ok_or(ConvertError::Unsupported)?;
         } else {
             report.unmapped.set(
                 RECUR.key(),
@@ -275,6 +291,7 @@ pub(super) fn event(
         let alarms = TargetAlarms::of(ical, target);
         remove_reminder(ical, alarms);
     }
+    derive_descriptions(ical);
     Ok(report)
 }
 
@@ -497,7 +514,11 @@ fn apply<'b>(
             set_disallow_counter(component, *disallow)
         }
         (Field::SequenceTime, OwnedPropValue::Null) => remove_other(component, SEQUENCE_TIME_NAME),
-        (Field::Invited, OwnedPropValue::Bool(true)) => remove_other(component, DRAFT_NAME),
+        (Field::Invited, OwnedPropValue::Bool(true)) => set_value(
+            component,
+            ICalendarProperty::Other(DRAFT_NAME.into()),
+            ICalendarValue::Text(DRAFT_FALSE.into()),
+        ),
         (Field::Invited, OwnedPropValue::Bool(false)) => set_value(
             component,
             ICalendarProperty::Other(DRAFT_NAME.into()),
@@ -508,11 +529,7 @@ fn apply<'b>(
         (Field::SubType, OwnedPropValue::Bool(all_day)) => pending.all_day = Some(*all_day),
         (Field::ReminderSet, OwnedPropValue::Bool(set)) => pending.reminder_set = Some(*set),
         (Field::ReminderDelta, OwnedPropValue::I32(delta)) => {
-            pending.reminder_delta = Some(if *delta == REMINDER_CLIENT_DEFAULT {
-                DEFAULT_REMINDER_MINUTES
-            } else {
-                u32::try_from(*delta).unwrap_or_default()
-            })
+            pending.reminder_delta = Some(reminder_minutes(*delta))
         }
         (Field::ReminderSignal, OwnedPropValue::Time(time)) => {
             pending.reminder_signal = Some(*time)
@@ -523,6 +540,14 @@ fn apply<'b>(
         _ => return false,
     }
     true
+}
+
+fn reminder_minutes(delta: i32) -> u32 {
+    if delta == REMINDER_CLIENT_DEFAULT {
+        DEFAULT_REMINDER_MINUTES
+    } else {
+        u32::try_from(delta).unwrap_or_default()
+    }
 }
 
 fn pending_zone(
@@ -998,13 +1023,24 @@ fn recurrence(
         start: series_start,
         ..anchor
     };
-    let stored = component
-        .property(&ICalendarProperty::Rrule)
-        .and_then(|entry| entry.values.first())
-        .and_then(|value| match value {
-            ICalendarValue::RecurrenceRule(rule) => Some(rule),
-            _ => None,
+    let carrier = (series.master == Some(target))
+        .then(|| series.rendered_pattern())
+        .flatten()
+        .and_then(|pattern| match pattern {
+            RenderedPattern::Carrier(carrier) => Some(carrier),
+            RenderedPattern::Rule(_) => None,
         });
+    let has_rdate = component.property(&ICalendarProperty::Rdate).is_some();
+    let carrier_rule = carrier.as_ref().map(Carrier::rule);
+    let stored = carrier_rule.as_ref().or_else(|| {
+        component
+            .property(&ICalendarProperty::Rrule)
+            .and_then(|entry| entry.values.first())
+            .and_then(|value| match value {
+                ICalendarValue::RecurrenceRule(rule) => Some(&**rule),
+                _ => None,
+            })
+    });
     let same_at = |anchor: RecurAnchor| {
         stored
             .and_then(|rule| AppointmentRecur::from_rrule(rule, anchor).ok())
@@ -1084,6 +1120,11 @@ fn recurrence(
         .map(|exception| exception.original_start / MINUTES_PER_DAY)
         .collect();
     modified_days.sort_unstable();
+    let carried = carrier.as_ref().filter(|_| unchanged);
+    let slot_at = |minutes: u32| {
+        let day = local_from_minutes(minutes)?.date();
+        carried?.slot(day).copied()
+    };
     let mut exdates: Vec<Timestamp> = recur
         .pattern
         .deleted_instances
@@ -1093,7 +1134,30 @@ fn recurrence(
                 .binary_search(&(**date / MINUTES_PER_DAY))
                 .is_err()
         })
-        .filter_map(|date| instance(date.checked_add(start_offset)?))
+        .filter_map(|date| match carried {
+            Some(_) => slot_at(*date).map(|slot| slot.instance),
+            None => instance(date.checked_add(start_offset)?),
+        })
+        .collect();
+    let mut overridden: Vec<Timestamp> = match carried {
+        Some(_) => series.overrides().map(|(_, _, id)| id.0).collect(),
+        None => Vec::new(),
+    };
+    overridden.sort_unstable();
+    let duration = span.duration();
+    let originals_at: Vec<Option<Option<Timestamp>>> = recur
+        .exceptions
+        .iter()
+        .map(|exception| match carried {
+            Some(_) => carried_original(
+                &series,
+                exception,
+                slot_at(exception.original_start),
+                &overridden,
+                duration,
+            ),
+            None => Some(None),
+        })
         .collect();
     let before_first = |instant: Timestamp| {
         local_minutes(series.local(instant))
@@ -1121,6 +1185,25 @@ fn recurrence(
         ),
         Exceptions::FromBlob => {}
     }
+    if has_rdate
+        && carrier.is_none()
+        && unchanged
+        && let Some(rule) = stored
+    {
+        let mut stored_exdates: Vec<RecurrenceId> = series
+            .exdates()
+            .map(|zoned| RecurrenceId(zoned.to_timestamp()))
+            .collect();
+        stored_exdates.sort_unstable();
+        let mut rule_exdates = stored_exdates.clone();
+        series.retain_rule_instances(rule, &mut rule_exdates);
+        exdates.extend(
+            stored_exdates
+                .into_iter()
+                .filter(|id| rule_exdates.binary_search(id).is_err())
+                .map(|id| id.0),
+        );
+    }
     exdates.sort_unstable();
     exdates.dedup();
     let mut originals: Vec<Timestamp> = if rebuild {
@@ -1140,6 +1223,11 @@ fn recurrence(
     let (start, end) = moved.unwrap_or((start, end));
     if (start, end) != (current_start, current_end) {
         set_times(component, &form, start, end, span.all_day);
+    }
+    if rule.is_some() && has_rdate {
+        component
+            .entries
+            .retain(|entry| entry.name != ICalendarProperty::Rdate);
     }
     if let Some(rule) = rule {
         component
@@ -1194,34 +1282,63 @@ fn recurrence(
         .collect();
     drop(series);
     remove_components(ical, &removed);
-    for exception in &recur.exceptions {
-        exception_override(ical, exception, &form, span.all_day, series_start);
+    for (exception, original) in recur.exceptions.iter().zip(originals_at) {
+        if let Some(original) = original
+            && let Some((index, current)) =
+                exception_override(ical, exception, original, &form, span.all_day, series_start)
+        {
+            exception_reminder(ical, index, current, exception, pending, report);
+        }
     }
     Ok(moved)
+}
+
+fn carried_original(
+    series: &Series<'_>,
+    exception: &ExceptionInfo,
+    slot: Option<CarrierSlot>,
+    overridden: &[Timestamp],
+    duration: SignedDuration,
+) -> Option<Option<Timestamp>> {
+    let slot = slot.filter(|slot| !slot.excluded)?;
+    let start = series.at(slot.instance);
+    let echo = overridden.binary_search(&slot.instance).is_err()
+        && exception.override_flags() == 0
+        && Some(exception.start) == local_minutes(start.naive_local())
+        && start
+            .checked_add(duration)
+            .and_then(|end| local_minutes(end.naive_local()))
+            == Some(exception.end);
+    (!echo).then_some(Some(slot.instance))
 }
 
 fn exception_override(
     ical: &mut ICalendar,
     exception: &ExceptionInfo,
+    original: Option<Timestamp>,
     form: &TimeTarget,
     all_day: bool,
     series_start: DateTime,
-) {
+) -> Option<(usize, Option<u32>)> {
     let instant = |local: DateTime| form.tz.from_local(local).map(|zoned| zoned.to_timestamp());
     let (Some(original), Some(start_local), Some(end_local)) = (
-        local_from_minutes(exception.original_start)
-            .map(|local| with_seconds_of(local, series_start))
-            .and_then(instant),
+        original.or_else(|| {
+            local_from_minutes(exception.original_start)
+                .map(|local| with_seconds_of(local, series_start))
+                .and_then(instant)
+        }),
         local_from_minutes(exception.start),
         local_from_minutes(exception.end),
     ) else {
-        return;
+        return None;
     };
     let Ok(index) = target(ical, Some(RecurrenceId(original))) else {
-        return;
+        return None;
     };
+    let mut current = None;
     let stored = Series::new(ical).and_then(|series| {
         let span = series.span(series.component(index)?)?;
+        current = reminder_delta(&series, index, &span);
         let (start, end) = (span.start.to_timestamp(), span.end.to_timestamp());
         Some((
             (local_minutes(series.local(start)), start),
@@ -1237,11 +1354,9 @@ fn exception_override(
         keep(exception.start, start_local, stored.map(|(start, _)| start)),
         keep(exception.end, end_local, stored.map(|(_, end)| end)),
     ) else {
-        return;
+        return None;
     };
-    let Some(component) = ical.components.get_mut(index) else {
-        return;
-    };
+    let component = ical.components.get_mut(index)?;
     let all_day = exception.sub_type.map_or(all_day, |sub_type| sub_type != 0);
     component.entries.retain(|entry| {
         !matches!(
@@ -1267,6 +1382,51 @@ fn exception_override(
     {
         set_busy_status(component, status);
     }
+    Some((index, current))
+}
+
+fn exception_reminder(
+    ical: &mut ICalendar,
+    index: usize,
+    current: Option<u32>,
+    exception: &ExceptionInfo,
+    series: &Pending<'_>,
+    report: &mut PatchReport,
+) {
+    let set = exception.reminder_set.map(|set| set != 0);
+    let delta = exception
+        .reminder_delta
+        .map(|delta| reminder_minutes(i32::try_from(delta).unwrap_or(i32::MAX)));
+    let reminder_delta = match (set, current) {
+        (Some(false), Some(_)) if !is_dismissed(ical, index) => None,
+        (Some(true), None) => delta
+            .or(series.reminder_delta)
+            .or_else(|| master_reminder(ical)),
+        (Some(true) | None, Some(current)) if delta.is_some_and(|delta| delta != current) => delta,
+        _ => return,
+    };
+    let edit = Pending {
+        reminder_set: set,
+        reminder_delta,
+        ..Pending::default()
+    };
+    reminder(ical, index, &edit, ReminderMode::Untracked, report);
+}
+
+fn is_dismissed(ical: &ICalendar, index: usize) -> bool {
+    Series::new(ical).is_some_and(|series| {
+        series
+            .component(index)
+            .and_then(|component| series.span(component))
+            .and_then(|span| occurrence_state(&series, index, &span))
+            == Some(AlarmState::Dismissed)
+    })
+}
+
+fn master_reminder(ical: &ICalendar) -> Option<u32> {
+    let series = Series::new(ical)?;
+    let master = series.master?;
+    reminder_delta(&series, master, &series.span(series.component(master)?)?)
 }
 
 pub(super) fn set_recurrence(
@@ -1851,14 +2011,6 @@ pub(super) fn set_html_description(
         );
         return;
     }
-    let derived = match text.map(str::trim_end).filter(|text| !text.is_empty()) {
-        Some(text) => Cow::Borrowed(text),
-        None => {
-            let mut text = html_to_text(html);
-            text.truncate(text.trim_end().len());
-            Cow::Owned(text)
-        }
-    };
     match html_description(component) {
         Some(stored) if stored != html && HtmlFilter::new().filter(stored) == html => return,
         None if first_text(component, &ICalendarProperty::Description)
@@ -1879,11 +2031,35 @@ pub(super) fn set_html_description(
             .with_param(ICalendarParameter::fmttype(HTML_CONTENT_TYPE.to_string()))
             .with_value(html.to_string()),
     );
-    if !derived.is_empty() {
+    let derived = match text.map(str::trim_end).filter(|text| !text.is_empty()) {
+        Some(text) => text.to_string(),
+        None => derived_text(html),
+    };
+    push_derived_description(component, derived);
+}
+
+pub(super) fn derive_descriptions(ical: &mut ICalendar) {
+    for component in &mut ical.components {
+        if !component.has_property(&ICalendarProperty::Description)
+            && let Some(text) = html_description(component).map(derived_text)
+        {
+            push_derived_description(component, text);
+        }
+    }
+}
+
+fn derived_text(html: &str) -> String {
+    let mut text = html_to_text(html);
+    text.truncate(text.trim_end().len());
+    text
+}
+
+fn push_derived_description(component: &mut ICalendarComponent, text: String) {
+    if !text.is_empty() {
         component.entries.push(
             ICalendarEntry::new(ICalendarProperty::Description)
                 .with_param(ICalendarParameter::derived(true))
-                .with_value(derived.into_owned()),
+                .with_value(text),
         );
     }
 }

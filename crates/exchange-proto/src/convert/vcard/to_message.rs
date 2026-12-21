@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -21,7 +21,7 @@ use jiff::{
 use smallvec::SmallVec;
 
 use super::{
-    patch::impp_handle,
+    patch::{gender_of, impp_handle, other_param, same_im_address, url_kind},
     props::*,
     related::{Form, Labels, OtherName, Relation, related_name, relation_property},
     sink::{ContactSink, MessageSink, OriginSink},
@@ -155,6 +155,7 @@ impl EmailKind {
 #[derive(Clone, Copy)]
 enum SlotMarker {
     Email(usize),
+    Im(usize),
     Phone(PropId),
 }
 
@@ -164,10 +165,31 @@ impl SlotMarker {
             "email1" => SlotMarker::Email(0),
             "email2" => SlotMarker::Email(1),
             "email3" => SlotMarker::Email(2),
+            "im1" => SlotMarker::Im(0),
+            "im2" => SlotMarker::Im(1),
+            "im3" => SlotMarker::Im(2),
             "business2" => SlotMarker::Phone(BUSINESS2_TELEPHONE_NUMBER),
             "home2" => SlotMarker::Phone(HOME2_TELEPHONE_NUMBER),
         )
         .copied()
+    }
+}
+
+pub(super) fn im_entry_handle(entry: &VCardEntry) -> Option<&str> {
+    let text = first_text(entry)?;
+    match &entry.name {
+        VCardProperty::Impp => Some(impp_handle(text)),
+        VCardProperty::Email if EmailKind::of(entry) == EmailKind::Im => Some(text),
+        VCardProperty::Other(name)
+            if hashify::set_ignore_case!(
+                name.as_bytes(),
+                "X-MS-IMADDRESS",
+                "X-MS-RM-IMACCOUNT"
+            ) =>
+        {
+            Some(text)
+        }
+        _ => None,
     }
 }
 
@@ -196,6 +218,13 @@ enum Extra {
     OfficeLocation,
     YomiFirstName,
     YomiLastName,
+    YomiCompanyName,
+    CustomerId,
+    GovernmentId,
+    Companies,
+    Alias,
+    PhoneticFullName,
+    PhoneticNickname,
     Relation(OtherName),
 }
 
@@ -204,6 +233,10 @@ struct Builder<'c, S> {
     display_name: Option<&'c str>,
     emails: [Option<(&'c str, usize)>; EMAIL_SLOTS.len()],
     unslotted_emails: SmallVec<[(&'c str, usize); EMAIL_SLOTS.len()]>,
+    ims: [Option<(&'c str, usize)>; IM_ADDRESSES.len()],
+    unslotted_ims: SmallVec<[(&'c str, usize); IM_ADDRESSES.len()]>,
+    urls: Vec<Cow<'c, str>>,
+    urls_origin: usize,
     faxes: Vec<(&'static ElectronicSlot, &'c str, usize)>,
     user_fields: usize,
     addresses: [bool; 3],
@@ -221,6 +254,8 @@ struct Builder<'c, S> {
     related_children: bool,
     legacy_children: Vec<Cow<'c, str>>,
     children_origin: usize,
+    companies: Vec<Cow<'c, str>>,
+    companies_origin: usize,
     legacy_relations: SmallVec<[(Relation, &'c str, usize); 3]>,
     partner: Option<(&'c str, usize)>,
     labels: Labels<'c>,
@@ -255,6 +290,10 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             display_name: None,
             emails: [None; EMAIL_SLOTS.len()],
             unslotted_emails: SmallVec::new(),
+            ims: [None; IM_ADDRESSES.len()],
+            unslotted_ims: SmallVec::new(),
+            urls: Vec::new(),
+            urls_origin: 0,
             faxes: Vec::new(),
             user_fields: 0,
             addresses: [false; 3],
@@ -272,6 +311,8 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             related_children: false,
             legacy_children: Vec::new(),
             children_origin: 0,
+            companies: Vec::new(),
+            companies_origin: 0,
             legacy_relations: SmallVec::new(),
             partner: None,
             labels: Labels::default(),
@@ -341,7 +382,7 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             VCardProperty::Email => self.email(entry),
             VCardProperty::Impp => {
                 if let Some(uri) = first_text(entry) {
-                    self.lid_once(LID_INSTANT_MESSAGING_ADDRESS, impp_handle(uri));
+                    self.im(impp_handle(uri), entry);
                 }
             }
             VCardProperty::Title => self.first_text(TITLE, entry),
@@ -372,6 +413,13 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
                 }
             }
             VCardProperty::Fburl => self.first_lid(LID_FREE_BUSY_LOCATION, entry),
+            VCardProperty::Gender if S::FULL_MESSAGE => {
+                if let Some(gender) = gender_of(entry)
+                    && !self.sink.has(PropKeyRef::Tag(GENDER))
+                {
+                    self.value(PropKeyRef::Tag(GENDER), OwnedPropValue::I16(gender));
+                }
+            }
             VCardProperty::Hobby | VCardProperty::Interest => self.first_text(HOBBIES, entry),
             VCardProperty::Related => {
                 if let Some(relation) = related_name(entry) {
@@ -406,6 +454,13 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             "X-MS-OFFICE-LOCATION" => Extra::OfficeLocation,
             "X-PHONETIC-FIRST-NAME" => Extra::YomiFirstName,
             "X-PHONETIC-LAST-NAME" => Extra::YomiLastName,
+            "X-PHONETIC-ORG" => Extra::YomiCompanyName,
+            "X-MS-CUSTOMER-ID" => Extra::CustomerId,
+            "X-MS-GOVERNMENT-ID" => Extra::GovernmentId,
+            "X-MS-COMPANIES" => Extra::Companies,
+            "X-MS-ALIAS" => Extra::Alias,
+            "X-PHONETIC-FULL-NAME" => Extra::PhoneticFullName,
+            "X-PHONETIC-NICKNAME" => Extra::PhoneticNickname,
         ) else {
             return Ok(());
         };
@@ -443,21 +498,27 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
                     self.lid_text(lid, value);
                 }
             }
-            Extra::ImAddress => self.first_lid(LID_INSTANT_MESSAGING_ADDRESS, entry),
+            Extra::ImAddress => {
+                if let Some(address) = first_text(entry) {
+                    self.im(address, entry);
+                }
+            }
             Extra::Tel => self.telephone(entry, Types::of(entry)),
             Extra::Anniversary => {
                 self.date_pair(WEDDING_ANNIVERSARY, LID_WEDDING_ANNIVERSARY_LOCAL, entry)
             }
             Extra::Account => self.first_text(ACCOUNT, entry),
             Extra::Interests => self.first_text(HOBBIES, entry),
-            Extra::FileAs
-            | Extra::FileAsId
+            Extra::FileAsId
             | Extra::PostalAddressId
             | Extra::Initials
-            | Extra::OfficeLocation
-            | Extra::YomiFirstName
-            | Extra::YomiLastName
+            | Extra::Companies
+            | Extra::PhoneticFullName
+            | Extra::PhoneticNickname
                 if !S::FULL_MESSAGE => {}
+            Extra::Alias => self.first_key(ALIAS, entry),
+            Extra::PhoneticFullName => self.first_key(PHONETIC_FULL_NAME, entry),
+            Extra::PhoneticNickname => self.first_key(PHONETIC_NICKNAME, entry),
             Extra::FileAs => self.first_lid(LID_FILE_UNDER, entry),
             Extra::FileAsId => {
                 if let Some(id) = first_text(entry).and_then(|text| text.parse::<i32>().ok())
@@ -477,6 +538,23 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             Extra::OfficeLocation => self.first_text(OFFICE_LOCATION, entry),
             Extra::YomiFirstName => self.first_lid(LID_YOMI_FIRST_NAME, entry),
             Extra::YomiLastName => self.first_lid(LID_YOMI_LAST_NAME, entry),
+            Extra::YomiCompanyName => self.first_lid(LID_YOMI_COMPANY_NAME, entry),
+            Extra::CustomerId => self.first_text(CUSTOMER_ID, entry),
+            Extra::GovernmentId => self.first_text(GOVERNMENT_ID_NUMBER, entry),
+            Extra::Companies => {
+                if self.companies.is_empty() {
+                    self.companies_origin = self.current;
+                }
+                self.companies.extend(
+                    entry
+                        .values
+                        .iter()
+                        .filter_map(VCardValue::as_text)
+                        .map(str::trim)
+                        .filter(|company| !company.is_empty())
+                        .map(Cow::Borrowed),
+                );
+            }
             Extra::Design if !S::BINARY => {}
             Extra::Design => {
                 if let Some(data) = entry.values.first().and_then(VCardValue::as_binary) {
@@ -681,7 +759,7 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
                     None => {}
                 }
             }
-            EmailKind::Im => self.lid_once(LID_INSTANT_MESSAGING_ADDRESS, address),
+            EmailKind::Im => self.im(address, entry),
             EmailKind::Telex => {
                 self.set_once(TELEX_NUMBER, address);
             }
@@ -735,6 +813,18 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
         let Some(url) = first_text(entry) else {
             return;
         };
+        if let Some(kind) = url_kind(entry) {
+            if S::FULL_MESSAGE {
+                if self.urls.is_empty() {
+                    self.urls_origin = self.current;
+                }
+                let name = other_param(entry, URL_NAME_PARAM).unwrap_or_default();
+                self.urls.push(Cow::Owned(format!(
+                    "{kind}{URL_SEPARATOR}{name}{URL_SEPARATOR}{url}"
+                )));
+            }
+            return;
+        }
         let types = Types::of(entry);
         let home = if types.has(Types::WORK) {
             false
@@ -770,6 +860,26 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
             let children = std::mem::take(&mut self.children);
             self.sink
                 .list(PropKeyRef::Tag(CHILDRENS_NAMES), children, self.current);
+        }
+        let mut unslotted = std::mem::take(&mut self.unslotted_ims).into_iter();
+        let ims = std::mem::take(&mut self.ims).map(|im| im.or_else(|| unslotted.next()));
+        for (key, (address, origin)) in IM_ADDRESSES
+            .into_iter()
+            .zip(ims)
+            .filter_map(|(key, im)| Some((key, im?)))
+        {
+            self.current = origin;
+            self.sink.text(key, Cow::Borrowed(address), origin);
+        }
+        if !self.urls.is_empty() {
+            self.current = self.urls_origin;
+            let urls = std::mem::take(&mut self.urls);
+            self.sink.list(URLS, urls, self.current);
+        }
+        if !self.companies.is_empty() {
+            self.current = self.companies_origin;
+            let companies = std::mem::take(&mut self.companies);
+            self.sink.list(COMPANIES, companies, self.current);
         }
         if let Some((value, origin)) = self.partner.take() {
             self.current = origin;
@@ -947,6 +1057,37 @@ impl<'c, S: ContactSink<'c>> Builder<'c, S> {
     fn lid_once(&mut self, lid: u32, value: &'c str) {
         if !self.sink.has(address_lid(lid)) {
             self.lid_text(lid, value);
+        }
+    }
+
+    fn im(&mut self, address: &'c str, entry: &VCardEntry) {
+        if address.is_empty()
+            || self
+                .ims
+                .iter()
+                .flatten()
+                .chain(&self.unslotted_ims)
+                .any(|(known, _)| same_im_address(known, address))
+        {
+            return;
+        }
+        let im = (address, self.current);
+        let slot = match SlotMarker::of(entry) {
+            Some(SlotMarker::Im(slot)) => self.ims.get_mut(slot).filter(|slot| slot.is_none()),
+            _ => None,
+        };
+        match slot {
+            Some(slot) => *slot = Some(im),
+            None if self.unslotted_ims.len() < IM_ADDRESSES.len() => self.unslotted_ims.push(im),
+            None => {}
+        }
+    }
+
+    fn first_key(&mut self, key: PropKeyRef<'static>, entry: &'c VCardEntry) {
+        if let Some(value) = first_text(entry)
+            && !self.sink.has(key)
+        {
+            self.sink.text(key, Cow::Borrowed(value), self.current);
         }
     }
 

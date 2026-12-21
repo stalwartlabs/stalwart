@@ -1,14 +1,16 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use crate::mapi::ids::{ChangeNumber, ChangeSpace};
-use common::cache::exchange::foreign_replica_id;
+use crate::mapi::{
+    emsmdb::store::Replicas,
+    ids::{ChangeNumber, ChangeSpace},
+};
 use exchange_proto::{
-    ics::{GlobSet, IcsState, IdSet, ReplKey, fx::ProgressInformation},
-    ids::{Globcnt, ReplGuid, ReplId},
+    ics::{IcsState, IdSet, ReplKey, fx::ProgressInformation},
+    ids::{Eid, Globcnt, ReplGuid, ReplId},
 };
 use std::cmp::Reverse;
 use store::roaring::RoaringBitmap;
@@ -39,7 +41,7 @@ impl ItemKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeItem {
-    pub id: Globcnt,
+    pub id: Eid,
     pub version: ItemVersion,
     pub kind: ItemKind,
     pub size: u32,
@@ -48,9 +50,10 @@ pub struct ScopeItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanEntry {
-    pub id: Globcnt,
+    id: Globcnt,
     cn: Globcnt,
     pub size: u32,
+    replid: ReplId,
     flags: u8,
 }
 
@@ -63,7 +66,7 @@ const NO_CN: Globcnt = Globcnt::from_wire([0; 6]);
 
 impl PlanEntry {
     pub fn new(
-        id: Globcnt,
+        id: Eid,
         cn: Option<ChangeNumber>,
         kind: ItemKind,
         in_given: bool,
@@ -80,11 +83,16 @@ impl PlanEntry {
             flags |= ENTRY_GIVEN;
         }
         PlanEntry {
-            id,
+            id: id.counter,
             cn: cn.map_or(NO_CN, ChangeNumber::globcnt),
             size,
+            replid: id.replid,
             flags,
         }
+    }
+
+    pub fn id(&self) -> Eid {
+        Eid::new(self.replid, self.id)
     }
 
     pub fn cn(&self) -> Option<ChangeNumber> {
@@ -131,13 +139,12 @@ pub struct SpaceHead {
 }
 
 pub struct PlanInput<'x> {
-    pub guid: ReplGuid,
+    pub replicas: Replicas<'x>,
     pub uploaded: &'x IcsState,
     pub heads: &'x [SpaceHead],
     pub fai_heads: &'x [SpaceHead],
-    pub outside: &'x GlobSet,
+    pub outside: &'x IdSet,
     pub order: PlanOrder,
-    pub replicas: &'x [[u8; 16]],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +158,6 @@ pub struct DownloadPlan {
     pub changes: Vec<PlanEntry>,
     pub deleted: IdSet,
     pub no_longer_in_scope: IdSet,
-    pub foreign_given: IdSet,
     pub next: IcsState,
 }
 
@@ -164,17 +170,18 @@ impl DownloadPlan {
         }
     }
 
-    pub fn keep_unreported(&mut self, guid: ReplGuid, unreported: Unreported) {
-        let local = ReplKey::Id(ReplId::LOCAL);
-        let key = ReplKey::Guid(guid);
-        if let Some(set) = self.no_longer_in_scope.get(local) {
-            self.next.given.get_mut(key).union_with(set);
-        }
-        if unreported == Unreported::Deletions {
-            if let Some(set) = self.deleted.get(local) {
-                self.next.given.get_mut(key).union_with(set);
+    pub fn keep_unreported(&mut self, replicas: Replicas<'_>, unreported: Unreported) {
+        let deleted = (unreported == Unreported::Deletions).then_some(&self.deleted);
+        for (key, set) in [Some(&self.no_longer_in_scope), deleted]
+            .into_iter()
+            .flatten()
+            .flat_map(IdSet::replicas)
+        {
+            if let ReplKey::Id(replid) = key
+                && let Some(guid) = replicas.guid(replid)
+            {
+                self.next.given.get_mut(ReplKey::Guid(guid)).union_with(set);
             }
-            self.next.given.union_with(&self.foreign_given);
         }
     }
 
@@ -184,17 +191,22 @@ impl DownloadPlan {
             .insert(cn.globcnt());
     }
 
-    pub fn skip(&mut self, entry: &PlanEntry, guid: ReplGuid) {
-        let key = ReplKey::Guid(guid);
-        match (entry.in_given(), entry.cn()) {
-            (true, Some(cn)) => self.seen_mut(entry).get_mut(key).remove(cn.globcnt()),
-            (true, None) => {
-                self.next.given.get_mut(key).remove(entry.id);
-                self.deleted
-                    .get_mut(ReplKey::Id(ReplId::LOCAL))
-                    .insert(entry.id);
-            }
-            (false, _) => self.next.given.get_mut(key).remove(entry.id),
+    pub fn skip(&mut self, entry: &PlanEntry, replicas: Replicas<'_>) {
+        if let (true, Some(cn)) = (entry.in_given(), entry.cn()) {
+            self.seen_mut(entry)
+                .get_mut(ReplKey::Guid(replicas.own()))
+                .remove(cn.globcnt());
+            return;
+        }
+        let id = entry.id();
+        if let Some(guid) = replicas.guid(id.replid) {
+            self.next
+                .given
+                .get_mut(ReplKey::Guid(guid))
+                .remove(id.counter);
+        }
+        if entry.in_given() {
+            self.deleted.insert_eid(id);
         }
     }
 
@@ -227,7 +239,6 @@ impl DownloadPlan {
             .deleted
             .total_ranges()
             .saturating_add(self.no_longer_in_scope.total_ranges())
-            .saturating_add(self.foreign_given.total_ranges())
             .saturating_add(self.next.given.total_ranges())
             .saturating_add(self.next.seen.total_ranges())
             .saturating_add(self.next.seen_fai.total_ranges())
@@ -237,32 +248,41 @@ impl DownloadPlan {
     }
 }
 
-pub fn is_candidate(uploaded: &IcsState, guid: ReplGuid, item: &ScopeItem) -> bool {
-    let key = ReplKey::Guid(guid);
-    let in_given = uploaded
-        .given
-        .get(key)
-        .is_some_and(|given| given.contains(item.id));
+fn is_given(uploaded: &IcsState, replicas: Replicas<'_>, id: Eid) -> bool {
+    replicas
+        .guid(id.replid)
+        .is_some_and(|guid| uploaded.given.contains(ReplKey::Guid(guid), id.counter))
+}
+
+pub fn is_candidate(uploaded: &IcsState, replicas: Replicas<'_>, item: &ScopeItem) -> bool {
+    let in_given = is_given(uploaded, replicas, item.id);
     let seen = uploaded_seen(uploaded, item.kind.fai_row());
     match item.version {
-        ItemVersion::Known(cn) => !(in_given && seen.contains(key, cn.globcnt())),
+        ItemVersion::Known(cn) => {
+            !(in_given && seen.contains(ReplKey::Guid(replicas.own()), cn.globcnt()))
+        }
         ItemVersion::Unchanged => !in_given,
         ItemVersion::Unknown => true,
     }
 }
 
 pub fn plan(input: &PlanInput<'_>, mut items: Vec<ScopeItem>) -> DownloadPlan {
-    let key = ReplKey::Guid(input.guid);
+    let replicas = input.replicas;
     let uploaded = input.uploaded;
-    let given = uploaded.given.get(key);
 
     items.sort_unstable_by_key(|item| item.id);
     items.dedup_by_key(|item| item.id);
-    let mut existence = GlobSet::new();
-    for item in &items {
-        existence.push_ascending(item.id, item.id);
+    let mut existence = IdSet::new();
+    for run in items.chunk_by(|a, b| a.id.replid == b.id.replid) {
+        let Some(guid) = run.first().and_then(|item| replicas.guid(item.id.replid)) else {
+            continue;
+        };
+        let set = existence.get_mut(ReplKey::Guid(guid));
+        for item in run {
+            set.push_ascending(item.id.counter, item.id.counter);
+        }
     }
-    items.retain(|item| is_candidate(uploaded, input.guid, item));
+    items.retain(|item| is_candidate(uploaded, replicas, item));
     match input.order {
         PlanOrder::Input => {
             items.sort_unstable_by_key(|item| (Reverse(item.kind.associated()), item.order))
@@ -289,7 +309,7 @@ pub fn plan(input: &PlanInput<'_>, mut items: Vec<ScopeItem>) -> DownloadPlan {
                     ItemVersion::Unchanged | ItemVersion::Unknown => None,
                 },
                 item.kind,
-                given.is_some_and(|given| given.contains(item.id)),
+                is_given(uploaded, replicas, item.id),
                 item.size,
             )
         })
@@ -298,41 +318,41 @@ pub fn plan(input: &PlanInput<'_>, mut items: Vec<ScopeItem>) -> DownloadPlan {
 
     let mut deleted = IdSet::new();
     let mut no_longer_in_scope = IdSet::new();
-    let mut foreign_given = IdSet::new();
-    if let Some(given) = given {
+    for (key, given) in uploaded.given.replicas() {
+        let ReplKey::Guid(guid) = key else {
+            continue;
+        };
+        let Some(replid) = replicas.replid(guid).map(ReplKey::Id) else {
+            continue;
+        };
         let mut gone = given.clone();
-        gone.difference_with(&existence);
-        if input.outside.intersects(&gone) {
+        if let Some(existing) = existence.get(key) {
+            gone.difference_with(existing);
+        }
+        if let Some(scope) = input
+            .outside
+            .get(replid)
+            .filter(|scope| scope.intersects(&gone))
+        {
             let mut filtered = gone.clone();
-            filtered.difference_with(input.outside);
+            filtered.difference_with(scope);
             let mut outside = gone;
             outside.difference_with(&filtered);
-            *no_longer_in_scope.get_mut(ReplKey::Id(ReplId::LOCAL)) = outside;
+            *no_longer_in_scope.get_mut(replid) = outside;
             gone = filtered;
         }
         if !gone.is_empty() {
-            *deleted.get_mut(ReplKey::Id(ReplId::LOCAL)) = gone;
-        }
-    }
-    for (replica, set) in uploaded.given.replicas() {
-        if let ReplKey::Guid(foreign) = replica
-            && foreign != input.guid
-            && let Some(replid) = foreign_replica_id(input.replicas, &foreign.0.0)
-        {
-            deleted.get_mut(ReplKey::Id(ReplId(replid))).union_with(set);
-            foreign_given.get_mut(replica).union_with(set);
+            *deleted.get_mut(replid) = gone;
         }
     }
 
     let mut next = IcsState {
-        given: IdSet::new(),
+        given: existence,
         seen: uploaded.seen.clone(),
         seen_fai: uploaded.seen_fai.clone(),
         read: uploaded.read.clone(),
     };
-    if !existence.is_empty() {
-        *next.given.get_mut(key) = existence;
-    }
+    let key = ReplKey::Guid(replicas.own());
     collapse(&mut next.seen, key, input.heads);
     collapse(&mut next.seen_fai, key, input.fai_heads);
 
@@ -340,7 +360,6 @@ pub fn plan(input: &PlanInput<'_>, mut items: Vec<ScopeItem>) -> DownloadPlan {
         changes,
         deleted,
         no_longer_in_scope,
-        foreign_given,
         next,
     }
 }

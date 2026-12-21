@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -33,7 +33,7 @@ use exchange_proto::{
     ews::{
         MessageResult, Operation, Status,
         calendar::CalendarFieldSet,
-        contact::ContactFieldSet,
+        contact::{ContactFieldSet, ContactProps, ExtendedPath, extended_paths},
         envelope::MessagesWriter,
         requests::item::GetItem,
         responses::item::ItemInfoMessage,
@@ -110,6 +110,11 @@ pub(crate) async fn get_item(
         .await?;
     }
     let contact_fields = ContactFieldSet::from_shape(&request.shape).with_kind();
+    let extended = if contact_fields.has(ContactFieldSet::EXTENDED) {
+        extended_paths(&request.shape.additional)
+    } else {
+        Vec::new()
+    };
     let task_fields = TaskFieldSet::from_shape(&request.shape);
     let event_fields = CalendarFieldSet::from_shape(&request.shape);
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
@@ -132,6 +137,7 @@ pub(crate) async fn get_item(
                     account,
                     contact,
                     contact_fields,
+                    &extended,
                 )
                 .await?
             }
@@ -375,34 +381,51 @@ async fn contact_message(
     account: u32,
     contact: GroupwareRef,
     fields: ContactFieldSet,
+    extended: &[ExtendedPath<'_, '_>],
 ) -> trc::Result<()> {
     let contacts = match contacts {
-        Some(Ok(contacts)) if fields.has(ContactFieldSet::MEMBERS) => contacts,
+        Some(Ok(contacts)) if fields.has(ContactFieldSet::MEMBERS | ContactFieldSet::EXTENDED) => {
+            contacts
+        }
         _ => return groupware_message(server, messages, contacts, account, contact, fields).await,
     };
-    let opened = match contacts.check(account, contact) {
-        Ok(contact) => contacts.open_card(server, contact).await?,
-        Err(err) => Err(err),
+    let contact = match contacts.check(account, contact) {
+        Ok(contact) => contact,
+        Err(err) => {
+            item_message(messages, Err(err));
+            return Ok(());
+        }
     };
-    let opened = match opened {
+    let opened = if fields.has(ContactFieldSet::MEMBERS) {
+        contacts
+            .open_card(server, contact)
+            .await?
+            .map(|opened| (opened.loaded, Some(opened.card)))
+    } else {
+        contacts
+            .load_item(server, contact, fields)
+            .await?
+            .map(|loaded| (loaded, None))
+    };
+    let (loaded, card) = match opened {
         Ok(opened) => opened,
         Err(err) => {
             item_message(messages, Err(err));
             return Ok(());
         }
     };
-    let members = if is_contact_group(&opened.card) {
-        Some(
-            contacts
-                .group_members(server, &opened.card, ALL_DL_MEMBERS)
-                .await?,
-        )
-    } else {
-        None
+    let members = match card.as_ref().filter(|card| is_contact_group(card)) {
+        Some(card) => Some(contacts.group_members(server, card, ALL_DL_MEMBERS).await?),
+        None => None,
     };
-    let mut item = contacts.render(&opened.loaded, fields);
+    let mut item = contacts.render(&loaded, fields);
     if let (Item::DistributionList(list), Some(members)) = (&mut item, &members) {
         list.list.members = Some(List(members.members(contacts).collect()));
+    }
+    if fields.has(ContactFieldSet::EXTENDED)
+        && let Some(content) = &loaded.content
+    {
+        item.fields_mut().extended_property = ContactProps::new(&content.props).extended(extended);
     }
     item_message(messages, Ok(item));
     Ok(())

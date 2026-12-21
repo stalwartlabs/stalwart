@@ -1,12 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::{Email, SpamFilterContext, analysis::eq_lowercase_str};
 use common::Server;
-use mail_parser::{HeaderName, Host};
+use mail_parser::{HeaderName, Host, Protocol};
 use smtp_proto::MAIL_SMTPUTF8;
 use std::future::Future;
 
@@ -22,6 +22,7 @@ impl SpamFilterAnalyzeReceived for Server {
         let mut rcvd_count = 0;
         let mut rcvd_from_ip = 0;
         let mut tls_count = 0;
+        let mut rcvd_via_auth = ctx.input.authenticated_as.is_some();
 
         let is_smtputf8 = (ctx.input.env_from_flags & MAIL_SMTPUTF8) != 0;
         let has_recipients = ctx.output.all_recipients().next().is_some();
@@ -72,6 +73,22 @@ impl SpamFilterAnalyzeReceived for Server {
                         // Received with TLS
                         tls_count += 1;
                     }
+
+                    if matches!(
+                        received.with(),
+                        Some(
+                            Protocol::ESMTPA
+                                | Protocol::ESMTPSA
+                                | Protocol::LMTPA
+                                | Protocol::LMTPSA
+                                | Protocol::UTF8SMTPA
+                                | Protocol::UTF8SMTPSA
+                                | Protocol::UTF8LMTPA
+                                | Protocol::UTF8LMTPSA
+                        )
+                    ) {
+                        rcvd_via_auth = true;
+                    }
                 } else {
                     // Received header is not RFC 5322 compliant
                     ctx.result.add_tag("RCVD_UNPARSABLE");
@@ -87,7 +104,7 @@ impl SpamFilterAnalyzeReceived for Server {
         }
 
         // Received from an authenticated user
-        if ctx.input.authenticated_as.is_some() {
+        if rcvd_via_auth {
             ctx.result.add_tag("RCVD_VIA_SMTP_AUTH");
         }
 

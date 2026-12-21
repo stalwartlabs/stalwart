@@ -1,11 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
-    RANGE_CHARGE, SyncConfig, SyncContext, SyncPhase, TagFilter, TransferContext, state_charge,
+    RANGE_CHARGE, SyncConfig, SyncContext, SyncPhase, TagFilter, TransferContext, kept::KeptSeries,
+    state_charge,
 };
 use crate::{
     folders::{FolderContents, FolderNode, FolderWriteError, FolderWrites},
@@ -13,6 +14,7 @@ use crate::{
         emsmdb::{
             access::ViewRights,
             execute::{RopContext, RopError, RopResult},
+            message::edit::GroupwareContainer,
             read_flags::{ReadChange, ReadScope, ReadTargets},
             state::{FolderObject, ServerObject, TransferKind, mail_container},
             store::StoreGuids,
@@ -60,6 +62,7 @@ pub struct Imported {
     given: IdSet,
     deleted: IdSet,
     aliases: GroupwareAliases,
+    kept: KeptSeries,
     id_counter: i64,
 }
 
@@ -88,6 +91,7 @@ impl Imported {
                     .unwrap_or(u64::MAX)
                     .saturating_mul(ALIAS_CHARGE),
             )
+            .saturating_add(self.kept.charge())
     }
 }
 
@@ -317,6 +321,8 @@ impl RopContext<'_, '_> {
         let (staged, folder) = self.collector(rop, kind)?;
         let view = self.mailbox(folder.mailbox_id).await?;
         let guids = StoreGuids::new(view.exchange.store_instance, folder.mailbox_id);
+        let replicas = view.replicas();
+        let groupware = GroupwareContainer::of(folder.counter).is_some();
         let mut ids = SmallVec::<[Eid; 16]>::new();
         let mut nodes = SmallVec::<[FolderNode; 16]>::new();
         for (_, value) in request.property_values.iter() {
@@ -337,26 +343,40 @@ impl RopContext<'_, '_> {
                 }
             } else {
                 ids.extend(
-                    keys.filter_map(|key| guids.local_id(key))
-                        .map(MapiId::to_eid),
+                    keys.filter_map(Gid::from_wire)
+                        .filter_map(|gid| replicas.eid(gid))
+                        .filter(|eid| match eid.replid {
+                            ReplId::LOCAL => MapiId::from_eid(*eid).is_some(),
+                            _ => groupware && MapiId::item_key(*eid).is_some(),
+                        }),
                 );
             }
         }
         if ids.is_empty() {
             return self.respond_empty(rop, index);
         }
+        let mut kept = KeptSeries::default();
         if hierarchy {
             self.destroy_folders(folder.mailbox_id, &nodes).await?;
         } else {
-            self.remove_message_ids(folder.mailbox_id, folder.counter, &ids)
+            self.remove_message_ids(folder.mailbox_id, folder.counter, &ids, Some(&mut kept))
                 .await?;
         }
         self.record_import(staged, |imported| {
-            let deleted = imported.deleted.get_mut(ReplKey::Guid(guids.replica));
-            for eid in &ids {
-                deleted.insert(eid.counter);
+            for gid in ids.iter().filter_map(|eid| replicas.gid(*eid)) {
+                imported
+                    .deleted
+                    .get_mut(ReplKey::Guid(gid.guid))
+                    .insert(gid.counter);
             }
         })?;
+        if !kept.is_empty()
+            && self
+                .record_import(staged, |imported| imported.kept.append(kept))
+                .is_err()
+        {
+            self.record_import(staged, |imported| imported.kept.clear())?;
+        }
         self.respond_empty(rop, index)
     }
 
@@ -464,7 +484,7 @@ impl RopContext<'_, '_> {
         &mut self,
         collector: u32,
         change_id: Option<u64>,
-        item: Option<MapiId>,
+        item: Option<Gid>,
         (guid, space): (ReplGuid, ChangeSpace),
     ) -> Result<(), RopError> {
         let cn = change_id.and_then(|change_id| space.cn(change_id));
@@ -481,8 +501,8 @@ impl RopContext<'_, '_> {
             if let Some(item) = item {
                 imported
                     .given
-                    .get_mut(ReplKey::Guid(guid))
-                    .insert(item.to_eid().counter);
+                    .get_mut(ReplKey::Guid(item.guid))
+                    .insert(item.counter);
             }
         })
     }
@@ -506,6 +526,16 @@ impl RopContext<'_, '_> {
         self.record_import(collector, |imported| {
             imported.aliases.insert(document_id, placement)
         })
+    }
+
+    pub(in crate::mapi::emsmdb) fn kept_series(
+        &mut self,
+        collector: u32,
+    ) -> Option<&mut KeptSeries> {
+        match &mut self.sync_context(collector).ok()?.phase {
+            SyncPhase::Collecting(imported) => Some(&mut imported.kept),
+            _ => None,
+        }
     }
 
     pub(in crate::mapi::emsmdb) fn record_fai_import_change(

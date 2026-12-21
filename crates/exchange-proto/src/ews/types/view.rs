@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -74,9 +74,6 @@ pub enum GroupBy<'a> {
         order: SortDirection,
         path: Path<'a>,
         aggregate: AggregateOn<'a>,
-        use_collapsible_groups: Option<bool>,
-        items_per_group: Option<u32>,
-        max_items_per_group: Option<u32>,
     },
     Distinguished {
         order: SortDirection,
@@ -266,9 +263,6 @@ impl<'a> GroupBy<'a> {
 
         let mut path = None;
         let mut aggregate = None;
-        let mut use_collapsible_groups = None;
-        let mut items_per_group = None;
-        let mut max_items_per_group = None;
         while let Some(child) = p.child()? {
             hashify::fnc_map!(child.local.as_bytes(),
                 "AggregateOn" => {
@@ -277,18 +271,6 @@ impl<'a> GroupBy<'a> {
                         .attr_enum(&child.attrs, "Aggregate", Aggregate::parse)?
                         .ok_or_else(|| p.error(ParseErrorKind::MissingAttribute("Aggregate")))?;
                     aggregate = Some(AggregateOn { aggregate: kind, path: Path::parse_one(p)? });
-                },
-                "UseCollapsibleGroups" => {
-                    p.expect_types(&child)?;
-                    use_collapsible_groups = Some(p.value("UseCollapsibleGroups")?);
-                },
-                "ItemsPerGroup" => {
-                    p.expect_types(&child)?;
-                    items_per_group = Some(p.value("ItemsPerGroup")?);
-                },
-                "MaxItemsPerGroup" => {
-                    p.expect_types(&child)?;
-                    max_items_per_group = Some(p.value("MaxItemsPerGroup")?);
                 },
                 _ => {
                     match Path::parse_child(p, &child)? {
@@ -303,9 +285,6 @@ impl<'a> GroupBy<'a> {
             path: path.ok_or_else(|| p.error(ParseErrorKind::MissingElement("Path")))?,
             aggregate: aggregate
                 .ok_or_else(|| p.error(ParseErrorKind::MissingElement("AggregateOn")))?,
-            use_collapsible_groups,
-            items_per_group,
-            max_items_per_group,
         }))
     }
 }

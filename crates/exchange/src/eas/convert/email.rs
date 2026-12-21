@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -26,7 +26,7 @@ use exchange_proto::{
         ical::{
             MeetingRole,
             eas::{MeetingHistory, MeetingKind, meeting_request_to_eas},
-            event_meeting_role,
+            event_meeting_role, parsed_reply_class,
         },
     },
     eas::{
@@ -60,7 +60,7 @@ const IMPORTANCE_NORMAL: u8 = 1;
 const IMPORTANCE_HIGH: u8 = 2;
 const ATTACHMENT_METHOD_NORMAL: u8 = 1;
 const ATTACHMENT_METHOD_EMBEDDED: u8 = 5;
-const DEFAULT_ATTACHMENT_NAME: &str = "attachment";
+pub(crate) const DEFAULT_ATTACHMENT_NAME: &str = "attachment";
 const EML_EXTENSION: &str = ".eml";
 pub(crate) const NATIVE_PLAIN: u8 = 1;
 pub(crate) const NATIVE_HTML: u8 = 2;
@@ -114,12 +114,17 @@ pub struct MeetingPart {
 }
 
 impl MeetingPart {
-    pub fn find(meta: &ArchivedMessageMetadata, max_size: usize) -> Option<Self> {
+    pub fn find(
+        meta: &ArchivedMessageMetadata,
+        max_size: usize,
+        version: ProtocolVersion,
+    ) -> Option<Self> {
         let (method, part) = meeting_part(meta)?;
         let kind = match method {
             MeetingMethod::Request => MeetingKind::Request,
             MeetingMethod::Cancel => MeetingKind::Cancellation,
-            MeetingMethod::Reply => return None,
+            MeetingMethod::Counter if version >= ProtocolVersion::V161 => MeetingKind::Counter,
+            MeetingMethod::Reply | MeetingMethod::Counter => return None,
         };
         if !within_limit(&part, max_size) {
             return None;
@@ -144,13 +149,6 @@ impl MeetingPart {
         let source = meta.source(part.message(), raw)?;
         let text = part.text(&source)?;
         ICalendar::parse(text.text.as_ref()).ok()
-    }
-
-    fn message_class(&self) -> &'static str {
-        match self.kind {
-            MeetingKind::Request => MESSAGE_CLASS_MEETING_REQUEST,
-            MeetingKind::Cancellation => MESSAGE_CLASS_MEETING_CANCELED,
-        }
     }
 }
 
@@ -196,18 +194,38 @@ impl<'a> MailSource<'a, '_> {
         &self,
         owner: &[String],
         version: ProtocolVersion,
-    ) -> Option<(MeetingPart, Option<MeetingRequest<'static>>)> {
+    ) -> Option<(MeetingPart, &'static str, Option<MeetingRequest<'static>>)> {
         let meeting = self.meeting?;
-        let request = match event_meeting_role(&meeting.ical, owner) {
-            MeetingRole::Organizer => None,
-            MeetingRole::Attendee | MeetingRole::None => Some(meeting_request_to_eas(
+        let kind = meeting.part.kind;
+        let class = match kind {
+            MeetingKind::Request => MESSAGE_CLASS_MEETING_REQUEST,
+            MeetingKind::Cancellation => MESSAGE_CLASS_MEETING_CANCELED,
+            MeetingKind::Counter => parsed_reply_class(&meeting.ical, self.sender()),
+        };
+        let request = if kind == MeetingKind::Counter
+            || !matches!(
+                event_meeting_role(&meeting.ical, owner),
+                MeetingRole::Organizer
+            ) {
+            Some(meeting_request_to_eas(
                 &meeting.ical,
-                meeting.part.kind,
+                kind,
                 meeting.history,
                 version,
-            )?),
+            )?)
+        } else {
+            None
         };
-        Some((meeting.part, request))
+        Some((meeting.part, class, request))
+    }
+
+    fn sender(&self) -> Option<&'a str> {
+        self.meta
+            .root()
+            .envelope()
+            .addresses(AddressHeader::From, Occurrence::Last)
+            .mailboxes()
+            .find_map(|mailbox| mailbox.address)
     }
 
     fn header(&self, name: &str) -> Option<&[u8]> {
@@ -292,9 +310,9 @@ impl<'a> MailSource<'a, '_> {
         version: ProtocolVersion,
     ) -> Email<'a> {
         let meeting = self.meeting(owner, version);
-        let calendar_part = meeting.as_ref().map(|(meeting, _)| meeting.part_id);
+        let calendar_part = meeting.as_ref().map(|(meeting, _, _)| meeting.part_id);
         let (message_class, content_class, meeting_request) = match meeting {
-            Some((meeting, request)) => (meeting.message_class(), CONTENT_CLASS_MEETING, request),
+            Some((_, class, request)) => (class, CONTENT_CLASS_MEETING, request),
             None => (self.message_class(), CONTENT_CLASS, None),
         };
         let root = self.meta.root();

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -11,7 +11,7 @@ use super::{
     alerts::{DefaultAlerts, SnoozeAlarm},
     expand::{
         ComponentRecurrenceId, NaiveTimestamp, RangeFlags, RecurrenceKey, RecurrenceShift,
-        SECONDS_PER_DAY, resolve_local,
+        RecurrenceZone, SECONDS_PER_DAY, resolve_local,
     },
     user::BASE_INSTANCE,
 };
@@ -362,6 +362,7 @@ impl ArchivedCalendarEventContent {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AlarmRecurrence {
     is_recurrent: bool,
+    own_instance: Option<(i64, i64)>,
     shift: Option<RecurrenceShift>,
     tz: Tz,
     flags: RangeFlags,
@@ -370,12 +371,19 @@ pub struct AlarmRecurrence {
 
 impl AlarmRecurrence {
     pub fn recurrence_id(&self, start_date_naive: i64) -> Option<i64> {
-        match (self.is_recurrent, &self.shift) {
-            (false, _) => None,
-            (true, Some(shift)) => shift
+        if !self.is_recurrent {
+            return None;
+        }
+        if let Some((start, recurrence_id)) = self.own_instance
+            && start == start_date_naive
+        {
+            return Some(recurrence_id);
+        }
+        match &self.shift {
+            Some(shift) => shift
                 .recurrence_id(self.tz, self.flags, start_date_naive, self.recurrence_tz)
                 .map(|recurrence_id| recurrence_id.naive),
-            (true, None) => Some(start_date_naive),
+            None => Some(start_date_naive),
         }
     }
 
@@ -394,20 +402,30 @@ impl AlarmRecurrence {
         own_tz: Tz,
         tz: Tz,
         flags: RangeFlags,
+        series_tz: Option<Tz>,
     ) -> Self {
-        component.map_or_else(AlarmRecurrence::default, |component| AlarmRecurrence {
+        let Some(component) = component else {
+            return AlarmRecurrence::default();
+        };
+        let recurrence = component.series_recurrence(own_tz, || series_tz);
+        let own_start = component
+            .timestamp(&ICalendarProperty::Dtstart)
+            .zip(recurrence);
+        AlarmRecurrence {
             is_recurrent: component.is_recurrent_or_override(),
-            shift: component
-                .timestamp(&ICalendarProperty::Dtstart)
-                .zip(component.recurrence_id(own_tz))
-                .zip(component.recurrence_tz(own_tz))
-                .and_then(|((start, recurrence_id), recurrence_tz)| {
-                    RecurrenceShift::new(own_tz, start, recurrence_id, recurrence_tz)
-                }),
+            own_instance: own_start
+                .filter(|_| tz == own_tz)
+                .map(|(start, recurrence)| (start, recurrence.id.naive)),
+            shift: own_start.and_then(|(start, recurrence)| {
+                RecurrenceShift::new(own_tz, start, recurrence.id, recurrence.zone.tz())
+            }),
             tz,
             flags,
-            recurrence_tz: component.recurrence_tz(tz).unwrap_or(tz),
-        })
+            recurrence_tz: match recurrence.map(|recurrence| recurrence.zone) {
+                Some(RecurrenceZone::Series(zone) | RecurrenceZone::Named(zone)) => zone,
+                Some(RecurrenceZone::Component(_)) | None => tz,
+            },
+        }
     }
 }
 
@@ -453,6 +471,8 @@ pub trait CalendarView {
         self.components()
             .find(|component| component.is_event_or_todo() && !component.is_recurrence_override())
     }
+
+    fn series_tz(&self) -> Option<Tz>;
 }
 
 macro_rules! calendar_view {
@@ -503,6 +523,26 @@ macro_rules! calendar_view {
 
             fn components(&self) -> impl Iterator<Item = &Self::Component> {
                 self.components.iter()
+            }
+
+            fn series_tz(&self) -> Option<Tz> {
+                let start = self.main_component()?.entry(&ICalendarProperty::Dtstart)?;
+                start
+                    .values
+                    .first()?
+                    .as_partial_date_time()?
+                    .to_date_time()?
+                    .tz()
+                    .or_else(|| {
+                        let tz_id = start.tz_id()?;
+                        Tz::from_str(tz_id).ok().or_else(|| {
+                            self.timezones()
+                                .filter_map(|timezone| timezone.timezone())
+                                .find(|(name, _)| *name == tz_id)
+                                .map(|(_, tz)| tz)
+                        })
+                    })
+                    .filter(|tz| !tz.is_floating())
             }
         }
     };
@@ -741,6 +781,8 @@ impl PendingAlarms {
 pub trait EventAlarmData {
     fn alarm_base_offset(&self) -> i64;
 
+    fn alarm_series_tz(&self) -> Option<Tz>;
+
     fn alarm_ranges(&self) -> impl Iterator<Item = AlarmRange<'_>>;
 
     fn stored_alarms(&self, comp_id: u16) -> impl Iterator<Item = Alarm>;
@@ -754,6 +796,7 @@ pub trait EventAlarmData {
         comp_id: u16,
         component_tz: Tz,
         flags: RangeFlags,
+        series_tz: Option<Tz>,
     ) -> AlarmRecurrence;
 
     fn needs_default_tz(&self, source: &AlarmSource<'_>) -> bool {
@@ -784,6 +827,7 @@ pub trait EventAlarmData {
             return None;
         }
         let mut candidates: Vec<AlarmCandidate> = Vec::with_capacity(shared.len());
+        let series_tz = self.alarm_series_tz();
 
         for range in self.alarm_ranges() {
             let comp_id = range.comp_id;
@@ -819,7 +863,7 @@ pub trait EventAlarmData {
             for candidate in &mut candidates {
                 candidate.prepare(duration, default_tz, start_time, best_so_far);
             }
-            let recurrence = self.component_recurrence(comp_id, component_tz, flags);
+            let recurrence = self.component_recurrence(comp_id, component_tz, flags, series_tz);
             if !recurrence.is_recurrent() {
                 for candidate in &mut candidates {
                     candidate.is_pending &= !candidate.scope.is_occurrence();
@@ -933,6 +977,10 @@ impl EventAlarmData for ArchivedCalendarEventData {
         self.base_offset.to_native()
     }
 
+    fn alarm_series_tz(&self) -> Option<Tz> {
+        self.series_tz()
+    }
+
     fn alarm_ranges(&self) -> impl Iterator<Item = AlarmRange<'_>> {
         self.time_ranges.iter().map(|range| AlarmRange {
             comp_id: range.id.to_native(),
@@ -971,6 +1019,7 @@ impl EventAlarmData for ArchivedCalendarEventData {
         comp_id: u16,
         component_tz: Tz,
         flags: RangeFlags,
+        series_tz: Option<Tz>,
     ) -> AlarmRecurrence {
         AlarmRecurrence::of(
             self.event.components.get(comp_id as usize),
@@ -978,6 +1027,7 @@ impl EventAlarmData for ArchivedCalendarEventData {
                 .unwrap_or(component_tz),
             component_tz,
             flags,
+            series_tz,
         )
     }
 }
@@ -985,6 +1035,10 @@ impl EventAlarmData for ArchivedCalendarEventData {
 impl EventAlarmData for CalendarEventData {
     fn alarm_base_offset(&self) -> i64 {
         self.base_offset
+    }
+
+    fn alarm_series_tz(&self) -> Option<Tz> {
+        self.series_tz()
     }
 
     fn alarm_ranges(&self) -> impl Iterator<Item = AlarmRange<'_>> {
@@ -1020,6 +1074,7 @@ impl EventAlarmData for CalendarEventData {
         comp_id: u16,
         component_tz: Tz,
         flags: RangeFlags,
+        series_tz: Option<Tz>,
     ) -> AlarmRecurrence {
         AlarmRecurrence::of(
             self.event.components.get(comp_id as usize),
@@ -1027,6 +1082,7 @@ impl EventAlarmData for CalendarEventData {
                 .unwrap_or(component_tz),
             component_tz,
             flags,
+            series_tz,
         )
     }
 }

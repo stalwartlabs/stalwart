@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -8,7 +8,8 @@ use crate::common::timezone::ZonedDateTime;
 use crate::{
     common::{
         blob::{BlobOptions, BlobResolver, BlobResolverFn, NoBlobIds, ResolvedBlobs},
-        export::{EmbeddedBudget, ExportError, RejectedPatch},
+        export::{EmbeddedBudget, ExportError, OutputBudget, RejectedPatch},
+        jsprop::converted::ConvertedLookup,
         timezone::Tz,
     },
     datecalc::MAX_UNPRODUCTIVE_WORK,
@@ -42,6 +43,7 @@ struct ConvertedComponent<'x, I: JSCalendarId, B: JSCalendarId> {
         Value<'x, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
     )>,
     pub(super) converted_props_count: usize,
+    pub(super) converted_lookup: ConvertedLookup,
     pub(super) properties: Vec<Value<'x, JSCalendarProperty<I>, JSCalendarValue<I, B>>>,
     pub(super) components: Vec<Value<'x, JSCalendarProperty<I>, JSCalendarValue<I, B>>>,
 }
@@ -50,6 +52,7 @@ struct ConvertedComponent<'x, I: JSCalendarId, B: JSCalendarId> {
 pub struct ExportOptions<R = NoBlobIds> {
     max_expansions: usize,
     blobs: BlobOptions<R>,
+    max_output_size: Option<usize>,
 }
 
 pub(super) struct ExportContext<'a, B> {
@@ -57,6 +60,7 @@ pub(super) struct ExportContext<'a, B> {
     unproductive_budget: usize,
     blobs: Option<ResolvedBlobs<'a, B>>,
     budget: EmbeddedBudget,
+    output: OutputBudget,
     error: Option<ExportError>,
     rejected_patches: Vec<RejectedPatch>,
 }
@@ -69,6 +73,7 @@ impl Default for ExportOptions {
         Self {
             max_expansions: DEFAULT_MAX_EXPANSIONS,
             blobs: BlobOptions::default(),
+            max_output_size: None,
         }
     }
 }
@@ -96,11 +101,17 @@ impl<R> ExportOptions<R> {
         ExportOptions {
             max_expansions: self.max_expansions,
             blobs: self.blobs.with_handler(blob_resolver),
+            max_output_size: self.max_output_size,
         }
     }
 
     pub fn max_embedded_size(mut self, max_embedded_size: usize) -> Self {
         self.blobs = self.blobs.with_max_embedded_size(max_embedded_size);
+        self
+    }
+
+    pub fn max_output_size(mut self, max_output_size: usize) -> Self {
+        self.max_output_size = Some(max_output_size);
         self
     }
 
@@ -112,6 +123,7 @@ impl<R> ExportOptions<R> {
             max_expansions: self.max_expansions,
             unproductive_budget: MAX_UNPRODUCTIVE_WORK,
             budget: self.blobs.budget(),
+            output: OutputBudget::new(self.max_output_size),
             blobs: self.blobs.resolved_blobs(),
             error: None,
             rejected_patches: Vec::new(),
@@ -180,7 +192,7 @@ impl<B> ExportContext<'_, B> {
     }
 
     fn has_failed(&self) -> bool {
-        self.error.is_some()
+        self.error.is_some() || self.output.is_exceeded()
     }
 
     fn reject_patch(&mut self, recurrence_id: String, pointer: String) {
@@ -202,6 +214,7 @@ impl<B> ExportContext<'_, B> {
     }
 
     fn into_result(self, ical: ICalendar) -> Result<(ICalendar, Vec<RejectedPatch>), ExportError> {
+        self.output.check()?;
         match self.error {
             Some(error) => Err(error),
             None if ical.has_calendar_components() => Ok((ical, self.rejected_patches)),

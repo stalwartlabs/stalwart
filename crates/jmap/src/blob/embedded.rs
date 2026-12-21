@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -382,6 +382,7 @@ impl EmbeddedExport for Server {
             CalendarExportOptions::new()
                 .max_expansions(max_instances)
                 .max_embedded_size(max_size)
+                .max_output_size(max_size)
                 .with_blob_resolver(|blob_id: &BlobId| resolved.take(blob_id)),
         ) {
             Ok((ical, rejected_patches)) => match rejected_patches.into_iter().next() {
@@ -470,6 +471,7 @@ impl EmbeddedExport for Server {
         let card = match js_contact.into_vcard_with(
             ContactExportOptions::new()
                 .max_embedded_size(max_size)
+                .max_output_size(max_size)
                 .with_blob_resolver(|blob_id: &BlobId| resolved.take(blob_id)),
         ) {
             Ok(card) => card,
@@ -505,6 +507,9 @@ fn export_error<P: Property>(err: ExportError, object: &str, format: &str) -> Se
         ExportError::EmbeddedSizeExceeded { max } => SetError::too_large().with_description(
             format!("The embedded binaries exceed the maximum object size of {max} bytes."),
         ),
+        ExportError::OutputSizeExceeded { max } => SetError::too_large().with_description(format!(
+            "The {format} exceeds the maximum size of {max} bytes."
+        )),
         ExportError::UnresolvedBlob { blob_id } => {
             SetError::invalid_properties().with_description(unresolved_description([blob_id]))
         }

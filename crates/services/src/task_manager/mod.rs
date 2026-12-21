@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -136,7 +136,7 @@ impl TaskTypeLimits for TaskType {
             | TaskType::StoreMaintenance
             | TaskType::BlobRecode => 1,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             TaskType::TenantMaintenance => 1,
@@ -159,7 +159,7 @@ impl TaskTypeLimits for TaskType {
             | TaskType::BookingTimeout
             | TaskType::PollMessage => manager::TASK_QUEUE_BUFFER,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             TaskType::RestoreArchivedItem => manager::TASK_QUEUE_BUFFER,
@@ -176,7 +176,7 @@ impl TaskTypeLimits for TaskType {
             | TaskType::ExternalPublicKeyMaintenance
             | TaskType::SpamFilterMaintenance => 1,
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             TaskType::TenantMaintenance | TaskType::RestoreArchivedItem => 1,

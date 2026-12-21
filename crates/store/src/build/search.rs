@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,7 +22,7 @@ impl SearchStore {
                     #[cfg(feature = "mysql")]
                     crate::Store::MySQL(store) => SearchStore::MySQL(store),
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(all(
                         feature = "enterprise",
@@ -56,7 +56,7 @@ impl SearchStore {
                     .map(|store| match store {
                         crate::Store::PostgreSQL(store) => SearchStore::PostgreSQL(store),
                         // SPDX-SnippetBegin
-                        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                         // SPDX-License-Identifier: LicenseRef-SEL
                         #[cfg(feature = "enterprise")]
                         crate::Store::SQLReadReplica(store) => SearchStore::SQLReadReplica(store),
@@ -71,7 +71,7 @@ impl SearchStore {
                     .map(|store| match store {
                         crate::Store::MySQL(store) => SearchStore::MySQL(store),
                         // SPDX-SnippetBegin
-                        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                         // SPDX-License-Identifier: LicenseRef-SEL
                         #[cfg(feature = "enterprise")]
                         crate::Store::SQLReadReplica(store) => SearchStore::SQLReadReplica(store),

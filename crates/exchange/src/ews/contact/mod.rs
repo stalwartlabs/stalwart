@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -87,6 +87,9 @@ impl GroupwareFields for ContactFieldSet {
         }
         if self.has(ContactFieldSet::PARENT) {
             fields.parent_folder_id = Some(contacts.parent_id(loaded));
+        }
+        if self.has(ContactFieldSet::EFFECTIVE_RIGHTS) {
+            fields.effective_rights = Some(contacts.effective_rights(loaded));
         }
         if self.has(ContactFieldSet::HAS_ATTACHMENTS)
             && !self.has(ContactFieldSet::LISTED)

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,7 +14,7 @@ use jiff::{
     tz::{Offset, TimeZone},
 };
 
-pub use windows::{TERRITORY_ZONES, iana_to_windows};
+pub use windows::{TERRITORY_ZONES, iana_to_windows, windows_territory_zone};
 
 use crate::{
     common::{
@@ -133,7 +133,7 @@ impl TzRule {
         write_system_time(&self.daylight_date, out);
     }
 
-    pub(crate) fn same_zone(&self, other: &TzRule) -> bool {
+    pub fn same_zone(&self, other: &TzRule) -> bool {
         self.bias == other.bias
             && self.standard_bias == other.standard_bias
             && self.daylight_bias == other.daylight_bias

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -8,7 +8,12 @@ use crate::{
     common::{
         Data, IanaString, IanaType, LinkRelation,
         blob::GeneratedBlobId,
-        jsprop::text::{IntoAsciiLowercase, PointerString},
+        budget::CopyBudget,
+        jsprop::{
+            MAX_ID_LENGTH, MAX_UNCHARGED_ID_LENGTH,
+            ordered::{PositionIndexes, SCAN_LIMIT},
+            text::{IntoAsciiLowercase, PointerString},
+        },
         timezone::{Tz, ZonedDateTime},
     },
     icalendar::{
@@ -21,8 +26,8 @@ use crate::{
         JSCalendarProperty, JSCalendarType, JSCalendarValue,
         ext::{JSCalendarKeyExt, JSCalendarObjectExt, JSCalendarValueExt},
         import::{
-            ConvertedTo, EntryState, ICalendarConvertedProperty, ICalendarParams, LinkId, LinkIds,
-            State, params::ExtractParams,
+            AddressIndex, ConvertedTo, EntryState, ICalendarConvertedProperty, ICalendarParams,
+            LinkId, LinkIds, State, params::ExtractParams,
         },
         overrides::{Inherited, OverrideDiff},
         uuid5,
@@ -30,7 +35,7 @@ use crate::{
 };
 use ahash::AHashMap;
 use jmap_tools::{JsonPointerItem, Key, Map, Property, Value};
-use std::{borrow::Cow, collections::hash_map::Entry, mem};
+use std::{borrow::Cow, collections::hash_map::Entry, hash::Hash, mem};
 
 impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
     pub(super) fn map_named_entry(
@@ -73,7 +78,10 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
 
         let mut parameters = mem::take(&mut self.parameters);
         let is_link = top_property_name == JSCalendarProperty::Links;
-        let js_id = match parameters.extract_params(&mut entry.entry, extract) {
+        let js_id = match parameters
+            .extract_params(&mut entry.entry, extract)
+            .filter(|js_id| js_id.len() <= self.max_id_length)
+        {
             Some(js_id) => js_id,
             None => {
                 let js_id = default_id.unwrap_or_else(|| uuid5(value));
@@ -95,34 +103,67 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
 
         let capacity = values.size_hint().1.unwrap_or_default() + parameters.len();
         let new_object = || Value::Object(Map::from(Vec::with_capacity(capacity)));
-        if let Some(obj) = self
+        let tag = mem::discriminant(&top_property_name);
+        let is_participant = matches!(top_property_name, JSCalendarProperty::Participants);
+        if let Some(objects) = self
             .entries
             .entry(Key::Property(top_property_name))
             .or_insert_with(Value::new_object)
             .as_object_mut()
-            .and_then(|objects| {
-                if is_link {
-                    self.link_ids.entry(objects, js_id, new_object)
-                } else {
-                    Some(objects.upsert_or_get_mut(Key::Owned(js_id), new_object))
-                }
-            })
-            .and_then(Value::as_object_mut)
         {
-            for (key, value) in values.chain(parameters.as_mut_vec().drain(..)) {
-                if let Some(current_value) = obj.lookup_mut(&key) {
-                    match (value, current_value) {
-                        (Value::Object(new_obj), Value::Object(existing_obj)) => {
-                            for (key, value) in new_obj.into_vec() {
-                                existing_obj.upsert(key, value);
+            let position = if is_link {
+                self.link_ids.position(objects, js_id, new_object)
+            } else {
+                let key = Key::Owned(js_id);
+                member_position(&mut self.key_indexes, (tag, None), objects, &key).unwrap_or_else(
+                    || {
+                        objects.insert_unchecked(key, new_object());
+                        objects.len() - 1
+                    },
+                )
+            };
+            if let Some(obj) = objects
+                .as_mut_vec()
+                .get_mut(position)
+                .and_then(|(_, object)| object.as_object_mut())
+            {
+                let addresses = self
+                    .participants_by_address
+                    .as_mut()
+                    .filter(|addresses| is_participant && position < addresses.indexed);
+                let old_address = addresses
+                    .as_ref()
+                    .and_then(|addresses| addresses.entry(obj, position));
+
+                for (key, value) in values.chain(parameters.as_mut_vec().drain(..)) {
+                    if let Some(current_value) = obj.lookup_mut(&key) {
+                        match (value, current_value) {
+                            (Value::Object(new_obj), Value::Object(existing_obj)) => {
+                                let set_tag = match &key {
+                                    Key::Property(property) => mem::discriminant(property),
+                                    Key::Borrowed(_) | Key::Owned(_) => tag,
+                                };
+                                for (key, value) in new_obj.into_vec() {
+                                    upsert_member(
+                                        &mut self.key_indexes,
+                                        (tag, Some((position, set_tag))),
+                                        existing_obj,
+                                        key,
+                                        value,
+                                    );
+                                }
+                            }
+                            (value, current_value) => {
+                                *current_value = value;
                             }
                         }
-                        (value, current_value) => {
-                            *current_value = value;
-                        }
+                    } else {
+                        obj.insert_unchecked(key, value);
                     }
-                } else {
-                    obj.insert_unchecked(key, value);
+                }
+
+                if let Some(addresses) = addresses {
+                    addresses.replace(old_address, addresses.entry(obj, position));
                 }
             }
         }
@@ -218,17 +259,70 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
         );
     }
 
-    pub(super) fn insert_recurrence_override(
+    pub(super) fn upsert_member(
         &mut self,
+        property: JSCalendarProperty<I>,
         key: Key<'static, JSCalendarProperty<I>>,
         value: Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
     ) {
-        self.entries
-            .entry(Key::Property(JSCalendarProperty::RecurrenceOverrides))
+        self.upsert_members(property, [(key, value)]);
+    }
+
+    pub(super) fn upsert_flags(
+        &mut self,
+        property: JSCalendarProperty<I>,
+        flags: impl IntoIterator<Item = Key<'static, JSCalendarProperty<I>>>,
+    ) {
+        self.upsert_members(
+            property,
+            flags.into_iter().map(|flag| (flag, Value::Bool(true))),
+        );
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn upsert_members(
+        &mut self,
+        property: JSCalendarProperty<I>,
+        members: impl IntoIterator<
+            Item = (
+                Key<'static, JSCalendarProperty<I>>,
+                Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+            ),
+        >,
+    ) {
+        let path = (mem::discriminant(&property), None);
+        if let Some(current) = self
+            .entries
+            .entry(Key::Property(property))
             .or_insert_with(Value::new_object)
             .as_object_mut()
-            .unwrap()
-            .upsert(key, value);
+        {
+            members.into_iter().for_each(|(key, value)| {
+                upsert_member(&mut self.key_indexes, path, current, key, value);
+            });
+        }
+    }
+
+    pub(super) fn insert_component(
+        &mut self,
+        property: JSCalendarProperty<I>,
+        jsid: Option<String>,
+        component: Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+    ) {
+        let path = (mem::discriminant(&property), None);
+        if let Some(components) = self
+            .entries
+            .entry(Key::Property(property))
+            .or_insert_with(Value::new_object)
+            .as_object_mut()
+        {
+            let number = components.len() + 1;
+            let mut key = Key::Owned(jsid.unwrap_or_else(|| format!("k{number}")));
+            if member_position(&mut self.key_indexes, path, components, &key).is_some() {
+                key = Key::Owned(format!("{}-{number}", key.to_string()));
+            }
+            components.insert_unchecked(key, component);
+        }
     }
 
     pub(super) fn add_period_conversion_prop(&mut self, converted_to: String) {
@@ -292,6 +386,7 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
 
     pub(super) fn into_object(
         mut self,
+        copy_budget: &mut CopyBudget,
     ) -> Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>> {
         let mut ical_obj = Map::from(Vec::new());
         if !self.ical_converted_properties.is_empty() {
@@ -415,9 +510,7 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
                         )))
                     )
             });
-        for (pointer, patch) in patches {
-            obj.apply_jsprop(pointer.as_slice(), patch);
-        }
+        obj.apply_jsprops(patches);
 
         if !self.recurrence_overrides.is_empty()
             && let Value::Object(base) = &mut obj
@@ -428,7 +521,7 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
                 None => Value::new_object(),
             };
             if let Value::Object(overrides) = &mut overrides {
-                let diff = OverrideDiff::new(base);
+                let mut diff = OverrideDiff::with_budget(base, mem::take(copy_budget));
                 let duration_key = Key::Property(JSCalendarProperty::Duration);
                 let mut slots = overrides
                     .as_vec()
@@ -450,7 +543,10 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
                     .collect::<AHashMap<_, _>>();
                 for (recurrence_id, recurrence) in self.recurrence_overrides {
                     let inherited = recurrence.inherited();
-                    let instance = recurrence.into_object().into_object().unwrap_or_default();
+                    let instance = recurrence
+                        .into_object(copy_budget)
+                        .into_object()
+                        .unwrap_or_default();
                     let mut patch = diff.diff(recurrence_id, instance, inherited);
                     match slots.entry(recurrence_id) {
                         Entry::Occupied(slot) => {
@@ -473,19 +569,19 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
                         }
                     }
                 }
+                *copy_budget = diff.into_budget();
             }
             base.insert_unchecked(overrides_key, overrides);
         }
 
-        for (pointer, patch) in override_patches {
-            obj.apply_jsprop(pointer.as_slice(), patch);
-        }
+        obj.apply_jsprops(override_patches);
 
         obj
     }
 
     pub(super) fn into_root_object(
         self,
+        copy_budget: &mut CopyBudget,
     ) -> Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>> {
         let has_version = matches!(
             self.component_type,
@@ -493,7 +589,7 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
                 | ICalendarComponentType::VEvent
                 | ICalendarComponentType::VTodo
         );
-        let mut obj = self.into_object();
+        let mut obj = self.into_object(copy_budget);
         if has_version && let Value::Object(map) = &mut obj {
             map.upsert(
                 Key::Property(JSCalendarProperty::Version),
@@ -644,20 +740,32 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
         });
     }
 
-    pub(super) fn find_participant_by_address(&self, address: &str) -> Option<String> {
-        self.entries
+    pub(super) fn find_participant_by_address(
+        &mut self,
+        address: &str,
+        copy_budget: &mut CopyBudget,
+    ) -> Option<String> {
+        let participants = self
+            .entries
             .get(&Key::Property(JSCalendarProperty::Participants))?
-            .as_object()?
-            .iter()
-            .find_map(|(key, value)| {
-                match value
-                    .as_object()?
-                    .lookup(&Key::Property(JSCalendarProperty::CalendarAddress))?
-                {
-                    Value::Str(value) if value == address => Some(key.to_string().into_owned()),
-                    _ => None,
-                }
-            })
+            .as_object()?;
+        let position = if participants.len() <= SCAN_LIMIT
+            || !mem::replace(&mut self.has_address_lookup, true)
+        {
+            participants
+                .iter()
+                .position(|(_, participant)| has_address(participant, address))
+        } else {
+            self.participants_by_address
+                .get_or_insert_default()
+                .find(participants, address)
+        }?;
+        participants
+            .as_vec()
+            .get(position)
+            .map(|(key, _)| key.to_string())
+            .filter(|id| id.len() <= MAX_UNCHARGED_ID_LENGTH || copy_budget.take(id.len()))
+            .map(Cow::into_owned)
     }
 
     #[inline]
@@ -670,6 +778,98 @@ impl<I: JSCalendarId, B: JSCalendarId> State<I, B> {
             .or_insert_with(|| Value::Object(Map::from(Vec::new())))
             .as_object_mut()
             .unwrap()
+    }
+}
+
+#[inline]
+fn member_position<P: Hash + Eq, I: JSCalendarId, B: JSCalendarId>(
+    indexes: &mut PositionIndexes<P>,
+    path: P,
+    members: &Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+    key: &Key<'static, JSCalendarProperty<I>>,
+) -> Option<usize> {
+    if members.len() <= SCAN_LIMIT {
+        members.key_position(key)
+    } else {
+        indexes.position(path, members.as_vec(), key)
+    }
+}
+
+#[inline]
+pub(super) fn upsert_member<P: Hash + Eq, I: JSCalendarId, B: JSCalendarId>(
+    indexes: &mut PositionIndexes<P>,
+    path: P,
+    members: &mut Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+    key: Key<'static, JSCalendarProperty<I>>,
+    value: Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+) {
+    if members.len() <= SCAN_LIMIT {
+        members.upsert(key, value);
+    } else {
+        indexes.upsert(path, members.as_mut_vec(), key, value);
+    }
+}
+
+fn calendar_address<'x, I: JSCalendarId, B: JSCalendarId>(
+    participant: &'x Map<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+) -> Option<&'x str> {
+    match participant.lookup(&Key::Property(JSCalendarProperty::CalendarAddress))? {
+        Value::Str(address) => Some(address.as_ref()),
+        _ => None,
+    }
+}
+
+fn has_address<I: JSCalendarId, B: JSCalendarId>(
+    participant: &Value<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+    address: &str,
+) -> bool {
+    participant
+        .as_object()
+        .and_then(calendar_address)
+        .is_some_and(|value| value == address)
+}
+
+impl AddressIndex {
+    fn entry<I: JSCalendarId, B: JSCalendarId>(
+        &self,
+        participant: &Map<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+        position: usize,
+    ) -> Option<(u64, usize)> {
+        calendar_address(participant).map(|address| (self.state.hash_one(address), position))
+    }
+
+    fn replace(&mut self, old: Option<(u64, usize)>, new: Option<(u64, usize)>) {
+        if old != new {
+            if let Some(old) = old {
+                self.positions.remove(&old);
+            }
+            self.positions.extend(new);
+        }
+    }
+
+    fn find<I: JSCalendarId, B: JSCalendarId>(
+        &mut self,
+        participants: &Map<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+        address: &str,
+    ) -> Option<usize> {
+        let participants = participants.as_vec();
+        for (position, (_, participant)) in participants.iter().enumerate().skip(self.indexed) {
+            let entry = participant
+                .as_object()
+                .and_then(|participant| self.entry(participant, position));
+            self.positions.extend(entry);
+        }
+        self.indexed = participants.len();
+
+        let hash = self.state.hash_one(address);
+        self.positions
+            .range((hash, 0)..=(hash, usize::MAX))
+            .map(|(_, position)| *position)
+            .find(|position| {
+                participants
+                    .get(*position)
+                    .is_some_and(|(_, participant)| has_address(participant, address))
+            })
     }
 }
 
@@ -800,7 +1000,7 @@ impl ConvertedTo {
 
 impl LinkIds {
     fn unique(&mut self, base: String) -> String {
-        let Some(mut suffix) = self.0.get(&base).map(|link| link.next_suffix) else {
+        let Some(mut suffix) = self.0.get_mut(&base).map(|link| link.next_suffix) else {
             return base;
         };
         let unique = loop {
@@ -816,28 +1016,25 @@ impl LinkIds {
         unique
     }
 
-    fn entry<'x, I: JSCalendarId, B: JSCalendarId>(
+    fn position<I: JSCalendarId, B: JSCalendarId>(
         &mut self,
-        links: &'x mut Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
+        links: &mut Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
         key: String,
         value: impl FnOnce() -> Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
-    ) -> Option<&'x mut Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>> {
-        let position = match self.0.get(&key) {
-            Some(link) => link.position,
-            None => {
-                let position = links.len();
-                links.insert_unchecked(Key::Owned(key.clone()), value());
-                self.0.insert(
-                    key,
-                    LinkId {
-                        position,
-                        next_suffix: 2,
-                    },
-                );
-                position
-            }
-        };
-        links.as_mut_vec().get_mut(position).map(|(_, value)| value)
+    ) -> usize {
+        if let Some(link) = self.0.get_mut(&key) {
+            return link.position;
+        }
+        let position = links.len();
+        links.insert_unchecked(Key::Owned(key.clone()), value());
+        self.0.push(
+            key,
+            LinkId {
+                position,
+                next_suffix: 2,
+            },
+        );
+        position
     }
 }
 
@@ -848,8 +1045,12 @@ impl ICalendar {
 }
 
 impl ICalendarEntry {
+    pub(super) fn member_id(&self, max_length: usize) -> Option<&str> {
+        self.jsid().filter(|jsid| jsid.len() <= max_length)
+    }
+
     pub fn participant_id(&self) -> Option<Cow<'_, str>> {
-        if let Some(jsid) = self.jsid() {
+        if let Some(jsid) = self.member_id(MAX_ID_LENGTH) {
             return Some(Cow::Borrowed(jsid));
         }
         match self.values.first()? {

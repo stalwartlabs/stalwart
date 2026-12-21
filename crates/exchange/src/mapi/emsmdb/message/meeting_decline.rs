@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -15,22 +15,27 @@ use crate::{
 use common::{Server, auth::AccessToken};
 use exchange_proto::{
     convert::{
-        ical::{MeetingMessage, ParticipationError, RecurrenceId, meeting_instance, meeting_uid},
+        ical::{
+            MeetingMessage, ParticipationError, RecurrenceId, meeting_instance,
+            meeting_instance_date, meeting_uid,
+        },
         model::{MessageContent, PropBag},
     },
+    ids::entryid::EntryId,
     mapi::prop::{OwnedPropValue, PropKeyRef, PropTag, PropType, tags},
 };
 use groupware::{
     cache::GroupwareCache,
     calendar::write::{EventWriteError, EventWriter, ItipMode},
 };
+use jiff::civil::Date;
 use trc::AddContext;
 use types::collection::SyncCollection;
 
 const ADDRESS_TYPE_SMTP: &str = "SMTP";
 
 #[derive(Debug)]
-enum Representing {
+pub(super) enum Representing {
     Mailbox,
     Principal(DirectoryRef),
     Smtp(String),
@@ -41,41 +46,91 @@ enum Representing {
 pub(super) struct DeclinedMeeting {
     uid: String,
     instance: Option<RecurrenceId>,
+    occurrence_date: Option<Date>,
     representing: Representing,
 }
 
+struct PersonTags {
+    address_type: PropTag,
+    email: PropTag,
+    entry_id: PropTag,
+    smtp: PropTag,
+}
+
+const SENT_REPRESENTING: PersonTags = PersonTags {
+    address_type: tags::SENT_REPRESENTING_ADDRESS_TYPE,
+    email: tags::SENT_REPRESENTING_EMAIL_ADDRESS,
+    entry_id: tags::SENT_REPRESENTING_ENTRY_ID,
+    smtp: tags::SENT_REPRESENTING_SMTP_ADDRESS,
+};
+const SENDER: PersonTags = PersonTags {
+    address_type: tags::SENDER_ADDRESS_TYPE,
+    email: tags::SENDER_EMAIL_ADDRESS,
+    entry_id: tags::SENDER_ENTRY_ID,
+    smtp: tags::SENDER_SMTP_ADDRESS,
+};
+
 impl Representing {
-    fn of(props: &PropBag) -> Self {
-        if let Some(principal) = bag_principal(
-            props,
-            tags::SENT_REPRESENTING_ADDRESS_TYPE,
-            tags::SENT_REPRESENTING_EMAIL_ADDRESS,
-            tags::SENT_REPRESENTING_ENTRY_ID,
-        ) {
+    pub(super) fn of(props: &PropBag) -> Self {
+        Self::person(props, &SENT_REPRESENTING)
+    }
+
+    pub(super) fn sender_of(props: &PropBag) -> Self {
+        Self::person(props, &SENDER)
+    }
+
+    fn person(props: &PropBag, person: &PersonTags) -> Self {
+        if let Some(principal) =
+            bag_principal(props, person.address_type, person.email, person.entry_id)
+        {
             return Representing::Principal(principal);
         }
         let unicode = |tag: PropTag| match props.get(PropKeyRef::Tag(tag.id()), PropType::Unicode) {
             Some(OwnedPropValue::Unicode(value)) => Some(&value[..]),
             _ => None,
         };
-        let smtp = unicode(tags::SENT_REPRESENTING_SMTP_ADDRESS).or_else(|| {
-            unicode(tags::SENT_REPRESENTING_ADDRESS_TYPE)
+        let smtp = unicode(person.smtp).or_else(|| {
+            unicode(person.address_type)
                 .filter(|kind| kind.eq_ignore_ascii_case(ADDRESS_TYPE_SMTP))
-                .and_then(|_| unicode(tags::SENT_REPRESENTING_EMAIL_ADDRESS))
+                .and_then(|_| unicode(person.email))
         });
         if let Some(smtp) = smtp {
             Representing::Smtp(smtp.to_owned())
-        } else if [
-            tags::SENT_REPRESENTING_ENTRY_ID,
-            tags::SENT_REPRESENTING_EMAIL_ADDRESS,
-        ]
-        .into_iter()
-        .any(|tag| props.get_any(PropKeyRef::Tag(tag.id())).is_some())
+        } else if let Some(smtp) = one_off_smtp(props, person.entry_id) {
+            Representing::Smtp(smtp)
+        } else if [person.entry_id, person.email]
+            .into_iter()
+            .any(|tag| props.get_any(PropKeyRef::Tag(tag.id())).is_some())
         {
             Representing::Unknown
         } else {
             Representing::Mailbox
         }
+    }
+
+    pub(super) fn is_owner(&self, account_id: u32, addresses: &[String]) -> bool {
+        match self {
+            Representing::Mailbox => true,
+            Representing::Principal(DirectoryRef::Account(id)) => *id == account_id,
+            Representing::Smtp(smtp) => addresses
+                .iter()
+                .any(|address| address.eq_ignore_ascii_case(smtp)),
+            Representing::Principal(_) | Representing::Unknown => false,
+        }
+    }
+}
+
+fn one_off_smtp(props: &PropBag, entry_id: PropTag) -> Option<String> {
+    let Some(OwnedPropValue::Binary(bytes)) =
+        props.get(PropKeyRef::Tag(entry_id.id()), PropType::Binary)
+    else {
+        return None;
+    };
+    match EntryId::decode(bytes).ok()? {
+        EntryId::OneOff(id) if id.address_type.eq_ignore_ascii_case(ADDRESS_TYPE_SMTP) => {
+            Some(id.email.into_owned())
+        }
+        _ => None,
     }
 }
 
@@ -86,7 +141,8 @@ impl DeclinedMeeting {
         }
         Some(DeclinedMeeting {
             uid: meeting_uid(&content.props)?.into_owned(),
-            instance: meeting_instance(&content.props).ok()?,
+            instance: meeting_instance(&content.props).ok().flatten(),
+            occurrence_date: meeting_instance_date(&content.props),
             representing: Representing::of(&content.props),
         })
     }
@@ -114,11 +170,9 @@ impl DeclinedMeeting {
             .account_info(account_id)
             .await
             .caused_by(trc::location!())?;
-        if let Representing::Smtp(smtp) = &self.representing
-            && !account_info
-                .addresses()
-                .iter()
-                .any(|address| address.eq_ignore_ascii_case(smtp))
+        if !self
+            .representing
+            .is_owner(account_id, account_info.addresses())
         {
             return Ok(());
         }
@@ -134,9 +188,12 @@ impl DeclinedMeeting {
                 calendar_id,
                 document_id,
                 instance: self.instance,
+                occurrence_date: self.occurrence_date,
                 reply: MeetingReply::Decline,
+                note: "",
                 itip: ItipMode::Suppress,
                 unchanged: UnchangedReply::Ignore,
+                proposal: None,
             };
             match respond_to_meeting(&writer, response)
                 .await

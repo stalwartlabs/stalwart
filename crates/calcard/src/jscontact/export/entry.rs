@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,6 +7,7 @@
 use crate::{
     common::{
         CalendarScale, IanaParse,
+        export::OutputBudget,
         parser::{Boolean, Timestamp},
     },
     jscontact::{JSContactId, JSContactProperty, JSContactValue, export::params::ParamValue},
@@ -22,6 +23,7 @@ impl VCardEntry {
     pub(super) fn import_converted_properties<I, B>(
         &mut self,
         props: Value<'_, JSContactProperty<I>, JSContactValue<I, B>>,
+        output: &mut OutputBudget,
     ) where
         I: JSContactId,
         B: JSContactId,
@@ -35,7 +37,7 @@ impl VCardEntry {
                     }
                 }
                 Key::Property(JSContactProperty::Parameters) => {
-                    self.import_jcard_params(value);
+                    self.import_jcard_params(value, output);
                 }
                 _ => {}
             }
@@ -45,6 +47,7 @@ impl VCardEntry {
     pub(super) fn import_jcard_params<I, B>(
         &mut self,
         params: Value<'_, JSContactProperty<I>, JSContactValue<I, B>>,
+        output: &mut OutputBudget,
     ) where
         I: JSContactId,
         B: JSContactId,
@@ -69,6 +72,9 @@ impl VCardEntry {
                 let mut name = key.to_ascii_uppercase();
 
                 while let Some(value) = values.next() {
+                    if !output.take(name.len()) {
+                        return;
+                    }
                     let name = if values.peek().is_some() {
                         name.clone()
                     } else {

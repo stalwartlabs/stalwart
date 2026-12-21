@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -158,6 +158,8 @@ impl CalendarFieldSet {
     pub const END_TIME_ZONE_ID: u64 = 1 << 48;
     pub const INTENDED_FREE_BUSY: u64 = 1 << 49;
     pub const ORIGINAL_START: u64 = 1 << 50;
+    pub const ATTACHMENTS: u64 = 1 << 52;
+    pub const EFFECTIVE_RIGHTS: u64 = 1 << 53;
     pub const OCCURRENCES: u64 = Self::FIRST_OCCURRENCE
         | Self::LAST_OCCURRENCE
         | Self::MODIFIED_OCCURRENCES
@@ -175,7 +177,9 @@ impl CalendarFieldSet {
         | Self::START_TIME_ZONE_ID
         | Self::END_TIME_ZONE_ID
         | Self::INTENDED_FREE_BUSY
-        | Self::ORIGINAL_START;
+        | Self::ORIGINAL_START
+        | Self::ATTACHMENTS
+        | Self::EFFECTIVE_RIGHTS;
     const DEFAULT: u64 = Self::ALL
         & !(Self::BODY
             | Self::START_TIME_ZONE
@@ -190,20 +194,23 @@ impl CalendarFieldSet {
             | Self::START_TIME_ZONE_ID
             | Self::END_TIME_ZONE_ID
             | Self::INTENDED_FREE_BUSY
-            | Self::ORIGINAL_START);
+            | Self::ORIGINAL_START
+            | Self::ATTACHMENTS
+            | Self::EFFECTIVE_RIGHTS);
     const GET_ONLY: u64 = Self::BODY
         | Self::REQUIRED
         | Self::OPTIONAL
         | Self::RESOURCES
         | Self::RECURRENCE
         | Self::OCCURRENCES
-        | Self::MIME_CONTENT;
+        | Self::MIME_CONTENT
+        | Self::ATTACHMENTS;
 
     pub fn from_shape(shape: &ItemShape<'_>) -> Self {
         let mut fields = match shape.base {
             BaseShape::IdOnly => Self::ID,
             BaseShape::Default => Self::DEFAULT,
-            BaseShape::AllProperties | BaseShape::PcxPeopleSearch => Self::ALL,
+            BaseShape::AllProperties => Self::ALL,
         };
         for path in &shape.additional {
             if let Path::Field(field) = path {
@@ -289,7 +296,13 @@ impl CalendarFieldSet {
     }
 
     pub const fn needs_content(self) -> bool {
-        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::BODY_TEXT) != 0
+        self.0
+            & !(Self::ID
+                | Self::PARENT
+                | Self::BODY_HTML
+                | Self::BODY_TEXT
+                | Self::EFFECTIVE_RIGHTS)
+            != 0
     }
 
     fn of_field(field: UnindexedField) -> u64 {
@@ -304,6 +317,8 @@ impl CalendarFieldSet {
             UnindexedField::ItemCategories => Self::CATEGORIES,
             UnindexedField::ItemImportance => Self::IMPORTANCE,
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
+            UnindexedField::ItemAttachments => Self::ATTACHMENTS,
+            UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
             UnindexedField::ItemReminderIsSet => Self::REMINDER_IS_SET,
             UnindexedField::ItemReminderMinutesBeforeStart => Self::REMINDER_MINUTES,
             UnindexedField::ItemReminderDueBy => Self::REMINDER_DUE_BY,

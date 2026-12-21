@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -348,7 +348,7 @@ impl RopContext<'_, '_> {
                 candidates.retain(|(_, item)| matches.contains(item.document_id()));
             }
             rows.reserve(candidates.len());
-            let mut current: Option<(u32, MessageParent, Vec<u8>)> = None;
+            let mut current: Option<(u32, MessageParent<'_>, Vec<u8>)> = None;
             for (container, item) in candidates {
                 let document_id = item.document_id();
                 let (parent, server_id) = match current {

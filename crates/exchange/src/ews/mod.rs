@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -52,7 +52,7 @@ use folder::{
     write::{create_folder, delete_folder, empty_folder, move_folder, update_folder},
 };
 use http_proto::{HttpRequest, HttpResponse, HttpSessionData, request::fetch_body};
-use hyper::{Method, StatusCode};
+use hyper::{Method, StatusCode, body::Body as _};
 use impersonation::{Impersonation, impersonate};
 use item::{
     attach::{create_attachment, delete_attachment},
@@ -114,14 +114,23 @@ impl EwsHandler for Server {
         if request.method() != Method::POST {
             return Ok(non_soap_response(request.method(), request.uri().path()));
         }
-        let Some(body) = fetch_body(
-            &mut request,
-            self.core.exchange.max_request_size,
-            session.session_id,
-        )
-        .await
-        else {
-            return Err(trc::LimitEvent::SizeRequest.into_err());
+        let max_size = self.core.exchange.max_request_size;
+        if let Some(declared) = request
+            .body()
+            .size_hint()
+            .exact()
+            .filter(|&declared| max_size != 0 && declared > max_size as u64)
+        {
+            trc::event!(
+                Limit(trc::LimitEvent::SizeRequest),
+                SpanId = session.session_id,
+                Size = declared,
+                Limit = max_size,
+            );
+            return Ok(HttpResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let Some(body) = fetch_body(&mut request, max_size, session.session_id).await else {
+            return Ok(HttpResponse::new(StatusCode::PAYLOAD_TOO_LARGE));
         };
         let version = server_version(self);
         let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
@@ -138,6 +147,16 @@ impl EwsHandler for Server {
                             EnvelopeWriter::begin(&mut out, &version, XmlDecl::Emit),
                             op,
                             &Status::error(code, err.description()),
+                        );
+                        ews_response(out)
+                    }
+                    ParseOutcome::UnknownOperation { request } => {
+                        EnvelopeWriter::begin(&mut out, &version, XmlDecl::Emit).unknown_operation(
+                            request,
+                            &Status::error(
+                                ResponseCode::ErrorInvalidOperation,
+                                UNSUPPORTED_OPERATION,
+                            ),
                         );
                         ews_response(out)
                     }
@@ -239,7 +258,7 @@ impl EwsHandler for Server {
             EwsRequest::RemoveDelegate(request) => {
                 remove_delegate(self, &ctx, caller, request).await
             }
-            EwsRequest::GetMailTips(request) => Ok(get_mail_tips(self, &ctx, request)),
+            EwsRequest::GetMailTips(request) => get_mail_tips(self, &ctx, caller, request).await,
             EwsRequest::GetPasswordExpirationDate(request) => {
                 get_password_expiration_date(self, &ctx, request).await
             }

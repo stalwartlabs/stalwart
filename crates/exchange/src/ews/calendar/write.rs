@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -25,7 +25,7 @@ use crate::{
     folders::{FolderNode, FolderWrites, SpecialFolder},
     groupware_write::{
         MeetingError, MeetingReply, MeetingResponse, UnchangedReply, event_failure, new_event,
-        new_uid, respond_to_meeting, store_failure,
+        new_uid, respond_to_meeting, set_note, store_failure,
     },
 };
 use calcard::icalendar::ICalendar;
@@ -34,7 +34,7 @@ use exchange_proto::{
     common::UtcSeconds,
     convert::ical::{
         MeetingRole, ParticipationError, RecurrenceId, event_meeting_role, exclude_event_instance,
-        force_reply, is_event_excluded, set_participation,
+        force_reply, force_update, is_event_excluded, set_participation,
     },
     ews::{
         Status,
@@ -47,7 +47,7 @@ use exchange_proto::{
         },
     },
 };
-use groupware::scheduling::itip::itip_assign_organizer;
+use groupware::scheduling::{ItipError, counter::TimeProposal, itip::itip_assign_organizer};
 use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,12 +123,7 @@ impl CalendarWriter<'_, CalendarFieldSet> {
             return Ok(Err(edit_error(err)));
         }
         let options = self.items.options();
-        let organizer = self
-            .items
-            .account_info(self.server)
-            .await?
-            .addresses()
-            .first();
+        let owner = self.items.account_info(self.server).await?.addresses();
         let maker = self.copy_maker(send).await?;
         let mut resolved = None;
         let mut edited = None;
@@ -139,8 +134,11 @@ impl CalendarWriter<'_, CalendarFieldSet> {
                 let previous = maker.as_ref().map(|_| ical.clone());
                 edit.apply(ical, instance.map(|(_, id)| id), &options)
                     .map_err(edit_error)?;
-                if let Some(organizer) = organizer {
+                if let Some(organizer) = owner.first() {
                     itip_assign_organizer(ical, organizer);
+                }
+                if send.updates_all() && event_meeting_role(ical, owner) == MeetingRole::Organizer {
+                    force_update(ical, owner, instance.map(|(_, id)| id));
                 }
                 edited = previous.map(|previous| (ical.clone(), previous));
                 Ok(())
@@ -160,6 +158,8 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         event: GroupwareRef,
         scope: EventScope,
         reply: MeetingReply,
+        note: &str,
+        proposal: Option<TimeProposal>,
         send: MeetingSend,
     ) -> trc::Result<Result<SentCopies, ItemError>> {
         let maker = self.copy_maker(send).await?;
@@ -188,11 +188,20 @@ impl CalendarWriter<'_, CalendarFieldSet> {
             (Some(maker), Some((previous, before))) => {
                 let mut ical = previous.clone();
                 match set_participation(&mut ical, maker.owner(), instance, reply.status()) {
-                    Ok(true) => maker.updated(ical, &previous, before, before.tag),
-                    Ok(false) if force_reply(&mut ical, maker.owner(), instance) => {
-                        maker.updated(ical, &previous, before, before.tag)
+                    Ok(changed) => {
+                        let noted = set_note(&mut ical, instance, note);
+                        if let Some(proposal) = &proposal {
+                            maker.proposed(ical, instance, proposal, before)
+                        } else if force_reply(&mut ical, maker.owner(), instance)
+                            || changed
+                            || noted
+                        {
+                            maker.updated(ical, &previous, before, before.tag)
+                        } else {
+                            SentCopies::default()
+                        }
                     }
-                    Ok(false) | Err(_) => SentCopies::default(),
+                    Err(_) => SentCopies::default(),
                 }
             }
             _ => SentCopies::default(),
@@ -201,9 +210,12 @@ impl CalendarWriter<'_, CalendarFieldSet> {
             calendar_id: event.container,
             document_id: event.document_id,
             instance,
+            occurrence_date: None,
             reply,
+            note,
             itip: send.itip(),
             unchanged: UnchangedReply::Apply,
+            proposal,
         };
         let writer = self.event_writer().await?;
         Ok(match respond_to_meeting(&writer, response).await {
@@ -323,9 +335,14 @@ fn meeting_error(err: MeetingError, reply: MeetingReply) -> trc::Result<ItemErro
         MeetingError::Participation(ParticipationError::NotAttendee) => ItemError::Unsupported,
         MeetingError::Participation(ParticipationError::NotRecurring) => ItemError::NotFound,
         MeetingError::Participation(ParticipationError::NoInstance) => ItemError::OccurrenceDeleted,
-        MeetingError::Participation(ParticipationError::Unsupported) | MeetingError::TooLarge => {
-            ItemError::ItemSave
+        MeetingError::Counter(ItipError::InvalidProposal) => ItemError::EndBeforeStart,
+        MeetingError::Counter(ItipError::OrganizerIsLocalAddress) => {
+            ItemError::OrganizerResponse(reply)
         }
+        MeetingError::Counter(ItipError::NotOrganizerNorAttendee) => ItemError::Unsupported,
+        MeetingError::Participation(ParticipationError::Unsupported)
+        | MeetingError::TooLarge
+        | MeetingError::Counter(_) => ItemError::ItemSave,
         MeetingError::Write(err) => failure_error(event_failure(err)?),
     })
 }

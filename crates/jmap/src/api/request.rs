@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -103,7 +103,8 @@ impl RequestHandler for Server {
             access_token.session_state(),
             request.created_ids,
             request.method_calls.len(),
-        );
+        )
+        .with_max_objects_in_set(self.core.jmap.set_max_objects);
 
         for mut call in request.method_calls {
             // Resolve result and id references
@@ -757,13 +758,17 @@ impl RequestHandler for Server {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
                     access_token.assert_has_access(req.account_id, Collection::ContactCard)?;
 
-                    self.contact_card_parse(*req, access_token).await?.into()
+                    self.contact_card_parse(*req, access_token, reservation)
+                        .await?
+                        .into()
                 }
                 ParseRequestMethod::CalendarEvent(mut req) => {
                     resolve_account_id(&mut req.account_id, method_name.obj, access_token)?;
                     access_token.assert_has_access(req.account_id, Collection::CalendarEvent)?;
 
-                    self.calendar_event_parse(*req, access_token).await?.into()
+                    self.calendar_event_parse(*req, access_token, reservation)
+                        .await?
+                        .into()
                 }
             },
             RequestMethod::MdnSend(mut req) => {

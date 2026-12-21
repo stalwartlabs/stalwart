@@ -1,12 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{RowContent, TableRow, decode_restriction, references};
 use crate::{
-    ews::calendar::invitation::within_limit,
+    ews::{calendar::invitation::within_limit, config::work_hours_current},
     folders::FolderNode,
     mapi::{
         emsmdb::{
@@ -43,7 +43,7 @@ use email::{
     cache::email::MessageCacheAccess,
     message::{
         messagedata::{EmailMessageData, MetadataForm, MetadataValue},
-        metadata::{MetadataRow, view::PartView},
+        metadata::{AddressHeader, MetadataRow, Occurrence, view::PartView},
     },
 };
 use exchange_proto::{
@@ -68,7 +68,6 @@ use types::{
     type_state::DataType,
 };
 
-const METHOD_REPLY: &str = "REPLY";
 const TNEF_ENVELOPE_FETCH: usize = 1024 * 1024;
 
 const STATE_COLUMNS: [PropId; 18] = [
@@ -258,7 +257,9 @@ impl RopContext<'_, '_> {
                     kind,
                     id: container,
                 };
-                for document_id in resources.children_ids(container) {
+                let mut document_ids = resources.children_ids(container).collect::<Vec<_>>();
+                document_ids.sort_unstable();
+                for document_id in document_ids {
                     if rights.hides(&resources, document_id) {
                         continue;
                     }
@@ -306,27 +307,53 @@ impl RopContext<'_, '_> {
         let parent_ids = MessageParent::new(&guids, &mailbox.exchange, folder);
         let named = AccountNamedProps::new(&mailbox.exchange);
         let with_content = content != RowContent::Keys || kind == FaiKind::Normal;
+        let mut due = match kind {
+            FaiKind::Associated => self.work_hours_target(mailbox_id, fai_folder).await?,
+            FaiKind::Normal => None,
+        };
         let mut rows = Vec::new();
-        self.request
-            .server
-            .fai_messages(mailbox_id, fai_folder, |id, fai| {
-                if FaiKind::from(&fai.kind) != kind {
-                    return Ok(true);
-                }
-                let id = MapiId::new(IdSpace::Fai, id);
-                let key = id.counter();
-                let mut bag = PropBag::default();
-                push_message_ids(&mut bag, &guids, &parent_ids, id);
-                push_row_instance(&mut bag, id);
-                if with_content {
-                    push_scoped_content(&mut bag, &fai_props(fai).props, &named, ContentScope::Row);
-                }
-                rows.push(TableRow { key, bag });
-                Ok(true)
-            })
-            .await
-            .caused_by(trc::location!())?;
-        Ok(rows)
+        loop {
+            let mut current = None;
+            self.request
+                .server
+                .fai_messages(mailbox_id, fai_folder, |id, fai| {
+                    if FaiKind::from(&fai.kind) != kind {
+                        return Ok(true);
+                    }
+                    if let Some(hours) = &due
+                        && current.is_none()
+                    {
+                        current = work_hours_current(fai, hours);
+                    }
+                    let id = MapiId::new(IdSpace::Fai, id);
+                    let key = id.counter();
+                    let mut bag = PropBag::default();
+                    push_message_ids(&mut bag, &guids, &parent_ids, id);
+                    push_row_instance(&mut bag, id);
+                    if with_content {
+                        push_scoped_content(
+                            &mut bag,
+                            &fai_props(fai).props,
+                            &named,
+                            ContentScope::Row,
+                        );
+                    }
+                    rows.push(TableRow { key, bag });
+                    Ok(true)
+                })
+                .await
+                .caused_by(trc::location!())?;
+            let Some(hours) = due.take().filter(|_| current != Some(true)) else {
+                return Ok(rows);
+            };
+            if !self
+                .refresh_work_hours(mailbox_id, fai_folder, &hours)
+                .await
+            {
+                return Ok(rows);
+            }
+            rows.clear();
+        }
     }
 
     pub async fn complete_rows(
@@ -586,15 +613,15 @@ impl RopContext<'_, '_> {
         else {
             return Ok(None);
         };
-        if !method.trim().eq_ignore_ascii_case(METHOD_REPLY) {
-            return Ok(calendar_part_class(method, None));
+        if !hashify::set_ignore_case!(method.trim().as_bytes(), "REPLY", "COUNTER") {
+            return Ok(calendar_part_class(method, None, None));
         }
         let server = self.request.server;
         let Some(range) = meta
             .blob_range(part.body_range())
             .filter(|_| within_limit(&part, server.core.groupware.itip_inbound_max_ical_size))
         else {
-            return Ok(calendar_part_class(method, None));
+            return Ok(calendar_part_class(method, None, None));
         };
         let size = u64::try_from(range.len()).ok();
         let body = match server.fetch_blob(&meta.blob_hash(), range, size).await {
@@ -610,7 +637,7 @@ impl RopContext<'_, '_> {
             }
         };
         let Some(body) = body else {
-            return Ok(calendar_part_class(method, None));
+            return Ok(calendar_part_class(method, None, None));
         };
         let (decoded, _) = part.encoding().decode_checked(&body);
         let charset = part
@@ -618,7 +645,13 @@ impl RopContext<'_, '_> {
             .and_then(|label| Charset::from_label(label.as_bytes()))
             .unwrap_or_default();
         let (text, _) = charset.decode_checked(&decoded);
-        Ok(calendar_part_class(method, Some(text.as_ref())))
+        let sender = meta
+            .root()
+            .envelope()
+            .addresses(AddressHeader::From, Occurrence::Last)
+            .mailboxes()
+            .find_map(|mailbox| mailbox.address);
+        Ok(calendar_part_class(method, Some(text.as_ref()), sender))
     }
 
     async fn merge_tnef(

@@ -1,9 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+pub mod files;
 pub mod find;
 pub mod items;
 pub mod write;
@@ -12,17 +13,19 @@ use super::{
     filter::{Filter, FilterProp, PropValue, UnsupportedFilter},
     item::find::{SortKey, sort_key},
 };
-use crate::{contact_group::is_archived_group, store::FolderKind};
+use crate::{
+    contact_group::is_archived_group, groupware_write::event_send_state, store::FolderKind,
+};
 use bytes::Bytes;
-use calcard::{icalendar::ICalendar, vcard::VCard};
+use calcard::{common::timezone::Tz, icalendar::ICalendar, vcard::VCard};
 use common::Server;
 use exchange_proto::{
     convert::{
         ConvertError,
         context::{ConvertOptions, NoDirectory},
         ical::{
-            EventOccurrences, EventParts, event_mime_text, event_occurrences,
-            event_parts_to_message, task_to_message,
+            EventAttachmentRef, EventOccurrences, EventParts, SendState, event_attachments,
+            event_mime_text, event_occurrences, event_parts_to_message, task_to_message,
         },
         model::{MessageContent, PropBag},
         vcard::{contact_to_message, distlist_to_message, is_contact_group},
@@ -37,7 +40,7 @@ use exchange_proto::{
 };
 use groupware::{
     calendar::{
-        CalendarEventContent,
+        CalendarEvent, CalendarEventContent,
         attendee_view::AttendeeView,
         identity::CalendarAddresses,
         privacy::{EventPrivacy, ICalendarPrivacy},
@@ -155,7 +158,9 @@ impl GroupwareKind {
         content: &Archive<ArchiveBytes>,
         view: EventView,
         parts: EventParts,
+        send: SendState,
         options: &ConvertOptions<'_>,
+        zone: Tz,
     ) -> Option<Converted> {
         let converted = match self {
             GroupwareKind::Contact => content
@@ -164,13 +169,18 @@ impl GroupwareKind {
             GroupwareKind::Task => content
                 .deserialize::<CalendarEventContent>()
                 .map(|content| view.apply(content.data.event))
-                .map(|ical| task_to_message(&ical, options).map(Converted::plain)),
+                .map(|ical| {
+                    task_to_message(&ical, options, zone).map(|content| Converted {
+                        files: item_files(&ical),
+                        ..Converted::plain(content)
+                    })
+                }),
             GroupwareKind::Event => content
                 .deserialize::<CalendarEventContent>()
                 .map(|content| view.apply(content.data.event))
                 .map(|event| {
                     let ical = &event;
-                    event_parts_to_message(ical, None, parts, &NoDirectory, options).map(
+                    event_parts_to_message(ical, None, parts, send, &NoDirectory, options).map(
                         |message| Converted {
                             content: message,
                             occurrences: parts
@@ -182,6 +192,7 @@ impl GroupwareKind {
                             mime: parts
                                 .has(EventParts::MIME)
                                 .then(|| Bytes::from(event_mime_text(ical))),
+                            files: item_files(ical),
                         },
                     )
                 }),
@@ -259,6 +270,14 @@ pub(crate) struct Converted {
     pub content: MessageContent,
     pub occurrences: Option<Box<EventOccurrences>>,
     pub mime: Option<Bytes>,
+    pub files: Vec<ItemFile>,
+}
+
+pub(crate) struct ItemFile {
+    pub reference: EventAttachmentRef,
+    pub name: Option<Box<str>>,
+    pub content_type: Option<Box<str>>,
+    pub size: usize,
 }
 
 impl Converted {
@@ -267,13 +286,25 @@ impl Converted {
             content,
             occurrences: None,
             mime: None,
+            files: Vec::new(),
         }
     }
 }
 
+pub(crate) fn item_files(ical: &ICalendar) -> Vec<ItemFile> {
+    event_attachments(ical)
+        .map(|file| ItemFile {
+            reference: file.reference(),
+            name: file.name.map(Box::from),
+            content_type: file.content_type.map(Box::from),
+            size: file.data.len(),
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(crate) struct VersionedArchives {
-    versions: Vec<(u32, u64)>,
+    versions: Vec<(u32, u64, SendState)>,
     contents: Vec<(u32, Archive<ArchiveBytes>)>,
 }
 
@@ -301,9 +332,12 @@ impl VersionedArchives {
                     &[(content, documents), (Field::ARCHIVE, documents)],
                     |field, document_id, archive| {
                         if field == Field::ARCHIVE {
-                            archives
-                                .versions
-                                .push((document_id, change_id_of(archive.version)));
+                            archives.versions.push((
+                                document_id,
+                                change_id_of(archive.version),
+                                archived_send_state(collection, &archive)
+                                    .unwrap_or(SendState::Unrecorded),
+                            ));
                         } else {
                             archives.contents.push((document_id, archive));
                         }
@@ -320,9 +354,11 @@ impl VersionedArchives {
                     Field::ARCHIVE,
                     documents,
                     |document_id, archive| {
-                        archives
-                            .versions
-                            .push((document_id, change_id_of(archive.version)));
+                        archives.versions.push((
+                            document_id,
+                            change_id_of(archive.version),
+                            SendState::Unrecorded,
+                        ));
                         Ok(true)
                     },
                 )
@@ -331,7 +367,7 @@ impl VersionedArchives {
         }
         archives
             .versions
-            .sort_unstable_by_key(|(document_id, _)| *document_id);
+            .sort_unstable_by_key(|(document_id, ..)| *document_id);
         archives
             .contents
             .sort_unstable_by_key(|(document_id, _)| *document_id);
@@ -339,11 +375,20 @@ impl VersionedArchives {
     }
 
     pub fn change_id(&self, document_id: u32) -> Option<u64> {
+        self.version(document_id)
+            .map(|(_, change_id, _)| *change_id)
+    }
+
+    pub fn send_state(&self, document_id: u32) -> SendState {
+        self.version(document_id)
+            .map_or(SendState::Unrecorded, |(.., send)| *send)
+    }
+
+    fn version(&self, document_id: u32) -> Option<&(u32, u64, SendState)> {
         self.versions
-            .binary_search_by_key(&document_id, |(document_id, _)| *document_id)
+            .binary_search_by_key(&document_id, |(document_id, ..)| *document_id)
             .ok()
             .and_then(|position| self.versions.get(position))
-            .map(|(_, change_id)| *change_id)
     }
 
     pub fn content(&self, document_id: u32) -> Option<&Archive<ArchiveBytes>> {
@@ -352,6 +397,20 @@ impl VersionedArchives {
             .ok()
             .and_then(|position| self.contents.get(position))
             .map(|(_, content)| content)
+    }
+}
+
+pub(crate) fn archived_send_state(
+    collection: Collection,
+    archive: &Archive<ArchiveBytes>,
+) -> trc::Result<SendState> {
+    if collection == Collection::CalendarEvent {
+        archive
+            .unarchive::<CalendarEvent>()
+            .map(event_send_state)
+            .caused_by(trc::location!())
+    } else {
+        Ok(SendState::Unrecorded)
     }
 }
 

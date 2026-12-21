@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -57,6 +57,7 @@ where
             .into_object()
             .ok_or(ExportError::NotGroup)?
             .into_vec();
+        state.output = context.output;
         state.vcard.entries.reserve(
             properties
                 .iter()
@@ -711,6 +712,9 @@ where
                                             .and_then(|part| part.get(*value as usize))
                                         {
                                             if prev_value {
+                                                if !state.output.take(default_separator.len()) {
+                                                    break;
+                                                }
                                                 full.push_str(default_separator);
                                             }
                                             full.push_str(component);
@@ -1242,12 +1246,11 @@ where
                             }
 
                             if let Some(timezone) = timezone {
-                                if state.converted_props.iter().any(|(prop, _)| {
-                                    prop.len() == 3
-                                        && prop[0] == Key::Property(JSContactProperty::Addresses)
-                                        && prop[1] == name
-                                        && prop[2] == Key::Property(JSContactProperty::TimeZone)
-                                }) {
+                                if state.has_converted(
+                                    JSContactProperty::Addresses,
+                                    &name,
+                                    JSContactProperty::TimeZone,
+                                ) {
                                     state.insert_vcard(
                                         &[
                                             JSContactProperty::Addresses,
@@ -1269,12 +1272,11 @@ where
                             }
 
                             if let Some(geo) = geo {
-                                if state.converted_props.iter().any(|(prop, _)| {
-                                    prop.len() == 3
-                                        && prop[0] == Key::Property(JSContactProperty::Addresses)
-                                        && prop[1] == name
-                                        && prop[2] == Key::Property(JSContactProperty::Coordinates)
-                                }) {
+                                if state.has_converted(
+                                    JSContactProperty::Addresses,
+                                    &name,
+                                    JSContactProperty::Coordinates,
+                                ) {
                                     state.insert_vcard(
                                         &[
                                             JSContactProperty::Addresses,
@@ -2140,6 +2142,8 @@ where
                     .with_value(String::new()),
             );
         }
+
+        state.output.check()?;
 
         context.into_result(state.into_vcard())
     }

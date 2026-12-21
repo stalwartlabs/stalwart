@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -69,6 +69,19 @@ impl Streams {
             }
         }
         streams
+    }
+
+    pub(super) fn xml_from_stored(properties: &[ArchivedExchangeProperty]) -> Option<Bytes> {
+        let key = encode_key(PropKeyRef::Tag(tags::ROAMING_XML_STREAM.id()));
+        properties
+            .iter()
+            .find(|property| property.key.as_slice() == key.as_slice())
+            .and_then(
+                |property| match OwnedPropValue::read_canonical(property.value.as_slice()) {
+                    Some((OwnedPropValue::Binary(bytes), [])) => Some(bytes),
+                    _ => None,
+                },
+            )
     }
 
     fn datatypes(&self) -> u32 {

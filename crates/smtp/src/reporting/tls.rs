@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -380,9 +380,17 @@ pub(crate) async fn complete_tls_report(
     report.report.organization_name = server
         .eval_if::<String, _>(&config.org_name, &domain, arena, span_id)
         .await;
-    report.report.contact_info = server
+    report.report.contact_info = match server
         .eval_if::<String, _>(&config.contact_info, &domain, arena, span_id)
-        .await;
+        .await
+        .filter(|contact| !contact.is_empty())
+    {
+        Some(contact) => Some(contact),
+        None => server
+            .eval_if::<String, _>(&server.core.smtp.report.submitter, &domain, arena, span_id)
+            .await
+            .map(|submitter| format!("postmaster@{submitter}")),
+    };
 }
 
 pub(crate) fn tls_report_policy(event: &TlsEvent) -> TlsReportPolicy {

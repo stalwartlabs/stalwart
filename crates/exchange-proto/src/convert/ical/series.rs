@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -15,13 +15,18 @@ use calcard::{
         ICalendarRecurrenceRule, ICalendarValue, timezone::TzResolver,
     },
 };
-use jiff::{SignedDuration, Timestamp, civil::DateTime};
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{Date, DateTime, Time},
+};
 
 use super::RecurrenceId;
 
 pub(super) const MAX_INSTANCE_SCAN: usize = 1 << 16;
 pub(super) const MAX_RECURRENCE_RULES: usize = 4;
 const SECONDS_PER_DAY: i64 = 86_400;
+const TEXT_DATE_TIME: &str = "%Y%m%dT%H%M%S";
+const TEXT_DATE: &str = "%Y%m%d";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TimeForm {
@@ -120,6 +125,27 @@ impl<'c> Series<'c> {
 
     pub fn resolve_first(&self, entry: &ICalendarEntry) -> Option<ZonedDateTime> {
         self.resolve(entry, first_date_time(entry)?)
+    }
+
+    pub fn resolve_any(&self, entry: &ICalendarEntry) -> Option<ZonedDateTime> {
+        if let Some(value) = first_date_time(entry) {
+            return self.resolve(entry, value);
+        }
+        let text = entry.values.first()?.as_text()?.trim();
+        if let Some(local) = text.strip_suffix(['Z', 'z']) {
+            return Tz::UTC.from_local(DateTime::strptime(TEXT_DATE_TIME, local).ok()?);
+        }
+        let zone = entry
+            .tz_id()
+            .and_then(|id| self.resolver.resolve(id))
+            .unwrap_or(self.tz);
+        let local = match DateTime::strptime(TEXT_DATE_TIME, text) {
+            Ok(local) => local,
+            Err(_) => Date::strptime(TEXT_DATE, text)
+                .ok()?
+                .to_datetime(Time::midnight()),
+        };
+        zone.from_local(local)
     }
 
     pub fn recurrence_id(&self, component: &ICalendarComponent) -> Option<RecurrenceId> {
@@ -233,17 +259,12 @@ impl<'c> Series<'c> {
             .is_some_and(|master| recurrence_rules(master).nth(MAX_RECURRENCE_RULES).is_some())
     }
 
-    pub fn nth_instance(&self, index: usize) -> Option<RecurrenceId> {
+    pub fn nth_rule_instance(&self, index: usize) -> Option<RecurrenceId> {
         let position = index.checked_sub(1)?;
         let master = self.master.and_then(|index| self.component(index))?;
         let span = self.span(master)?;
-        let mut members: Vec<Timestamp> = self
-            .dates(master, &ICalendarProperty::Rdate)
-            .take(MAX_INSTANCE_SCAN)
-            .map(|zoned| zoned.to_timestamp())
-            .collect();
-        let mut recurring = !members.is_empty();
-        members.push(span.start.to_timestamp());
+        let mut members = vec![span.start.to_timestamp()];
+        let mut recurring = false;
         for rule in recurrence_rules(master).take(MAX_RECURRENCE_RULES) {
             let Ok(rule) = RRule::from_ical(rule, span.start, span.all_day) else {
                 continue;
@@ -309,6 +330,25 @@ impl<'c> Series<'c> {
         ids.retain(|id| {
             members.binary_search(&id.0).is_ok() && excluded.binary_search(&id.0).is_err()
         });
+    }
+
+    pub fn occurrence_on(&self, date: Date) -> Option<RecurrenceId> {
+        if let Some((_, _, id)) = self.overrides().find(|(_, component, _)| {
+            component
+                .property(&ICalendarProperty::RecurrenceId)
+                .and_then(|entry| self.resolve_first(entry))
+                .is_some_and(|zoned| zoned.naive_local().date() == date)
+        }) {
+            return Some(id);
+        }
+        let master = self.master.and_then(|index| self.component(index))?;
+        let span = self.span(master)?;
+        if self.tz.is_floating() && !span.all_day {
+            return None;
+        }
+        let start = span.start.naive_local().time();
+        let id = RecurrenceId(self.tz.from_local(date.to_datetime(start))?.to_timestamp());
+        (self.excluded(id) || self.is_instance(id)).then_some(id)
     }
 
     pub fn at(&self, instant: Timestamp) -> ZonedDateTime {

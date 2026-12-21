@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -16,7 +16,7 @@ use super::{
         max_heartbeat,
         watch::{Probe, WatchProbes},
     },
-    wait::{ChangeWait, WaitOutcome},
+    wait::{ChangeWait, Settled, WaitOutcome},
 };
 use crate::{
     folders::{
@@ -176,27 +176,10 @@ impl EasPingCommand for Server {
         let mut probes = WatchProbes::default();
         let mut changed = Vec::new();
         for (slot, folder) in watched.iter().enumerate() {
-            let (container, class) = match folder.source {
-                Source::Mailbox(mailbox) => (mailbox, Class::Email),
-                Source::Groupware(container, target) => (container, target.kind.class()),
-                Source::Unwatched => continue,
-            };
-            let Some(scoped) = ctx.scoped(folder.owner) else {
-                return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED));
-            };
-            let prepared =
-                prepare_probe(self, &scoped, container, &KeyInput::Current, &[], class).await?;
-            match (prepared, folder.source) {
-                (Prepared::Ready(probe), Source::Groupware(_, target)) => probes.push(
-                    scoped.account_id,
-                    slot,
-                    Probe::Groupware(GroupwareProbe::new(target, probe)),
-                ),
-                (Prepared::Ready(probe), _) => {
-                    probes.push(scoped.account_id, slot, Probe::Mail(probe))
-                }
-                (Prepared::NotPrimed, _) => changed.push(folder.collection_id.as_str()),
-                (Prepared::InvalidKey, _) => {}
+            match watch_probe(self, ctx, folder, slot, &mut probes).await? {
+                Some(Watch::Probed) => {}
+                Some(Watch::NotPrimed) => changed.push(folder.collection_id.as_str()),
+                None => return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED)),
             }
         }
         wait.watch(probes.account_ids());
@@ -227,8 +210,68 @@ impl EasPingCommand for Server {
                 WaitOutcome::Changed(types) => woken = types,
                 WaitOutcome::Expired => return Ok(respond(PingStatus::EXPIRED)),
             }
+            let written = match wait.settle().await {
+                Settled::Written(written) => written,
+                Settled::Unwritten => continue,
+                Settled::Expired => return Ok(respond(PingStatus::EXPIRED)),
+            };
+            for (slot, folder) in watched.iter().enumerate() {
+                if !folder.source.container().is_some_and(|container| {
+                    written.contains(&(folder.owner.account_id(ctx.device_account), container))
+                }) {
+                    continue;
+                }
+                match watch_probe(self, ctx, folder, slot, &mut probes).await? {
+                    Some(Watch::Probed) => {}
+                    Some(Watch::NotPrimed) => changed.push(folder.collection_id.as_str()),
+                    None => return Ok(respond(PingStatus::FOLDER_SYNC_REQUIRED)),
+                }
+            }
         }
     }
+}
+
+enum Watch {
+    Probed,
+    NotPrimed,
+}
+
+impl Source {
+    fn container(self) -> Option<FolderRef> {
+        match self {
+            Source::Mailbox(container) | Source::Groupware(container, _) => Some(container),
+            Source::Unwatched => None,
+        }
+    }
+}
+
+async fn watch_probe(
+    server: &Server,
+    ctx: &EasContext<'_>,
+    folder: &Watched,
+    slot: usize,
+    probes: &mut WatchProbes,
+) -> trc::Result<Option<Watch>> {
+    let (container, class) = match folder.source {
+        Source::Mailbox(mailbox) => (mailbox, Class::Email),
+        Source::Groupware(container, target) => (container, target.kind.class()),
+        Source::Unwatched => return Ok(Some(Watch::Probed)),
+    };
+    let Some(scoped) = ctx.scoped(folder.owner) else {
+        return Ok(None);
+    };
+    let probe = match prepare_probe(server, &scoped, container, &KeyInput::Current, &[], class)
+        .await?
+    {
+        Prepared::Ready(probe) => match folder.source {
+            Source::Groupware(_, target) => Probe::Groupware(GroupwareProbe::new(target, probe)),
+            _ => Probe::Mail(probe),
+        },
+        Prepared::NotPrimed => return Ok(Some(Watch::NotPrimed)),
+        Prepared::InvalidKey => return Ok(Some(Watch::Probed)),
+    };
+    probes.set(scoped.account_id, slot, probe);
+    Ok(Some(Watch::Probed))
 }
 
 fn watched_folders(

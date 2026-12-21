@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,7 +14,7 @@ use crate::{
     mapi::text::decode_text,
 };
 use exchange_proto::mapi::{
-    nspi::{NspiStatus, Stat, tags::ANR},
+    nspi::{MinimalId, NspiStatus, Stat, tags::ANR},
     prop::{CodePage, PropTag},
     restriction::{RelOp, Restriction, RestrictionNode},
 };
@@ -22,6 +22,7 @@ use std::{borrow::Cow, cmp::Ordering};
 
 const GAL_CONTAINER: u32 = 0;
 pub const ROOMS_CONTAINER: u32 = 0xFFFF_FFE8;
+pub const ORGANIZATION_MID: MinimalId = MinimalId(0xFFFF_FFE0);
 pub const ROOMS_CONTAINER_DN: &str = "/guid=5354414C5741525452524F4F4D533031";
 const FL_SUBSTRING: u32 = 0x0001;
 const FL_PREFIX: u32 = 0x0002;

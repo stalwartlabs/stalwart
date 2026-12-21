@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -28,6 +28,7 @@ use serde::Serializer;
 use std::{
     borrow::Cow,
     fmt::{self, Write},
+    hash::{Hash, Hasher},
     mem::discriminant,
     ops::RangeInclusive,
     str::{FromStr, from_utf8},
@@ -298,6 +299,18 @@ impl<I: JSCalendarId> jmap_tools::Property for JSCalendarProperty<I> {
     }
 
     #[inline]
+    fn key_hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            JSCalendarProperty::DateTime(dt) => StackText::<VALUE_TEXT>::hash(
+                state,
+                |text| dt.push_rfc3339(text),
+                || dt.to_rfc3339().into(),
+            ),
+            _ => self.to_cow().hash(state),
+        }
+    }
+
+    #[inline]
     fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             JSCalendarProperty::DateTime(_)
@@ -484,6 +497,21 @@ impl<const N: usize> StackText<N> {
         match push(&mut text).ok().and_then(|()| text.as_str()) {
             Some(text) => serializer.serialize_str(text),
             None => serializer.serialize_str(&fallback()),
+        }
+    }
+
+    fn hash<H: Hasher>(
+        state: &mut H,
+        push: impl FnOnce(&mut Self) -> fmt::Result,
+        fallback: impl FnOnce() -> Cow<'static, str>,
+    ) {
+        let mut text = StackText {
+            len: 0,
+            bytes: [0; N],
+        };
+        match push(&mut text).ok().and_then(|()| text.as_str()) {
+            Some(text) => text.hash(state),
+            None => fallback().hash(state),
         }
     }
 

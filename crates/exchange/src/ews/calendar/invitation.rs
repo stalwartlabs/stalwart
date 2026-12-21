@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -9,6 +9,7 @@ use crate::{
     access::may_import_invitation,
     ews::{
         context::EwsContext,
+        directory::ROUTING_SMTP,
         groupware::{items::GroupwareRef, write::CalendarWriter},
         item::{
             EmailIds, ItemError, MailItem,
@@ -24,18 +25,19 @@ use email::message::metadata::{AddressHeader, ArchivedMessageMetadata, Occurrenc
 use exchange_proto::{
     common::UtcSeconds,
     convert::ical::{
-        EventOccurrences, Invitation, MeetingRole, OccurrenceBounds, RecurrenceId,
-        event_invitation, event_invitation_span, event_meeting_role, event_occurrences,
-        event_response_requested, meeting_progress,
+        AttendeeRole, EventOccurrence, EventOccurrences, Invitation, MeetingRole, OccurrenceBounds,
+        RecurrenceId, event_attendees, event_invitation, event_invitation_span, event_meeting_role,
+        event_occurrences, event_response_requested, meeting_progress,
     },
     ews::{
         calendar::{CalendarFieldSet, invitation_recurrence, legacy_free_busy, response_type},
-        schema::{LegacyFreeBusy, MeetingRequestType, ResponseType},
+        schema::{CalendarItemType, LegacyFreeBusy, MailboxType, MeetingRequestType, ResponseType},
         types::{
+            address::EmailAddress,
             ids::{BaseItemId, ItemId},
             item::{
                 Item,
-                calendar::{DeletedOccurrence, OccurrenceInfo},
+                calendar::{Attendee, Attendees, DeletedOccurrence, OccurrenceInfo},
             },
             recurrence::Recurrence,
             value::{DateTime, List},
@@ -176,6 +178,8 @@ async fn part_ical(
 pub(crate) struct MeetingValues {
     start: Option<DateTime>,
     end: Option<DateTime>,
+    proposed_start: Option<DateTime>,
+    proposed_end: Option<DateTime>,
     all_day: Option<bool>,
     location: Option<Cow<'static, str>>,
     free_busy: Option<LegacyFreeBusy>,
@@ -189,8 +193,15 @@ pub(crate) struct MeetingValues {
     response: Option<ResponseType>,
     out_of_date: Option<bool>,
     recurrence: Option<Box<Recurrence>>,
+    recurring: Option<bool>,
+    item_type: Option<CalendarItemType>,
+    first: Option<OccurrenceInfo<'static>>,
+    last: Option<OccurrenceInfo<'static>>,
     modified: Option<List<OccurrenceInfo<'static>>>,
     deleted: Option<List<DeletedOccurrence>>,
+    required: Option<Attendees<'static>>,
+    optional: Option<Attendees<'static>>,
+    resources: Option<Attendees<'static>>,
 }
 
 impl MeetingValues {
@@ -207,7 +218,8 @@ impl MeetingValues {
             && !fields.has(
                 ItemFieldSet::MEETING_SPAN
                     | ItemFieldSet::MEETING_INVITATION
-                    | ItemFieldSet::MEETING_SERIES,
+                    | ItemFieldSet::MEETING_SERIES
+                    | ItemFieldSet::MEETING_ATTENDEES,
             )
         {
             return Ok(values);
@@ -215,14 +227,27 @@ impl MeetingValues {
         let Ok((method, ical)) = meeting_ical(server, mail, headers).await? else {
             return Ok(values);
         };
+        if fields.has(ItemFieldSet::MEETING_ATTENDEES) {
+            values.set_attendees(&ical);
+        }
         if fields.has(ItemFieldSet::MEETING_SPAN)
             && let Some(span) = event_invitation_span(&ical)
         {
+            let proposal = span.proposal;
+            let (start, end) = proposal
+                .and_then(|proposal| proposal.original)
+                .unwrap_or((span.start, span.end));
             if fields.has(ItemFieldSet::MEETING_START) {
-                values.start = Some(DateTime::utc(UtcSeconds(span.start.as_second())));
+                values.start = Some(utc(start.as_second()));
             }
             if fields.has(ItemFieldSet::MEETING_END) {
-                values.end = Some(DateTime::utc(UtcSeconds(span.end.as_second())));
+                values.end = Some(utc(end.as_second()));
+            }
+            if fields.has(ItemFieldSet::MEETING_PROPOSED)
+                && let Some(proposal) = proposal
+            {
+                values.proposed_start = Some(utc(proposal.start.as_second()));
+                values.proposed_end = Some(utc(proposal.end.as_second()));
             }
             if fields.has(ItemFieldSet::MEETING_ALL_DAY) {
                 values.all_day = Some(span.all_day);
@@ -239,9 +264,14 @@ impl MeetingValues {
         if fields.has(ItemFieldSet::MEETING_RECURRENCE) {
             values.recurrence = invitation_recurrence(&ical).map(Box::new);
         }
+        let bounds = if fields.has(ItemFieldSet::MEETING_LAST) {
+            OccurrenceBounds::FirstAndLast
+        } else {
+            OccurrenceBounds::First
+        };
         let occurrences = fields
-            .has(ItemFieldSet::MEETING_MODIFIED | ItemFieldSet::MEETING_DELETED)
-            .then(|| event_occurrences(&ical, OccurrenceBounds::First))
+            .has(ItemFieldSet::MEETING_OCCURRENCES)
+            .then(|| event_occurrences(&ical, bounds))
             .flatten();
         if fields.has(ItemFieldSet::MEETING_DELETED)
             && let Some(occurrences) = &occurrences
@@ -257,12 +287,29 @@ impl MeetingValues {
                     .collect(),
             ));
         }
-        if events.is_none() && !fields.has(ItemFieldSet::MEETING_INVITATION) {
+        if events.is_none()
+            && !fields.has(
+                ItemFieldSet::MEETING_INVITATION
+                    | ItemFieldSet::MEETING_RECURRING
+                    | ItemFieldSet::MEETING_ITEM_TYPE,
+            )
+        {
             return Ok(values);
         }
         let Some(invitation) = event_invitation(&ical) else {
             return Ok(values);
         };
+        let series = invitation.instance.is_none() && occurrences.is_some();
+        if fields.has(ItemFieldSet::MEETING_RECURRING) {
+            values.recurring = Some(series || invitation.instance.is_some());
+        }
+        if fields.has(ItemFieldSet::MEETING_ITEM_TYPE) {
+            values.item_type = Some(if series {
+                CalendarItemType::RecurringMaster
+            } else {
+                CalendarItemType::Single
+            });
+        }
         if fields.has(ItemFieldSet::MEETING_UID) {
             values.uid = Some(Cow::Owned(invitation.uid.to_owned()));
         }
@@ -286,7 +333,7 @@ impl MeetingValues {
             });
         }
         let role = match method {
-            MeetingMethod::Reply => MeetingRole::Organizer,
+            MeetingMethod::Reply | MeetingMethod::Counter => MeetingRole::Organizer,
             MeetingMethod::Request | MeetingMethod::Cancel => MeetingRole::Attendee,
         };
         let Some(events) = events else {
@@ -311,29 +358,53 @@ impl MeetingValues {
         if fields.has(ItemFieldSet::MEETING_PROCESSED) {
             values.processed = Some(true);
         }
-        if fields.has(ItemFieldSet::MEETING_MODIFIED)
-            && let Some(EventOccurrences { modified, .. }) = &occurrences
-            && !modified.is_empty()
+        let listed = occurrences.as_ref().filter(|occurrences| {
+            (fields.has(ItemFieldSet::MEETING_FIRST) && occurrences.first.is_some())
+                || (fields.has(ItemFieldSet::MEETING_LAST) && occurrences.last.is_some())
+                || (fields.has(ItemFieldSet::MEETING_MODIFIED) && !occurrences.modified.is_empty())
+        });
+        let stored = if fields.has(ItemFieldSet::MEETING_EVENT_STATE) {
+            events.load_ical(server, event).await?.ok()
+        } else {
+            None
+        };
+        if let Some(EventOccurrences {
+            first,
+            last,
+            modified,
+            ..
+        }) = listed
         {
-            values.modified = Some(List(
-                modified
-                    .iter()
-                    .map(|occurrence| {
-                        let instance = occurrence.instance.0.as_second();
-                        OccurrenceInfo {
-                            item_id: Some(events.unversioned_occurrence_id(event, instance)),
-                            start: Some(utc(occurrence.start.as_second())),
-                            end: Some(utc(occurrence.end.as_second())),
-                            original_start: Some(utc(instance)),
-                        }
-                    })
-                    .collect(),
-            ));
+            let change_id = match &stored {
+                Some((_, change_id, _)) => Some(*change_id),
+                None => events.change_id(server, event).await?,
+            };
+            let info = |occurrence: &EventOccurrence| {
+                let instance = occurrence.instance.0.as_second();
+                OccurrenceInfo {
+                    item_id: Some(match change_id {
+                        Some(change_id) => events.occurrence_id(event, change_id, instance),
+                        None => events.unversioned_occurrence_id(event, instance),
+                    }),
+                    start: Some(utc(occurrence.start.as_second())),
+                    end: Some(utc(occurrence.end.as_second())),
+                    original_start: Some(utc(occurrence.original.as_second())),
+                }
+            };
+            if fields.has(ItemFieldSet::MEETING_FIRST) {
+                values.first = first.as_ref().map(info);
+            }
+            if fields.has(ItemFieldSet::MEETING_LAST) {
+                values.last = last.as_ref().map(info);
+            }
+            if fields.has(ItemFieldSet::MEETING_MODIFIED) && !modified.is_empty() {
+                values.modified = Some(List(modified.iter().map(info).collect()));
+            }
         }
         if fields.has(ItemFieldSet::MEETING_EVENT_STATE)
-            && let Ok((event_ical, _)) = events.load_ical(server, event).await?
+            && let Some((event_ical, ..)) = &stored
             && let Some(progress) = meeting_progress(
-                &event_ical,
+                event_ical,
                 events.account_info(server).await?.addresses(),
                 invitation.instance,
             )
@@ -348,6 +419,31 @@ impl MeetingValues {
         Ok(values)
     }
 
+    fn set_attendees(&mut self, ical: &ICalendar) {
+        for attendee in event_attendees(ical) {
+            let list = match attendee.role {
+                AttendeeRole::Required => &mut self.required,
+                AttendeeRole::Optional => &mut self.optional,
+                AttendeeRole::Resource => &mut self.resources,
+            };
+            list.get_or_insert_with(|| List(Vec::new()))
+                .0
+                .push(Attendee {
+                    mailbox: Some(EmailAddress {
+                        name: Some(Cow::Owned(
+                            attendee.name.unwrap_or(attendee.email).to_owned(),
+                        )),
+                        email_address: Some(Cow::Owned(attendee.email.to_owned())),
+                        routing_type: Some(Cow::Borrowed(ROUTING_SMTP)),
+                        mailbox_type: Some(MailboxType::OneOff),
+                        ..Default::default()
+                    }),
+                    response_type: Some(ResponseType::Unknown),
+                    ..Default::default()
+                });
+        }
+    }
+
     pub(crate) fn apply(self, item: &mut Item<'_>, delegated: Option<bool>) {
         let meeting = match item {
             Item::MeetingRequest(request) => {
@@ -360,8 +456,15 @@ impl MeetingValues {
                 times.original_start = self.original_start;
                 times.meeting_request_type = self.request_type;
                 times.recurrence = self.recurrence;
+                times.is_recurring = self.recurring;
+                times.calendar_item_type = self.item_type;
+                times.first_occurrence = self.first;
+                times.last_occurrence = self.last;
                 times.modified_occurrences = self.modified;
                 times.deleted_occurrences = self.deleted;
+                times.required_attendees = self.required;
+                times.optional_attendees = self.optional;
+                times.resources = self.resources;
                 if request.message.is_response_requested.is_none() {
                     request.message.is_response_requested = self.response_requested;
                 }
@@ -371,6 +474,8 @@ impl MeetingValues {
                 let times = &mut response.response;
                 times.start = self.start;
                 times.end = self.end;
+                times.proposed_start = self.proposed_start;
+                times.proposed_end = self.proposed_end;
                 times.location = self.location;
                 &mut response.meeting
             }
@@ -410,6 +515,7 @@ pub(crate) fn within_limit(part: &PartView<'_>, max_size: usize) -> bool {
 pub(crate) enum MeetingMethod {
     Request,
     Reply,
+    Counter,
     Cancel,
 }
 
@@ -418,6 +524,7 @@ impl MeetingMethod {
         hashify::map_ignore_case!(method.trim().as_bytes(), MeetingMethod,
             "REQUEST" => MeetingMethod::Request,
             "REPLY" => MeetingMethod::Reply,
+            "COUNTER" => MeetingMethod::Counter,
             "CANCEL" => MeetingMethod::Cancel,
         )
         .copied()
@@ -478,7 +585,7 @@ impl Events {
         if rest.peek().is_some() {
             let owner = self.account_info(server).await?.addresses();
             for candidate in iter::once(first).chain(rest) {
-                if let Ok((ical, _)) = self.load_ical(server, candidate).await?
+                if let Ok((ical, ..)) = self.load_ical(server, candidate).await?
                     && event_meeting_role(&ical, owner) == role
                 {
                     event = candidate;

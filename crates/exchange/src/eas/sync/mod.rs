@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -34,11 +34,11 @@ use super::{
     folder_sync::write_state,
     response::{EasResponse, MAX_RESPONSE_BYTES},
     shared_hierarchy::{StickyFolders, has_shared},
-    wait::{ChangeWait, WaitOutcome},
+    wait::{ChangeWait, OwnSyncGuard, WaitOutcome},
 };
 use crate::{
     cache::ExchangeCacheFetch,
-    eas::convert::{email::MailFlags, flag::StoredFlags},
+    eas::convert::{email::MailFlags, event_attachment::AttachmentReply, flag::StoredFlags},
     folders::{ExchangeFolders, FolderNode, FolderTree, SpecialFolder},
     store::{
         FolderKind, FolderRef,
@@ -55,7 +55,7 @@ use exchange_proto::{
     eas::{
         commands::{
             MAX_PING_FOLDERS, SyncKeyStr,
-            appdata::{ApplicationData, Calendar},
+            appdata::ApplicationData,
             sync::{
                 ClientCommand, ServerCommand, SyncBody, SyncCollection, SyncItemResponse,
                 SyncOptions, SyncRequest, SyncResponse, SyncResponseBody, SyncResponseCollection,
@@ -399,6 +399,21 @@ async fn run_jobs(
     if hierarchy_changed(server, ctx, &scoped, &mut caches).await? {
         return Ok(JobsOutcome::Global(SyncStatus::FOLDER_HIERARCHY_CHANGED));
     }
+    let written = jobs
+        .iter()
+        .zip(&scoped)
+        .filter(|(job, _)| {
+            job.request
+                .is_some_and(|request| !request.commands.is_empty())
+        })
+        .filter_map(|(_, scoped)| match scoped {
+            Some((ctx, FolderNode::Stored(folder))) => Some((ctx.account_id, *folder)),
+            _ => None,
+        })
+        .collect::<SmallVec<[_; 4]>>();
+    let _own_sync = (!written.is_empty())
+        .then(|| OwnSyncGuard::begin(server, ctx, &written))
+        .flatten();
     let mut results = Vec::with_capacity(jobs.len());
     for (job, scoped) in jobs.iter().zip(&scoped) {
         let (ctx, folder) = job_folder(ctx, scoped);
@@ -1075,6 +1090,7 @@ fn missing_reply(command: &ClientCommand<'_>) -> ItemReply {
             server_id: None,
             status: SyncStatus::CONVERSION_ERROR,
             uid: None,
+            attachments: Vec::new(),
         },
         ClientCommand::Change {
             server_id,
@@ -1084,6 +1100,7 @@ fn missing_reply(command: &ClientCommand<'_>) -> ItemReply {
             server_id: server_id.to_string(),
             instance_id: *instance_id,
             status: SyncStatus::OBJECT_NOT_FOUND,
+            attachments: Vec::new(),
         },
         ClientCommand::Delete {
             server_id,
@@ -1309,26 +1326,24 @@ fn build_response(
                     server_id,
                     status,
                     uid,
+                    attachments,
                 } => SyncItemResponse::Add {
                     class: class.filter(|class| *class != result.class),
                     client_id,
                     server_id: server_id.as_ref().map(TokenBuf::as_str),
                     status: *status,
-                    data: uid.as_deref().map(|uid| {
-                        ApplicationData::Calendar(Box::new(Calendar {
-                            uid: Some(Cow::Borrowed(uid)),
-                            ..Default::default()
-                        }))
-                    }),
+                    data: AttachmentReply::response_data(uid.as_deref(), attachments),
                 },
                 ItemReply::Change {
                     server_id,
                     instance_id,
                     status,
+                    attachments,
                 } => SyncItemResponse::Change {
                     server_id,
                     instance_id: *instance_id,
                     status: *status,
+                    data: AttachmentReply::response_data(None, attachments),
                 },
                 ItemReply::Delete {
                     server_id,

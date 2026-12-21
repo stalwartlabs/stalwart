@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -186,12 +186,20 @@ fn push_condition(conditions: &mut MailRuleConditions, predicate: &Predicate) {
                 all.push(MailRuleCondition::SizeUnder(size(max)));
             }
         }
+        Predicate::Me(MeKind::Cc) => {
+            all.push(sent_to_me(MailRuleSentToMePlacement::Cc));
+            all.push(sent_to_me(MailRuleSentToMePlacement::NotTo));
+        }
         _ => {
             if let Some(condition) = condition(predicate) {
                 all.push(condition);
             }
         }
     }
+}
+
+fn sent_to_me(placement: MailRuleSentToMePlacement) -> MailRuleCondition {
+    MailRuleCondition::SentToMe(MailRuleSentToMe { placement })
 }
 
 fn push_exception(conditions: &mut MailRuleConditions, predicate: &Predicate) {
@@ -368,14 +376,12 @@ fn condition(predicate: &Predicate) -> Option<MailRuleCondition> {
                 AddressField::SentTo => MailRuleCondition::ToOrCc(test),
             }
         }
-        Predicate::Me(kind) => MailRuleCondition::SentToMe(MailRuleSentToMe {
-            placement: match kind {
-                MeKind::To => MailRuleSentToMePlacement::To,
-                MeKind::Cc => MailRuleSentToMePlacement::Cc,
-                MeKind::ToOrCc => MailRuleSentToMePlacement::ToOrCc,
-                MeKind::NotTo => MailRuleSentToMePlacement::NotTo,
-                MeKind::OnlyTo => MailRuleSentToMePlacement::OnlyTo,
-            },
+        Predicate::Me(kind) => sent_to_me(match kind {
+            MeKind::To => MailRuleSentToMePlacement::To,
+            MeKind::Cc => MailRuleSentToMePlacement::Cc,
+            MeKind::ToOrCc => MailRuleSentToMePlacement::ToOrCc,
+            MeKind::NotTo => MailRuleSentToMePlacement::NotTo,
+            MeKind::OnlyTo => MailRuleSentToMePlacement::OnlyTo,
         }),
         Predicate::Importance(level) => MailRuleCondition::Importance(MailRuleImportance {
             level: core_level(*level),
@@ -466,12 +472,38 @@ pub(crate) fn rule_logic(
         _ => return None,
     }
     merge_size_range(&mut conditions);
+    merge_cc_only(&mut conditions);
     let logic = RuleLogic {
         conditions,
         exceptions,
         actions: logic_actions(&rule.actions, redirects, reply_template)?,
     };
     logic.is_valid().then_some(logic)
+}
+
+fn merge_cc_only(conditions: &mut Vec<Predicate>) {
+    let cc = Predicate::Me(MeKind::Cc);
+    let not_to = Predicate::Me(MeKind::NotTo);
+    let mut unpaired = 0usize;
+    let mut after_cc = false;
+    conditions.retain(|predicate| {
+        if after_cc && *predicate == not_to {
+            after_cc = false;
+            return false;
+        }
+        if after_cc {
+            unpaired += 1;
+        }
+        after_cc = *predicate == cc;
+        true
+    });
+    unpaired += usize::from(after_cc);
+    while unpaired > 0
+        && let Some(index) = conditions.iter().position(|predicate| *predicate == not_to)
+    {
+        conditions.remove(index);
+        unpaired -= 1;
+    }
 }
 
 fn merge_size_range(conditions: &mut Vec<Predicate>) {

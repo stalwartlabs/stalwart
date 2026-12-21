@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -52,6 +52,7 @@ pub const ATTACH_TAG: PropId = PropId(0x370A);
 pub const RENDERING_POSITION: PropId = PropId(0x370B);
 pub const ATTACH_TRANSPORT_NAME: PropId = PropId(0x370C);
 pub const INTERNET_CODEPAGE: PropId = PropId(0x3FDE);
+pub const AUTO_RESPONSE_SUPPRESS: PropId = PropId(0x3FDF);
 
 pub const ORIGINATOR_DELIVERY_REPORT_REQUESTED: PropId = PropId(0x0023);
 pub const PARENT_KEY: PropId = PropId(0x0025);

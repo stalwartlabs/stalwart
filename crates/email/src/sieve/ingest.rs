@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -1369,8 +1369,9 @@ pub(crate) async fn verified_script<'x>(
     script: &'x ActiveScript,
     recompiled: &'x mut Option<ActiveScript>,
 ) -> trc::Result<Sieve<'x>> {
+    let is_managed = script.document_id == MANAGED_SCRIPT_ID;
     if let Ok(sieve) = Sieve::from_bytes(script.bytecode()?) {
-        return Ok(sieve);
+        return Ok(sieve.with_rule_replies(is_managed));
     }
 
     let script = match &script.script {
@@ -1393,12 +1394,14 @@ pub(crate) async fn verified_script<'x>(
         Bytecode::Compiled(_) => script,
     };
 
-    Sieve::from_bytes(script.bytecode()?).map_err(|err| {
-        trc::StoreEvent::UnexpectedError
-            .caused_by(trc::location!())
-            .reason(err)
-            .details("Failed to load compiled Sieve script")
-    })
+    Sieve::from_bytes(script.bytecode()?)
+        .map(|sieve| sieve.with_rule_replies(is_managed))
+        .map_err(|err| {
+            trc::StoreEvent::UnexpectedError
+                .caused_by(trc::location!())
+                .reason(err)
+                .details("Failed to load compiled Sieve script")
+        })
 }
 
 fn write_received_header(buf: &mut Vec<u8>, hostname: &str, id: u64) {

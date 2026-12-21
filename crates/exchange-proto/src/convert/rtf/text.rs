@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -40,6 +40,12 @@ enum Token<'a> {
     Symbol(u8),
     Hex(u8),
     Text(&'a [u8]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    Inside,
+    Outside,
 }
 
 struct Lexer<'a> {
@@ -207,7 +213,11 @@ impl<'o> Extractor<'o> {
             let group_start = std::mem::take(&mut self.group_start);
             match token {
                 Token::Open => self.open(),
-                Token::Close => self.close(),
+                Token::Close => {
+                    if self.close() == Depth::Outside {
+                        break;
+                    }
+                }
                 Token::Symbol(b'*') if group_start => {
                     self.star = true;
                     self.group_start = true;
@@ -272,7 +282,7 @@ impl<'o> Extractor<'o> {
         self.group_start = true;
     }
 
-    fn close(&mut self) {
+    fn close(&mut self) -> Depth {
         self.flush();
         self.unicode_skip = 0;
         self.star = false;
@@ -283,7 +293,11 @@ impl<'o> Extractor<'o> {
                 self.font_entry = None;
             }
             self.group = group;
+            if self.stack.is_empty() {
+                return Depth::Outside;
+            }
         }
+        Depth::Inside
     }
 
     fn destination(&mut self, name: &[u8]) {

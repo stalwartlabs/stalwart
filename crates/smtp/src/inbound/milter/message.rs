@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,7 +22,6 @@ use smtp_proto::{IntoString, request::parser::Rfc5321Parser};
 use std::{borrow::Cow, time::Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use trc::MilterEvent;
-use utils::DomainPart;
 
 enum Interrupt {
     Accept,
@@ -327,13 +326,7 @@ impl SessionData {
                     // Change sender
                     let sender = strip_brackets(&sender);
                     let address_lcase = sender.to_lowercase();
-                    let mut mail_from = SessionAddress {
-                        domain: address_lcase.domain_part().into(),
-                        address_lcase,
-                        address: sender,
-                        flags: 0,
-                        dsn_info: None,
-                    };
+                    let mut mail_from = SessionAddress::with_lcase(sender, address_lcase);
                     if !args.is_empty() {
                         args.push('\n');
                         match Rfc5321Parser::new(&mut args.as_bytes().iter())
@@ -363,13 +356,7 @@ impl SessionData {
                     let recipient = strip_brackets(&recipient);
                     if recipient.contains('@') {
                         let address_lcase = recipient.to_lowercase();
-                        let mut rcpt = SessionAddress {
-                            domain: address_lcase.domain_part().into(),
-                            address_lcase,
-                            address: recipient,
-                            flags: 0,
-                            dsn_info: None,
-                        };
+                        let mut rcpt = SessionAddress::with_lcase(recipient, address_lcase);
                         if !args.is_empty() {
                             args.push('\n');
                             match Rfc5321Parser::new(&mut args.as_bytes().iter())

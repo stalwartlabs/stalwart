@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -676,7 +676,7 @@ impl RopContext<'_, '_> {
         let id = message.staged.ok_or(ErrorCode::NULL_OBJECT)?;
         self.staged().charge(id, extra)?;
         let staged = self.staged_message(&message)?;
-        let recipients = &mut staged.edit_at(&message.path)?.recipients;
+        let recipients = staged.edit_recipients_at(&message.path)?;
         for (row, bag) in rows {
             let exists = row < recipients.len();
             match bag {
@@ -712,7 +712,7 @@ impl RopContext<'_, '_> {
         let message = self.stage_handle(handle).await?;
         let staged = self.staged_message(&message)?;
         if !staged.content_at(&message.path)?.recipients.is_empty() {
-            staged.edit_at(&message.path)?.recipients.clear();
+            staged.edit_recipients_at(&message.path)?.clear();
         }
         self.respond_empty(rop, index)
     }
@@ -964,12 +964,21 @@ impl SubjectEdit {
         }
         match (subject, prefix, normalized) {
             (Some(subject), None, None) => {
-                let (prefix, normalized) = split_subject(subject?);
-                (bag.text(tags::SUBJECT_PREFIX.id()).unwrap_or_default() != prefix
-                    || bag.text(tags::NORMALIZED_SUBJECT.id()) != Some(normalized))
-                .then(|| Self::Split {
-                    prefix: prefix.into(),
-                    normalized: normalized.into(),
+                let subject = subject?;
+                let current_prefix = bag.text(tags::SUBJECT_PREFIX.id()).unwrap_or_default();
+                let current_normalized = bag.text(tags::NORMALIZED_SUBJECT.id());
+                if bag.text(tags::SUBJECT.id()) == Some(subject)
+                    && current_normalized.is_some()
+                    && subject.strip_prefix(current_prefix) == current_normalized
+                {
+                    return None;
+                }
+                let (prefix, normalized) = split_subject(subject);
+                (current_prefix != prefix || current_normalized != Some(normalized)).then(|| {
+                    Self::Split {
+                        prefix: prefix.into(),
+                        normalized: normalized.into(),
+                    }
                 })
             }
             (Some(_), _, _) | (None, None, None) => None,

@@ -1,17 +1,22 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use ahash::AHashMap;
+use ahash::RandomState;
 use jmap_tools::{JsonPointer, Key, Map, Value};
+use std::{collections::BTreeSet, mem::Discriminant};
 
 use crate::common::timezone::ZonedDateTime;
 use crate::{
     common::{
         blob::{BlobIdFn, BlobIdGenerator, BlobIds, BlobOptions, NoBlobIds},
-        jsprop::ordered::OrderedMap,
+        budget::CopyBudget,
+        jsprop::{
+            MAX_ID_LENGTH,
+            ordered::{OrderedMap, PositionIndexes},
+        },
         timezone::Tz,
     },
     icalendar::{
@@ -43,6 +48,8 @@ struct State<I: JSCalendarId, B: JSCalendarId> {
         Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
     )>,
     link_ids: LinkIds,
+    key_indexes: PositionIndexes<MemberPath<I>>,
+    participants_by_address: Option<Box<AddressIndex>>,
     parameters: Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
     jsid: Option<String>,
     uid: Option<String>,
@@ -53,10 +60,16 @@ struct State<I: JSCalendarId, B: JSCalendarId> {
     tz_end: Option<Tz>,
     has_dates: bool,
     has_end: bool,
+    has_address_lookup: bool,
     map_component: bool,
     is_recurrence_instance: bool,
     include_ical_components: bool,
+    max_id_length: usize,
 }
+
+type PropertyTag<I> = Discriminant<JSCalendarProperty<I>>;
+
+type MemberPath<I> = (PropertyTag<I>, Option<(usize, PropertyTag<I>)>);
 
 struct PropertyMap<I: JSCalendarId, B: JSCalendarId>(
     Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
@@ -157,7 +170,14 @@ enum ParamValues<I: JSCalendarId, B: JSCalendarId> {
 }
 
 #[derive(Debug, Default)]
-struct LinkIds(AHashMap<String, LinkId>);
+struct AddressIndex {
+    state: RandomState,
+    positions: BTreeSet<(u64, usize)>,
+    indexed: usize,
+}
+
+#[derive(Debug, Default)]
+struct LinkIds(OrderedMap<String, LinkId>);
 
 #[derive(Debug, Clone, Copy)]
 struct LinkId {
@@ -183,14 +203,18 @@ enum ConvertedTo {
 pub struct ImportOptions<G = NoBlobIds> {
     include_ical_components: bool,
     return_first: bool,
+    max_copied_size: Option<usize>,
     blobs: BlobOptions<G>,
 }
 
 pub(super) struct ImportContext<'a, B> {
     include_ical_components: bool,
     return_first: bool,
+    max_id_length: usize,
+    keep_repeated_methods: bool,
     blob_ids: Option<BlobIds<'a, B>>,
     task_series: Vec<(String, convert::TaskAnchors)>,
+    copy_budget: CopyBudget,
 }
 
 impl Default for ImportOptions {
@@ -198,6 +222,7 @@ impl Default for ImportOptions {
         Self {
             include_ical_components: true,
             return_first: false,
+            max_copied_size: None,
             blobs: BlobOptions::default(),
         }
     }
@@ -220,6 +245,11 @@ impl<G> ImportOptions<G> {
         self
     }
 
+    pub fn for_comparison(mut self, max_copied_size: usize) -> Self {
+        self.max_copied_size = Some(max_copied_size);
+        self
+    }
+
     pub fn with_blob_ids<B, F>(self, blob_ids: F) -> ImportOptions<BlobIdFn<F>>
     where
         F: FnMut(&[u8]) -> Option<B>,
@@ -231,6 +261,7 @@ impl<G> ImportOptions<G> {
         ImportOptions {
             include_ical_components: self.include_ical_components,
             return_first: self.return_first,
+            max_copied_size: self.max_copied_size,
             blobs: self.blobs.with_handler(blob_id_generator),
         }
     }
@@ -242,8 +273,13 @@ impl<G> ImportOptions<G> {
         ImportContext {
             include_ical_components: self.include_ical_components,
             return_first: self.return_first,
+            max_id_length: self.max_copied_size.map_or(MAX_ID_LENGTH, |_| usize::MAX),
+            keep_repeated_methods: self.max_copied_size.is_some(),
             blob_ids: self.blobs.blob_ids(),
             task_series: Vec::new(),
+            copy_budget: self
+                .max_copied_size
+                .map_or_else(CopyBudget::default, CopyBudget::with_size),
         }
     }
 }

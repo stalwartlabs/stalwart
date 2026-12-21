@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -25,6 +25,8 @@ pub fn strip_mailto_scheme(value: &str) -> &str {
 
 const TEXT_MEDIA_PREFIX: &str = "text/";
 
+const ENTRY_NAME_SIZE: usize = 8;
+
 impl ICalendar {
     pub fn uids(&self) -> impl Iterator<Item = &str> {
         self.components
@@ -41,6 +43,23 @@ impl ICalendar {
             .iter()
             .map(|component| component.size())
             .sum()
+    }
+
+    pub(crate) fn contents_size(&self) -> usize {
+        let mut size = 0;
+        for component in &self.components {
+            for entry in &component.entries {
+                size += ENTRY_NAME_SIZE + entry.params.len() * PARAMETER_VALUE_SIZE;
+                for value in &entry.values {
+                    size += match value {
+                        ICalendarValue::Text(text) => text.len(),
+                        ICalendarValue::Binary(data) => data.len(),
+                        _ => VALUE_SIZE,
+                    };
+                }
+            }
+        }
+        size
     }
 
     pub fn component_by_id(&self, id: u32) -> Option<&ICalendarComponent> {

@@ -1,18 +1,23 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::{
     Hostname, SpamFilterContext, TextPart,
-    analysis::{contains_ignore_ascii_case, starts_with_ignore_ascii_case, to_lowercase_cow},
+    analysis::{
+        contains_ignore_ascii_case, is_url_rewriter, starts_with_ignore_ascii_case,
+        to_lowercase_cow,
+    },
     modules::html::*,
 };
 use common::Server;
+use encodify::hex;
 use hyper::Uri;
 use nlp::tokenizers::types::{TokenType, TypesTokenizer};
-use std::{borrow::Cow, future::Future};
+use std::{borrow::Cow, cell::OnceCell, future::Future};
+use store::ahash::AHashSet;
 
 pub trait SpamFilterAnalyzeHtml: Sync + Send {
     fn spam_filter_analyze_html(
@@ -26,18 +31,79 @@ const IMAGE_ONLY_MAX_TEXT: usize = 50;
 
 #[derive(Debug)]
 struct Href<'x> {
+    original: &'x str,
     url_parsed: Option<Cow<'x, Uri>>,
     host: Option<Cow<'x, Hostname>>,
+    rewritten: OnceCell<Option<RewrittenUrl>>,
+}
+
+#[derive(Debug)]
+struct RewrittenUrl {
+    rewriter: String,
+    target: Hostname,
+}
+
+impl Href<'_> {
+    fn rewriter_to(&self, host: &Hostname) -> Option<&str> {
+        self.rewritten
+            .get_or_init(|| RewrittenUrl::parse(self.original, self.url_parsed.as_deref()?))
+            .as_ref()
+            .filter(|rewritten| rewritten.target.sld_or_default() == host.sld_or_default())
+            .map(|rewritten| rewritten.rewriter.as_str())
+    }
+}
+
+impl RewrittenUrl {
+    fn parse(original: &str, url: &Uri) -> Option<Self> {
+        let host = url.authority()?.as_str();
+        if !original.is_ascii()
+            || !host
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'.' | b'-'))
+            || url.path().contains('&')
+        {
+            return None;
+        }
+
+        let mut params = url.query()?.split('&');
+        let (name, value) = params.next()?.split_once('=')?;
+        let is_unambiguous = is_ascii_alphanumeric(name)
+            && params.all(|param| {
+                param
+                    .strip_prefix("amp;")
+                    .unwrap_or(param)
+                    .split_once('=')
+                    .is_some_and(|(other, _)| is_ascii_alphanumeric(other) && other != name)
+            });
+        if !is_unambiguous {
+            return None;
+        }
+
+        let target = hex::PERCENT.decode(value).ok()?;
+        let target = Uri::try_from(target.as_ref()).ok()?;
+
+        Some(RewrittenUrl {
+            rewriter: [host, "?", name].concat(),
+            target: Hostname::new(target.host()?),
+        })
+    }
 }
 
 impl SpamFilterAnalyzeHtml for Server {
     async fn spam_filter_analyze_html(&self, ctx: &mut SpamFilterContext<'_>) {
-        SpamFilterContext::analyze_html(ctx);
+        for rewriter in SpamFilterContext::analyze_html(ctx) {
+            if !is_url_rewriter(self, &rewriter, ctx.input.span_id).await {
+                ctx.result.add_tag("PHISHING");
+                break;
+            }
+        }
     }
 }
 
 impl SpamFilterContext<'_> {
-    pub fn analyze_html(ctx: &mut Self) {
+    pub fn analyze_html(ctx: &mut Self) -> AHashSet<String> {
+        let mut rewriters = AHashSet::new();
+
         // Message only has text/html MIME parts
         if ctx.input.message.content_type().is_some_and(|ct| {
             ct.ctype().eq_ignore_ascii_case("text")
@@ -93,16 +159,20 @@ impl SpamFilterContext<'_> {
                                     .and_then(|url| url.element.url_parsed.as_ref())
                                 {
                                     Href {
+                                        original: attr,
                                         url_parsed: Some(Cow::Borrowed(&parsed.parts)),
                                         host: Some(Cow::Borrowed(&parsed.host)),
+                                        rewritten: OnceCell::new(),
                                     }
                                 } else {
                                     let url_parsed = url.parse::<Uri>().ok();
                                     Href {
+                                        original: attr,
                                         host: url_parsed.as_ref().and_then(|uri| {
                                             uri.host().map(|host| Cow::Owned(Hostname::new(host)))
                                         }),
                                         url_parsed: url_parsed.map(Cow::Owned),
+                                        rewritten: OnceCell::new(),
                                     }
                                 };
 
@@ -262,10 +332,10 @@ impl SpamFilterContext<'_> {
                         _ => (),
                     },
                     HtmlToken::Text { text } if in_head == 0 => {
-                        if let Some((href_url, href_host)) = last_href
+                        if let Some((href, href_url, href_host)) = last_href
                             .as_ref()
                             .and_then(|href| {
-                                Some((href.url_parsed.as_deref()?, href.host.as_deref()?))
+                                Some((href, href.url_parsed.as_deref()?, href.host.as_deref()?))
                             })
                             .filter(|_| can_contain_url(text))
                         {
@@ -310,8 +380,14 @@ impl SpamFilterContext<'_> {
 
                                     if text_url_host.sld_or_default() != href_host.sld_or_default()
                                     {
-                                        // The anchor text contains a different domain than the target URL
-                                        ctx.result.add_tag("PHISHING");
+                                        if let Some(rewriter) = href.rewriter_to(&text_url_host) {
+                                            if !rewriters.contains(rewriter) {
+                                                rewriters.insert(rewriter.to_string());
+                                            }
+                                        } else {
+                                            // The anchor text contains a different domain than the target URL
+                                            ctx.result.add_tag("PHISHING");
+                                        }
                                     }
                                 }
                             }
@@ -380,7 +456,13 @@ impl SpamFilterContext<'_> {
                 }
             }
         }
+
+        rewriters
     }
+}
+
+fn is_ascii_alphanumeric(text: &str) -> bool {
+    text.bytes().all(|ch| ch.is_ascii_alphanumeric())
 }
 
 fn can_contain_url(text: &str) -> bool {
@@ -388,3 +470,8 @@ fn can_contain_url(text: &str) -> bool {
         .iter()
         .any(|byte| matches!(byte, b'.' | b'['))
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/spam-filter/src/analysis/html/tests.rs"]
+mod tests;

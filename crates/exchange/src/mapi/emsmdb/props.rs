@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -333,6 +333,12 @@ impl PropBag {
         self.values.iter().map(|(tag, _)| *tag)
     }
 
+    pub fn sorted_tags(&self) -> SmallVec<[PropTag; 32]> {
+        let mut tags: SmallVec<[PropTag; 32]> = self.tags().collect();
+        tags.sort_unstable();
+        tags
+    }
+
     pub fn all(&self) -> SmallVec<[(PropTag, PropOut<'_>); 24]> {
         self.values
             .iter()
@@ -525,7 +531,7 @@ impl RopContext<'_, '_> {
 
     pub async fn get_properties_list(&mut self, rop: &DecodedRop<'_>, index: u8) -> RopResult {
         let source = self.property_source(rop, PropDemand::Names).await?;
-        let tags: SmallVec<[PropTag; 32]> = source.tags().collect();
+        let tags = source.sorted_tags();
         self.respond(
             rop,
             index,

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -158,8 +158,8 @@ impl<'x> EwsValue<'x> for PhysicalAddressEntry<'x> {
 ews_fields! {
     pub struct ContactUrl<'x> {
         url_type: "Type" => ContactUrlKey,
-        name: "Name" => Cow<'x, str>,
         address: "Address" => Cow<'x, str>,
+        name: "Name" => Cow<'x, str>,
     }
 }
 

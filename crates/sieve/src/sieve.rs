@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -33,6 +33,7 @@ pub struct Sieve<'a> {
     regexes: Box<[OnceLock<Option<CompiledRegex>>]>,
     num_vars: u16,
     num_match_vars: u16,
+    has_rule_replies: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,7 @@ impl<'a> Sieve<'a> {
             regexes: new_regex_cache(sections.num_regexes),
             num_vars: sections.num_vars,
             num_match_vars: sections.num_match_vars,
+            has_rule_replies: false,
         })
     }
 
@@ -151,7 +153,17 @@ impl<'a> Sieve<'a> {
             regexes: new_regex_cache(num_regexes),
             num_vars,
             num_match_vars,
+            has_rule_replies: false,
         })
+    }
+
+    pub fn with_rule_replies(mut self, has_rule_replies: bool) -> Self {
+        self.has_rule_replies = has_rule_replies;
+        self
+    }
+
+    pub(crate) fn has_rule_replies(&self) -> bool {
+        self.has_rule_replies
     }
 
     pub fn into_owned(self) -> Sieve<'static> {
@@ -165,6 +177,7 @@ impl<'a> Sieve<'a> {
             regexes: self.regexes,
             num_vars: self.num_vars,
             num_match_vars: self.num_match_vars,
+            has_rule_replies: self.has_rule_replies,
         }
     }
 
@@ -400,6 +413,7 @@ impl Clone for Sieve<'_> {
                 .collect(),
             num_vars: self.num_vars,
             num_match_vars: self.num_match_vars,
+            has_rule_replies: self.has_rule_replies,
         }
     }
 }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -8,12 +8,15 @@ mod suggest;
 
 use self::suggest::{Attendee, Suggestions};
 use super::{
-    config::calendar_work_hours,
     context::{EwsCaller, EwsContext},
     directory::LEGACY_DN_MARKER,
     reply::{RESPONSE_CAPACITY, ews_response},
 };
-use crate::{folders::default_container, identity::principal_from_dn};
+use crate::{
+    folders::default_container,
+    identity::principal_from_dn,
+    work_hours::{core_work_hours, year_of},
+};
 use calcard::{
     common::timezone::Tz,
     icalendar::{ArchivedICalendarComponent, ArchivedICalendarProperty, ICalendarProperty},
@@ -162,7 +165,7 @@ struct Mailbox {
     busy: Vec<Busy>,
     details: Vec<Details>,
     detail: Detail,
-    work_hours: Option<WorkHours>,
+    work_hours: Vec<WorkHours>,
 }
 
 pub(crate) async fn get_user_availability(
@@ -326,7 +329,8 @@ pub(crate) async fn get_user_availability(
                     .into_iter()
                     .flatten()
                     .filter_map(|index| results.get(index)?.as_ref().ok())
-                    .find_map(|mailbox| mailbox.work_hours.as_ref())
+                    .map(|mailbox| mailbox.work_hours.as_slice())
+                    .find(|periods| !periods.is_empty())
             });
         SuggestionsResponse {
             status: Status::success(),
@@ -510,9 +514,9 @@ async fn mailbox(
                     Bitmap::from_iter([Acl::ReadItems, Acl::SchedulingReadFreeBusy]),
                 ) =>
         {
-            calendar_work_hours(server, account_id, calendar_id).await?
+            core_work_hours(server, account_id, year_of(window.start)).await?
         }
-        _ => None,
+        _ => Vec::new(),
     };
     let candidates_range = TimeRange::new(
         window.start.saturating_sub(MAX_UTC_OFFSET),
@@ -776,11 +780,8 @@ impl Mailbox {
                 .merged
                 .then(|| Cow::Owned(merged_free_busy(&self.busy, window))),
             calendar_event_array: events.map(List),
-            working_hours: self
-                .work_hours
-                .as_ref()
-                .filter(|_| view.events)
-                .map(working_hours),
+            working_hours: (view.events && !self.work_hours.is_empty())
+                .then(|| working_hours(&self.work_hours)),
         }
     }
 }
@@ -966,24 +967,27 @@ fn floating(local: LocalDateTime) -> DateTime {
     })
 }
 
-fn working_hours(hours: &WorkHours) -> WorkingHours<'static> {
+fn working_hours(periods: &[WorkHours]) -> WorkingHours<'static> {
+    let zone = periods
+        .first()
+        .map(|period| period.zone)
+        .unwrap_or_default();
     WorkingHours {
         time_zone: SerializableTimeZone {
-            bias: hours.zone.bias,
-            standard_time: Some(zone_time(
-                hours.zone.standard_bias,
-                &hours.zone.standard_date,
-            )),
-            daylight_time: Some(zone_time(
-                hours.zone.daylight_bias,
-                &hours.zone.daylight_date,
-            )),
+            bias: zone.bias,
+            standard_time: Some(zone_time(zone.standard_bias, &zone.standard_date)),
+            daylight_time: Some(zone_time(zone.daylight_bias, &zone.daylight_date)),
         },
-        working_period_array: List(vec![WorkingPeriod {
-            day_of_week: hours.days,
-            start_time_in_minutes: i32::from(hours.start_minutes),
-            end_time_in_minutes: i32::from(hours.end_minutes),
-        }]),
+        working_period_array: List(
+            periods
+                .iter()
+                .map(|period| WorkingPeriod {
+                    day_of_week: period.days,
+                    start_time_in_minutes: i32::from(period.start_minutes),
+                    end_time_in_minutes: i32::from(period.end_minutes),
+                })
+                .collect(),
+        ),
     }
 }
 

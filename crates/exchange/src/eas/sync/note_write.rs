@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -162,6 +162,7 @@ impl<'x> NoteWriter<'x> {
                             server_id: Some(ctx.server_id(target.mailbox_id, document_id)),
                             status: SyncStatus::SUCCESS,
                             uid: None,
+                            attachments: Vec::new(),
                         },
                         Err(status) => ItemReply::Add {
                             class: *class,
@@ -169,6 +170,7 @@ impl<'x> NoteWriter<'x> {
                             server_id: None,
                             status,
                             uid: None,
+                            attachments: Vec::new(),
                         },
                     };
                     writer.result.replies.push(reply);

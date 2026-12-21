@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,6 +9,7 @@ use super::{
     CalendarEventData, EventPreferences, EventUserData, MAX_USER_ALERTS, MAX_USER_INSTANCES,
     MAX_USER_KEYWORD_LEN, MAX_USER_KEYWORDS, PREF_FREE_BUSY_FREE, PREF_HAS_ALERTS, PREF_HAS_COLOR,
     PREF_HAS_FREE_BUSY, PREF_HAS_KEYWORDS, PREF_HAS_USE_DEFAULT_ALERTS, PREF_USE_DEFAULT_ALERTS,
+    alarm::CalendarView,
     color::CssColor,
     compare::{
         ComparisonScope, EntryList, NaiveDateTime, RecurrenceComponents, RedundantOverrides,
@@ -1102,6 +1103,7 @@ impl<'x> UserDataUsage<'x> {
 struct InstanceKeys<'x> {
     ical: &'x ICalendar,
     resolver: Option<TzResolver<&'x str>>,
+    series_tz: Option<Option<Tz>>,
 }
 
 impl<'x> InstanceKeys<'x> {
@@ -1109,6 +1111,7 @@ impl<'x> InstanceKeys<'x> {
         InstanceKeys {
             ical,
             resolver: None,
+            series_tz: None,
         }
     }
 
@@ -1128,8 +1131,13 @@ impl<'x> InstanceKeys<'x> {
         }
         let tz = self.start_tz(component);
         component
-            .recurrence_id(tz)
-            .map(|recurrence_id| recurrence_id.naive)
+            .series_recurrence(tz, || self.series_tz())
+            .map(|recurrence| recurrence.id.naive)
+    }
+
+    fn series_tz(&mut self) -> Option<Tz> {
+        let ical = self.ical;
+        *self.series_tz.get_or_insert_with(|| ical.series_tz())
     }
 
     fn start_tz(&mut self, component: &ICalendarComponent) -> Tz {

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -33,7 +33,11 @@ const PARAGRAPH: &str = "\r\n\r\n";
 const IMPORTANCE: &str = "Importance";
 pub(crate) const IMPORTANCE_HIGH: &str = "high";
 pub(crate) const IMPORTANCE_LOW: &str = "low";
+pub(crate) const DISPOSITION_NOTIFICATION_TO: &str = "Disposition-Notification-To";
+pub(crate) const RETURN_RECEIPT_TO: &str = "Return-Receipt-To";
 const MESSAGE_TYPE_PREFIX: &str = "message/";
+const INVITATION_TYPE: &str = "text/calendar; method=REQUEST; charset=utf-8";
+const INVITATION_NAME: &str = "invite.ics";
 const MESSAGE_RFC822: &str = "message/rfc822";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,10 +98,13 @@ pub(crate) enum NewBody<'x> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Overrides<'x> {
     pub(crate) subject: HeaderEdit<&'x str>,
+    pub(crate) in_reply_to: HeaderEdit<&'x str>,
     pub(crate) to: HeaderEdit<Address<'x>>,
     pub(crate) cc: HeaderEdit<Address<'x>>,
     pub(crate) bcc: HeaderEdit<Address<'x>>,
     pub(crate) importance: HeaderEdit<&'static str>,
+    pub(crate) read_receipt: HeaderEdit<Address<'x>>,
+    pub(crate) delivery_receipt: HeaderEdit<Address<'x>>,
     pub(crate) body: Option<NewBody<'x>>,
 }
 
@@ -175,6 +182,28 @@ pub fn attach_message(client: &[u8], name: &str, message: &[u8]) -> SmartOutcome
         content_location: None,
         inline: false,
         data: Cow::Borrowed(message),
+    }];
+    match rebuild_message(client, &[], &attached, &Overrides::default()) {
+        Some(rebuilt) => SmartOutcome::Merged(rebuilt.raw),
+        None => SmartOutcome::InvalidClient,
+    }
+}
+
+pub fn attach_invitation(client: &[u8], ics: &[u8]) -> SmartOutcome {
+    let Some(parsed) = MessageParser::new().parse(client) else {
+        return SmartOutcome::InvalidClient;
+    };
+    let client = parsed.root();
+    if is_protected(client) {
+        return SmartOutcome::Unmerged;
+    }
+    let attached = [NewPart {
+        content_type: Cow::Borrowed(INVITATION_TYPE),
+        name: Cow::Borrowed(INVITATION_NAME),
+        content_id: None,
+        content_location: None,
+        inline: false,
+        data: Cow::Borrowed(ics),
     }];
     match rebuild_message(client, &[], &attached, &Overrides::default()) {
         Some(rebuilt) => SmartOutcome::Merged(rebuilt.raw),
@@ -270,6 +299,9 @@ pub(crate) fn rebuild_message<'x>(
     if let HeaderEdit::Set(subject) = overrides.subject {
         builder = builder.subject(subject);
     }
+    if let HeaderEdit::Set(in_reply_to) = overrides.in_reply_to {
+        builder = builder.header("In-Reply-To", Raw::new(in_reply_to));
+    }
     if let HeaderEdit::Set(to) = &overrides.to {
         builder = builder.to(to.clone());
     }
@@ -281,6 +313,12 @@ pub(crate) fn rebuild_message<'x>(
     }
     if let HeaderEdit::Set(importance) = overrides.importance {
         builder = builder.header(IMPORTANCE, Raw::new(importance));
+    }
+    if let HeaderEdit::Set(receipt_to) = &overrides.read_receipt {
+        builder = builder.header(DISPOSITION_NOTIFICATION_TO, receipt_to.clone());
+    }
+    if let HeaderEdit::Set(receipt_to) = &overrides.delivery_receipt {
+        builder = builder.header(RETURN_RECEIPT_TO, receipt_to.clone());
     }
     let (text, html) = match overrides.body {
         Some(NewBody::Text(text)) => (Cow::Borrowed(text), None),
@@ -387,11 +425,14 @@ fn copy_headers<'x>(message: MessageRef<'x>, overrides: &Overrides<'_>) -> Messa
             "Content-Disposition" => { true },
             "MIME-Version" => { true },
             "Subject" => { overrides.subject.is_edit() },
+            "In-Reply-To" => { overrides.in_reply_to.is_edit() },
             "To" => { overrides.to.is_edit() },
             "Cc" => { overrides.cc.is_edit() },
             "Bcc" => { overrides.bcc.is_edit() },
             "Importance" => { overrides.importance.is_edit() },
             "X-Priority" => { overrides.importance.is_edit() },
+            "Disposition-Notification-To" => { overrides.read_receipt.is_edit() },
+            "Return-Receipt-To" => { overrides.delivery_receipt.is_edit() },
             _ => false
         );
         if skipped {

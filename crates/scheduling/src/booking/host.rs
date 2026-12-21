@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -328,7 +328,7 @@ impl Scheduler<'_> {
     }
 
     pub(crate) async fn finish_host_change(&self, id: Id, old: &Booking, new: &Booking) {
-        if let Err(err) = self.finish_host_change_inner(id, old, new).await {
+        if let Err(err) = Box::pin(self.finish_host_change_inner(id, old, new)).await {
             match err {
                 ApiError::Server(err) => {
                     trc::error!(err.caused_by(trc::location!()));

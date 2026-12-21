@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,16 +10,16 @@ use calcard::{
     common::{Data, PartialDateTime},
     vcard::{
         VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
-        VCardType, VCardValue,
+        VCardSex, VCardType, VCardValue,
     },
 };
 use jiff::Timestamp;
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     props::*,
     related::{self, Change, Dialect, Relation},
-    to_message::{is_internet_email_entry, origins},
+    to_message::{im_entry_handle, is_internet_email_entry, origins},
 };
 use crate::{
     common::time::FileTime,
@@ -47,6 +47,10 @@ const INITIALS_PROPERTY: &str = "X-MS-INITIALS";
 const OFFICE_LOCATION_PROPERTY: &str = "X-MS-OFFICE-LOCATION";
 const PHONETIC_FIRST_NAME_PROPERTY: &str = "X-PHONETIC-FIRST-NAME";
 const PHONETIC_LAST_NAME_PROPERTY: &str = "X-PHONETIC-LAST-NAME";
+const PHONETIC_ORG_PROPERTY: &str = "X-PHONETIC-ORG";
+const CUSTOMER_ID_PROPERTY: &str = "X-MS-CUSTOMER-ID";
+const GOVERNMENT_ID_PROPERTY: &str = "X-MS-GOVERNMENT-ID";
+const COMPANIES_PROPERTY: &str = "X-MS-COMPANIES";
 const N_COMPONENTS: usize = 5;
 const ADR_EXTENDED: usize = 1;
 const ADR_STREET: usize = 2;
@@ -74,10 +78,13 @@ enum Target {
     Email(usize),
     Categories,
     LegacyCategories,
+    Companies,
+    Gender,
     Sensitivity,
     Date(Create),
     Integer(Create),
-    Impp,
+    Impp(usize),
+    Urls,
     Relation(Relation),
     Children,
     PostalAddressId,
@@ -103,6 +110,11 @@ const EMAIL_TYPES: [&[Ty]; 3] = [
     &[Ty::Text("INTERNET"), Ty::PropId(EMAIL_PROP_IDS[1])],
     &[Ty::Text("INTERNET"), Ty::PropId(EMAIL_PROP_IDS[2])],
 ];
+const IM_TYPES: [&[Ty]; 3] = [
+    &[Ty::PropId(IM_PROP_IDS[0])],
+    &[Ty::PropId(IM_PROP_IDS[1])],
+    &[Ty::PropId(IM_PROP_IDS[2])],
+];
 const TEL: Create = Create::Property(|| VCardProperty::Tel);
 const MS_TEL: Create = Create::Other(MS_TEL_PROPERTY);
 
@@ -113,11 +125,23 @@ fn target(key: PropKeyRef<'_>) -> Option<Target> {
         PropKeyRef::Lid { set, lid } if set == PS_PUBLIC_STRINGS && lid == LID_CATEGORIES => {
             Some(Target::LegacyCategories)
         }
-        PropKeyRef::Name { set, name } if set == PS_PUBLIC_STRINGS && name == KEYWORDS_NAME => {
-            Some(Target::Categories)
-        }
+        PropKeyRef::Name { set, name } if set == PS_PUBLIC_STRINGS => name_target(name),
+        _ if key == COMPANIES => Some(Target::Companies),
         _ => None,
     }
+}
+
+fn name_target(name: &str) -> Option<Target> {
+    hashify::map!(name.as_bytes(), Target,
+        "Keywords" => Target::Categories,
+        "X-MS-IMADDRESS2" => Target::Impp(1),
+        "X-MS-IMADDRESS3" => Target::Impp(2),
+        "X-MS-ALIAS" => Target::Text(Create::Other(ALIAS_NAME), &[]),
+        "X-PHONETIC-FULL-NAME" => Target::Text(Create::Other(PHONETIC_FULL_NAME_NAME), &[]),
+        "X-PHONETIC-NICKNAME" => Target::Text(Create::Other(PHONETIC_NICKNAME_NAME), &[]),
+        "X-MS-URLS" => Target::Urls,
+    )
+    .copied()
 }
 
 fn tag_target(id: PropId) -> Option<Target> {
@@ -154,6 +178,9 @@ fn tag_target(id: PropId) -> Option<Target> {
         HOBBIES => Target::Text(Create::Other(INTERESTS_PROPERTY), &[]),
         INITIALS => Target::Text(Create::Other(INITIALS_PROPERTY), &[]),
         OFFICE_LOCATION => Target::Text(Create::Other(OFFICE_LOCATION_PROPERTY), &[]),
+        CUSTOMER_ID => Target::Text(Create::Other(CUSTOMER_ID_PROPERTY), &[]),
+        GOVERNMENT_ID_NUMBER => Target::Text(Create::Other(GOVERNMENT_ID_PROPERTY), &[]),
+        GENDER => Target::Gender,
         PERSONAL_HOME_PAGE => Target::Text(
             Create::Property(|| VCardProperty::Url),
             &[Ty::Known(&VCardType::Home)],
@@ -238,7 +265,8 @@ fn lid_target(lid: u32) -> Option<Target> {
         LID_FILE_UNDER_ID => Target::Integer(Create::Other(FILE_AS_ID_PROPERTY)),
         LID_YOMI_FIRST_NAME => Target::Text(Create::Other(PHONETIC_FIRST_NAME_PROPERTY), &[]),
         LID_YOMI_LAST_NAME => Target::Text(Create::Other(PHONETIC_LAST_NAME_PROPERTY), &[]),
-        LID_INSTANT_MESSAGING_ADDRESS => Target::Impp,
+        LID_YOMI_COMPANY_NAME => Target::Text(Create::Other(PHONETIC_ORG_PROPERTY), &[]),
+        LID_INSTANT_MESSAGING_ADDRESS => Target::Impp(0),
         LID_POSTAL_ADDRESS_ID => Target::PostalAddressId,
         _ => return None,
     })
@@ -269,6 +297,7 @@ struct Patcher<'c> {
     removed: Vec<usize>,
     created_addresses: [Option<usize>; ADDRESS_SLOTS],
     keywords_changed: bool,
+    organizations: SmallVec<[usize; 2]>,
 }
 
 pub(super) fn contact(card: &mut VCard, changes: &PropBag) -> Result<PatchReport, ConvertError> {
@@ -279,6 +308,7 @@ pub(super) fn contact(card: &mut VCard, changes: &PropBag) -> Result<PatchReport
         report: PatchReport::default(),
         removed: Vec::new(),
         created_addresses: [None; ADDRESS_SLOTS],
+        organizations: SmallVec::new(),
         keywords_changed: changes
             .get_any(PropKey::name(PS_PUBLIC_STRINGS, KEYWORDS_NAME).as_ref())
             .is_some(),
@@ -294,9 +324,18 @@ pub(super) fn contact(card: &mut VCard, changes: &PropBag) -> Result<PatchReport
     let Patcher {
         card,
         report,
-        removed,
+        mut removed,
+        organizations,
         ..
     } = patcher;
+    removed.extend(organizations.into_iter().filter(|organization| {
+        card.entries.get(*organization).is_some_and(|entry| {
+            entry
+                .values
+                .iter()
+                .all(|value| matches!(value, VCardValue::Text(text) if text.is_empty()))
+        })
+    }));
     remove_entries(&mut card.entries, removed);
     Ok(report)
 }
@@ -368,8 +407,19 @@ impl Patcher<'_> {
                 };
                 match property() {
                     VCardProperty::N => self.pad(entry, N_COMPONENTS),
-                    VCardProperty::Org if index == ORG_DEPARTMENT => {
-                        self.truncate(entry, ORG_DEPARTMENT + 1)
+                    VCardProperty::Org => {
+                        if !self.organizations.contains(&entry) {
+                            self.organizations.push(entry);
+                        }
+                        if index == ORG_DEPARTMENT {
+                            if text.is_empty() {
+                                if let Some(entry) = self.card.entries.get_mut(entry) {
+                                    entry.values.truncate(ORG_DEPARTMENT);
+                                }
+                                return true;
+                            }
+                            self.truncate(entry, ORG_DEPARTMENT + 1);
+                        }
                     }
                     _ => {}
                 }
@@ -455,15 +505,19 @@ impl Patcher<'_> {
                 }
                 true
             }
-            (Target::Impp, OwnedPropValue::Unicode(text)) => {
-                match self.origin(key) {
+            (Target::Impp(slot), OwnedPropValue::Unicode(text)) => {
+                let origin = self.origin(key);
+                if let Some(index) = origin {
+                    self.remove_im_duplicates(index, text);
+                }
+                match origin {
                     Some(index) if text.is_empty() => self.removed.push(index),
                     Some(index) => self.set_impp(index, text),
                     None if text.is_empty() => {}
                     None => {
                         self.push(
                             Create::Property(|| VCardProperty::Impp),
-                            &[],
+                            IM_TYPES.get(slot).copied().unwrap_or_default(),
                             VCardValue::Text(impp_uri(text).into_owned()),
                         );
                     }
@@ -507,6 +561,45 @@ impl Patcher<'_> {
                 related::rewrite_children(self.card, names, &mut self.removed);
                 true
             }
+            (Target::Urls, OwnedPropValue::MvUnicode(urls)) => {
+                self.remove_where(|entry| {
+                    entry.name == VCardProperty::Url && url_kind(entry).is_some()
+                });
+                for url in urls.iter() {
+                    let mut parts = url.splitn(3, URL_SEPARATOR);
+                    let (Some(kind), Some(name), Some(address)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        continue;
+                    };
+                    if kind.is_empty() || address.is_empty() {
+                        continue;
+                    }
+                    let mut params = vec![VCardParameter {
+                        name: VCardParameterName::Other(URL_TYPE_PARAM.into()),
+                        value: VCardParameterValue::Text(kind.into()),
+                    }];
+                    if !name.is_empty() {
+                        params.push(VCardParameter {
+                            name: VCardParameterName::Other(URL_NAME_PARAM.into()),
+                            value: VCardParameterValue::Text(name.into()),
+                        });
+                    }
+                    self.card.entries.push(VCardEntry {
+                        group: None,
+                        name: VCardProperty::Url,
+                        params,
+                        values: smallvec![VCardValue::Text(address.into())],
+                    });
+                }
+                true
+            }
+            (Target::Urls, OwnedPropValue::Null) => {
+                self.remove_where(|entry| {
+                    entry.name == VCardProperty::Url && url_kind(entry).is_some()
+                });
+                true
+            }
             (Target::Children, OwnedPropValue::Null) => {
                 related::rewrite_children(self.card, Vec::new(), &mut self.removed);
                 true
@@ -516,12 +609,62 @@ impl Patcher<'_> {
                 | Target::Component(..)
                 | Target::Address(..)
                 | Target::Email(_)
-                | Target::Impp
+                | Target::Impp(_)
                 | Target::Relation(_),
                 OwnedPropValue::Null,
             ) => self.apply(key, target, &OwnedPropValue::Unicode(Box::default())),
             (Target::Categories | Target::LegacyCategories, OwnedPropValue::Null) => {
                 self.apply(key, target, &OwnedPropValue::MvUnicode(Box::default()))
+            }
+            (Target::Companies, OwnedPropValue::MvUnicode(values)) => {
+                self.remove_where(is_companies_entry);
+                self.card
+                    .entries
+                    .extend(
+                        values
+                            .iter()
+                            .filter(|value| !value.is_empty())
+                            .map(|value| VCardEntry {
+                                group: None,
+                                name: VCardProperty::Other(COMPANIES_PROPERTY.into()),
+                                params: Vec::new(),
+                                values: smallvec![VCardValue::Text(value.to_string())],
+                            }),
+                    );
+                true
+            }
+            (Target::Companies, OwnedPropValue::Null) => {
+                self.remove_where(is_companies_entry);
+                true
+            }
+            (Target::Gender, OwnedPropValue::I16(gender)) => {
+                let sex = match *gender {
+                    GENDER_FEMALE => VCardSex::Female,
+                    GENDER_MALE => VCardSex::Male,
+                    _ => {
+                        self.remove_where(|entry| gender_of(entry).is_some());
+                        return true;
+                    }
+                };
+                if self
+                    .card
+                    .entries
+                    .iter()
+                    .any(|entry| gender_of(entry) == Some(*gender))
+                {
+                    return true;
+                }
+                self.remove_where(|entry| entry.name == VCardProperty::Gender);
+                self.push(
+                    Create::Property(|| VCardProperty::Gender),
+                    &[],
+                    VCardValue::Sex(sex),
+                );
+                true
+            }
+            (Target::Gender, OwnedPropValue::Null) => {
+                self.remove_where(|entry| gender_of(entry).is_some());
+                true
             }
             (Target::PostalAddressId, OwnedPropValue::I32(id)) => {
                 if known_postal_address_id(*id) {
@@ -643,6 +786,30 @@ impl Patcher<'_> {
         );
     }
 
+    fn remove_im_duplicates(&mut self, index: usize, next: &str) {
+        let Some(handle) = self
+            .card
+            .entries
+            .get(index)
+            .and_then(im_entry_handle)
+            .filter(|handle| !same_im_address(handle, impp_handle(next)))
+        else {
+            return;
+        };
+        self.removed.extend(
+            self.card
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(other, entry)| {
+                    *other != index
+                        && im_entry_handle(entry)
+                            .is_some_and(|known| same_im_address(known, handle))
+                })
+                .map(|(other, _)| other),
+        );
+    }
+
     fn set_impp(&mut self, index: usize, text: &str) {
         let Some(entry) = self.card.entries.get_mut(index) else {
             return;
@@ -706,6 +873,38 @@ impl Patcher<'_> {
     }
 }
 
+fn is_companies_entry(entry: &VCardEntry) -> bool {
+    matches!(&entry.name, VCardProperty::Other(name)
+        if hashify::set_ignore_case!(name.as_bytes(), "X-MS-COMPANIES"))
+}
+
+pub(super) fn other_param<'e>(entry: &'e VCardEntry, name: &str) -> Option<&'e str> {
+    entry
+        .params
+        .iter()
+        .find(|param| {
+            matches!(&param.name, VCardParameterName::Other(known) if known.eq_ignore_ascii_case(name))
+        })
+        .and_then(|param| param.value.as_text())
+}
+
+pub(super) fn url_kind(entry: &VCardEntry) -> Option<&str> {
+    other_param(entry, URL_TYPE_PARAM).filter(|kind| {
+        !kind.is_empty() && !hashify::set_ignore_case!(kind.as_bytes(), "Personal", "Business")
+    })
+}
+
+pub(super) fn gender_of(entry: &VCardEntry) -> Option<i16> {
+    if entry.name != VCardProperty::Gender {
+        return None;
+    }
+    match entry.values.first()? {
+        VCardValue::Sex(VCardSex::Female) => Some(GENDER_FEMALE),
+        VCardValue::Sex(VCardSex::Male) => Some(GENDER_MALE),
+        _ => None,
+    }
+}
+
 fn is_postal_address_id_entry(entry: &VCardEntry) -> bool {
     matches!(&entry.name, VCardProperty::Other(name)
         if hashify::set_ignore_case!(name.as_bytes(), "X-MS-POSTAL-ADDRESS-ID"))
@@ -737,6 +936,16 @@ fn impp_uri(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(format!("{IM_URI_SCHEME}:{text}"))
     }
+}
+
+pub(super) fn same_im_address(left: &str, right: &str) -> bool {
+    bare_im_address(left).eq_ignore_ascii_case(bare_im_address(right))
+}
+
+fn bare_im_address(uri: &str) -> &str {
+    uri_scheme(uri)
+        .and_then(|scheme| uri.get(scheme.len() + 1..))
+        .unwrap_or(uri)
 }
 
 pub(super) fn impp_handle(uri: &str) -> &str {

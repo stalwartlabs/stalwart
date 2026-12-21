@@ -1,11 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use crate::{
     cache::ExchangeCacheFetch,
+    ews::item::respond::ORIGINAL_LINK_KEY,
     mail::metadata_row,
     store::{
         QuotaOwner,
@@ -533,7 +534,7 @@ pub async fn copy_across(
 ) -> trc::Result<Vec<AcrossCopied>> {
     let destination = server.account(to_account).await?;
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let mut tenant_budget = server.tenant_quota_budget(&destination).await?;
@@ -554,7 +555,7 @@ pub async fn copy_across(
                     source,
                     &destination,
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     &mut tenant_budget,
@@ -598,5 +599,6 @@ pub async fn stored_email_object(
         .deserialize::<ExchangeObject>()
         .caused_by(trc::location!())?;
     object.conflict = None;
+    object.remove_property(ORIGINAL_LINK_KEY);
     Ok(Some(object))
 }

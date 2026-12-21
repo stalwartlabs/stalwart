@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -22,11 +22,21 @@ use exchange_proto::{
 const PR_URL_COMP_NAME: u16 = 0x10F3;
 const PR_ICON_INDEX: u16 = 0x1080;
 const PR_JUNK_FLAG: u16 = 0x1083;
-const IGNORED_TAGS: [u16; 3] = [PR_URL_COMP_NAME, PR_ICON_INDEX, PR_JUNK_FLAG];
+const PR_CREATION_TIME: u16 = 0x3007;
+const PR_INTERNET_CPID: u16 = 0x3FDE;
+const IGNORED_TAGS: [u16; 5] = [
+    PR_URL_COMP_NAME,
+    PR_ICON_INDEX,
+    PR_JUNK_FLAG,
+    PR_CREATION_TIME,
+    PR_INTERNET_CPID,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemProp {
     Subject,
+    NormalizedSubject,
+    Preview,
     ItemClass,
     Size,
     Received,
@@ -61,11 +71,21 @@ pub(crate) enum KnownTarget {
 const PID_LID_IMAP_DELETED: i32 = 0x8570;
 const PID_LID_CATEGORIES: i32 = 0x2328;
 
-pub(crate) const EXTENDED_PROPS: [(KnownTarget, MapiPropertyTypeName, ItemProp); 16] = [
+pub(crate) const EXTENDED_PROPS: [(KnownTarget, MapiPropertyTypeName, ItemProp); 18] = [
     (
         KnownTarget::Tag(0x0037),
         MapiPropertyTypeName::String,
         ItemProp::Subject,
+    ),
+    (
+        KnownTarget::Tag(0x0E1D),
+        MapiPropertyTypeName::String,
+        ItemProp::NormalizedSubject,
+    ),
+    (
+        KnownTarget::Tag(0x3FD9),
+        MapiPropertyTypeName::String,
+        ItemProp::Preview,
     ),
     (
         KnownTarget::Tag(0x001A),
@@ -168,7 +188,9 @@ impl FilterProp for ItemProp {
     fn of_path(path: &Path<'_>) -> Option<Self> {
         match path {
             Path::Field(field) => Self::of_field(*field),
-            Path::Extended(uri) => Self::of_extended(uri).map(|(_, prop)| prop),
+            Path::Extended(uri) => Self::of_extended(uri)
+                .map(|(_, prop)| prop)
+                .filter(|prop| !prop.is_computed()),
             Path::Indexed { .. } => None,
         }
     }
@@ -206,10 +228,16 @@ impl ItemProp {
             .map(|(index, (_, _, prop))| (index, *prop))
     }
 
+    pub const fn is_computed(self) -> bool {
+        matches!(self, ItemProp::NormalizedSubject | ItemProp::Preview)
+    }
+
     pub const fn needs_metadata(self) -> bool {
         matches!(
             self,
             ItemProp::Subject
+                | ItemProp::NormalizedSubject
+                | ItemProp::Preview
                 | ItemProp::ItemClass
                 | ItemProp::HasAttachments
                 | ItemProp::Importance
@@ -236,5 +264,5 @@ pub(crate) fn is_carried(uri: &ExtendedFieldUri<'_>, key: PropKeyRef<'_>) -> boo
     is_carried_key(key)
         && !EXTENDED_PROPS
             .iter()
-            .any(|(target, ..)| target.matches(&uri.target))
+            .any(|(target, _, prop)| !prop.is_computed() && target.matches(&uri.target))
 }

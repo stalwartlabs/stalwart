@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -103,7 +103,11 @@ pub fn repeated<'a, V: EwsValue<'a>>(
 }
 
 pub fn parse_max_changes(p: &mut Parser<'_>) -> Result<u16> {
-    parse_bounded(p, "MaxChangesReturned", 1, MAX_SYNC_CHANGES)
+    let value: i64 = p.value("MaxChangesReturned")?;
+    if value < 1 {
+        return Err(p.error(ParseErrorKind::InvalidValue("MaxChangesReturned")));
+    }
+    Ok(u16::try_from(value).map_or(MAX_SYNC_CHANGES, |value| value.min(MAX_SYNC_CHANGES)))
 }
 
 pub fn parse_max_items(p: &mut Parser<'_>) -> Result<u16> {

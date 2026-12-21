@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -44,16 +44,23 @@ impl<'x> Context<'x> {
                 return Err(RuntimeError::InvalidBytecode);
             }
             let input = value.to_string();
+            let max_len = self.runtime.max_variable_size;
             let output = match modifier.b {
                 MODIFIER_REPLACE => {
                     let find = iter.next().ok_or(RuntimeError::InvalidBytecode)?;
                     let replace = iter.next().ok_or(RuntimeError::InvalidBytecode)?;
-                    input.replace(
+                    replace_capped(
+                        input.as_ref(),
                         self.eval_value(script, find)?.to_string().as_ref(),
                         self.eval_value(script, replace)?.to_string().as_ref(),
+                        max_len,
                     )
                 }
-                kind => self.apply_modifier(kind, input.as_ref()),
+                kind => {
+                    let mut output = self.apply_modifier(kind, input.as_ref());
+                    output.truncate(output.floor_char_boundary(max_len));
+                    output
+                }
             };
             value = Variable::String(Cow::Owned(output));
         }
@@ -63,10 +70,10 @@ impl<'x> Context<'x> {
     pub(crate) fn apply_modifier(&self, kind: u8, input: &str) -> String {
         let max_len = self.runtime.max_variable_size;
         match kind {
-            MODIFIER_LOWER => input.to_lowercase(),
-            MODIFIER_UPPER => input.to_uppercase(),
+            MODIFIER_LOWER => case_mapping_prefix(input, max_len).to_lowercase(),
+            MODIFIER_UPPER => case_mapping_prefix(input, max_len).to_uppercase(),
             MODIFIER_LOWER_FIRST => {
-                let mut result = String::with_capacity(input.len());
+                let mut result = String::with_capacity(input.len().min(max_len));
                 for (pos, char) in input.chars().enumerate() {
                     if result.len() + char.len_utf8() <= max_len {
                         if pos != 0 {
@@ -83,7 +90,7 @@ impl<'x> Context<'x> {
                 result
             }
             MODIFIER_UPPER_FIRST => {
-                let mut result = String::with_capacity(input.len());
+                let mut result = String::with_capacity(input.len().min(max_len));
                 for (pos, char) in input.chars().enumerate() {
                     if result.len() + char.len_utf8() <= max_len {
                         if pos != 0 {
@@ -100,7 +107,7 @@ impl<'x> Context<'x> {
                 result
             }
             MODIFIER_QUOTE_WILDCARD => {
-                let mut result = String::with_capacity(input.len());
+                let mut result = String::with_capacity(input.len().min(max_len));
                 for char in input.chars() {
                     if ['*', '\\', '?'].contains(&char) {
                         if result.len() + char.len_utf8() < max_len {
@@ -118,7 +125,7 @@ impl<'x> Context<'x> {
                 result
             }
             MODIFIER_QUOTE_REGEX => {
-                let mut result = String::with_capacity(input.len());
+                let mut result = String::with_capacity(input.len().min(max_len));
                 for char in input.chars() {
                     if [
                         '*', '\\', '?', '.', '[', ']', '(', ')', '+', '{', '}', '|', '^', '=', ':',
@@ -143,7 +150,7 @@ impl<'x> Context<'x> {
             MODIFIER_LENGTH => input.chars().count().to_string(),
             MODIFIER_ENCODE_URL => {
                 let mut buf = [0; 4];
-                let mut result = String::with_capacity(input.len());
+                let mut result = String::with_capacity(input.len().min(max_len));
 
                 for char in input.chars() {
                     if char.is_ascii_alphanumeric() || ['-', '.', '_', '~'].contains(&char) {
@@ -165,4 +172,42 @@ impl<'x> Context<'x> {
             _ => input.to_string(),
         }
     }
+}
+
+fn replace_capped(input: &str, find: &str, replace: &str, max_len: usize) -> String {
+    let mut result = String::with_capacity(input.len().min(max_len));
+    let mut parts = input.split(find);
+    if let Some(first) = parts.next()
+        && push_capped(&mut result, first, max_len)
+    {
+        for part in parts {
+            if !push_capped(&mut result, replace, max_len)
+                || !push_capped(&mut result, part, max_len)
+            {
+                break;
+            }
+        }
+    }
+    result
+}
+
+fn push_capped(result: &mut String, value: &str, max_len: usize) -> bool {
+    let available = max_len.saturating_sub(result.len());
+    if value.len() <= available {
+        result.push_str(value);
+        true
+    } else {
+        result.push_str(
+            value
+                .get(..value.floor_char_boundary(available))
+                .unwrap_or_default(),
+        );
+        false
+    }
+}
+
+fn case_mapping_prefix(input: &str, max_len: usize) -> &str {
+    input
+        .get(..input.floor_char_boundary(max_len.saturating_mul(char::MAX_LEN_UTF8)))
+        .unwrap_or(input)
 }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,6 +22,7 @@ use groupware::{
         CalendarEventContent,
         write::{EventCreate, EventWrite, EventWriteError, EventWriter, ItipMode},
     },
+    scheduling::itip::itip_strip_force_send,
 };
 use jiff::{Timestamp, civil::DateTime};
 use std::borrow::Cow;
@@ -36,7 +37,7 @@ use types::{
 };
 
 pub(crate) const MAX_SEQUENCE: u64 = i64::MAX as u64;
-const PRODID: &str = "-//Stalwart Labs LLC//Booking//EN";
+const PRODID: &str = "-//Stalwart Labs//Booking//EN";
 const EVENT_PROPERTIES: usize = 14;
 
 pub(crate) struct EventSpec<'x> {
@@ -357,6 +358,7 @@ impl Scheduler<'_> {
         skip: &[String],
         sequence: &mut u64,
     ) -> trc::Result<Option<WrittenEventRef>> {
+        itip_strip_force_send(&mut ical);
         let account_info = self.account_info(account_id).await?;
         let access_token = self.access_token(account_id).await?.build();
         let resources = self

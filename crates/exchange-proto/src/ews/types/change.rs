@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -63,7 +63,7 @@ enum ChangeKind {
 
 macro_rules! change_parser {
     ($update:ident, $change:ident, $id:ident, $value:ident, $element:literal,
-     $set:literal, $append:literal, $delete:literal $(, skip $skip:literal)?) => {
+     $set:literal, $append:literal, $delete:literal) => {
         impl<'a> $update<'a> {
             pub fn parse_list(p: &mut Parser<'a>) -> Result<Vec<Self>> {
                 let mut list = Vec::new();
@@ -87,10 +87,7 @@ macro_rules! change_parser {
                     } else if child.local == "Updates" {
                         p.expect_types(&child)?;
                         $change::parse_updates(p, &mut changes)?;
-                    } $(else if child.local == $skip {
-                        p.expect_types(&child)?;
-                        p.skip()?;
-                    })? else {
+                    } else {
                         p.skip()?;
                     }
                 }
@@ -145,8 +142,14 @@ macro_rules! change_parser {
 }
 
 change_parser!(
-    ItemUpdate, ItemChange, BaseItemId, Item, "ItemChange",
-    "SetItemField", "AppendToItemField", "DeleteItemField", skip "CalendarActivityData"
+    ItemUpdate,
+    ItemChange,
+    BaseItemId,
+    Item,
+    "ItemChange",
+    "SetItemField",
+    "AppendToItemField",
+    "DeleteItemField"
 );
 change_parser!(
     FolderUpdate,

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,49 +13,64 @@ use crate::{
         tags::MESSAGE_CLASS,
         vcard::DISTLIST_CLASS,
         vcard::props::{
-            ASSISTANT, ASSISTANT_TELEPHONE_NUMBER, AddressGroup, BIRTHDAY, BODY,
+            ALIAS, ASSISTANT, ASSISTANT_TELEPHONE_NUMBER, AddressGroup, BIRTHDAY, BODY,
             BUSINESS_FAX_NUMBER, BUSINESS_HOME_PAGE, BUSINESS_TELEPHONE_NUMBER,
             BUSINESS2_TELEPHONE_NUMBER, CALLBACK_TELEPHONE_NUMBER, CAR_TELEPHONE_NUMBER,
-            CHILDRENS_NAMES, COMPANY_MAIN_PHONE_NUMBER, COMPANY_NAME, CONTACT_CLASS,
-            DEPARTMENT_NAME, DISPLAY_NAME, DISPLAY_NAME_PREFIX, EMAIL_SLOTS, GENERATION,
-            GIVEN_NAME, HOME_ADDRESS, HOME_FAX_NUMBER, HOME_TELEPHONE_NUMBER,
-            HOME2_TELEPHONE_NUMBER, INITIALS, ISDN_NUMBER, LAST_MODIFICATION_TIME,
-            LID_BIRTHDAY_LOCAL, LID_CATEGORIES, LID_FILE_UNDER, LID_FILE_UNDER_ID, LID_HAS_PICTURE,
-            LID_INSTANT_MESSAGING_ADDRESS, LID_POSTAL_ADDRESS_ID, LID_WEDDING_ANNIVERSARY_LOCAL,
-            LID_YOMI_FIRST_NAME, LID_YOMI_LAST_NAME, MANAGER_NAME, MIDDLE_NAME,
-            MOBILE_TELEPHONE_NUMBER, NICKNAME, NORMALIZED_SUBJECT, OFFICE_LOCATION, OTHER_ADDRESS,
-            OTHER_TELEPHONE_NUMBER, PAGER_TELEPHONE_NUMBER, PRIMARY_FAX_NUMBER,
-            PRIMARY_TELEPHONE_NUMBER, PROFESSION, RADIO_TELEPHONE_NUMBER, SENSITIVITY, SPOUSE_NAME,
-            SURNAME, TELEX_NUMBER, TITLE, TTY_TDD_PHONE_NUMBER, WEDDING_ANNIVERSARY, WORK_ADDRESS,
+            CHILDRENS_NAMES, COMPANIES, COMPANY_MAIN_PHONE_NUMBER, COMPANY_NAME, CONTACT_CLASS,
+            DEPARTMENT_NAME, DISPLAY_NAME, DISPLAY_NAME_PREFIX, EMAIL_SLOTS, GENDER, GENDER_FEMALE,
+            GENDER_MALE, GENDER_UNSPECIFIED, GENERATION, GIVEN_NAME, HOME_ADDRESS, HOME_FAX_NUMBER,
+            HOME_TELEPHONE_NUMBER, HOME2_TELEPHONE_NUMBER, IM_ADDRESSES, INITIALS, ISDN_NUMBER,
+            LAST_MODIFICATION_TIME, LID_BIRTHDAY_LOCAL, LID_CATEGORIES, LID_FILE_UNDER,
+            LID_FILE_UNDER_ID, LID_HAS_PICTURE, LID_POSTAL_ADDRESS_ID,
+            LID_WEDDING_ANNIVERSARY_LOCAL, LID_YOMI_FIRST_NAME, LID_YOMI_LAST_NAME, MANAGER_NAME,
+            MIDDLE_NAME, MOBILE_TELEPHONE_NUMBER, NICKNAME, NORMALIZED_SUBJECT, OFFICE_LOCATION,
+            OTHER_ADDRESS, OTHER_TELEPHONE_NUMBER, PAGER_TELEPHONE_NUMBER, PERSONAL_HOME_PAGE,
+            PHONETIC_FULL_NAME, PHONETIC_NICKNAME, PRIMARY_FAX_NUMBER, PRIMARY_TELEPHONE_NUMBER,
+            PROFESSION, RADIO_TELEPHONE_NUMBER, SENSITIVITY, SPOUSE_NAME, SURNAME, TELEX_NUMBER,
+            TITLE, TTY_TDD_PHONE_NUMBER, URL_SEPARATOR, URLS, WEDDING_ANNIVERSARY, WORK_ADDRESS,
             address_lid,
         },
     },
     ews::{
         schema::{
-            BaseShape, BodyType, BodyTypeResponse, ContactSource, DictionaryField, EmailAddressKey,
-            FileAsMapping, ImAddressKey, PhoneNumberKey, PhysicalAddressIndex, PhysicalAddressKey,
-            Sensitivity, UnindexedField,
+            BaseShape, BodyType, BodyTypeResponse, ContactSource, ContactUrlKey, DictionaryField,
+            EmailAddressKey, FileAsMapping, ImAddressKey, MailboxType, PhoneNumberKey,
+            PhysicalAddressIndex, PhysicalAddressKey, Sensitivity, UnindexedField,
         },
         types::{
             common::Body,
             item::{
                 ContactItem, DistributionListItem, ItemFields,
                 contact::{
-                    CompleteName, ContactFields, DistributionListFields, EmailAddressEntry,
-                    ImAddressEntry, PhoneNumberEntry, PhysicalAddressEntry, PhysicalAddressFields,
+                    CompleteName, ContactFields, ContactUrl, DistributionListFields,
+                    EmailAddressEntry, ImAddressEntry, PhoneNumberEntry, PhysicalAddressEntry,
+                    PhysicalAddressFields,
                 },
             },
             path::Path,
             shape::ItemShape,
-            value::{DateTime, List, Strings},
+            value::{DateTime, List, Repeated, Strings},
+            xprop::{ExtendedFieldUri, ExtendedProperty, XPropValue},
         },
     },
-    mapi::prop::{OwnedPropValue, PropId, PropKeyRef, PropType, sets::PS_PUBLIC_STRINGS},
+    mapi::prop::{OwnedPropValue, PropId, PropKey, PropKeyRef, PropType, sets::PS_PUBLIC_STRINGS},
 };
 use mail_parser::text_to_html;
 use std::borrow::Cow;
 
 pub use write::{ContactEdit, ContactEditError};
+
+pub type ExtendedPath<'s, 'o> = (&'s ExtendedFieldUri<'o>, PropKey, PropType);
+
+pub fn extended_paths<'s, 'o>(additional: &'s [Path<'o>]) -> Vec<ExtendedPath<'s, 'o>> {
+    additional
+        .iter()
+        .filter_map(|path| match path {
+            Path::Extended(uri) => uri.to_prop().ok().map(|(key, ptype)| (uri, key, ptype)),
+            _ => None,
+        })
+        .collect()
+}
 
 const PHONES: [(PhoneNumberKey, PropId); 19] = [
     (PhoneNumberKey::AssistantPhone, ASSISTANT_TELEPHONE_NUMBER),
@@ -177,10 +192,25 @@ impl ContactFieldSet {
     const DEFAULT_SHAPE: u64 = 1 << 44;
     pub const ATTACHMENTS: u64 = 1 << 45;
     pub const LISTED: u64 = 1 << 46;
+    pub const COMPANIES: u64 = 1 << 47;
+    pub const GENDER: u64 = 1 << 48;
+    pub const PHONETIC_NAMES: u64 = 1 << 49;
+    pub const ALIAS: u64 = 1 << 50;
+    pub const URLS: u64 = 1 << 51;
+    pub const EXTENDED: u64 = 1 << 52;
+    pub const EFFECTIVE_RIGHTS: u64 = 1 << 53;
 
     const LAST: u64 = Self::FILE_AS_MAPPING;
-    const ALL: u64 = ((Self::LAST << 1) - 1) | Self::MEMBERS | Self::ATTACHMENTS;
-    const GET_ONLY: u64 = Self::BODY | Self::MEMBERS;
+    const ALL: u64 = ((Self::LAST << 1) - 1)
+        | Self::MEMBERS
+        | Self::ATTACHMENTS
+        | Self::COMPANIES
+        | Self::GENDER
+        | Self::PHONETIC_NAMES
+        | Self::ALIAS
+        | Self::URLS
+        | Self::EFFECTIVE_RIGHTS;
+    const GET_ONLY: u64 = Self::BODY | Self::MEMBERS | Self::EXTENDED;
     const NOT_IN_DEFAULT: u64 = Self::PARENT
         | Self::CLASS
         | Self::SUBJECT
@@ -189,7 +219,13 @@ impl ContactFieldSet {
         | Self::COMPLETE_NAME
         | Self::CONTACT_SOURCE
         | Self::POSTAL_ADDRESS_INDEX
-        | Self::FILE_AS_MAPPING;
+        | Self::FILE_AS_MAPPING
+        | Self::COMPANIES
+        | Self::GENDER
+        | Self::PHONETIC_NAMES
+        | Self::ALIAS
+        | Self::URLS
+        | Self::EFFECTIVE_RIGHTS;
     const DEFAULT: u64 = Self::ALL & !Self::GET_ONLY & !Self::NOT_IN_DEFAULT;
     const DISTLIST_DEFAULT: u64 = Self::SUBJECT;
 
@@ -197,13 +233,13 @@ impl ContactFieldSet {
         let mut fields = match shape.base {
             BaseShape::IdOnly => Self::ID,
             BaseShape::Default => Self::DEFAULT | Self::DEFAULT_SHAPE,
-            BaseShape::AllProperties | BaseShape::PcxPeopleSearch => Self::ALL,
+            BaseShape::AllProperties => Self::ALL,
         };
         for path in &shape.additional {
             fields |= match path {
                 Path::Field(field) => Self::of_field(*field),
                 Path::Indexed { field, .. } => Self::of_indexed(*field),
-                Path::Extended(_) => 0,
+                Path::Extended(_) => Self::EXTENDED,
             };
         }
         if shape.body_type == Some(BodyTypeResponse::Html) {
@@ -243,7 +279,14 @@ impl ContactFieldSet {
     }
 
     pub const fn needs_content(self) -> bool {
-        self.0 & !(Self::ID | Self::PARENT | Self::BODY_HTML | Self::KIND | Self::LISTED) != 0
+        self.0
+            & !(Self::ID
+                | Self::PARENT
+                | Self::BODY_HTML
+                | Self::KIND
+                | Self::LISTED
+                | Self::EFFECTIVE_RIGHTS)
+            != 0
     }
 
     fn of_field(field: UnindexedField) -> u64 {
@@ -256,6 +299,7 @@ impl ContactFieldSet {
             UnindexedField::ItemBody => Self::BODY,
             UnindexedField::ItemCategories => Self::CATEGORIES,
             UnindexedField::ItemLastModifiedTime => Self::LAST_MODIFIED,
+            UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
             UnindexedField::ItemAttachments => Self::ATTACHMENTS,
             UnindexedField::ContactsFileAs => Self::FILE_AS,
@@ -287,6 +331,14 @@ impl ContactFieldSet {
             UnindexedField::ContactsSurname => Self::SURNAME,
             UnindexedField::ContactsWeddingAnniversary => Self::WEDDING_ANNIVERSARY,
             UnindexedField::ContactsHasPicture => Self::HAS_PICTURE,
+            UnindexedField::ContactsCompanies => Self::COMPANIES,
+            UnindexedField::ContactsGender => Self::GENDER,
+            UnindexedField::ContactsPhoneticFirstName
+            | UnindexedField::ContactsPhoneticLastName
+            | UnindexedField::ContactsPhoneticFullName
+            | UnindexedField::ContactsYomiNickname => Self::PHONETIC_NAMES,
+            UnindexedField::ContactsAlias => Self::ALIAS,
+            UnindexedField::ContactsUrls => Self::URLS,
             UnindexedField::DistributionlistMembers => Self::MEMBERS,
             _ => 0,
         }
@@ -373,6 +425,28 @@ impl<'p> ContactProps<'p> {
             list.contact_source = Some(ContactSource::Store);
         }
         DistributionListItem { item, list }
+    }
+
+    pub fn extended<'o>(
+        self,
+        paths: &[ExtendedPath<'_, 'o>],
+    ) -> Option<Repeated<ExtendedProperty<'o>>>
+    where
+        'p: 'o,
+    {
+        let values = paths
+            .iter()
+            .filter_map(|(uri, key, ptype)| {
+                let value = XPropValue::from_owned(self.0.get(key.as_ref(), *ptype)?);
+                (!matches!(&value, XPropValue::Multi(list) if list.is_empty())).then(|| {
+                    ExtendedProperty {
+                        uri: (*uri).clone(),
+                        value,
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        (!values.is_empty()).then_some(Repeated(values))
     }
 
     pub fn render(self, fields: ContactFieldSet) -> ContactItem<'p> {
@@ -463,6 +537,27 @@ impl<'p> ContactProps<'p> {
             contact.yomi_given_name = self.text(address_lid(LID_YOMI_FIRST_NAME));
             contact.yomi_surname = self.text(address_lid(LID_YOMI_LAST_NAME));
         }
+        if fields.has(ContactFieldSet::PHONETIC_NAMES) {
+            contact.phonetic_first_name = self.text(address_lid(LID_YOMI_FIRST_NAME));
+            contact.phonetic_last_name = self.text(address_lid(LID_YOMI_LAST_NAME));
+            contact.phonetic_full_name = self.text(PHONETIC_FULL_NAME);
+            contact.yomi_nickname = self.text(PHONETIC_NICKNAME);
+        }
+        if fields.has(ContactFieldSet::ALIAS) {
+            contact.alias = self.text(ALIAS);
+        }
+        if fields.has(ContactFieldSet::URLS) {
+            contact.urls = self.urls();
+        }
+        if fields.has(ContactFieldSet::COMPANIES) {
+            contact.companies = self.multi_text(COMPANIES);
+        }
+        if fields.has(ContactFieldSet::GENDER) {
+            contact.gender = match self.0.get(PropKeyRef::Tag(GENDER), PropType::I16) {
+                Some(OwnedPropValue::I16(gender)) => gender_name(*gender).map(Cow::Borrowed),
+                _ => None,
+            };
+        }
         if fields.has(ContactFieldSet::COMPLETE_NAME) {
             contact.complete_name = Some(self.complete_name(display_name));
         }
@@ -476,14 +571,17 @@ impl<'p> ContactProps<'p> {
             contact.phone_numbers = self.phone_numbers();
         }
         if fields.has(ContactFieldSet::IM_ADDRESSES) {
-            contact.im_addresses =
-                self.text(address_lid(LID_INSTANT_MESSAGING_ADDRESS))
-                    .map(|value| {
-                        List(vec![ImAddressEntry {
-                            key: ImAddressKey::ImAddress1,
-                            value,
-                        }])
-                    });
+            let addresses: Vec<_> = ImAddressKey::ALL
+                .iter()
+                .zip(IM_ADDRESSES)
+                .filter_map(|(key, prop)| {
+                    Some(ImAddressEntry {
+                        key: *key,
+                        value: self.text(prop)?,
+                    })
+                })
+                .collect();
+            contact.im_addresses = (!addresses.is_empty()).then_some(List(addresses));
         }
         if fields.has(ContactFieldSet::BIRTHDAY) {
             contact.birthday = self.time(PropKeyRef::Tag(BIRTHDAY));
@@ -634,14 +732,13 @@ impl<'p> ContactProps<'p> {
             .into_iter()
             .zip(EMAIL_SLOTS.iter())
             .filter_map(|(key, slot)| {
+                let address = self.text(address_lid(slot.email))?;
                 Some(EmailAddressEntry {
                     key,
-                    name: slot
-                        .display_name
-                        .and_then(|lid| self.text(address_lid(lid))),
-                    routing_type: None,
-                    mailbox_type: None,
-                    address: self.text(address_lid(slot.email))?,
+                    name: Some(address.clone()),
+                    routing_type: self.text(address_lid(slot.address_type)),
+                    mailbox_type: Some(MailboxType::Contact),
+                    address,
                 })
             })
             .collect::<Vec<_>>();
@@ -711,6 +808,39 @@ impl<'p> ContactProps<'p> {
         self.str(key).map(Cow::Borrowed)
     }
 
+    fn urls(self) -> Option<List<ContactUrl<'p>>> {
+        let pages = [
+            (ContactUrlKey::Personal, PERSONAL_HOME_PAGE),
+            (ContactUrlKey::Business, BUSINESS_HOME_PAGE),
+        ]
+        .into_iter()
+        .filter_map(|(key, id)| {
+            Some(ContactUrl {
+                url_type: Some(key),
+                name: None,
+                address: Some(self.tag_text(id)?),
+            })
+        });
+        let others = match self.0.get(URLS, PropType::MvUnicode) {
+            Some(OwnedPropValue::MvUnicode(list)) => list.as_ref(),
+            _ => &[],
+        }
+        .iter()
+        .filter_map(|url| {
+            let mut parts = url.splitn(3, URL_SEPARATOR);
+            let key = ContactUrlKey::parse(parts.next()?.as_bytes())?;
+            let name = parts.next()?;
+            let address = parts.next().filter(|address| !address.is_empty())?;
+            Some(ContactUrl {
+                url_type: Some(key),
+                name: (!name.is_empty()).then_some(Cow::Borrowed(name)),
+                address: Some(Cow::Borrowed(address)),
+            })
+        });
+        let urls: Vec<_> = pages.chain(others).collect();
+        (!urls.is_empty()).then_some(List(urls))
+    }
+
     fn multi_text(self, key: PropKeyRef<'_>) -> Option<Strings<'p>> {
         match self.0.get(key, PropType::MvUnicode) {
             Some(OwnedPropValue::MvUnicode(list)) if !list.is_empty() => Some(Strings(
@@ -726,6 +856,23 @@ impl<'p> ContactProps<'p> {
             _ => None,
         }
     }
+}
+
+fn gender_name(gender: i16) -> Option<&'static str> {
+    match gender {
+        GENDER_FEMALE => Some("Female"),
+        GENDER_MALE => Some("Male"),
+        _ => None,
+    }
+}
+
+pub(crate) fn gender_value(name: &str) -> Option<i16> {
+    hashify::map_ignore_case!(name.trim().as_bytes(), i16,
+        "Unspecified" => GENDER_UNSPECIFIED,
+        "Female" => GENDER_FEMALE,
+        "Male" => GENDER_MALE,
+    )
+    .copied()
 }
 
 #[cfg(all(test, stalwart_tests))]

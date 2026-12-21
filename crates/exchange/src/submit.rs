@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -21,6 +21,7 @@ use common::{
 };
 use email::{
     cache::{MessageCacheFetch, email::MessageCacheAccess},
+    mailbox::INBOX_ID,
     message::{
         ingest::{IngestEmail, IngestSource},
         messagedata::{KEYWORD_BITS, MessageData, SERVER_SET_KEYWORDS},
@@ -44,6 +45,12 @@ use types::{
     type_state::DataType,
 };
 use utils::{sanitize_email, sanitize_envelope_address};
+
+mod ndr;
+
+use ndr::{
+    DEFAULT_FROM_ADDRESS, DEFAULT_FROM_NAME, DEFAULT_REPORTING_MTA, ReportSender, Undelivered,
+};
 
 pub struct Submission<'x> {
     pub access_token: &'x AccessToken,
@@ -122,6 +129,13 @@ pub struct Submitted {
     pub queue_id: QueueId,
     pub sent_copy: Option<trc::Result<u32>>,
     pub after_send: Option<trc::Result<CommitOutcome>>,
+    pub non_delivery: Option<NonDelivery>,
+}
+
+#[derive(Debug)]
+pub struct NonDelivery {
+    pub rejected: Vec<RejectedRecipient>,
+    pub report: trc::Result<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +166,12 @@ struct Envelope {
     bcc: SmallVec<[Range<usize>; 1]>,
     stripped: SmallVec<[Range<usize>; 1]>,
     return_receipt: bool,
+}
+
+struct Queued {
+    queue_id: QueueId,
+    mail_from: String,
+    undelivered: Option<Undelivered>,
 }
 
 struct Wire {
@@ -226,6 +246,7 @@ const CLIENT_ID_MAX_LEN: usize = 64;
 const SUBMIT_ONCE_TTL_SECS: u64 = 86_400;
 const SUBMIT_ONCE_LOCK_SECS: u64 = 600;
 const AFTER_SEND_ATTEMPTS: usize = 5;
+const PERMANENT_REPLY: char = '5';
 
 enum Claim {
     Acquired(Vec<u8>),
@@ -372,17 +393,25 @@ impl SubmitTask {
             }
             SubmitOnce::unlock(&self.server, key).await;
         }
-        let (queue_id, after_queue) = match queued? {
+        let (queued, after_queue) = match queued? {
             Ok(queued) => queued,
             Err(err) => return Ok(Err(err)),
         };
-        Ok(Ok(self.finish(queue_id, after_queue).await))
+        let mut submitted = self.finish(queued.queue_id, after_queue).await;
+        submitted.non_delivery = match queued.undelivered {
+            Some(undelivered) => Some(
+                self.report_undelivered(undelivered, &queued.mail_from)
+                    .await,
+            ),
+            None => None,
+        };
+        Ok(Ok(submitted))
     }
 
     async fn enqueue(
         &self,
         message: Outgoing,
-    ) -> trc::Result<Result<(QueueId, AfterQueue), SubmitError>> {
+    ) -> trc::Result<Result<(Queued, AfterQueue), SubmitError>> {
         let server = &self.server;
         let account_id = self.account_id;
         let (raw, reservation, disposition) = match message {
@@ -455,7 +484,7 @@ impl SubmitTask {
         Ok(self
             .queue(account, wire, reservation)
             .await
-            .map(|queue_id| (queue_id, after_queue)))
+            .map(|queued| (queued, after_queue)))
     }
 
     async fn queue(
@@ -463,7 +492,7 @@ impl SubmitTask {
         account: AccountInfo,
         wire: Wire,
         reservation: Option<MemoryReservation>,
-    ) -> Result<QueueId, SubmitError> {
+    ) -> Result<Queued, SubmitError> {
         let mut session = Session::<NullIo>::local(
             self.server.clone(),
             self.instance.clone(),
@@ -471,7 +500,7 @@ impl SubmitTask {
         );
         let _ = session
             .handle_mail_from(MailFrom {
-                address: wire.mail_from.into(),
+                address: wire.mail_from.as_str().into(),
                 hold_until: self
                     .options
                     .hold_until
@@ -495,6 +524,7 @@ impl SubmitTask {
             0
         };
         let mut rejected = Vec::new();
+        let requested = wire.rcpt_to.len();
         for address in wire.rcpt_to {
             let _ = session
                 .handle_rcpt_to(RcptTo {
@@ -510,15 +540,43 @@ impl SubmitTask {
                 });
             }
         }
-        if !rejected.is_empty() {
-            return Err(SubmitError::Recipients(rejected));
-        }
+        let undelivered = if rejected.is_empty() {
+            None
+        } else {
+            if rejected.len() == requested
+                || !rejected
+                    .iter()
+                    .all(|recipient| recipient.reply.starts_with(PERMANENT_REPLY))
+            {
+                return Err(SubmitError::Recipients(rejected));
+            }
+            let config = &self.server.core;
+            let sender = ReportSender {
+                name: session
+                    .eval_if(&config.smtp.queue.dsn.name)
+                    .await
+                    .unwrap_or_else(|| DEFAULT_FROM_NAME.to_string()),
+                address: session
+                    .eval_if(&config.smtp.queue.dsn.address)
+                    .await
+                    .unwrap_or_else(|| DEFAULT_FROM_ADDRESS.to_string()),
+                reporting_mta: session
+                    .eval_if(&config.smtp.report.submitter)
+                    .await
+                    .unwrap_or_else(|| DEFAULT_REPORTING_MTA.to_string()),
+            };
+            Some(Undelivered::new(rejected, &wire.message, sender))
+        };
 
         session.data.message = wire.message;
         session.data.message_memory = reservation;
         let response = session.queue_message(MessageOrigin::Internal).await;
         if let State::Accepted(queue_id) = session.state {
-            Ok(queue_id)
+            Ok(Queued {
+                queue_id,
+                mail_from: wire.mail_from,
+                undelivered,
+            })
         } else {
             Err(SubmitError::Rejected(
                 String::from_utf8_lossy(&response).trim_end().into(),
@@ -531,6 +589,7 @@ impl SubmitTask {
             queue_id,
             sent_copy: None,
             after_send: None,
+            non_delivery: None,
         };
         match after_queue {
             AfterQueue::Nothing => {}
@@ -685,7 +744,44 @@ impl SubmitTask {
         (carried, alias): (Option<ExchangeObject>, Option<u32>),
         keywords: Vec<Keyword>,
     ) -> trc::Result<u32> {
-        let raw = copy.build();
+        self.store_email(
+            account_id,
+            mailbox_id,
+            &copy.build(),
+            (carried, alias),
+            keywords,
+        )
+        .await
+    }
+
+    async fn report_undelivered(&self, undelivered: Undelivered, mail_from: &str) -> NonDelivery {
+        let report = undelivered.build(self.server.core.network.message_id(), mail_from);
+        let report = self
+            .store_email(self.account_id, INBOX_ID, &report, (None, None), Vec::new())
+            .await;
+        if let Err(err) = &report {
+            trc::error!(
+                err.clone()
+                    .span_id(self.session_id)
+                    .account_id(self.account_id)
+                    .details("Failed to file non-delivery report")
+                    .caused_by(trc::location!())
+            );
+        }
+        NonDelivery {
+            report,
+            rejected: undelivered.into_rejected(),
+        }
+    }
+
+    async fn store_email(
+        &self,
+        account_id: u32,
+        mailbox_id: u32,
+        raw: &[u8],
+        (carried, alias): (Option<ExchangeObject>, Option<u32>),
+        keywords: Vec<Keyword>,
+    ) -> trc::Result<u32> {
         let owner = self
             .server
             .exchange_quota_owner(&self.access_token, account_id)
@@ -697,9 +793,9 @@ impl SubmitTask {
         self.server
             .create_email(
                 IngestEmail {
-                    raw_message: &raw,
+                    raw_message: raw,
                     blob_hash: None,
-                    message: MessageParser::new().parse(&raw).as_ref(),
+                    message: MessageParser::new().parse(raw).as_ref(),
                     access_token: target.as_ref().unwrap_or(&self.access_token),
                     mailbox_ids: vec![mailbox_id],
                     keywords,
@@ -785,8 +881,12 @@ impl Envelope {
             None => {
                 let primary = account.addresses.first().ok_or(SubmitError::SendAsDenied)?;
                 prefix.extend_from_slice(b"From: ");
-                Address::new_address(account.account.description.as_deref(), primary.as_str())
-                    .write_header(&mut prefix, 6);
+                let name = account
+                    .account
+                    .description
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty());
+                Address::new_address(name, primary.as_str()).write_header(&mut prefix, 6);
                 primary.to_ascii_lowercase()
             }
         };

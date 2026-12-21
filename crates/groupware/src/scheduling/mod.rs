@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,6 +22,7 @@ use utils::sanitize_email;
 
 pub mod attendee;
 pub mod busy_status;
+pub mod counter;
 pub mod event_cancel;
 pub mod event_create;
 pub mod event_update;
@@ -120,6 +121,7 @@ pub struct Organizer<'x> {
 pub struct Email {
     pub email: String,
     pub is_local: bool,
+    pub(crate) local_rank: usize,
 }
 
 #[derive(Debug)]
@@ -154,6 +156,9 @@ pub enum ItipError {
     NoDefaultCalendar,
     AutoAddDisabled,
     TooManyRecipients,
+    CounterNotAllowed,
+    InvalidProposal,
+    EventEnded,
 }
 
 #[derive(Debug)]
@@ -234,6 +239,10 @@ pub struct ItipMessages {
 }
 
 impl Attendee<'_> {
+    pub(crate) fn local_order(&self) -> (usize, u16) {
+        (self.email.local_rank, self.entry_id)
+    }
+
     pub fn send_invite_messages(&self) -> bool {
         !self.email.is_local
             && self.is_server_scheduling
@@ -250,6 +259,25 @@ impl Attendee<'_> {
                 || self
                     .part_stat
                     .is_none_or(|part_stat| part_stat != &ICalendarParticipationStatus::Declined))
+    }
+
+    pub fn forces_request(&self) -> bool {
+        !self.email.is_local
+            && self.is_server_scheduling
+            && matches!(
+                self.force_send,
+                Some(ICalendarScheduleForceSendValue::Request)
+            )
+    }
+
+    pub fn expects_reply(&self) -> bool {
+        self.force_send.is_some()
+            || self.rsvp.is_none_or(|rsvp| rsvp)
+            || matches!(
+                self.part_stat,
+                Some(ICalendarParticipationStatus::Delegated)
+            )
+            || !self.delegated_from.is_empty()
     }
 
     pub fn is_delegated_from(&self, attendee: &Attendee<'_>) -> bool {
@@ -270,8 +298,15 @@ impl Email {
         let decoded = decode_mailto_address(email.trim());
         let email = sanitize_email(decoded.as_ref())
             .or_else(|| extract_addr_spec(decoded.as_ref()).and_then(sanitize_email))?;
-        let is_local = local_addresses.contains(&email);
-        Some(Email { email, is_local })
+        let local_rank = local_addresses
+            .iter()
+            .position(|address| *address == email)
+            .unwrap_or(usize::MAX);
+        Some(Email {
+            email,
+            is_local: local_rank != usize::MAX,
+            local_rank,
+        })
     }
 
     pub fn from_uri(uri: &Uri, local_addresses: &[String]) -> Option<Self> {
@@ -492,6 +527,11 @@ impl Display for ItipError {
                 f,
                 "The number of scheduling message recipients exceeds the maximum allowed."
             ),
+            ItipError::CounterNotAllowed => {
+                write!(f, "The organizer does not accept new time proposals")
+            }
+            ItipError::InvalidProposal => write!(f, "The proposed end is not after its start"),
+            ItipError::EventEnded => write!(f, "The event has already ended"),
         }
     }
 }

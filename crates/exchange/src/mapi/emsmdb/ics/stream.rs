@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -25,7 +25,7 @@ use crate::{
             },
             props::{PropBag, PropOut},
             state::{FolderObject, TransferObject},
-            store::StoreGuids,
+            store::{Replicas, StoreGuids},
         },
         ids::{ChangeNumber, ChangeSpace, MapiId},
     },
@@ -39,7 +39,7 @@ use common::cache::exchange::ExchangeAccountCache;
 use exchange_proto::{
     common::{FileTime, UtcSeconds},
     ics::{
-        FxError, GlobSet, IcsState, Pcl, SyncKind,
+        FxError, IcsState, IdSet, Pcl, SyncKind,
         flags::{SynchronizationExtraFlags, SynchronizationFlags},
         fx::{FxEncoder, Marker},
     },
@@ -275,8 +275,8 @@ impl RopContext<'_, '_> {
                     download.cursor = download.cursor.saturating_add(1);
                 }
                 None => {
-                    let guid = self.store_guids(folder.mailbox_id).await?.replica;
-                    write_tail(config, download, guid)?;
+                    let mailbox = self.mailbox(folder.mailbox_id).await?;
+                    write_tail(config, download, mailbox.replicas())?;
                     download.tail = TailStep::Written;
                 }
             }
@@ -311,7 +311,6 @@ impl RopContext<'_, '_> {
             .and_then(MapiId::to_node)
             .ok_or(ErrorCode::OBJECT_DELETED)?;
         let mailbox = self.mailbox(mailbox_id).await?;
-        let guid = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id).replica;
         let heads: Vec<SpaceHead> = cache_heads(&mailbox.exchange.change_ids).collect();
         let tree = self.folder_tree(mailbox_id).await?;
         if tree.get(root).is_none() {
@@ -323,9 +322,7 @@ impl RopContext<'_, '_> {
             .filter(|entry| rights.of(entry.node).is_visible())
             .enumerate()
             .map(|(position, entry)| ScopeItem {
-                id: MapiId::from_folder(&mailbox.exchange, entry.node)
-                    .to_eid()
-                    .counter,
+                id: MapiId::from_folder(&mailbox.exchange, entry.node).to_eid(),
                 version: folder_cn(&tree, entry).map_or(ItemVersion::Unknown, ItemVersion::Known),
                 kind: ItemKind::Normal,
                 size: 0,
@@ -334,13 +331,12 @@ impl RopContext<'_, '_> {
             .collect();
         Ok(plan::plan(
             &PlanInput {
-                guid,
+                replicas: mailbox.replicas(),
                 uploaded,
                 heads: &heads,
                 fai_heads: &[],
-                outside: &GlobSet::new(),
+                outside: &IdSet::new(),
                 order: PlanOrder::Input,
-                replicas: &mailbox.exchange.replicas,
             },
             items,
         ))
@@ -379,14 +375,13 @@ impl RopContext<'_, '_> {
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
         let tree = self.folder_tree(mailbox_id).await?;
         let rights = self.view_rights(mailbox_id).await?;
-        let node =
-            MapiId::from_counter(entry.id.get()).and_then(|id| id.to_folder(&mailbox.exchange));
+        let node = MapiId::from_eid(entry.id()).and_then(|id| id.to_folder(&mailbox.exchange));
         let Some((current, cn)) = node
             .filter(|node| rights.of(*node).is_visible())
             .and_then(|node| tree.get(node))
             .and_then(|current| Some((current, folder_cn(&tree, current)?)))
         else {
-            download.plan.skip(&entry, guids.replica);
+            download.plan.skip(&entry, mailbox.replicas());
             return Ok(());
         };
         let root = folder.id().and_then(MapiId::to_node);
@@ -577,7 +572,7 @@ pub(super) fn fx(err: FxError) -> RopError {
 fn write_tail(
     config: &SyncConfig,
     download: &mut Download,
-    guid: ReplGuid,
+    replicas: Replicas<'_>,
 ) -> Result<(), RopError> {
     if config.reports_deletions() {
         let ignores_scope = config
@@ -589,10 +584,14 @@ fn write_tail(
             .deletions(&download.plan.deleted, no_longer_in_scope)
             .map_err(fx)?;
         if ignores_scope {
-            download.plan.keep_unreported(guid, Unreported::OutOfScope);
+            download
+                .plan
+                .keep_unreported(replicas, Unreported::OutOfScope);
         }
     } else {
-        download.plan.keep_unreported(guid, Unreported::Deletions);
+        download
+            .plan
+            .keep_unreported(replicas, Unreported::Deletions);
     }
     download
         .encoder

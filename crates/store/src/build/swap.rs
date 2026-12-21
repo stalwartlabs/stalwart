@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -14,7 +14,7 @@ const NO_FILESYSTEM: &str = "The filesystem blob store cannot back the cache swa
                              a snapshot after a flag change. Configure the local file cache swap \
                              backend instead";
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 const NO_MIRRORED: &str = "The mirrored blob store cannot back the cache swap tier because its \
@@ -37,7 +37,7 @@ impl BlobStore {
                 match configured {
                     BlobStore::Fs(_) => Err(NO_FILESYSTEM.to_string()),
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     BlobStore::Mirrored(_) => Err(NO_MIRRORED.to_string()),
@@ -141,7 +141,7 @@ impl TryFrom<InMemoryStore> for CacheSwapStore {
             #[cfg(feature = "redis")]
             InMemoryStore::Redis(store) => Ok(CacheSwapStore::Redis(store)),
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(all(feature = "enterprise", feature = "redis"))]
             InMemoryStore::Sharded(store) if store.stores.iter().all(InMemoryStore::is_redis) => {

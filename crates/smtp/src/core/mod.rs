@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -118,6 +118,7 @@ pub struct SessionAddress {
     pub domain: String,
     pub flags: u64,
     pub dsn_info: Option<String>,
+    pub received: Box<str>,
 }
 
 #[derive(Debug, Default)]
@@ -341,6 +342,7 @@ impl SessionAddress {
     pub fn with_lcase(address: String, address_lcase: String) -> Self {
         SessionAddress {
             domain: address_lcase.domain_part().into(),
+            received: address.as_str().into(),
             address_lcase,
             address,
             flags: 0,

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -173,6 +173,7 @@ pub struct Response<'x> {
     pub session_state: u32,
     pub created_ids: AHashMap<String, AnyId>,
     pub echo_created_ids: bool,
+    pub max_objects_in_set: usize,
 }
 
 impl Serialize for Response<'_> {
@@ -205,7 +206,13 @@ impl<'x> Response<'x> {
             echo_created_ids: created_ids.is_some(),
             created_ids: created_ids.unwrap_or_default(),
             method_responses: Vec::with_capacity(capacity),
+            max_objects_in_set: usize::MAX,
         }
+    }
+
+    pub fn with_max_objects_in_set(mut self, max_objects_in_set: usize) -> Self {
+        self.max_objects_in_set = max_objects_in_set;
+        self
     }
 
     pub fn push_response(

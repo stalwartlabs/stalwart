@@ -1,11 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::{
-    common::{IanaParse, IanaType},
+    common::{IanaParse, IanaType, jsprop::converted::ConvertedQuery},
     jscontact::{
         Context, Feature, JSContactId, JSContactProperty, JSContactValue,
         export::{State, props::convert_value},
@@ -18,6 +18,15 @@ use crate::{
 use jmap_tools::{Element, JsonPointer, Key, Property, Value};
 use smallvec::{SmallVec, smallvec};
 use std::{borrow::Cow, mem, str::FromStr};
+
+impl<I: JSContactId> JSContactProperty<I> {
+    fn is_tz_geo(&self) -> bool {
+        matches!(
+            self,
+            JSContactProperty::TimeZone | JSContactProperty::Coordinates
+        )
+    }
+}
 
 impl<'x, I, B> State<'x, I, B>
 where
@@ -41,12 +50,11 @@ where
                     if let (VCardParameterName::Label, VCardParameterValue::Text(label)) =
                         (&param.name, &param.value)
                     {
-                        if self.converted_props.iter().any(|(prop, _)| {
-                            prop.len() == 3
-                                && prop[0].to_string() == path[0].to_string()
-                                && prop[1] == prop_id_
-                                && prop[2] == Key::Property(JSContactProperty::Label)
-                        }) {
+                        if self.has_converted(
+                            path[0].clone(),
+                            &Key::Borrowed(prop_id_),
+                            JSContactProperty::Label,
+                        ) {
                             self.insert_vcard(
                                 &[path[0].clone(), JSContactProperty::Label],
                                 VCardEntry::new(VCardProperty::Other("X-ABLabel".into()))
@@ -76,7 +84,19 @@ where
                 .is_none_or(|head| self.converted_heads.contains_key(head));
 
             if may_match {
-                'outer: for (keys, value) in self.converted_props.iter_mut() {
+                let candidates = self.converted_lookup.candidates(
+                    &self.converted_props,
+                    Some(&JSContactProperty::Localizations),
+                    ConvertedQuery {
+                        language: self.language.as_deref(),
+                        path,
+                        id: prop_id,
+                        excluded: skip_tz_geo.then_some(JSContactProperty::is_tz_geo),
+                    },
+                );
+                'outer: for (keys, value) in
+                    self.converted_props.get_mut(candidates).unwrap_or_default()
+                {
                     let is_localized_key = keys.first().is_some_and(|k| {
                         matches!(k, Key::Property(JSContactProperty::Localizations))
                     });
@@ -111,17 +131,11 @@ where
                         .map(Key::Borrowed)
                         .is_none_or(|prop_id| keys.iter().any(|k| k == &prop_id))
                         && (!skip_tz_geo
-                            || !keys.iter().any(|k| {
-                                matches!(
-                                    k,
-                                    Key::Property(
-                                        JSContactProperty::TimeZone
-                                            | JSContactProperty::Coordinates
-                                    )
-                                )
-                            }))
+                            || !keys
+                                .iter()
+                                .any(|k| matches!(k, Key::Property(p) if p.is_tz_geo())))
                     {
-                        entry.import_converted_properties(mem::take(value));
+                        entry.import_converted_properties(mem::take(value), &mut self.output);
                         self.converted_props_count += 1;
                         break;
                     }
@@ -130,10 +144,25 @@ where
         }
 
         if let Some(lang) = &self.language {
+            if !self.output.take(lang.len()) {
+                return;
+            }
             entry.params.push(VCardParameter::language(lang.clone()));
         }
 
         self.vcard.entries.push(entry);
+    }
+
+    pub(super) fn has_converted(
+        &self,
+        head: JSContactProperty<I>,
+        id: &Key<'_, JSContactProperty<I>>,
+        property: JSContactProperty<I>,
+    ) -> bool {
+        let path = [Key::Property(head), id.clone(), Key::Property(property)];
+        self.converted_props
+            .binary_search_by(|(keys, _)| keys.as_slice().cmp(path.as_slice()))
+            .is_ok()
     }
 
     pub(super) fn convert_types(
@@ -203,6 +232,11 @@ where
         path: &[&str],
         value: Value<'x, JSContactProperty<I>, JSContactValue<I, B>>,
     ) {
+        let path_len = path.iter().map(|item| item.len()).sum::<usize>()
+            + self.language.as_ref().map_or(0, String::len);
+        if !self.output.take(path_len) {
+            return;
+        }
         let path = if let Some(lang) = &self.language {
             JsonPointer::<JSContactProperty<I>>::encode([
                 JSContactProperty::Localizations::<I>.to_string().as_ref(),
@@ -266,7 +300,7 @@ where
             };
 
             let mut entry = VCardEntry::new(name);
-            entry.import_jcard_params(params);
+            entry.import_jcard_params(params, &mut self.output);
             entry.values = values;
             if convert_type != default_type
                 && let Some(value_type) = value_type

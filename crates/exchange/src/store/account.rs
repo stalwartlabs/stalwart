@@ -1,12 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
-    QuotaOwner, account_key, exchange_range, folder::FAI_CLIENT_KEY, key_tail,
-    object::StoredPlacement,
+    QuotaOwner, account_key, exchange_range, folder::FAI_CLIENT_KEY, key_tail, object::StoredAlias,
 };
 use crate::cache::ExchangeCacheFetch;
 use common::{
@@ -272,7 +271,7 @@ pub trait ExchangeAccountStore: Sync + Send {
         cb: CB,
     ) -> impl Future<Output = trc::Result<()>> + Send
     where
-        CB: FnMut(Collection, u32, StoredPlacement) -> bool + Send + Sync;
+        CB: FnMut(Collection, u32, StoredAlias) -> bool + Send + Sync;
 }
 
 impl ExchangeAccountStore for Server {
@@ -402,7 +401,7 @@ impl ExchangeAccountStore for Server {
         account_id: u32,
     ) -> trc::Result<QuotaOwner> {
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         {
@@ -463,17 +462,17 @@ impl ExchangeAccountStore for Server {
 
     async fn exchange_aliases<CB>(&self, account_id: u32, mut cb: CB) -> trc::Result<()>
     where
-        CB: FnMut(Collection, u32, StoredPlacement) -> bool + Send + Sync,
+        CB: FnMut(Collection, u32, StoredAlias) -> bool + Send + Sync,
     {
         let (from, to) = exchange_range(account_id, ExchangeClass::Alias);
         self.store()
             .iterate(IterateParams::new(from, to), |key, value| {
                 let (collection, document_id) =
                     key_tail(key).map(|(collection, id)| (Collection::from(collection), id))?;
-                let placement = StoredPlacement::deserialize(value).ok_or_else(|| {
+                let alias = StoredAlias::deserialize(value).ok_or_else(|| {
                     trc::Error::corrupted_key(key, value.into(), trc::location!())
                 })?;
-                Ok(cb(collection, document_id, placement))
+                Ok(cb(collection, document_id, alias))
             })
             .await
             .caused_by(trc::location!())

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -39,6 +39,7 @@ const SENSITIVITY_PRIVATE: i32 = 2;
 const DELEGATE_CONDITIONS: u16 = 3;
 const SENSITIVITY_CLAUSES: u16 = 2;
 const DELEGATE_CONDITION_LEN: usize = 96;
+const REPLY_TEMPLATE_GUID_LEN: usize = 16;
 pub const DELEGATE_PROVIDER: &str = "Schedule+ EMS Interface";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +72,10 @@ pub enum MappedAction {
         recipients: Vec<RuleRecipient>,
     },
     AssignCategories(Vec<String>),
+    Reply {
+        folder_id: u64,
+        message_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -470,6 +475,14 @@ fn decode_action(block: &ActionBlock<'_>, names: &RuleNames) -> Option<MappedAct
             kind: redirect_kind(ForwardFlavor(flavor))?,
             recipients: recipients(block)?,
         }),
+        (ActionType::Reply, 0) => {
+            let (folder_id, rest) = block.data.split_first_chunk::<8>()?;
+            let (message_id, guid) = rest.split_first_chunk::<8>()?;
+            (guid.len() == REPLY_TEMPLATE_GUID_LEN).then(|| MappedAction::Reply {
+                folder_id: u64::from_le_bytes(*folder_id),
+                message_id: u64::from_le_bytes(*message_id),
+            })
+        }
         _ => None,
     }
 }

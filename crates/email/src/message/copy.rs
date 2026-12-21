@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -20,7 +20,7 @@ use common::{
     storage::{index::ObjectIndexBuilder, metadata::PrivateMetadataCommit},
 };
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use common::storage::quota::DiskQuotaBudget;
@@ -66,7 +66,7 @@ pub trait EmailCopy: Sync + Send {
         source: CopySource,
         to_account: &AccountCache,
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")] tenant_budget: &mut DiskQuotaBudget,
         // SPDX-SnippetEnd
@@ -85,7 +85,7 @@ impl EmailCopy for Server {
         source: CopySource,
         to_account: &AccountCache,
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")] tenant_budget: &mut DiskQuotaBudget,
         // SPDX-SnippetEnd
@@ -108,7 +108,7 @@ impl EmailCopy for Server {
 
         let size = u32::try_from(metadata.size()).unwrap_or(u32::MAX);
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let quota_size = u64::from(size)
@@ -159,7 +159,7 @@ impl EmailCopy for Server {
         }
 
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         // Check quota
         #[cfg(feature = "enterprise")]
@@ -207,7 +207,7 @@ impl EmailCopy for Server {
 
         // Determine thread id
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let tenant_id = to_account.tenant_id();
@@ -250,7 +250,7 @@ impl EmailCopy for Server {
 
         let index_builder = ObjectIndexBuilder::<(), _>::new();
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let index_builder = index_builder.with_tenant_id(tenant_id);
@@ -276,7 +276,7 @@ impl EmailCopy for Server {
                     &mut batch,
                     to_account_id,
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     tenant_id,
@@ -310,7 +310,7 @@ impl EmailCopy for Server {
             Ok(assigned_ids) => assigned_ids,
             Err(err) if err.matches(trc::EventType::Limit(trc::LimitEvent::Quota)) => {
                 // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                 // SPDX-License-Identifier: LicenseRef-SEL
                 #[cfg(feature = "enterprise")]
                 tenant_budget.release(quota_size);

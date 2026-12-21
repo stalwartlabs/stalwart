@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -39,14 +39,7 @@ impl SessionData {
                     mail_from.address_lcase = address_lcase;
                     mail_from.domain = domain;
                 } else {
-                    self.mail_from = SessionAddress {
-                        address,
-                        address_lcase,
-                        domain,
-                        flags: 0,
-                        dsn_info: None,
-                    }
-                    .into();
+                    self.mail_from = SessionAddress::with_lcase(address, address_lcase).into();
                 }
             }
             Envelope::To => {
@@ -61,13 +54,8 @@ impl SessionData {
                             rcpt_to.mark_rewritten(received);
                         }
                     } else {
-                        self.rcpt_to.push(SessionAddress {
-                            address: value,
-                            address_lcase,
-                            domain,
-                            flags: 0,
-                            dsn_info: None,
-                        });
+                        self.rcpt_to
+                            .push(SessionAddress::with_lcase(value, address_lcase));
                     }
                 }
             }

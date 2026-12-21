@@ -1,12 +1,15 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use crate::{
     autodiscover::{json::handle_json_autodiscover, pox::PoxAutodiscover, soap::SoapAutodiscover},
-    eas::EasHandler,
+    eas::{
+        EasHandler,
+        devices::{DeviceRoute, EasDeviceApi},
+    },
     ews::EwsHandler,
     mapi::MapiHandler,
     oab::OabHandler,
@@ -73,6 +76,13 @@ impl ExchangeRequestHandler for Server {
         access_token: AccessToken,
         session: &HttpSessionData,
     ) -> trc::Result<HttpResponse> {
+        if endpoint == ExchangeEndpoint::ActiveSync
+            && let Some(route) = DeviceRoute::parse(request.uri().path())
+        {
+            return self
+                .handle_eas_devices(request, route, access_token, session.session_id)
+                .await;
+        }
         let access_token = access_token.assert_allows_oauth_scopes(OAuthScopes::INTEROPERABLE)?;
         match endpoint {
             ExchangeEndpoint::Ews => {

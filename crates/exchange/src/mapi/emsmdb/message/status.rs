@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -187,10 +187,10 @@ impl RopContext<'_, '_> {
         message_id: Eid,
     ) -> Result<Option<StatusTarget>, RopError> {
         let folder = self.open_folder_at(self.input(rop.header.input_handle)?)?;
-        let id = MapiId::from_eid(message_id)
-            .filter(|id| !id.space.is_folder())
-            .ok_or(ErrorCode::NOT_FOUND)?;
         let folder_id = MapiId::from_node(folder.node);
+        let id = self
+            .message_id(folder.mailbox_id, folder_id.counter(), message_id)
+            .await?;
         if !self
             .message_in_folder(folder.mailbox_id, folder_id, id)
             .await?

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,8 +7,8 @@
 use crate::{
     common::{
         blob::{BlobOptions, BlobResolver, BlobResolverFn, NoBlobIds, ResolvedBlobs},
-        export::{EmbeddedBudget, ExportError},
-        jsprop::ordered::OrderedMap,
+        export::{EmbeddedBudget, ExportError, OutputBudget},
+        jsprop::{converted::ConvertedLookup, ordered::OrderedMap},
     },
     jscontact::{JSContactId, JSContactProperty, JSContactValue},
     vcard::VCard,
@@ -34,19 +34,23 @@ where
         Value<'x, JSContactProperty<I>, JSContactValue<I, B>>,
     )>,
     pub(super) converted_props_count: usize,
+    pub(super) converted_lookup: ConvertedLookup,
     pub(super) converted_heads: OrderedMap<JSContactProperty<I>, ()>,
     pub(super) language: Option<String>,
+    pub(super) output: OutputBudget,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ExportOptions<R = NoBlobIds> {
     blobs: BlobOptions<R>,
+    max_output_size: Option<usize>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             blobs: BlobOptions::default(),
+            max_output_size: None,
         }
     }
 }
@@ -54,6 +58,7 @@ impl Default for ExportOptions {
 pub(super) struct ExportContext<'a, B> {
     blobs: Option<ResolvedBlobs<'a, B>>,
     budget: EmbeddedBudget,
+    output: OutputBudget,
     error: Option<ExportError>,
 }
 
@@ -74,11 +79,17 @@ impl<R> ExportOptions<R> {
     pub fn with_resolver<T>(self, blob_resolver: T) -> ExportOptions<T> {
         ExportOptions {
             blobs: self.blobs.with_handler(blob_resolver),
+            max_output_size: self.max_output_size,
         }
     }
 
     pub fn max_embedded_size(mut self, max_embedded_size: usize) -> Self {
         self.blobs = self.blobs.with_max_embedded_size(max_embedded_size);
+        self
+    }
+
+    pub fn max_output_size(mut self, max_output_size: usize) -> Self {
+        self.max_output_size = Some(max_output_size);
         self
     }
 
@@ -88,6 +99,7 @@ impl<R> ExportOptions<R> {
     {
         ExportContext {
             budget: self.blobs.budget(),
+            output: OutputBudget::new(self.max_output_size),
             blobs: self.blobs.resolved_blobs(),
             error: None,
         }

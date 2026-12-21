@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -161,6 +161,14 @@ impl EntryState {
                 self.entry.values.extend(values);
                 None
             }
+        }
+    }
+
+    pub(super) fn component(&self, position: u32, value: u32) -> Option<&str> {
+        match self.entry.values.get(position as usize)? {
+            VCardValue::Text(text) if value == 0 => Some(text.as_str()),
+            VCardValue::Component(values) => values.get(value as usize).map(String::as_str),
+            _ => None,
         }
     }
 

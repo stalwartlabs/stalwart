@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -307,11 +307,12 @@ async fn collect_events(
                 continue;
             }
         };
+        let send = archives.send_state(item.document_id);
         let mut seen_master = false;
         for recurrence in &recurrences {
             let reminder = match *recurrence {
                 Some(recurrence) => events
-                    .instance(&ical, item, change_id, recurrence, fields)
+                    .instance(&ical, item, change_id, send, recurrence, fields)
                     .and_then(|loaded| {
                         build_event(window, &loaded.loaded.content?.props, || {
                             (
@@ -322,7 +323,7 @@ async fn collect_events(
                     }),
                 None if !seen_master => {
                     seen_master = true;
-                    master(&ical, item, change_id, fields, &options).and_then(|loaded| {
+                    master(&ical, item, change_id, send, fields, &options).and_then(|loaded| {
                         build_event(window, &loaded.content?.props, || {
                             (events.item_id(item, change_id), None)
                         })

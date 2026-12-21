@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,6 +10,7 @@ use crate::store::{
     alias::GroupwareKind,
     category::read_category_table,
     named::{NamedProperties, read_named_properties},
+    object::StoredAlias,
 };
 use ahash::AHashMap;
 use common::{
@@ -18,7 +19,7 @@ use common::{
         LockResult,
         exchange::{
             EXCHANGE_GROUPS, ExchangeAccountCache, ExchangeDevice, FolderKey, GroupwareAliases,
-            GroupwarePlacement, NamedPropertyTable, Placement,
+            GroupwarePlacement, ItemKey, NamedPropertyTable, Placement,
         },
     },
 };
@@ -398,14 +399,18 @@ pub(crate) async fn last_change_ids(
 async fn load_aliases(server: &Server, account_id: u32) -> trc::Result<Aliases> {
     let mut aliases = Aliases::default();
     server
-        .exchange_aliases(account_id, |collection, document_id, placement| {
+        .exchange_aliases(account_id, |collection, document_id, alias| {
+            let StoredAlias { placement, replid } = alias;
             if let Some(kind) = GroupwareKind::from_collection(collection) {
                 aliases.groupware.insert(
                     document_id,
-                    GroupwarePlacement {
-                        folder: kind.folder(placement.container),
-                        item: placement.item,
-                    },
+                    GroupwarePlacement::new(
+                        kind.folder(placement.container),
+                        ItemKey {
+                            replid,
+                            item: placement.item,
+                        },
+                    ),
                 );
                 return true;
             }

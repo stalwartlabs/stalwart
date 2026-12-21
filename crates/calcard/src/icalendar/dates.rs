@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -114,11 +114,7 @@ impl ICalendar {
             let exdates = event
                 .exdates
                 .iter()
-                .filter_map(|(tz_id, dt)| {
-                    dt.to_date_time_with_tz(tz_id.map_or(event.start_tz, |tz_id| {
-                        tz_resolver.resolve_or_default(Some(tz_id))
-                    }))
-                })
+                .filter_map(|(tz, dt)| dt.to_date_time_with_tz(tz.unwrap_or(event.start_tz)))
                 .collect::<AHashSet<_>>();
             let start_instance = event
                 .rrule
@@ -272,7 +268,7 @@ struct CalendarEventBuilder<'x> {
     sequence: i64,
     rdates: Vec<RecurrenceInstance>,
     rdate_starts: AHashSet<ZonedDateTime>,
-    exdates: Vec<(Option<&'x str>, DateTimeResult)>,
+    exdates: Vec<(Option<Tz>, DateTimeResult)>,
     rid: Option<ZonedDateTime>,
     rid_this_and_future: bool,
 }
@@ -539,12 +535,14 @@ impl ICalendarComponent {
                     sequence = *value;
                 }
                 (ICalendarProperty::Rdate, _) => {
-                    let tz_id = entry.tz_id();
+                    let tz = entry
+                        .tz_id()
+                        .map(|tz_id| tz_resolver.resolve_or_default(Some(tz_id)));
                     for value in &entry.values {
                         match value {
                             ICalendarValue::PartialDateTime(dt) => {
                                 if let Some(dt) = dt.to_date_time() {
-                                    rdates.push((tz_id, dt));
+                                    rdates.push((tz, dt));
                                 }
                             }
                             ICalendarValue::Period(period) => match period.as_ref() {
@@ -552,7 +550,7 @@ impl ICalendarComponent {
                                     if let (Some(start), Some(end)) =
                                         (start.to_date_time(), end.to_date_time())
                                     {
-                                        rdates_periods.push((tz_id, start, PeriodEnd::Time(end)));
+                                        rdates_periods.push((tz, start, PeriodEnd::Time(end)));
                                     }
                                 }
                                 ICalendarPeriod::Duration { start, duration } => {
@@ -560,7 +558,7 @@ impl ICalendarComponent {
                                         (start.to_date_time(), duration.to_nominal())
                                     {
                                         rdates_periods.push((
-                                            tz_id,
+                                            tz,
                                             start,
                                             PeriodEnd::Duration(duration),
                                         ));
@@ -572,12 +570,14 @@ impl ICalendarComponent {
                     }
                 }
                 (ICalendarProperty::Exdate, _) => {
-                    let tz_id = entry.tz_id();
+                    let tz = entry
+                        .tz_id()
+                        .map(|tz_id| tz_resolver.resolve_or_default(Some(tz_id)));
                     for value in &entry.values {
                         if let ICalendarValue::PartialDateTime(dt) = value
                             && let Some(dt) = dt.to_date_time()
                         {
-                            exdates.push((tz_id, dt));
+                            exdates.push((tz, dt));
                         }
                     }
                 }
@@ -652,11 +652,6 @@ impl ICalendarComponent {
         let start_tz = dt_start
             .tz()
             .unwrap_or_else(|| tz_resolver.resolve_or_default(dt_start_tzid));
-        let value_tz = |tz_id: Option<&str>| {
-            tz_id.map_or(start_tz, |tz_id| {
-                tz_resolver.resolve_or_default(Some(tz_id))
-            })
-        };
         let dt_start_tz = dt_start
             .to_date_time_with_tz(start_tz)
             .ok_or(CalendarErrorType::InvalidDtStart)?;
@@ -757,8 +752,8 @@ impl ICalendarComponent {
         };
         let mut rdate_events = rdates
             .into_iter()
-            .filter_map(|(tz_id, rdate)| {
-                let start = rdate.to_date_time_with_tz(value_tz(tz_id))?;
+            .filter_map(|(tz, rdate)| {
+                let start = rdate.to_date_time_with_tz(tz.unwrap_or(start_tz))?;
                 Some(RecurrenceInstance {
                     event: CalendarEvent {
                         start,
@@ -768,38 +763,34 @@ impl ICalendarComponent {
                     length: series_length,
                 })
             })
-            .chain(
-                rdates_periods
-                    .into_iter()
-                    .filter_map(|(tz_id, start, end)| {
-                        let tz = value_tz(tz_id);
-                        let start = start.to_date_time_with_tz(tz)?;
-                        let (end, duration) = match end {
-                            PeriodEnd::Time(end) => {
-                                let end = end.to_date_time_with_tz(tz)?;
-                                (
-                                    end,
-                                    DefaultDuration::Exact(end.signed_duration_since(start)),
-                                )
-                            }
-                            PeriodEnd::Duration(duration) => {
-                                let duration = DefaultDuration::Nominal(duration);
-                                (duration.after(start)?, duration)
-                            }
-                        };
-                        Some(RecurrenceInstance {
-                            event: CalendarEvent {
-                                start,
-                                end,
-                                comp_id,
-                            },
-                            length: InstanceLength {
-                                duration,
-                                is_date: false,
-                            },
-                        })
-                    }),
-            )
+            .chain(rdates_periods.into_iter().filter_map(|(tz, start, end)| {
+                let tz = tz.unwrap_or(start_tz);
+                let start = start.to_date_time_with_tz(tz)?;
+                let (end, duration) = match end {
+                    PeriodEnd::Time(end) => {
+                        let end = end.to_date_time_with_tz(tz)?;
+                        (
+                            end,
+                            DefaultDuration::Exact(end.signed_duration_since(start)),
+                        )
+                    }
+                    PeriodEnd::Duration(duration) => {
+                        let duration = DefaultDuration::Nominal(duration);
+                        (duration.after(start)?, duration)
+                    }
+                };
+                Some(RecurrenceInstance {
+                    event: CalendarEvent {
+                        start,
+                        end,
+                        comp_id,
+                    },
+                    length: InstanceLength {
+                        duration,
+                        is_date: false,
+                    },
+                })
+            }))
             .collect::<Vec<_>>();
         let mut rdate_starts = AHashSet::new();
         if !rdate_events.is_empty() {

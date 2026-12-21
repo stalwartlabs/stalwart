@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -17,6 +17,7 @@ const CONTAINER_META_WEIGHT: u64 = 64;
 const CONTAINER_ENTRY_WEIGHT: u64 = 48;
 const CATEGORY_WEIGHT: u64 = 32;
 pub const MAX_FOREIGN_REPLICAS: usize = 1024;
+pub const LOCAL_REPLID: u16 = 1;
 pub const FIRST_FOREIGN_REPLID: u16 = 2;
 
 pub fn foreign_replica_id(replicas: &[[u8; 16]], guid: &[u8; 16]) -> Option<u16> {
@@ -49,10 +50,20 @@ struct GroupwareDocument {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GroupwarePlacement {
-    pub folder: FolderKey,
+pub struct ItemKey {
+    pub replid: u16,
     pub item: u32,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GroupwarePlacement {
+    kind: u8,
+    replid: u16,
+    container: u32,
+    item: u32,
+}
+
+const _: () = assert!(size_of::<GroupwarePlacement>() == 12);
 
 #[derive(Debug, Default, Clone)]
 pub struct GroupwareAliases {
@@ -179,10 +190,48 @@ impl NamedPropertyTable {
     }
 }
 
+impl ItemKey {
+    pub const fn local(item: u32) -> Self {
+        ItemKey {
+            replid: LOCAL_REPLID,
+            item,
+        }
+    }
+
+    pub const fn is_local(self) -> bool {
+        self.replid == LOCAL_REPLID
+    }
+}
+
+impl GroupwarePlacement {
+    pub const fn new(folder: FolderKey, key: ItemKey) -> Self {
+        GroupwarePlacement {
+            kind: folder.kind,
+            replid: key.replid,
+            container: folder.id,
+            item: key.item,
+        }
+    }
+
+    pub const fn folder(self) -> FolderKey {
+        FolderKey {
+            kind: self.kind,
+            id: self.container,
+        }
+    }
+
+    pub const fn key(self) -> ItemKey {
+        ItemKey {
+            replid: self.replid,
+            item: self.item,
+        }
+    }
+}
+
 impl GroupwareAliases {
     pub fn insert(&mut self, document_id: u32, placement: GroupwarePlacement) {
         let document = GroupwareDocument {
-            kind: placement.folder.kind,
+            kind: placement.kind,
             document_id,
         };
         if let Some(previous) = self.placements.insert(document, placement) {
@@ -304,16 +353,16 @@ impl ExchangeAccountCache {
         }
     }
 
-    pub fn groupware_document(&self, folder: FolderKey, item: u32) -> Option<u32> {
+    pub fn groupware_document(&self, folder: FolderKey, key: ItemKey) -> Option<u32> {
         self.groupware_aliases
-            .document(GroupwarePlacement { folder, item })
+            .document(GroupwarePlacement::new(folder, key))
     }
 
-    pub fn groupware_item(&self, folder: FolderKey, document_id: u32) -> Option<u32> {
+    pub fn groupware_key(&self, folder: FolderKey, document_id: u32) -> Option<ItemKey> {
         self.groupware_aliases
             .placement(folder.kind, document_id)
-            .filter(|placement| placement.folder == folder)
-            .map(|placement| placement.item)
+            .filter(|placement| placement.folder() == folder)
+            .map(GroupwarePlacement::key)
     }
 
     pub fn folder_client_key(&self, folder: FolderKey) -> Option<u32> {

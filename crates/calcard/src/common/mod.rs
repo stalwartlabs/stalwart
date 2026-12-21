@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -11,6 +11,8 @@ use mail_parser::DateTime;
 pub mod archive;
 #[cfg(feature = "jmap")]
 pub mod blob;
+#[cfg(feature = "jmap")]
+pub(crate) mod budget;
 pub(crate) mod decode;
 #[cfg(feature = "jmap")]
 pub(crate) mod elements;

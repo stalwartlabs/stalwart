@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -22,6 +22,7 @@ use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, PointerDepth, Prope
 use serde::{Serialize, Serializer};
 use std::{borrow::Cow, fmt::Display, str::FromStr};
 use types::{acl::Acl, id::Id, text::Text};
+use utils::map::bitmap::Bitmap;
 
 #[derive(Debug, Clone, Default)]
 pub struct Calendar;
@@ -524,6 +525,8 @@ impl JmapObjectId for CalendarValue {
     }
 }
 
+const WRITE_ALL_ITEMS: &[Acl] = &[Acl::AddItems, Acl::ModifyItems, Acl::RemoveItems];
+
 impl JmapRight for CalendarRight {
     fn to_acl(&self) -> &'static [Acl] {
         match self {
@@ -546,9 +549,23 @@ impl JmapRight for CalendarRight {
 
     fn implied_by_acl(&self) -> &'static [Acl] {
         match self {
-            CalendarRight::MayWriteOwn => &[Acl::AddItems, Acl::ModifyItems, Acl::RemoveItems],
+            CalendarRight::MayWriteOwn => WRITE_ALL_ITEMS,
             CalendarRight::MayUpdatePrivate | CalendarRight::MayRSVP => &[Acl::ModifyItems],
             _ => &[],
+        }
+    }
+
+    fn is_granted(&self, acls: &Bitmap<Acl>) -> bool {
+        match self {
+            CalendarRight::MayReadFreeBusy => {
+                acls.contains_any([Acl::SchedulingReadFreeBusy, Acl::ReadItems].into_iter())
+            }
+            CalendarRight::MayWriteAll => acls.contains_all(WRITE_ALL_ITEMS.iter().copied()),
+            _ => {
+                let implied_by = self.implied_by_acl();
+                acls.contains_all(self.to_acl().iter().copied())
+                    || (!implied_by.is_empty() && acls.contains_all(implied_by.iter().copied()))
+            }
         }
     }
 
@@ -608,3 +625,8 @@ impl Display for CalendarProperty {
         write!(f, "{}", self.to_cow())
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/jmap-proto/src/object/calendar/tests.rs"]
+mod tests;

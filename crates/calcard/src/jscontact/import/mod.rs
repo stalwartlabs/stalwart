@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -8,7 +8,8 @@ use crate::{
     common::{
         CalendarScale, IanaType,
         blob::{BlobIdFn, BlobIdGenerator, BlobIds, BlobOptions, NoBlobIds},
-        jsprop::ordered::OrderedMap,
+        budget::CopyBudget,
+        jsprop::ordered::{OrderedMap, PositionIndexes},
     },
     jscontact::{JSContactId, JSContactProperty, JSContactValue},
     vcard::{
@@ -17,6 +18,7 @@ use crate::{
 };
 use jmap_tools::{Element, JsonPointer, Key, Map, Property, Value};
 use params::TypeConversion;
+use std::mem::Discriminant;
 
 pub mod convert;
 pub mod entry;
@@ -48,6 +50,8 @@ where
     localizations: OrderedMap<String, Localization<I, B>>,
     default_language: Option<String>,
     prop_ids: PropIds<I>,
+    named_keys: NamedKeys<I>,
+    copy_budget: CopyBudget,
     name_alt_id: Option<String>,
     has_fn: bool,
     has_fn_localization: bool,
@@ -82,6 +86,14 @@ where
 {
     keys: Vec<PropIdKey<I>>,
     is_enabled: bool,
+}
+
+struct NamedKeys<I>
+where
+    I: JSContactId,
+{
+    indexes: PositionIndexes<Discriminant<JSContactProperty<I>>>,
+    has_explicit: bool,
 }
 
 #[derive(Debug, Default)]

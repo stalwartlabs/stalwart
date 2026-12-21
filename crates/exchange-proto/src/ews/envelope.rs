@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub(crate) const SOAP: &str = "soap";
+const MAX_OPERATION_NAME: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope<'a> {
@@ -71,7 +72,50 @@ fn parse_body<'a>(p: &mut Parser<'a>) -> Result<(EwsRequest<'a>, u16), ParseErro
     Ok((request, extra))
 }
 
-const STREAM_ROOT: &str = "";
+pub(crate) fn request_root(body: &[u8]) -> Option<&str> {
+    let mut p = Parser::new(body, &EwsLimits::DEFAULT);
+    p.any_child().ok()??;
+    while let Some(child) = p.any_child().ok()? {
+        if child.ns == Ns::Soap11 && child.local == "Body" {
+            return p.any_child().ok()?.map(|root| root.local).filter(|name| {
+                name.len() <= MAX_OPERATION_NAME
+                    && !name.ends_with("Response")
+                    && name.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric())
+            });
+        }
+        p.skip().ok()?;
+    }
+    None
+}
+
+pub const STREAM_SEPARATOR: &[u8] = b"  ";
+const STREAM_SOAP: &str = "soap11";
+const XSD: &str = "xsd";
+const XSD_URI: &str = "http://www.w3.org/2001/XMLSchema";
+const XSI: &str = "xsi";
+
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    Soap,
+    Stream,
+}
+
+impl Form {
+    const fn envelope_prefix(self) -> &'static str {
+        match self {
+            Form::Soap => SOAP,
+            Form::Stream => "",
+        }
+    }
+
+    const fn soap_prefix(self) -> &'static str {
+        match self {
+            Form::Soap => SOAP,
+            Form::Stream => STREAM_SOAP,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmlDecl {
@@ -81,32 +125,15 @@ pub enum XmlDecl {
 
 pub struct EnvelopeWriter<'o> {
     w: XmlWriter<'o>,
-    root: &'static str,
 }
 
 impl<'o> EnvelopeWriter<'o> {
     pub fn begin(out: &'o mut Vec<u8>, version: &ServerVersionInfo, decl: XmlDecl) -> Self {
-        Self::open(out, version, decl, SOAP)
-    }
-
-    pub fn begin_stream(out: &'o mut Vec<u8>, version: &ServerVersionInfo, decl: XmlDecl) -> Self {
-        Self::open(out, version, decl, STREAM_ROOT)
-    }
-
-    fn open(
-        out: &'o mut Vec<u8>,
-        version: &ServerVersionInfo,
-        decl: XmlDecl,
-        root: &'static str,
-    ) -> Self {
         let mut w = XmlWriter::new(out);
         if decl == XmlDecl::Emit {
             w.decl();
         }
-        w.start(root, "Envelope");
-        if root.is_empty() {
-            w.ns_decl("", Ns::Soap11.uri());
-        }
+        w.start(SOAP, "Envelope");
         w.ns_decl(SOAP, Ns::Soap11.uri())
             .ns_decl(M, Ns::Messages.uri())
             .ns_decl(T, Ns::Types.uri());
@@ -116,7 +143,7 @@ impl<'o> EnvelopeWriter<'o> {
         w.empty();
         w.end(SOAP, "Header");
         w.start(SOAP, "Body");
-        EnvelopeWriter { w, root }
+        EnvelopeWriter { w }
     }
 
     pub fn set_millis(&mut self, millis: bool) {
@@ -124,13 +151,12 @@ impl<'o> EnvelopeWriter<'o> {
     }
 
     pub fn shape_a(mut self, op: Operation) -> MessagesWriter<'o> {
-        let root = op.response_root();
-        self.w.start(M, root);
+        self.w.start(M, op.response_root());
         self.w.start(M, "ResponseMessages");
         MessagesWriter {
             w: self.w,
             op,
-            root: self.root,
+            form: Form::Soap,
         }
     }
 
@@ -140,22 +166,26 @@ impl<'o> EnvelopeWriter<'o> {
         MessagesWriter {
             w: self.w,
             op,
-            root: self.root,
+            form: Form::Soap,
         }
     }
 
     pub fn shape_b(mut self, op: Operation, status: &Status<'_>) -> BodyWriter<'o> {
         status.start(&mut self.w, op.response_root());
-        BodyWriter {
-            w: self.w,
-            op,
-            root: self.root,
-        }
+        BodyWriter { w: self.w, op }
+    }
+
+    pub fn unknown_operation(mut self, request: &str, status: &Status<'_>) {
+        let name = request.strip_suffix("Request").unwrap_or(request);
+        let root = format!("{name}Response");
+        status.start(&mut self.w, &root);
+        self.w.end(M, &root);
+        close_envelope(&mut self.w, Form::Soap);
     }
 
     pub fn body<B: XmlWrite>(mut self, body: &B) {
         body.write(&mut self.w);
-        close_envelope(&mut self.w, self.root);
+        close_envelope(&mut self.w, Form::Soap);
     }
 
     pub(crate) fn writer(&mut self) -> &mut XmlWriter<'o> {
@@ -163,19 +193,18 @@ impl<'o> EnvelopeWriter<'o> {
     }
 
     pub(crate) fn finish(mut self) {
-        close_envelope(&mut self.w, self.root);
+        close_envelope(&mut self.w, Form::Soap);
     }
 }
 
-fn close_envelope(w: &mut XmlWriter<'_>, root: &str) {
-    w.end(SOAP, "Body");
-    w.end(root, "Envelope");
+fn close_envelope(w: &mut XmlWriter<'_>, form: Form) {
+    w.end(form.soap_prefix(), "Body");
+    w.end(form.envelope_prefix(), "Envelope");
 }
 
 pub struct BodyWriter<'o> {
     w: XmlWriter<'o>,
     op: Operation,
-    root: &'static str,
 }
 
 impl<'o> BodyWriter<'o> {
@@ -185,17 +214,49 @@ impl<'o> BodyWriter<'o> {
 
     pub fn finish(mut self) {
         self.w.end(M, self.op.response_root());
-        close_envelope(&mut self.w, self.root);
+        close_envelope(&mut self.w, Form::Soap);
     }
 }
 
 pub struct MessagesWriter<'o> {
     w: XmlWriter<'o>,
     op: Operation,
-    root: &'static str,
+    form: Form,
 }
 
 impl<'o> MessagesWriter<'o> {
+    pub fn begin_stream(out: &'o mut Vec<u8>, version: &ServerVersionInfo) -> Self {
+        let op = Operation::GetStreamingEvents;
+        let mut w = XmlWriter::new(out);
+        w.start("", "Envelope");
+        w.ns_decl("", Ns::Soap11.uri());
+        w.start(STREAM_SOAP, "Header");
+        w.ns_decl(STREAM_SOAP, Ns::Soap11.uri());
+        w.start("", "ServerVersionInfo");
+        w.ns_decl(XSD, XSD_URI).ns_decl(XSI, Ns::Xsi.uri());
+        version.write_attrs(&mut w);
+        w.ns_decl("", Ns::Types.uri());
+        w.empty();
+        w.end(STREAM_SOAP, "Header");
+        w.start(STREAM_SOAP, "Body");
+        w.ns_decl(STREAM_SOAP, Ns::Soap11.uri());
+        w.start(M, op.response_root());
+        w.ns_decl(XSD, XSD_URI)
+            .ns_decl(XSI, Ns::Xsi.uri())
+            .ns_decl(T, Ns::Types.uri())
+            .ns_decl(M, Ns::Messages.uri());
+        w.start(M, "ResponseMessages");
+        MessagesWriter {
+            w,
+            op,
+            form: Form::Stream,
+        }
+    }
+
+    pub fn set_millis(&mut self, millis: bool) {
+        self.w.set_millis(millis);
+    }
+
     pub fn message<R: ResponseMessage>(&mut self, result: &MessageResult<'_, R>) {
         result.write(&mut self.w, message_element(self.op));
     }
@@ -234,7 +295,7 @@ impl<'o> MessagesWriter<'o> {
             tail.write(&mut self.w);
         }
         self.w.end(M, self.op.response_root());
-        close_envelope(&mut self.w, self.root);
+        close_envelope(&mut self.w, self.form);
     }
 }
 

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -13,6 +13,7 @@ use std::fmt::Display;
 use types::keyword::Keyword;
 
 pub const MAX_HEADER_ENTRIES: usize = 65_534;
+pub const MAX_HEADER_SIZE: usize = 1024 * 1024;
 const HEADER_TERMINATOR_LEN: usize = b"\r\n".len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

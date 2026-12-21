@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -123,6 +123,7 @@ impl<T: SessionStream> Session<T> {
         let has_dsn = from.env_id.is_some();
         self.data.message_size = from.size;
         self.data.mail_from = SessionAddress {
+            received: address.as_str().into(),
             address,
             address_lcase,
             domain,

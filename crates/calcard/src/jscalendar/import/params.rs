@@ -1,11 +1,17 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::{
-    common::{Data, IanaString, IanaType, jsprop::text::IntoAsciiLowercase},
+    common::{
+        Data, IanaString, IanaType,
+        jsprop::{
+            ordered::{OrderedMap, PositionIndexes, SCAN_LIMIT},
+            text::IntoAsciiLowercase,
+        },
+    },
     icalendar::{
         ICalendarDisplayType, ICalendarEntry, ICalendarFeatureType, ICalendarParameter,
         ICalendarParameterName, ICalendarParameterValue, ICalendarParticipationRole,
@@ -17,7 +23,7 @@ use crate::{
         JSCalendarParticipationStatus, JSCalendarProperty, JSCalendarRelativeTo, JSCalendarValue,
         JSCalendarVirtualLocationFeature,
         ext::JSCalendarObjectExt,
-        import::{ICalendarParams, ParamValues, PropertyMap},
+        import::{ICalendarParams, ParamValues, PropertyMap, PropertyTag, props::upsert_member},
         sent_by,
     },
 };
@@ -43,6 +49,7 @@ pub(super) trait ParamTarget<I: JSCalendarId, B: JSCalendarId> {
         &mut self,
         property: JSCalendarProperty<I>,
         flag: Key<'static, JSCalendarProperty<I>>,
+        indexes: &mut PositionIndexes<PropertyTag<I>>,
     );
 }
 
@@ -59,13 +66,15 @@ impl<I: JSCalendarId, B: JSCalendarId> ParamTarget<I, B> for PropertyMap<I, B> {
         &mut self,
         property: JSCalendarProperty<I>,
         flag: Key<'static, JSCalendarProperty<I>>,
+        indexes: &mut PositionIndexes<PropertyTag<I>>,
     ) {
+        let tag = mem::discriminant(&property);
         if let Some(flags) = self
             .entry(Key::Property(property))
             .or_insert_with(Value::new_object)
             .as_object_mut()
         {
-            flags.upsert(flag, Value::Bool(true));
+            upsert_member(indexes, tag, flags, flag, Value::Bool(true));
         }
     }
 }
@@ -85,12 +94,14 @@ impl<I: JSCalendarId, B: JSCalendarId> ParamTarget<I, B>
         &mut self,
         property: JSCalendarProperty<I>,
         flag: Key<'static, JSCalendarProperty<I>>,
+        indexes: &mut PositionIndexes<PropertyTag<I>>,
     ) {
+        let tag = mem::discriminant(&property);
         if let Some(flags) = self
             .upsert_or_get_mut(Key::Property(property), Value::new_object)
             .as_object_mut()
         {
-            flags.upsert(flag, Value::Bool(true));
+            upsert_member(indexes, tag, flags, flag, Value::Bool(true));
         }
     }
 }
@@ -102,6 +113,7 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
         extract: &[ICalendarParameterName],
     ) -> Option<String> {
         let mut jsid = None;
+        let mut indexes = PositionIndexes::default();
         let is_styled_description = matches!(entry.name, ICalendarProperty::StyledDescription);
         let is_conference = matches!(entry.name, ICalendarProperty::Conference);
 
@@ -148,12 +160,20 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                 }
                 ICalendarParameterName::DelegatedFrom => {
                     if let Some(text) = param.take_value().into_text() {
-                        self.set_flag(JSCalendarProperty::DelegatedFrom, Key::from(text));
+                        self.set_flag(
+                            JSCalendarProperty::DelegatedFrom,
+                            Key::from(text),
+                            &mut indexes,
+                        );
                     }
                 }
                 ICalendarParameterName::DelegatedTo => {
                     if let Some(text) = param.take_value().into_text() {
-                        self.set_flag(JSCalendarProperty::DelegatedTo, Key::from(text));
+                        self.set_flag(
+                            JSCalendarProperty::DelegatedTo,
+                            Key::from(text),
+                            &mut indexes,
+                        );
                     }
                 }
                 ICalendarParameterName::Email => {
@@ -168,7 +188,7 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                 }
                 ICalendarParameterName::Member => {
                     if let Some(text) = param.take_value().into_text() {
-                        self.set_flag(JSCalendarProperty::MemberOf, Key::from(text));
+                        self.set_flag(JSCalendarProperty::MemberOf, Key::from(text), &mut indexes);
                     }
                 }
                 ICalendarParameterName::Partstat => {
@@ -224,7 +244,7 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                         ICalendarParameterValue::Text(value) => Key::Owned(value),
                         _ => return false,
                     };
-                    self.set_flag(JSCalendarProperty::Roles, role);
+                    self.set_flag(JSCalendarProperty::Roles, role, &mut indexes);
                 }
                 ICalendarParameterName::SentBy => {
                     if let Some(text) = param.take_value().into_text() {
@@ -322,7 +342,7 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                         ICalendarParameterValue::Text(value) => Key::Owned(value),
                         _ => return false,
                     };
-                    self.set_flag(JSCalendarProperty::Features, feature);
+                    self.set_flag(JSCalendarProperty::Features, feature, &mut indexes);
                 }
                 ICalendarParameterName::Language => {
                     if let Some(text) = param.take_value().into_text() {
@@ -345,7 +365,7 @@ impl<I: JSCalendarId, B: JSCalendarId, T: ParamTarget<I, B>> ExtractParams<I, B>
                             return true;
                         }
                     };
-                    self.set_flag(JSCalendarProperty::Display, display);
+                    self.set_flag(JSCalendarProperty::Display, display, &mut indexes);
                 }
                 ICalendarParameterName::Jsid => {
                     jsid = param.take_value().into_text().map(Cow::into_owned);
@@ -387,10 +407,27 @@ impl<I: JSCalendarId, B: JSCalendarId> ICalendarParams<I, B> {
         name: ICalendarParameterName,
         value: Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
     ) {
-        match self.0.iter_mut().find(|(param, _)| param == &name) {
+        let values = (self.0.len() <= SCAN_LIMIT)
+            .then(|| self.0.iter_mut().find(|(param, _)| param == &name))
+            .flatten();
+        match values {
             Some((_, values)) => values.push(value),
             None => self.0.push((name, ParamValues::One(value))),
         }
+    }
+
+    fn merge(self) -> Self {
+        if self.0.len() <= SCAN_LIMIT {
+            return self;
+        }
+        let mut merged = OrderedMap::default();
+        for (name, values) in self.0 {
+            match merged.get_mut(&name) {
+                Some(current) => ParamValues::append(current, values),
+                None => merged.push(name, values),
+            }
+        }
+        Self(merged.into_iter().collect())
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -401,7 +438,8 @@ impl<I: JSCalendarId, B: JSCalendarId> ICalendarParams<I, B> {
         self,
     ) -> Option<Map<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>> {
         (!self.0.is_empty()).then(|| {
-            self.0
+            self.merge()
+                .0
                 .into_iter()
                 .map(|(param, values)| {
                     let value = match values {
@@ -419,6 +457,13 @@ impl<I: JSCalendarId, B: JSCalendarId> ICalendarParams<I, B> {
 }
 
 impl<I: JSCalendarId, B: JSCalendarId> ParamValues<I, B> {
+    fn append(&mut self, values: Self) {
+        match values {
+            ParamValues::One(value) => self.push(value),
+            ParamValues::Many(values) => values.into_iter().for_each(|value| self.push(value)),
+        }
+    }
+
     fn push(&mut self, value: Value<'static, JSCalendarProperty<I>, JSCalendarValue<I, B>>) {
         match self {
             ParamValues::Many(values) => values.push(value),

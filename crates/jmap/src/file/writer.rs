@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -785,6 +785,10 @@ impl<'x> FileNodeWriter<'x> {
             else {
                 return Ok(Err(blob_not_found()));
             };
+            let size = match self.accept_file_size(bytes.len() as u64) {
+                Ok(size) => size,
+                Err(err) => return Ok(Err(err)),
+            };
             let (hash, hold) = self
                 .server
                 .hold_blob(
@@ -797,7 +801,7 @@ impl<'x> FileNodeWriter<'x> {
                 .await
                 .caused_by(trc::location!())?;
             hold.commit(&mut self.batch);
-            (hash, bytes.len() as u64)
+            (hash, size)
         } else if let Some(section) = &blob_id.section {
             let Some(bytes) = self
                 .server
@@ -806,6 +810,10 @@ impl<'x> FileNodeWriter<'x> {
                 .caused_by(trc::location!())?
             else {
                 return Ok(Err(blob_not_found()));
+            };
+            let size = match self.accept_file_size(bytes.len() as u64) {
+                Ok(size) => size,
+                Err(err) => return Ok(Err(err)),
             };
             let (hash, hold) = self
                 .server
@@ -819,25 +827,39 @@ impl<'x> FileNodeWriter<'x> {
                 .await
                 .caused_by(trc::location!())?;
             hold.commit(&mut self.batch);
-            (hash, bytes.len() as u64)
+            (hash, size)
         } else {
-            match known_size {
-                Some(size) => (blob_id.hash.clone(), size),
+            let size = match known_size {
+                Some(size) => size,
                 None => match self
                     .server
                     .fetch_blob(&blob_id.hash, 0..usize::MAX, None)
                     .await
                     .caused_by(trc::location!())?
                 {
-                    Some(bytes) => (blob_id.hash.clone(), bytes.len() as u64),
+                    Some(bytes) => bytes.len() as u64,
                     None => return Ok(Err(blob_not_found())),
                 },
+            };
+            match self.accept_file_size(size) {
+                Ok(size) => (blob_id.hash.clone(), size),
+                Err(err) => return Ok(Err(err)),
             }
         };
 
-        Ok(u32::try_from(size)
-            .map(|size| ResolvedBlob { hash, size })
-            .map_err(|_| SetError::too_large().with_description("File is too large.")))
+        Ok(Ok(ResolvedBlob { hash, size }))
+    }
+
+    fn accept_file_size(&self, size: u64) -> Result<u32, SetError<FileNodeProperty>> {
+        let max_size = u32::try_from(self.server.core.groupware.max_file_size).unwrap_or(u32::MAX);
+        u32::try_from(size)
+            .ok()
+            .filter(|&size| size <= max_size)
+            .ok_or_else(|| {
+                SetError::too_large().with_description(format!(
+                    "File size {size} exceeds the maximum allowed size of {max_size} bytes."
+                ))
+            })
     }
 
     pub fn stage_create(&mut self, slot: Slot, parent: ParentRef) {

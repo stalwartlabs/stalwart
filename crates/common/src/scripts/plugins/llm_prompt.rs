@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,7 +9,7 @@ use sieve::{FunctionMap, runtime::Variable};
 use super::PluginContext;
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use crate::enterprise::ai::{AiCallOptions, AiRequest, OutputSpec};
@@ -30,7 +30,7 @@ pub fn register(plugin_id: u32, fnc_map: &mut FunctionMap) {
 #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
 pub async fn exec(ctx: PluginContext<'_>) -> trc::Result<Variable<'static>> {
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
 
     #[cfg(feature = "enterprise")]

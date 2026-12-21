@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -8,9 +8,12 @@ use crate::{
     common::{
         Data, IanaString, IanaType,
         blob::{BlobIds, sniff_media_type},
+        budget::CopyBudget,
         format::AsciiPush,
         jsprop::{
-            ordered::OrderedMap,
+            MAX_ID_LENGTH,
+            ordered::{OrderedMap, PositionIndexes, SCAN_LIMIT},
+            patch::{PatchIndex, pointer_key},
             text::{AsciiString, PointerString},
         },
     },
@@ -18,8 +21,8 @@ use crate::{
         JSCONTACT_VERSION, JSContact, JSContactId, JSContactKind, JSContactProperty, JSContactType,
         JSContactValue,
         import::{
-            CardProperties, EntryState, ExtractedParams, Localization, Member, PropIdKey, PropIds,
-            State, TypeConversion, VCardConvertedProperty, VCardParams,
+            CardProperties, EntryState, ExtractedParams, Localization, Member, NamedKeys,
+            PropIdKey, PropIds, State, TypeConversion, VCardConvertedProperty, VCardParams,
         },
     },
     vcard::{
@@ -28,6 +31,7 @@ use crate::{
     },
 };
 use jmap_tools::{JsonPointerHandler, JsonPointerItem, Key, Map, Property, Value};
+use smallvec::smallvec;
 use std::{
     borrow::Cow,
     hash::{Hash, Hasher},
@@ -36,6 +40,7 @@ use std::{
 };
 
 const NUMBERED_KEY_CAPACITY: usize = 8;
+const MIN_COPIED_BYTES: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct LanguageTag<'x>(&'x str);
@@ -64,7 +69,11 @@ where
         let mut langful_names: OrderedMap<&VCardProperty, ()> = OrderedMap::default();
         let mut name_alt_ids: OrderedMap<&str, usize> = OrderedMap::default();
         let mut has_prop_id_lookups = false;
+        let mut copied_bytes = 0;
         for entry in &vcard.entries {
+            if entry.name == VCardProperty::Nickname && entry.values.len() > 1 {
+                copied_bytes += (entry.values.len() - 1) * entry.size();
+            }
             has_prop_id_lookups |= entry.looks_up_prop_ids();
             if let Some(lang) = entry.language() {
                 language_counts.upsert(LanguageTag(lang), || 0, |count| *count += 1);
@@ -150,6 +159,12 @@ where
             default_language,
             localizations: Default::default(),
             prop_ids: PropIds::new(has_prop_id_lookups, &vcard.entries),
+            named_keys: NamedKeys::default(),
+            copy_budget: if copied_bytes > MIN_COPIED_BYTES {
+                CopyBudget::new(vcard.size(), MIN_COPIED_BYTES)
+            } else {
+                CopyBudget::new(0, MIN_COPIED_BYTES)
+            },
             vcard_converted_properties: Default::default(),
             vcard_properties: Default::default(),
             patch_objects: Default::default(),
@@ -190,6 +205,35 @@ where
                 value,
                 extra_properties,
             );
+        }
+    }
+
+    pub(super) fn map_nickname(&mut self, mut entry: EntryState, value: VCardValue) {
+        entry.entry.values = smallvec![value];
+        self.map_named_entry(
+            &mut entry,
+            &[
+                VCardParameterName::Type,
+                VCardParameterName::Pref,
+                VCardParameterName::PropId,
+                VCardParameterName::Altid,
+                VCardParameterName::Language,
+            ],
+            JSContactProperty::Nicknames,
+            JSContactProperty::Name,
+            [None, None],
+        );
+        self.add_conversion_props(entry);
+    }
+
+    pub(super) fn copy_parameters(&mut self, entry: &EntryState) -> EntryState {
+        if self.copy_budget.take(entry.entry.size()) {
+            entry.clone()
+        } else {
+            EntryState::new(
+                VCardEntry::new(entry.entry.name.clone()),
+                entry.keep_converted_path,
+            )
         }
     }
 
@@ -359,7 +403,9 @@ where
         obj.push((Key::Property(value_property_name.clone()), value));
         obj.extend(extra_properties.into_iter().flatten());
         members.append_to(&mut obj);
-        let prop_id = entries.named_key(prop_id);
+        let prop_id = self
+            .named_keys
+            .next_key(&top_property_name, entries, prop_id);
 
         if let Some(sub_property) = sub_property {
             entry.set_converted_to(|| {
@@ -577,10 +623,16 @@ where
         }
 
         let mut obj = Value::Object(self.entries.into_map());
-        if !self.patch_objects.is_empty() {
+        if self.patch_objects.len() <= SCAN_LIMIT {
             for (ptr, patch) in self.patch_objects {
                 patch_card(&mut obj, ptr.as_slice(), patch);
             }
+        } else {
+            let mut index = PatchIndex::default();
+            for (ptr, patch) in self.patch_objects {
+                patch_indexed_card(&mut obj, &mut index, ptr.as_slice(), patch);
+            }
+            index.apply_removals(&mut obj);
         }
 
         JSContact(obj)
@@ -784,7 +836,10 @@ impl ExtractedParams {
             VCardParameterName::PropId
                 if p.prop_id.is_none() && extract.contains(&VCardParameterName::PropId) =>
             {
-                p.prop_id = Some(param.take_value().into_text().into_owned());
+                let prop_id = param.take_value().into_text();
+                if prop_id.len() <= MAX_ID_LENGTH {
+                    p.prop_id = Some(prop_id.into_owned());
+                }
                 false
             }
             VCardParameterName::Altid if p.alt_id.is_none() => {
@@ -830,24 +885,51 @@ impl ExtractedParams {
     }
 }
 
-pub(super) trait NamedKey {
-    fn named_key(&self, key: Option<String>) -> String;
+fn numbered_key(len: usize) -> String {
+    let mut key = AsciiString::with_capacity(NUMBERED_KEY_CAPACITY);
+    let _ = key
+        .push_byte(b'k')
+        .and_then(|()| key.push_u64(len as u64 + 1));
+    key.into_string()
 }
 
-impl<I: JSContactId, B: JSContactId> NamedKey
-    for Map<'static, JSContactProperty<I>, JSContactValue<I, B>>
-{
-    fn named_key(&self, key: Option<String>) -> String {
-        let number = self.len() as u64 + 1;
-        let key = key.unwrap_or_else(|| {
-            let mut key = AsciiString::with_capacity(NUMBERED_KEY_CAPACITY);
-            let _ = key.push_byte(b'k').and_then(|()| key.push_u64(number));
-            key.into_string()
-        });
-        if self.contains_key(&Key::Borrowed(key.as_str())) {
-            let mut key = AsciiString::from(key);
-            let _ = key.push_byte(b'-').and_then(|()| key.push_u64(number));
-            key.into_string()
+fn suffixed_key(key: String, len: usize) -> String {
+    let mut key = AsciiString::from(key);
+    let _ = key
+        .push_byte(b'-')
+        .and_then(|()| key.push_u64(len as u64 + 1));
+    key.into_string()
+}
+
+impl<I: JSContactId> Default for NamedKeys<I> {
+    fn default() -> Self {
+        Self {
+            indexes: PositionIndexes::default(),
+            has_explicit: false,
+        }
+    }
+}
+
+impl<I: JSContactId> NamedKeys<I> {
+    pub(super) fn next_key<B: JSContactId>(
+        &mut self,
+        property: &JSContactProperty<I>,
+        entries: &Map<'static, JSContactProperty<I>, JSContactValue<I, B>>,
+        key: Option<String>,
+    ) -> String {
+        self.has_explicit |= key.is_some();
+        let key = key.unwrap_or_else(|| numbered_key(entries.len()));
+        let is_taken = self.has_explicit
+            && self
+                .indexes
+                .position(
+                    mem::discriminant(property),
+                    entries.as_vec(),
+                    &Key::Borrowed(key.as_str()),
+                )
+                .is_some();
+        if is_taken {
+            suffixed_key(key, entries.len())
         } else {
             key
         }
@@ -984,6 +1066,76 @@ fn patch_card<I: JSContactId, B: JSContactId>(
                 .is_some_and(|(_, item)| patch_card(item, rest, patch))
         }
         _ => false,
+    }
+}
+
+fn patch_indexed_card<I: JSContactId, B: JSContactId>(
+    mut value: &mut Value<'static, JSContactProperty<I>, JSContactValue<I, B>>,
+    mut index: &mut PatchIndex,
+    mut pointer: &[JsonPointerItem<JSContactProperty<I>>],
+    patch: Value<'static, JSContactProperty<I>, JSContactValue<I, B>>,
+) {
+    let last_number = pointer
+        .iter()
+        .rposition(|item| matches!(item, JsonPointerItem::Number(_)))
+        .map_or(0, |position| pointer.len() - position);
+    let mut skips_root = true;
+
+    while let Some((item, rest)) = pointer.split_first() {
+        let position = match (item, &*value) {
+            (JsonPointerItem::Root, _) if skips_root => {
+                pointer = rest;
+                continue;
+            }
+            (JsonPointerItem::Number(number), Value::Array(items)) => usize::try_from(*number)
+                .ok()
+                .filter(|position| *position < items.len()),
+            (JsonPointerItem::Key(_) | JsonPointerItem::Number(_), Value::Object(obj)) => {
+                skips_root &= rest.len() >= last_number && last_number > 0;
+                index.position(obj.as_vec(), item)
+            }
+            _ => return,
+        };
+        match (value, position, rest.is_empty()) {
+            (Value::Array(items), Some(position), is_last) => {
+                let Some(item) = items.get_mut(position) else {
+                    return;
+                };
+                if is_last {
+                    if !patch.is_null() {
+                        index.replace(position, item, patch);
+                    }
+                    return;
+                }
+                value = item;
+                index = index.child(position);
+            }
+            (Value::Object(obj), Some(position), false) => {
+                let Some((_, item)) = obj.as_mut_vec().get_mut(position) else {
+                    return;
+                };
+                value = item;
+                index = index.child(position);
+            }
+            (Value::Object(obj), Some(position), true) => {
+                if patch.is_null() {
+                    index.remove(obj.as_mut_vec(), position);
+                } else if let Some((_, item)) = obj.as_mut_vec().get_mut(position) {
+                    index.replace(position, item, patch);
+                }
+                return;
+            }
+            (Value::Object(obj), None, true) => {
+                if !patch.is_null()
+                    && let Some(key) = pointer_key(item)
+                {
+                    obj.insert_unchecked(key, patch);
+                }
+                return;
+            }
+            _ => return,
+        }
+        pointer = rest;
     }
 }
 

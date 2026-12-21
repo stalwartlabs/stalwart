@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -16,8 +16,8 @@ use crate::{
     mail::{CommitOutcome, FlagEdit, FlagOutcome, MailEdits, SEEN_BIT},
     mapi::ids::{IdSpace, MapiId},
     receipt::{
-        Receipt, ReceiptAction, ReceiptMode, ReceiptRequests, ReceiptSender, may_send_receipts,
-        receipt_pending, sent_manually,
+        Receipt, ReceiptAction, ReceiptKind, ReceiptMode, ReceiptRequests, ReceiptSender,
+        may_send_receipts, receipt_pending, sent_manually,
     },
     store::{FolderKind, FolderRef},
 };
@@ -468,7 +468,14 @@ impl RopContext<'_, '_> {
                                 ) {
                                     for (document_id, mode) in receipts {
                                         if let Some(request) = requests.take(document_id) {
-                                            sender.send(document_id, mode, request).await;
+                                            sender
+                                                .send(
+                                                    document_id,
+                                                    ReceiptKind::Displayed,
+                                                    mode,
+                                                    request,
+                                                )
+                                                .await;
                                         }
                                     }
                                 }

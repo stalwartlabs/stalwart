@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -38,6 +38,16 @@ const DISPLAYED_MANUALLY: Disposition = Disposition {
     sending_mode: SendingMode::Manual,
     disposition_type: DispositionType::Displayed,
 };
+const DELETED: Disposition = Disposition {
+    action_mode: ActionMode::Manual,
+    sending_mode: SendingMode::Automatic,
+    disposition_type: DispositionType::Deleted,
+};
+const DELETED_MANUALLY: Disposition = Disposition {
+    action_mode: ActionMode::Manual,
+    sending_mode: SendingMode::Manual,
+    disposition_type: DispositionType::Deleted,
+};
 const SENT_MANUALLY: &str = "manual-action/MDN-sent-manually";
 const REPORT_DISPOSITION_MODE_KEY: [u8; 3] = tags::REPORT_DISPOSITION_MODE.id().canonical_key();
 
@@ -55,6 +65,12 @@ pub enum ReceiptMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptKind {
+    Displayed,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Receipt {
     Skip,
     Cancel,
@@ -63,6 +79,16 @@ pub enum Receipt {
 
 #[derive(Default)]
 pub struct ReceiptRequests(AHashMap<u32, Option<MdnRequest>>);
+
+pub struct ReceiptBatch {
+    action: ReceiptAction,
+    resolved: AHashMap<u32, Option<Resolved>>,
+}
+
+enum Resolved {
+    Send(ReceiptMode, MdnRequest),
+    Cancel,
+}
 
 pub struct ReceiptSender {
     sender: MdnSender,
@@ -106,10 +132,12 @@ impl Receipt {
 }
 
 impl ReceiptMode {
-    fn disposition(self) -> Disposition {
-        match self {
-            ReceiptMode::Automatic => DISPLAYED,
-            ReceiptMode::Manual => DISPLAYED_MANUALLY,
+    fn disposition(self, kind: ReceiptKind) -> Disposition {
+        match (kind, self) {
+            (ReceiptKind::Displayed, ReceiptMode::Automatic) => DISPLAYED,
+            (ReceiptKind::Displayed, ReceiptMode::Manual) => DISPLAYED_MANUALLY,
+            (ReceiptKind::Deleted, ReceiptMode::Automatic) => DELETED,
+            (ReceiptKind::Deleted, ReceiptMode::Manual) => DELETED_MANUALLY,
         }
     }
 }
@@ -192,6 +220,108 @@ impl ReceiptRequests {
     }
 }
 
+impl ReceiptBatch {
+    pub fn new(action: ReceiptAction) -> Self {
+        ReceiptBatch {
+            action,
+            resolved: AHashMap::new(),
+        }
+    }
+
+    pub async fn resolve(
+        action: ReceiptAction,
+        server: &Server,
+        exchange: &ExchangeAccountCache,
+        account_id: u32,
+        document_ids: &[u32],
+    ) -> Self {
+        let mut batch = ReceiptBatch::new(action);
+        for &document_id in document_ids {
+            batch
+                .prepare(server, exchange, account_id, document_id)
+                .await;
+        }
+        batch
+    }
+
+    pub async fn prepare(
+        &mut self,
+        server: &Server,
+        exchange: &ExchangeAccountCache,
+        account_id: u32,
+        document_id: u32,
+    ) -> bool {
+        if self.action == ReceiptAction::Keep {
+            return false;
+        }
+        if let Some(resolved) = self.resolved.get(&document_id) {
+            return resolved.is_some();
+        }
+        let request = mdn_request(server, account_id, document_id)
+            .await
+            .unwrap_or_else(|err| {
+                read_failed(err, account_id, document_id);
+                None
+            });
+        let manual = self.action.reads_disposition_mode(request.as_ref())
+            && sent_manually(server, exchange, account_id, document_id).await;
+        let resolved = match (self.action.receipt(request.as_ref(), manual), request) {
+            (Receipt::Send(mode), Some(request)) => Some(Resolved::Send(mode, request)),
+            (Receipt::Cancel, _) => Some(Resolved::Cancel),
+            (Receipt::Send(_) | Receipt::Skip, _) => None,
+        };
+        let wanted = resolved.is_some();
+        self.resolved.insert(document_id, resolved);
+        wanted
+    }
+
+    pub fn wants(&self, document_id: u32, keywords: u32) -> bool {
+        receipt_pending(keywords) && matches!(self.resolved.get(&document_id), Some(Some(_)))
+    }
+
+    pub async fn send(
+        &mut self,
+        server: &Server,
+        instance: &Arc<ServerInstance>,
+        account_id: u32,
+        session_id: u64,
+        kind: ReceiptKind,
+        marked: &[u32],
+    ) {
+        if !marked.iter().any(|document_id| {
+            matches!(
+                self.resolved.get(document_id),
+                Some(Some(Resolved::Send(..)))
+            )
+        }) {
+            return;
+        }
+        let account = match server.account_info(account_id).await {
+            Ok(account) => account,
+            Err(err) => {
+                trc::error!(err.account_id(account_id).caused_by(trc::location!()));
+                return;
+            }
+        };
+        let Some(mut sender) =
+            ReceiptSender::new(server, instance, account_id, account, session_id)
+        else {
+            return;
+        };
+        for document_id in marked {
+            if let Some(Some(Resolved::Send(mode, request))) = self.resolved.remove(document_id) {
+                sender.send(*document_id, kind, mode, request).await;
+            }
+        }
+    }
+}
+
+impl Default for ReceiptBatch {
+    fn default() -> Self {
+        ReceiptBatch::new(ReceiptAction::Keep)
+    }
+}
+
 async fn mdn_request(
     server: &Server,
     account_id: u32,
@@ -233,8 +363,14 @@ impl ReceiptSender {
         })
     }
 
-    pub async fn send(&mut self, document_id: u32, mode: ReceiptMode, mut request: MdnRequest) {
-        let disposition = mode.disposition();
+    pub async fn send(
+        &mut self,
+        document_id: u32,
+        kind: ReceiptKind,
+        mode: ReceiptMode,
+        mut request: MdnRequest,
+    ) {
+        let disposition = mode.disposition(kind);
         let mut mdn = Mdn {
             disposition: Some(disposition),
             ..Default::default()

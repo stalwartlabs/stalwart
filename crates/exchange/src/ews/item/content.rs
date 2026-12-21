@@ -1,17 +1,22 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{ItemError, attach::printable, create::address, edit::CarriedEdit};
+use super::{
+    ItemError,
+    attach::printable,
+    create::{CLASS_NOTE, address},
+    edit::CarriedEdit,
+};
 use crate::{
     eas::convert::compose::{HeaderEdit, IMPORTANCE_HIGH, IMPORTANCE_LOW, NewBody, Overrides},
     mail::FlagEdit,
 };
 use exchange_proto::ews::{
     schema::{BodyType, Importance, UnindexedField},
-    types::{address::EmailAddress, item::Item},
+    types::{address::EmailAddress, item::Item, value::XBinary},
 };
 use mail_builder::headers::address::Address;
 use mail_parser::{AddressList, MessageRef};
@@ -33,11 +38,15 @@ enum RecipientEdit<'x> {
 #[derive(Default)]
 pub(crate) struct ContentEdit<'x> {
     subject: Option<Option<Cow<'x, str>>>,
+    in_reply_to: Option<Option<Cow<'x, str>>>,
     body: Option<NewBody<'x>>,
     to: Option<RecipientEdit<'x>>,
     cc: Option<RecipientEdit<'x>>,
     bcc: Option<RecipientEdit<'x>>,
     importance: Option<Importance>,
+    read_receipt: Option<bool>,
+    delivery_receipt: Option<bool>,
+    mime: Option<&'x XBinary<'x>>,
 }
 
 #[derive(Default)]
@@ -51,10 +60,22 @@ pub(crate) struct DraftEdit<'x> {
 impl<'x> ContentEdit<'x> {
     pub fn is_empty(&self) -> bool {
         self.subject.is_none()
+            && self.in_reply_to.is_none()
             && self.body.is_none()
             && self.to.is_none()
             && self.cc.is_none()
             && self.bcc.is_none()
+            && self.read_receipt.is_none()
+            && self.delivery_receipt.is_none()
+            && self.mime.is_none()
+    }
+
+    pub fn mime(&self) -> Option<&'x XBinary<'x>> {
+        self.mime
+    }
+
+    pub fn requests_receipt(&self) -> bool {
+        self.read_receipt == Some(true) || self.delivery_receipt == Some(true)
     }
 
     pub fn apply(
@@ -79,6 +100,38 @@ impl<'x> ContentEdit<'x> {
                 };
                 set_once(&mut self.subject, subject)?;
             }
+            UnindexedField::ItemInReplyTo => {
+                let in_reply_to = match (kind, value) {
+                    (ChangeKind::Set, Some(value)) => Some(
+                        value
+                            .fields()
+                            .in_reply_to
+                            .as_deref()
+                            .ok_or(ItemError::InvalidPropertySet)?
+                            .trim(),
+                    )
+                    .filter(|id| !id.is_empty())
+                    .map(printable),
+                    (ChangeKind::Delete, _) => None,
+                    (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                    (ChangeKind::Set, None) => return Err(ItemError::InvalidPropertySet),
+                };
+                set_once(&mut self.in_reply_to, in_reply_to)?;
+            }
+            UnindexedField::ItemItemClass => match (kind, value) {
+                (ChangeKind::Set, Some(Item::Message(message))) => {
+                    let class = message
+                        .item
+                        .item_class
+                        .as_deref()
+                        .ok_or(ItemError::InvalidPropertySet)?;
+                    if !class.is_empty() && !class.eq_ignore_ascii_case(CLASS_NOTE) {
+                        return Err(ItemError::ObjectTypeChanged);
+                    }
+                }
+                (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                _ => return Err(ItemError::InvalidPropertySet),
+            },
             UnindexedField::ItemBody => {
                 let body = match (kind, value) {
                     (ChangeKind::Set, Some(value)) => {
@@ -151,12 +204,54 @@ impl<'x> ContentEdit<'x> {
                 };
                 set_once(target, edit)?;
             }
+            UnindexedField::MessageIsReadReceiptRequested
+            | UnindexedField::MessageIsDeliveryReceiptRequested => {
+                let requested = match (kind, value) {
+                    (ChangeKind::Set, Some(value)) => {
+                        let fields = value
+                            .message_fields()
+                            .ok_or(ItemError::InvalidPropertySet)?;
+                        match field {
+                            UnindexedField::MessageIsReadReceiptRequested => {
+                                fields.is_read_receipt_requested
+                            }
+                            _ => fields.is_delivery_receipt_requested,
+                        }
+                        .ok_or(ItemError::InvalidPropertySet)?
+                    }
+                    (ChangeKind::Delete, _) => false,
+                    (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                    (ChangeKind::Set, None) => return Err(ItemError::InvalidPropertySet),
+                };
+                let target = match field {
+                    UnindexedField::MessageIsReadReceiptRequested => &mut self.read_receipt,
+                    _ => &mut self.delivery_receipt,
+                };
+                set_once(target, requested)?;
+            }
+            UnindexedField::ItemMimeContent => {
+                let mime = match (kind, value) {
+                    (ChangeKind::Set, Some(value)) => value
+                        .fields()
+                        .mime_content
+                        .as_ref()
+                        .map(|mime| &mime.content)
+                        .ok_or(ItemError::InvalidPropertySet)?,
+                    (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),
+                    _ => return Err(ItemError::InvalidPropertySet),
+                };
+                set_once(&mut self.mime, mime)?;
+            }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    pub fn overrides<'y>(&'y self, original: MessageRef<'y>) -> Result<Overrides<'y>, ItemError>
+    pub fn overrides<'y>(
+        &'y self,
+        original: MessageRef<'y>,
+        owner: Option<&Address<'y>>,
+    ) -> Result<Overrides<'y>, ItemError>
     where
         'x: 'y,
     {
@@ -165,6 +260,11 @@ impl<'x> ContentEdit<'x> {
                 None => HeaderEdit::Keep,
                 Some(None) => HeaderEdit::Remove,
                 Some(Some(subject)) => HeaderEdit::Set(subject.as_ref()),
+            },
+            in_reply_to: match &self.in_reply_to {
+                None => HeaderEdit::Keep,
+                Some(None) => HeaderEdit::Remove,
+                Some(Some(id)) => HeaderEdit::Set(id.as_ref()),
             },
             to: recipients(self.to, original.to())?,
             cc: recipients(self.cc, original.cc())?,
@@ -175,6 +275,8 @@ impl<'x> ContentEdit<'x> {
                 Some(Importance::High) => HeaderEdit::Set(IMPORTANCE_HIGH),
                 Some(Importance::Low) => HeaderEdit::Set(IMPORTANCE_LOW),
             },
+            read_receipt: receipt(self.read_receipt, original, owner)?,
+            delivery_receipt: receipt(self.delivery_receipt, original, owner)?,
             body: self.body,
         })
     }
@@ -187,6 +289,34 @@ fn set_once<T>(slot: &mut Option<T>, value: T) -> Result<(), ItemError> {
             *empty = Some(value);
             Ok(())
         }
+    }
+}
+
+pub(super) fn sender_address(message: MessageRef<'_>) -> Option<Address<'_>> {
+    message
+        .from()
+        .or_else(|| message.sender())
+        .and_then(|list| list.first())
+        .and_then(|mailbox| {
+            mailbox
+                .address()
+                .filter(|email| !email.is_empty())
+                .map(|email| Address::new_address(mailbox.name(), email))
+        })
+}
+
+fn receipt<'y>(
+    requested: Option<bool>,
+    original: MessageRef<'y>,
+    owner: Option<&Address<'y>>,
+) -> Result<HeaderEdit<Address<'y>>, ItemError> {
+    match requested {
+        None => Ok(HeaderEdit::Keep),
+        Some(false) => Ok(HeaderEdit::Remove),
+        Some(true) => sender_address(original)
+            .or_else(|| owner.cloned())
+            .map(HeaderEdit::Set)
+            .ok_or(ItemError::NoAddress),
     }
 }
 

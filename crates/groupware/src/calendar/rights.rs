@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -9,10 +9,11 @@ use super::{
     EVENT_INVITE_SELF,
     identity::{CalendarAddresses, EventOwnership},
 };
+use ahash::AHashMap;
 use calcard::{
-    common::timezone::Tz,
+    common::{export::ImportError, timezone::Tz},
     icalendar::{ICalendar, ICalendarPeriod, ICalendarProperty, ICalendarValue},
-    jscalendar::{JSCalendar, JSCalendarProperty, JSCalendarValue},
+    jscalendar::{JSCalendar, JSCalendarProperty, JSCalendarValue, import::ImportOptions},
 };
 use common::{GroupwareResources, Server, auth::AccessToken};
 use jmap_tools::{JsonPointerItem, Key, Map, Value};
@@ -56,6 +57,8 @@ type MemberChange<'a, 'x> = (
     Option<&'a EventValue<'x>>,
 );
 
+const MAX_COMPARED_SIZE: usize = 32 * 1024 * 1024;
+const MEMBER_SCAN_LIMIT: usize = 16;
 const SHARED_EVENT_FLAGS: u16 =
     EVENT_DRAFT | EVENT_INVITE_SELF | EVENT_INVITE_OTHERS | EVENT_HIDE_ATTENDEES;
 const VENDOR_PROPERTY_PREFIX: &str = "x-";
@@ -135,6 +138,22 @@ impl EventChanges {
     const INVITE_OTHERS_UNLISTED: u8 = 1 << 4;
     const OTHER: u8 = 1 << 5;
     const VENDOR: u8 = 1 << 6;
+
+    pub fn between_calendars(
+        before: ICalendar,
+        after: ICalendar,
+        event_flags: u16,
+        identities: &CalendarAddresses,
+    ) -> Result<Self, ImportError> {
+        let options = ImportOptions::new().for_comparison(MAX_COMPARED_SIZE);
+        Ok(EventChanges::between(
+            &before.into_jscalendar_with(options)?,
+            &after.into_jscalendar_with(options)?,
+            event_flags,
+            event_flags,
+            identities,
+        ))
+    }
 
     pub fn between<'x>(
         before: &JSCalendar<'x, Id, BlobId>,
@@ -325,11 +344,12 @@ impl EventChanges {
         after: &EventMap<'x>,
         identities: &CalendarAddresses,
     ) {
+        let before_participants = before.participants();
         let mut classifier = ChangeClassifier {
-            before,
-            after,
+            before_participants: before_participants.map(MemberLookup::new),
+            after_participants: after.participants().map(MemberLookup::new),
             identities,
-            is_participant: before.participants().is_some_and(|participants| {
+            is_participant: before_participants.is_some_and(|participants| {
                 participants
                     .values()
                     .any(|participant| participant.is_identity(identities))
@@ -382,8 +402,8 @@ impl StoredEventOwnership for Server {
 }
 
 struct ChangeClassifier<'a, 'x> {
-    before: &'a EventMap<'x>,
-    after: &'a EventMap<'x>,
+    before_participants: Option<MemberLookup<'a, 'x>>,
+    after_participants: Option<MemberLookup<'a, 'x>>,
     identities: &'a CalendarAddresses,
     is_participant: bool,
     changes: EventChanges,
@@ -515,7 +535,10 @@ impl<'a, 'x> ChangeClassifier<'a, 'x> {
                 self.classify_override_pointer(pointer.as_slice(), before, after)
             }
             Key::Property(JSCalendarProperty::Participants) => {
-                let base = self.after.participants();
+                let base = self
+                    .after_participants
+                    .as_ref()
+                    .map(|participants| participants.members);
                 self.classify_participants(
                     before.and_then(Value::as_object).or(base),
                     after.and_then(Value::as_object).or(base),
@@ -581,14 +604,10 @@ impl<'a, 'x> ChangeClassifier<'a, 'x> {
     }
 
     fn base_participant(&self, id: &EventKey<'_>) -> Option<&'a EventValue<'x>> {
-        self.after
-            .participants()
-            .and_then(|participants| participants.get(id))
-            .or_else(|| {
-                self.before
-                    .participants()
-                    .and_then(|participants| participants.get(id))
-            })
+        [&self.after_participants, &self.before_participants]
+            .into_iter()
+            .flatten()
+            .find_map(|participants| participants.get(id))
     }
 }
 
@@ -643,6 +662,33 @@ impl RecurrenceSet {
     }
 }
 
+struct MemberLookup<'a, 'x> {
+    members: &'a EventMap<'x>,
+    index: Option<AHashMap<&'a EventKey<'x>, &'a EventValue<'x>>>,
+}
+
+impl<'a, 'x> MemberLookup<'a, 'x> {
+    fn new(members: &'a EventMap<'x>) -> Self {
+        Self {
+            members,
+            index: (members.len() > MEMBER_SCAN_LIMIT).then(|| {
+                let mut index = AHashMap::with_capacity(members.len());
+                for (key, value) in members.iter() {
+                    index.entry(key).or_insert(value);
+                }
+                index
+            }),
+        }
+    }
+
+    fn get(&self, key: &EventKey<'_>) -> Option<&'a EventValue<'x>> {
+        match &self.index {
+            Some(index) => index.get(key).copied(),
+            None => self.members.get(key),
+        }
+    }
+}
+
 trait EventMembers<'a, 'x> {
     fn changes_to(
         self,
@@ -655,14 +701,26 @@ impl<'a, 'x> EventMembers<'a, 'x> for Option<&'a EventMap<'x>> {
         self,
         after: Option<&'a EventMap<'x>>,
     ) -> impl Iterator<Item = MemberChange<'a, 'x>> {
+        let before_lookup = self.map(MemberLookup::new);
+        let after_lookup = after.map(MemberLookup::new);
         self.into_iter()
             .flat_map(|before| before.iter())
-            .map(move |(key, value)| (key, Some(value), after.and_then(|after| after.get(key))))
+            .map(move |(key, value)| {
+                (
+                    key,
+                    Some(value),
+                    after_lookup.as_ref().and_then(|after| after.get(key)),
+                )
+            })
             .chain(
                 after
                     .into_iter()
                     .flat_map(|after| after.iter())
-                    .filter(move |(key, _)| self.is_none_or(|before| !before.contains_key(key)))
+                    .filter(move |(key, _)| {
+                        before_lookup
+                            .as_ref()
+                            .is_none_or(|before| before.get(key).is_none())
+                    })
                     .map(|(key, value)| (key, None, Some(value))),
             )
             .filter(|(_, before, after)| !before.same_value(after))
@@ -696,10 +754,12 @@ impl EventValueCompare for EventValue<'_> {
     fn same_value(&self, other: &Self) -> bool {
         match (self, other) {
             (Value::Object(before), Value::Object(after)) => {
-                before.len() == after.len()
-                    && before.iter().all(|(key, before)| {
+                before.len() == after.len() && {
+                    let after = MemberLookup::new(after);
+                    before.iter().all(|(key, before)| {
                         after.get(key).is_some_and(|after| before.same_value(after))
                     })
+                }
             }
             (Value::Array(before), Value::Array(after)) => {
                 before.len() == after.len()

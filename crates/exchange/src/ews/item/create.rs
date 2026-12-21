@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,10 +7,12 @@
 use super::{
     EmailIds, ItemError, MailItem,
     attach::with_attachments,
+    content::sender_address,
     get::Target as ItemTarget,
     id_only, mail_allowed, mailbox_node, may_write_mailbox,
     props::{ItemProp, is_carried, is_ignored_tag},
-    send::{SubmitSource, default_folder, sent_destination, submit_status},
+    respond::Original,
+    send::{SubmitSource, default_folder, deferred_send_time, sent_destination, submit_status},
     update::{
         CategoryNames, FLAG_STATUS_COMPLETED, FLAG_STATUS_FLAGGED, VERB_FORWARD, VERB_REPLY_TO_ALL,
         VERB_REPLY_TO_SENDER, stored_flag, xprop_int,
@@ -19,7 +21,9 @@ use super::{
 };
 use crate::{
     eas::convert::{
-        compose::{IMPORTANCE_HIGH, IMPORTANCE_LOW},
+        compose::{
+            DISPOSITION_NOTIFICATION_TO, IMPORTANCE_HIGH, IMPORTANCE_LOW, RETURN_RECEIPT_TO,
+        },
         email::MESSAGE_CLASS_NOTE,
         flag::{FLAG_STATUS_ACTIVE, FlagKeys, LastVerb},
     },
@@ -44,6 +48,7 @@ use crate::{
     },
     folders::access::ItemWrite,
     groupware_write::MeetingReply,
+    identity::account_zone,
     mail::{AccountCategories, CategoryOutcome},
     mapi::emsmdb::message::object_row::encode_property,
     store::{
@@ -57,7 +62,8 @@ use crate::{
         extend_without,
     },
 };
-use common::{Server, ipc::PushNotification};
+use calcard::common::timezone::Tz;
+use common::{Server, auth::AccountInfo, ipc::PushNotification};
 use email::{
     cache::MessageCacheFetch,
     mailbox::JUNK_ID,
@@ -72,20 +78,24 @@ use exchange_proto::{
         types::{
             address::{EmailAddress, Recipients as EwsRecipients},
             ids::{BaseItemId, ItemId, TargetFolderId},
-            item::{Item, ItemFields, ItemKind, MessageFields, response::ResponseObjectKind},
+            item::{
+                Item, ItemFields, ItemKind, MessageFields,
+                response::{ProposedTime, ResponseObjectKind},
+            },
             value::XBinary,
             xprop::{ExtendedProperty, XPropTarget, XPropValue},
         },
     },
     mapi::prop::{OwnedPropValue, PropKeyRef, tags},
 };
+use groupware::scheduling::counter::TimeProposal;
 use http_proto::HttpResponse;
 use jiff::Timestamp;
 use mail_builder::{
     MessageBuilder,
     headers::{Header, address::Address, raw::Raw},
 };
-use mail_parser::{HeaderName, MessageParser};
+use mail_parser::{HeaderName, MessageParser, html_to_text};
 use smallvec::SmallVec;
 use std::{borrow::Cow, ops::Range};
 use types::{
@@ -94,14 +104,14 @@ use types::{
     type_state::{DataType, StateChange},
 };
 
-const CLASS_NOTE: &str = "IPM.Note";
+pub(super) const CLASS_NOTE: &str = "IPM.Note";
 const CLASS_POST: &str = "IPM.Post";
 const MSGFLAG_READ: i64 = 0x01;
 const MSGFLAG_UNSENT: i64 = 0x08;
 const BASE64_BLOCK_LEN: usize = 3;
 const RECIPIENT_HEADERS_CAPACITY: usize = 256;
-pub(super) const DISPOSITION_NOTIFICATION_TO: &str = "Disposition-Notification-To";
-pub(super) const RETURN_RECEIPT_TO: &str = "Return-Receipt-To";
+const RECEIPT_READ_FIELD: &str = "Disposition-Notification-To: ";
+const RECEIPT_DELIVERY_FIELD: &str = "Return-Receipt-To: ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -171,6 +181,37 @@ impl EventResponse {
     }
 }
 
+fn response_note<'v>(item: &'v Item<'_>) -> Cow<'v, str> {
+    match item {
+        Item::ResponseObject(_, object) => match &object.item.body {
+            Some(body) if body.body_type == BodyType::Html => Cow::Owned(html_to_text(&body.text)),
+            Some(body) => Cow::Borrowed(body.text.as_ref()),
+            None => Cow::Borrowed(""),
+        },
+        _ => Cow::Borrowed(""),
+    }
+}
+
+fn response_proposal(
+    item: &Item<'_>,
+    action: EventAction,
+    zone: Tz,
+    send: MeetingSend,
+) -> Result<Option<TimeProposal>, ItemError> {
+    match (item, action) {
+        (Item::ResponseObject(_, object), EventAction::Respond(_))
+            if send != MeetingSend::Suppress =>
+        {
+            match object.extra.proposed_time(zone) {
+                ProposedTime::Absent => Ok(None),
+                ProposedTime::Range { start, end } => Ok(Some(TimeProposal { start, end, zone })),
+                ProposedTime::Invalid => Err(ItemError::InvalidPropertySet),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
 fn response_reference<'v, 'x>(item: &'v Item<'x>) -> Option<&'v ItemId<'x>> {
     match item {
         Item::ResponseObject(_, object) => object.extra.reference_item_id.as_ref(),
@@ -197,40 +238,56 @@ impl MessageKind {
 
 pub(super) struct MessageView<'v> {
     pub item: &'v ItemFields<'v>,
+    pub subject: Option<Cow<'v, str>>,
+    pub in_reply_to: Option<&'v str>,
     pub message: Cow<'v, MessageFields<'v>>,
     pub kind: MessageKind,
 }
 
 impl<'v> MessageView<'v> {
+    pub(super) fn new(
+        item: &'v ItemFields<'v>,
+        message: Cow<'v, MessageFields<'v>>,
+        kind: MessageKind,
+    ) -> Self {
+        MessageView {
+            item,
+            subject: item.subject.as_deref().map(Cow::Borrowed),
+            in_reply_to: item.in_reply_to.as_deref(),
+            message,
+            kind,
+        }
+    }
+
     pub(super) fn of(item: &'v Item<'v>) -> Option<Result<Self, ItemError>> {
         let (mut view, base) = match item {
             Item::Message(message) => (
-                MessageView {
-                    item: &message.item,
-                    message: Cow::Borrowed(&message.message),
-                    kind: MessageKind::Message,
-                },
+                MessageView::new(
+                    &message.item,
+                    Cow::Borrowed(&message.message),
+                    MessageKind::Message,
+                ),
                 None,
             ),
             Item::Item(fields) => (
-                MessageView {
-                    item: fields,
-                    message: Cow::Owned(MessageFields::default()),
-                    kind: MessageKind::Message,
-                },
+                MessageView::new(
+                    fields,
+                    Cow::Owned(MessageFields::default()),
+                    MessageKind::Message,
+                ),
                 Some(CLASS_NOTE),
             ),
             Item::PostItem(post) => (
-                MessageView {
-                    item: &post.item,
-                    message: Cow::Owned(MessageFields {
+                MessageView::new(
+                    &post.item,
+                    Cow::Owned(MessageFields {
                         from: post.post.from.clone(),
                         is_read: post.post.is_read,
                         references: post.post.references.clone(),
                         ..MessageFields::default()
                     }),
-                    kind: MessageKind::Post,
-                },
+                    MessageKind::Post,
+                ),
                 Some(CLASS_POST),
             ),
             _ => return None,
@@ -429,6 +486,7 @@ pub(crate) async fn create_item(
 
     let mut response_copies = SentFolder::new(request.saved_item_folder_id.as_ref());
     let mut event_copies = SentFolder::new(None);
+    let mut proposal_zone = None;
     let mut results = Vec::with_capacity(request.items.len());
     for (item, response) in request.items.iter().zip(&responses) {
         if has_invalid_extended_property(item) {
@@ -438,6 +496,22 @@ pub(crate) async fn create_item(
         if let Some(response) = response {
             let answered = match (&responder, &response_send) {
                 (Ok(writer), &Ok(send)) => {
+                    let mut proposal =
+                        match response_proposal(item, response.action, ctx.time_zone, send) {
+                            Ok(proposal) => proposal,
+                            Err(err) => {
+                                results.push(Err(err.status()));
+                                continue;
+                            }
+                        };
+                    if let Some(proposal) = &mut proposal
+                        && !ctx.has_time_zone
+                    {
+                        proposal.zone = match proposal_zone {
+                            Some(zone) => zone,
+                            None => *proposal_zone.insert(account_zone(server, account_id).await?),
+                        };
+                    }
                     let mut invitation = None;
                     let target = match response.target {
                         ResponseTarget::Event {
@@ -485,8 +559,10 @@ pub(crate) async fn create_item(
                             };
                             match response.action {
                                 EventAction::Respond(answer) => {
-                                    let answered =
-                                        writer.respond(event, scope, answer, send).await?;
+                                    let note = response_note(item);
+                                    let answered = writer
+                                        .respond(event, scope, answer, &note, proposal, send)
+                                        .await?;
                                     if answered.is_ok()
                                         && let Some(item) = invitation
                                     {
@@ -571,8 +647,12 @@ pub(crate) async fn create_item(
             | Item::MeetingRequest(_)
             | Item::MeetingResponse(_)
             | Item::MeetingCancellation(_)
-                if request.message_disposition.is_none() =>
-            {
+            | Item::ResponseObject(
+                ResponseObjectKind::ReplyTo
+                | ResponseObjectKind::ReplyAll
+                | ResponseObjectKind::Forward,
+                _,
+            ) if request.message_disposition.is_none() => {
                 Err(ItemError::DispositionRequired.status())
             }
             _ => match &mail {
@@ -615,10 +695,17 @@ async fn create_one(
     if let Err(err) = mail_allowed(ctx) {
         return Ok(Err(err.status()));
     }
-    let message = match MessageView::of(item) {
-        Some(Ok(message)) => message,
-        Some(Err(err)) => return Ok(Err(err.status())),
-        None => return Ok(Err(ItemError::NotAMessage.status())),
+    let original = match Original::load(server, ctx, ids, item).await? {
+        Ok(original) => original,
+        Err(err) => return Ok(Err(err.status())),
+    };
+    let message = match &original {
+        Some(original) => original.message()?,
+        None => match MessageView::of(item) {
+            Some(Ok(message)) => message,
+            Some(Err(err)) => return Ok(Err(err.status())),
+            None => return Ok(Err(ItemError::NotAMessage.status())),
+        },
     };
     let fields = &message.message;
     if fields.conversation_index.is_some()
@@ -628,30 +715,39 @@ async fn create_one(
     {
         return Ok(Err(ItemError::InvalidPropertySet.status()));
     }
-    let owner = if message.item.mime_content.is_none()
-        && fields.from.is_none()
-        && (fields.is_read_receipt_requested == Some(true)
-            || fields.is_delivery_receipt_requested == Some(true))
-    {
+    let requests_receipt = fields.is_read_receipt_requested == Some(true)
+        || fields.is_delivery_receipt_requested == Some(true);
+    let has_mime = message.item.mime_content.is_some();
+    let max_size = server.core.email.mail_max_size;
+    let owner = if requests_receipt && fields.from.is_none() && !has_mime {
         Some(server.account_info(ctx.account.account_id).await?)
     } else {
         None
     };
-    let receipt_to = owner.as_ref().and_then(|owner| {
-        owner.addresses.first().map(|address| {
-            Address::new_address(owner.account.description.as_deref(), address.as_str())
-        })
-    });
-    let raw = match message_raw(&message, receipt_to, server.core.email.mail_max_size) {
+    let raw = match message_raw(&message, owner.as_ref().and_then(owner_address), max_size) {
+        Err(ItemError::NoAddress) if requests_receipt && has_mime => {
+            let owner = server.account_info(ctx.account.account_id).await?;
+            message_raw(&message, owner_address(&owner), max_size)
+        }
+        raw => raw,
+    };
+    let raw = match raw {
         Ok(raw) => raw,
         Err(err) => return Ok(Err(err.status())),
     };
+    let raw = match &original {
+        Some(original) => original.thread(raw)?,
+        None => raw,
+    };
     match target {
         Target::Save(mailbox_id) => {
-            let stored = match Stored::from_message(&message) {
+            let mut stored = match Stored::from_message(&message) {
                 Ok(stored) => stored,
                 Err(err) => return Ok(Err(err.status())),
             };
+            if let Some(original) = &original {
+                stored.carried.push(original.link.entry());
+            }
             Ok(save(server, ctx, caller, ids, mailbox_id, &raw, stored)
                 .await?
                 .map(Some)
@@ -666,6 +762,7 @@ async fn create_one(
                 properties: stored.carried,
                 conflict: None,
             };
+            let hold_until = deferred_send_time(&carried);
             if save_copy.is_some()
                 && usize::try_from(carried.quota_size()).unwrap_or(usize::MAX)
                     > server.core.exchange.max_object_size
@@ -677,7 +774,7 @@ async fn create_one(
                 Some(false) => DeliveryReport::Default,
                 None => DeliveryReport::FromMessage,
             };
-            Ok(server
+            let submitted = server
                 .submit(Submission {
                     access_token: caller.access_token,
                     account_id: ctx.account.account_id,
@@ -692,11 +789,18 @@ async fn create_one(
                         }),
                     },
                     options: SubmitOptions {
+                        hold_until,
                         delivery_report,
                         ..Default::default()
                     },
                 })
-                .await?
+                .await?;
+            if submitted.is_ok()
+                && let Some(original) = &original
+            {
+                original.link.mark(server, ctx, caller).await;
+            }
+            Ok(submitted
                 .map(|_| None)
                 .map_err(|err| submit_status(err, SubmitSource::Composed)))
         }
@@ -898,9 +1002,10 @@ pub(super) fn message_raw(
     max_size: usize,
 ) -> Result<Vec<u8>, ItemError> {
     let raw = match message.item.mime_content.as_ref() {
-        Some(mime) => with_recipients(
+        Some(mime) => with_overrides(
             decoded(&mime.content, max_size, ItemError::MimeInvalid)?,
             &message.message,
+            receipt_to,
         )?,
         None => compose(message, receipt_to)?,
     };
@@ -985,7 +1090,7 @@ fn compose(
     if let Some(list) = address_list(mail.reply_to.as_ref())? {
         builder = builder.reply_to(list);
     }
-    if let Some(subject) = &item.subject {
+    if let Some(subject) = &message.subject {
         builder = builder.subject(subject.as_ref());
     }
     match item.importance {
@@ -993,7 +1098,7 @@ fn compose(
         Some(Importance::Low) => builder = builder.header("Importance", Raw::new(IMPORTANCE_LOW)),
         Some(Importance::Normal) | None => {}
     }
-    if let Some(in_reply_to) = item.in_reply_to.as_deref().and_then(header_value) {
+    if let Some(in_reply_to) = message.in_reply_to.and_then(header_value) {
         builder = builder.header("In-Reply-To", Raw::new(in_reply_to));
     }
     if let Some(references) = mail.references.as_deref().and_then(header_value) {
@@ -1007,6 +1112,18 @@ fn compose(
     builder.write_to_vec().map_err(|_| ItemError::Unparsable)
 }
 
+pub(super) fn owner_address(owner: &AccountInfo) -> Option<Address<'_>> {
+    let name = owner
+        .account
+        .description
+        .as_deref()
+        .filter(|name| !name.trim().is_empty());
+    owner
+        .addresses
+        .first()
+        .map(|address| Address::new_address(name, address.as_str()))
+}
+
 fn header_value(value: &str) -> Option<&str> {
     let value = value.trim();
     (!value.is_empty()).then_some(value)
@@ -1018,7 +1135,12 @@ pub(super) fn address<'x>(mailbox: &'x EmailAddress<'x>) -> Result<Address<'x>, 
         .as_deref()
         .filter(|email| !email.is_empty() && email.chars().all(is_addr_spec_char))
         .ok_or(ItemError::NoAddress)?;
-    Ok(Address::new_address(mailbox.name.as_deref(), email))
+    let name = mailbox
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    Ok(Address::new_address(name, email))
 }
 
 fn is_addr_spec_char(ch: char) -> bool {
@@ -1034,15 +1156,32 @@ fn address_list<'x>(list: Option<&'x EwsRecipients<'x>>) -> Result<Option<Addres
     }
 }
 
-fn with_recipients(raw: Cow<'_, [u8]>, mail: &MessageFields<'_>) -> Result<Vec<u8>, ItemError> {
+fn with_overrides(
+    raw: Cow<'_, [u8]>,
+    mail: &MessageFields<'_>,
+    receipt_to: Option<Address<'_>>,
+) -> Result<Vec<u8>, ItemError> {
     let overrides = [
         (HeaderName::To, "To: ", mail.to_recipients.as_ref()),
         (HeaderName::Cc, "Cc: ", mail.cc_recipients.as_ref()),
         (HeaderName::Bcc, "Bcc: ", mail.bcc_recipients.as_ref()),
     ];
+    let receipts = [
+        (
+            HeaderName::DispositionNotificationTo,
+            RECEIPT_READ_FIELD,
+            mail.is_read_receipt_requested,
+        ),
+        (
+            HeaderName::ReturnReceiptTo,
+            RECEIPT_DELIVERY_FIELD,
+            mail.is_delivery_receipt_requested,
+        ),
+    ];
     if overrides
         .iter()
         .all(|(_, _, list)| list.is_none_or(|list| list.0.is_empty()))
+        && receipts.iter().all(|(_, _, requested)| requested.is_none())
     {
         return Ok(raw.into_owned());
     }
@@ -1050,13 +1189,32 @@ fn with_recipients(raw: Cow<'_, [u8]>, mail: &MessageFields<'_>) -> Result<Vec<u
         .parse_headers(raw.as_ref())
         .ok_or(ItemError::MimeInvalid)?;
     let mut out = Vec::with_capacity(raw.len().saturating_add(RECIPIENT_HEADERS_CAPACITY));
-    let mut replaced: SmallVec<[Range<usize>; 3]> = SmallVec::new();
+    let mut replaced: SmallVec<[Range<usize>; 5]> = SmallVec::new();
     for (name, field, list) in overrides {
         let Some(list) = address_list(list)? else {
             continue;
         };
         out.extend_from_slice(field.as_bytes());
         list.write_header(&mut out, field.len());
+        replaced.extend(
+            parsed
+                .headers()
+                .all(name)
+                .map(|header| header.offset_field() as usize..header.offset_end() as usize),
+        );
+    }
+    for (name, field, requested) in receipts {
+        let Some(requested) = requested else {
+            continue;
+        };
+        if requested {
+            let receipt_to = sender_address(parsed.root())
+                .or_else(|| mail.from.as_ref().and_then(|from| address(&from.0).ok()))
+                .or_else(|| receipt_to.clone())
+                .ok_or(ItemError::NoAddress)?;
+            out.extend_from_slice(field.as_bytes());
+            receipt_to.write_header(&mut out, field.len());
+        }
         replaced.extend(
             parsed
                 .headers()
@@ -1097,7 +1255,10 @@ impl<'x> Stored<'x> {
         }
         for property in properties {
             let number = || xprop_int(&property.value).ok_or(ItemError::InvalidPropertySet);
-            match ItemProp::of_extended(&property.uri).map(|(_, prop)| prop) {
+            match ItemProp::of_extended(&property.uri)
+                .map(|(_, prop)| prop)
+                .filter(|prop| !prop.is_computed())
+            {
                 Some(ItemProp::MessageFlags) => {
                     let flags = number()?;
                     seen = Some(flags & MSGFLAG_READ != 0);

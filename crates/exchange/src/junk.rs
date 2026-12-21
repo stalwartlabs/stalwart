@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -23,6 +23,12 @@ const MAX_SYNC_ATTEMPTS: usize = 3;
 struct SenderDelta {
     removed: Vec<u64>,
     added: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct JunkChange {
+    blocked: SenderDelta,
+    safe: SenderDelta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,31 +68,28 @@ pub(crate) fn junk_baseline(props: &PropBag) -> JunkLists {
     }
 }
 
+pub(crate) static NO_JUNK_LISTS: JunkLists = JunkLists {
+    blocked_senders: Vec::new(),
+    safe_senders: Vec::new(),
+    safe_recipients: Vec::new(),
+};
+
+fn applied_lists(rule: &JunkRule) -> &JunkLists {
+    if rule.is_enabled {
+        &rule.lists
+    } else {
+        &NO_JUNK_LISTS
+    }
+}
+
 pub(crate) async fn apply_junk_rule(
     server: &Server,
     access_token: &AccessToken,
     account_id: u32,
-    rule: Option<JunkRule>,
-    baseline: JunkLists,
-) {
-    if let Some(rule) = rule
-        && let Err(err) = sync_junk_rule(server, access_token, account_id, rule, baseline).await
-    {
-        trc::error!(err.details("Failed to apply the junk e-mail rule"));
-    }
-}
-
-async fn sync_junk_rule(
-    server: &Server,
-    access_token: &AccessToken,
-    account_id: u32,
-    rule: JunkRule,
-    baseline: JunkLists,
-) -> trc::Result<()> {
-    let JunkRule { is_enabled, lists } = rule;
-    if !is_enabled {
-        return Ok(());
-    }
+    rule: &JunkRule,
+    baseline: &JunkLists,
+) -> trc::Result<JunkChange> {
+    let lists = applied_lists(rule);
     if !lists.safe_recipients.is_empty() && lists.safe_recipients != baseline.safe_recipients {
         trc::event!(
             Sieve(trc::SieveEvent::NotSupported),
@@ -95,26 +98,108 @@ async fn sync_junk_rule(
             Total = lists.safe_recipients.len(),
         );
     }
-    let mut deltas = [
-        (
-            SenderListKind::Blocked,
-            SenderDelta::between(
-                &sender_list(&baseline.blocked_senders),
-                &sender_list(&lists.blocked_senders),
-            ),
-        ),
-        (
-            SenderListKind::Safe,
-            SenderDelta::between(
-                &sender_list(&baseline.safe_senders),
-                &sender_list(&lists.safe_senders),
-            ),
-        ),
-    ];
-    let mut denied = false;
-    for (kind, delta) in &mut deltas {
-        denied |= delta.restrict(ListGrant::of(access_token, *kind));
+    sync_junk_lists(server, access_token, account_id, baseline, lists).await
+}
+
+pub(crate) type JunkShift<'x> = (&'x JunkLists, &'x JunkLists);
+
+pub(crate) async fn shift_junk_lists(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    shifts: &[JunkShift<'_>],
+) -> trc::Result<Vec<JunkChange>> {
+    let mut undo = Vec::with_capacity(shifts.len());
+    for (from, to) in shifts {
+        match sync_junk_lists(server, access_token, account_id, from, to).await {
+            Ok(change) => undo.push(change),
+            Err(err) => {
+                revert_junk_changes(server, access_token, account_id, &undo).await;
+                return Err(err);
+            }
+        }
     }
+    Ok(undo)
+}
+
+pub(crate) async fn revert_junk_changes(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    undo: &[JunkChange],
+) {
+    for change in undo.iter().rev().filter(|change| !change.is_empty()) {
+        if let Err(err) = write_junk_change(server, access_token, account_id, change).await {
+            trc::error!(err.details("Failed to revert the junk e-mail lists"));
+        }
+    }
+}
+
+async fn sync_junk_lists(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    baseline: &JunkLists,
+    lists: &JunkLists,
+) -> trc::Result<JunkChange> {
+    let change = JunkChange {
+        blocked: SenderDelta::between(
+            &sender_list(&baseline.blocked_senders),
+            &sender_list(&lists.blocked_senders),
+        ),
+        safe: SenderDelta::between(
+            &sender_list(&baseline.safe_senders),
+            &sender_list(&lists.safe_senders),
+        ),
+    };
+    write_permitted(server, access_token, account_id, change).await
+}
+
+pub(crate) async fn list_senders(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    listed: SenderListKind,
+    senders: Vec<String>,
+) -> trc::Result<()> {
+    let unlisted = SenderDelta {
+        removed: senders
+            .iter()
+            .map(|sender| SenderList::entry_id(sender))
+            .collect(),
+        added: Vec::new(),
+    };
+    let listed_delta = SenderDelta {
+        removed: Vec::new(),
+        added: senders,
+    };
+    let change = match listed {
+        SenderListKind::Blocked => JunkChange {
+            blocked: listed_delta,
+            safe: unlisted,
+        },
+        SenderListKind::Safe => JunkChange {
+            blocked: unlisted,
+            safe: listed_delta,
+        },
+    };
+    write_permitted(server, access_token, account_id, change)
+        .await
+        .map(|_| ())
+}
+
+async fn write_permitted(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    mut change: JunkChange,
+) -> trc::Result<JunkChange> {
+    let denied = change
+        .blocked
+        .restrict(ListGrant::of(access_token, SenderListKind::Blocked))
+        | change
+            .safe
+            .restrict(ListGrant::of(access_token, SenderListKind::Safe));
     if denied {
         trc::event!(
             Security(trc::SecurityEvent::Unauthorized),
@@ -122,38 +207,51 @@ async fn sync_junk_rule(
             Details = "Junk e-mail list changes not permitted for this credential",
         );
     }
-    if deltas.iter().all(|(_, delta)| delta.is_empty()) {
-        return Ok(());
+    if change.is_empty() {
+        return Ok(JunkChange::default());
     }
+    write_junk_change(server, access_token, account_id, &change).await
+}
+
+async fn write_junk_change(
+    server: &Server,
+    access_token: &AccessToken,
+    account_id: u32,
+    change: &JunkChange,
+) -> trc::Result<JunkChange> {
     for _ in 0..MAX_SYNC_ATTEMPTS {
         let mut state = server
             .managed_script_load(account_id)
             .await
             .caused_by(trc::location!())?;
         let mut skipped = Skipped::default();
-        let mut changed = false;
-        for (kind, delta) in &deltas {
-            changed |= delta.apply(state.script.senders_mut(*kind), &mut skipped);
-        }
-        if !changed {
+        let undo = JunkChange {
+            blocked: change.blocked.apply(
+                state.script.senders_mut(SenderListKind::Blocked),
+                &mut skipped,
+            ),
+            safe: change
+                .safe
+                .apply(state.script.senders_mut(SenderListKind::Safe), &mut skipped),
+        };
+        if undo.is_empty() {
             skipped.log(account_id);
-            return Ok(());
+            return Ok(undo);
         }
         match server
             .managed_script_save(access_token, account_id, state)
             .await
             .caused_by(trc::location!())?
         {
-            Ok(None) => {
+            Ok(_) => {
                 skipped.log(account_id);
-                return Ok(());
-            }
-            Ok(Some(_)) => {
-                skipped.log(account_id);
-                return Ok(());
+                return Ok(undo);
             }
             Err(SaveError::Conflict) => {}
-            Err(SaveError::Invalid(err)) => return Err(invalid(account_id, err)),
+            Err(SaveError::Invalid(err)) => {
+                trc::error!(invalid(account_id, err));
+                return Ok(JunkChange::default());
+            }
         }
     }
     Err(trc::StoreEvent::AssertValueFailed
@@ -212,19 +310,27 @@ impl SenderDelta {
         denied
     }
 
-    fn apply(&self, list: &mut SenderList, skipped: &mut Skipped) -> bool {
-        let mut changed = false;
+    fn apply(&self, list: &mut SenderList, skipped: &mut Skipped) -> SenderDelta {
+        let mut undo = SenderDelta::default();
         for id in &self.removed {
-            changed |= list.remove(*id).is_some();
+            if let Some(entry) = list.remove(*id) {
+                undo.added.push(entry.entry);
+            }
         }
         for entry in &self.added {
             match list.insert(entry) {
-                Ok(_) => changed = true,
+                Ok(id) => undo.removed.push(id),
                 Err(RuleError::EntryExists(_)) => {}
                 Err(err) => skipped.record(err),
             }
         }
-        changed
+        undo
+    }
+}
+
+impl JunkChange {
+    fn is_empty(&self) -> bool {
+        self.blocked.is_empty() && self.safe.is_empty()
     }
 }
 

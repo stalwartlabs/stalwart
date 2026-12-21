@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -8,6 +8,7 @@ pub mod compose;
 pub mod context;
 pub mod convert;
 pub mod device;
+pub mod devices;
 pub mod directory;
 pub mod find;
 pub mod folder_id;

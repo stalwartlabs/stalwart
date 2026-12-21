@@ -1,10 +1,11 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 pub mod book;
+pub mod organization;
 pub mod page;
 pub mod props;
 pub mod scan;
@@ -21,7 +22,7 @@ use super::{
 };
 use crate::{
     autodiscover::{Endpoints, MailboxAddress, resolve_mailbox},
-    identity::{deployment_guid, directory_ref_from_dn},
+    identity::{deployment_guid, directory_ref_from_dn, is_org_dn},
 };
 use book::{AbEntry, Book, BookError, ResourceDetail};
 use common::{Server, auth::AccessToken};
@@ -55,7 +56,8 @@ use exchange_proto::{
         restriction::{Restriction, RestrictionBytes},
     },
 };
-use page::{AbKind, Anchor, Page, RowKey, RowRef, Seek, fold};
+use organization::Organization;
+use page::{AbKind, Anchor, Page, RowKey, RowRef, Seek, sort_key};
 use props::{
     AbValue, DEFAULT_COLUMNS, EntryIdForm, all_tags, as_string8, entry_tags, resource_detail,
 };
@@ -66,8 +68,8 @@ use store::{
     write::{Archive, ArchiveBytes, ArchiveCompression, Archiver, now},
 };
 use table::{
-    Matcher, NameKind, PendingName, ROOMS_CONTAINER, ROOMS_CONTAINER_DN, Resolution,
-    container_scope, set_position,
+    Matcher, NameKind, ORGANIZATION_MID, PendingName, ROOMS_CONTAINER, ROOMS_CONTAINER_DN,
+    Resolution, container_scope, set_position,
 };
 use templates::Template;
 use types::type_state::DataType;
@@ -593,6 +595,10 @@ async fn get_prop_list(
         write_prop_list(out, request.flags, all_tags());
         return Ok(());
     }
+    if request.mid == ORGANIZATION_MID {
+        write_prop_list(out, request.flags, Organization::tags());
+        return Ok(());
+    }
     book.set_resource_detail(ResourceDetail::Full);
     let entry = match book.key_of(request.mid).await? {
         Some(key) => book.entry(&key).await?,
@@ -616,32 +622,52 @@ fn write_prop_list(out: &mut Vec<u8>, flags: u32, tags: impl Iterator<Item = Pro
 async fn get_props(book: &mut Book<'_>, request: &GetProps<'_>, out: &mut Vec<u8>) -> NspiResult {
     let stat = request.state.ok_or(NspiStatus::INVALID_PARAMETER)?;
     let columns = request.tags.as_ref().map(capped).transpose()?;
+    let form = entry_id_form(request.flags);
+    if MinimalId(stat.current_rec) == ORGANIZATION_MID {
+        let Some(organization) = Organization::new(book.server_guid()) else {
+            return Err(NspiStatus::GENERAL_FAILURE.into());
+        };
+        return write_props(
+            out,
+            &stat,
+            columns,
+            request.flags,
+            Organization::tags(),
+            |tag| organization.value(tag, form),
+        )
+        .map_err(Failure::from);
+    }
     book.set_resource_detail(resource_detail(columns.as_deref()));
     let entry = match book.key_of(MinimalId(stat.current_rec)).await? {
         Some(key) => book.entry(&key).await?,
         None => None,
     };
-    write_props(out, &stat, columns, request.flags, entry.as_ref()).map_err(Failure::from)
+    let entry = entry.as_ref();
+    write_props(
+        out,
+        &stat,
+        columns,
+        request.flags,
+        entry.into_iter().flat_map(entry_tags),
+        |tag| entry.and_then(|entry| AbValue::of(entry, tag, form)),
+    )
+    .map_err(Failure::from)
 }
 
-fn write_props(
+fn write_props<'e>(
     out: &mut Vec<u8>,
     stat: &Stat,
     columns: Option<Vec<PropTag>>,
     flags: u32,
-    entry: Option<&AbEntry>,
+    tags: impl Iterator<Item = PropTag>,
+    values: impl Fn(PropTag) -> Option<AbValue<'e>>,
 ) -> Result<(), NspiStatus> {
     let code_page = code_page(stat.code_page)?;
-    let form = entry_id_form(flags);
     let columns = columns.unwrap_or_else(|| {
-        entry
-            .into_iter()
-            .flat_map(entry_tags)
-            .filter(|tag| flags & SKIP_OBJECTS == 0 || tag.ptype() != PropType::Object)
+        tags.filter(|tag| flags & SKIP_OBJECTS == 0 || tag.ptype() != PropType::Object)
             .map(as_string8)
             .collect()
     });
-    let values = |tag: PropTag| entry.and_then(|entry| AbValue::of(entry, tag, form));
     let status = if columns.iter().all(|tag| values(*tag).is_some()) {
         NspiStatus::SUCCESS
     } else {
@@ -820,7 +846,7 @@ async fn seek_entries(
     {
         return Err(NspiStatus::GENERAL_FAILURE.into());
     }
-    let anchor = Anchor::Prefix(fold(&target).into_boxed_str());
+    let anchor = Anchor::Prefix(sort_key(&target).into_boxed_str());
     let columns = request.columns.as_ref().map(capped).transpose()?;
     book.set_resource_detail(resource_detail(columns.as_deref()));
     let entries = match request
@@ -1054,6 +1080,9 @@ async fn compare_min_ids(
 async fn mod_props(book: &Book<'_>, request: &ModProps<'_>) -> NspiResult {
     let current = request.state.map(|stat| MinimalId(stat.current_rec));
     let located = match current {
+        Some(ORGANIZATION_MID) if request.tags.is_some() => {
+            return Err(NspiStatus::INVALID_OBJECT.into());
+        }
         Some(mid) if request.tags.is_some() => book.key_of(mid).await?.is_some(),
         _ => false,
     };
@@ -1093,6 +1122,10 @@ async fn mod_link_att(
 async fn dn_to_min_id(book: &Book<'_>, request: &DnToMinId<'_>, out: &mut Vec<u8>) -> NspiResult {
     let mut mids = Vec::with_capacity(request.names.map_or(0, |names| names.iter().size_hint().0));
     for dn in request.names.iter().flat_map(|names| names.iter()) {
+        if is_org_dn(dn) {
+            mids.push(ORGANIZATION_MID);
+            continue;
+        }
         let key = match directory_ref_from_dn(dn) {
             Some(principal) => book.principal_key(principal).await?,
             None => None,

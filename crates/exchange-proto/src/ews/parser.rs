@@ -1,10 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{Fault, Operation, schema::ResponseCode};
+use super::{Fault, Operation, envelope::request_root, schema::ResponseCode};
 use crate::xml::{
     Attrs, Ns, Token, Tokenizer, XmlError, XmlErrorKind, XmlLimits, XmlValue, line_column,
     tokenizer::NoName,
@@ -69,10 +69,16 @@ const _: () = assert!(std::mem::size_of::<ParseError>() <= 32);
 pub enum ParseOutcome<'x> {
     Fault(Fault<'x>),
     MessageError { op: Operation, code: ResponseCode },
+    UnknownOperation { request: &'x str },
 }
 
 impl ParseError {
-    pub fn outcome(&self, body: &[u8]) -> ParseOutcome<'static> {
+    pub fn outcome<'x>(&self, body: &'x [u8]) -> ParseOutcome<'x> {
+        if self.kind == ParseErrorKind::UnknownOperation
+            && let Some(request) = request_root(body)
+        {
+            return ParseOutcome::UnknownOperation { request };
+        }
         let message_code = match self.kind {
             ParseErrorKind::RestrictionTooLong => Some(ResponseCode::ErrorRestrictionTooLong),
             ParseErrorKind::RestrictionTooComplex => Some(ResponseCode::ErrorRestrictionTooComplex),

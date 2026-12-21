@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -69,6 +69,5 @@ ews_struct! {
         create_oof_event: opt "CreateOOFEvent" => bool,
         oof_event_subject: opt "OOFEventSubject" => Cow<'x, str>,
         auto_decline_future_requests_when_oof: opt "AutoDeclineFutureRequestsWhenOOF" => bool,
-        oof_event_id: opt "OOFEventID" => Cow<'x, str>,
     }
 }

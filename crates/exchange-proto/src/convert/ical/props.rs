@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,8 +13,9 @@ use crate::{
 };
 
 pub(crate) const CLASS_APPOINTMENT: &str = "IPM.Appointment";
-pub(super) const CLASS_REQUEST: &str = "IPM.Schedule.Meeting.Request";
-pub(super) const CLASS_CANCELED: &str = "IPM.Schedule.Meeting.Canceled";
+pub(crate) const CLASS_REQUEST: &str = "IPM.Schedule.Meeting.Request";
+pub(crate) const CLASS_CANCELED: &str = "IPM.Schedule.Meeting.Canceled";
+pub(crate) const CANCELED_PREFIX: &str = "Canceled: ";
 pub(super) const CLASS_RESP_POS: &str = "IPM.Schedule.Meeting.Resp.Pos";
 pub(super) const CLASS_RESP_TENT: &str = "IPM.Schedule.Meeting.Resp.Tent";
 pub(super) const CLASS_RESP_NEG: &str = "IPM.Schedule.Meeting.Resp.Neg";
@@ -31,9 +32,12 @@ pub(super) const DISALLOW_COUNTER_NAME: &str = "X-MICROSOFT-DISALLOW-COUNTER";
 pub(super) const DISALLOW_COUNTER_TRUE: &str = "TRUE";
 pub(super) const DRAFT_NAME: &str = "X-MICROSOFT-ISDRAFT";
 pub(super) const DRAFT_TRUE: &str = "TRUE";
+pub(super) const DRAFT_FALSE: &str = "FALSE";
 pub(super) const LAST_SEQUENCE_NAME: &str = "X-MS-OLK-APPTLASTSEQUENCE";
 pub(super) const SEQUENCE_TIME_NAME: &str = "X-MS-OLK-APPTSEQTIME";
 pub(super) const CONFERENCING_TYPE_NAME: &str = "X-MS-OLK-CONFTYPE";
+pub(super) const ORIGINAL_START_NAME: &str = "X-MS-OLK-ORIGINALSTART";
+pub(super) const ORIGINAL_END_NAME: &str = "X-MS-OLK-ORIGINALEND";
 pub(super) const SEQUENCE_TIME_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 pub(super) const PERSONAL_CLASS: &str = "X-PERSONAL";
 pub(super) const MAX_SUBJECT_CHARS: usize = 255;
@@ -145,6 +149,7 @@ pub(crate) const SUB_TYPE: Lid = Lid::appointment(0x8215);
 pub(crate) const RECUR: Lid = Lid::appointment(0x8216);
 pub(crate) const STATE_FLAGS: Lid = Lid::appointment(0x8217);
 pub(super) const RESPONSE_STATUS: Lid = Lid::appointment(0x8218);
+pub(super) const REPLY_TIME: Lid = Lid::appointment(0x8220);
 pub(crate) const RECURRING: Lid = Lid::appointment(0x8223);
 pub(crate) const INTENDED_BUSY_STATUS: Lid = Lid::appointment(0x8224);
 pub(super) const EXCEPTION_REPLACE: Lid = Lid::appointment(0x8228);
@@ -155,6 +160,9 @@ pub(super) const TZ_DESCRIPTION: Lid = Lid::appointment(0x8234);
 pub(super) const CLIP_START: Lid = Lid::appointment(0x8235);
 pub(super) const CLIP_END: Lid = Lid::appointment(0x8236);
 pub(crate) const CONFERENCING_TYPE: Lid = Lid::appointment(0x8241);
+pub(super) const PROPOSED_START: Lid = Lid::appointment(0x8250);
+pub(super) const PROPOSED_END: Lid = Lid::appointment(0x8251);
+pub(super) const PROPOSED_DURATION: Lid = Lid::appointment(0x8256);
 pub(super) const COUNTER_PROPOSAL: Lid = Lid::appointment(0x8257);
 pub(crate) const NOT_ALLOW_PROPOSE: Lid = Lid::appointment(0x825A);
 pub(crate) const TZDEF_START: Lid = Lid::appointment(0x825E);

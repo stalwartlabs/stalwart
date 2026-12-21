@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -409,6 +409,12 @@ impl<'x> Parser<'x> {
                                     break;
                                 }
                             }
+                        }
+                        if mask.class_of(next_ch) == scan::CONTROL {
+                            if buf.is_empty() && offset_start != usize::MAX {
+                                buf.start(source.get(offset_start..=offset_end));
+                            }
+                            break 'special;
                         }
                         if offset_start != usize::MAX {
                             if buf.is_empty() {

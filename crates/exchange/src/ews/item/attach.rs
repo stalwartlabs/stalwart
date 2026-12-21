@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,8 +7,8 @@
 use super::{
     EmailIds, ItemError, MailItem, MailWrite,
     attachment::{AttachmentRef, DEFAULT_CONTENT_TYPE, DEFAULT_NAME, PartFingerprint},
-    content::DraftEdit,
-    create::{MessageView, decoded, ingest_error, message_raw},
+    content::{DraftEdit, sender_address},
+    create::{MessageView, decoded, ingest_error, message_raw, owner_address},
     edit::apply_carried,
     mailbox_node, writable_mail,
 };
@@ -16,13 +16,19 @@ use crate::{
     cache::ExchangeCacheFetch,
     eas::convert::compose::{NewPart, Overrides, Rebuilt, rebuild_message},
     ews::{
+        calendar::Events,
         contact::{
             Contacts,
             photo::{PhotoRef, create_photo, delete_photo},
         },
         context::{EwsCaller, EwsContext},
-        groupware::{GroupwareKind, items::decode_item_id},
+        groupware::{
+            GroupwareKind,
+            files::{FileRef, create_files, is_occurrence, refuse_all},
+            items::decode_item_id,
+        },
         reply::{RESPONSE_CAPACITY, ews_response},
+        task::Tasks,
     },
     folders::ContainerClass,
     mail::{fetch_raw_message, keywords_fit},
@@ -38,10 +44,13 @@ use email::{
     message::ingest::{IngestEmail, IngestSource},
 };
 use exchange_proto::{
+    convert::ical::is_mime_type,
     ews::{
         MessageResult, Operation, Status,
+        calendar::CalendarFieldSet,
         requests::attachment::{CreateAttachment, DeleteAttachment},
         responses::attachment::{AttachmentInfoMessage, DeleteAttachmentMessage},
+        task::TaskFieldSet,
         types::{
             ids::{AttachmentId, ItemId},
             item::attachment::{Attachment, AttachmentFields, FileAttachmentFields},
@@ -80,10 +89,21 @@ pub(crate) async fn create_attachment(
     caller: EwsCaller<'_>,
     request: &CreateAttachment<'_>,
 ) -> trc::Result<HttpResponse> {
-    if let Some((GroupwareKind::Contact, account, contact)) =
-        decode_item_id(&request.parent_item_id)
-    {
-        return create_photo(server, ctx, caller, request, account, contact).await;
+    match decode_item_id(&request.parent_item_id) {
+        Some((GroupwareKind::Contact, account, contact)) => {
+            return create_photo(server, ctx, caller, request, account, contact).await;
+        }
+        Some((GroupwareKind::Event, account, item)) => {
+            return create_files::<CalendarFieldSet>(server, ctx, caller, request, account, item)
+                .await;
+        }
+        Some((GroupwareKind::Task, account, item)) => {
+            return create_files::<TaskFieldSet>(server, ctx, caller, request, account, item).await;
+        }
+        None if is_occurrence(&request.parent_item_id) => {
+            return Ok(refuse_all(ctx, request, ItemError::OccurrenceAttachment));
+        }
+        None => {}
     }
     let max_size = server.core.email.mail_max_size;
     let mut accepted = Vec::with_capacity(request.attachments.len());
@@ -158,6 +178,7 @@ pub(crate) async fn delete_attachment(
     let mut outcomes = vec![Err(ItemError::NotFound); request.attachment_ids.len()];
     let mut removals: Vec<Removal> = Vec::new();
     let mut photos = SmallVec::<[(usize, PhotoRef); 1]>::new();
+    let mut files = SmallVec::<[(usize, FileRef); 1]>::new();
     let mut by_item = AHashMap::new();
     let ids = EmailIds::load(server, ctx).await?;
     for ((slot, id), outcome) in request
@@ -168,6 +189,10 @@ pub(crate) async fn delete_attachment(
     {
         if let Some(photo) = PhotoRef::decode(id) {
             photos.push((slot, photo));
+            continue;
+        }
+        if let Some(file) = FileRef::decode(id) {
+            files.push((slot, file));
             continue;
         }
         let target = match AttachmentRef::decode(ctx, &ids, id) {
@@ -247,6 +272,39 @@ pub(crate) async fn delete_attachment(
         }
     }
 
+    if !files.is_empty() {
+        let mut events = None;
+        let mut tasks = None;
+        for (slot, file) in files {
+            let deleted = match file.kind {
+                GroupwareKind::Event => {
+                    if events.is_none() {
+                        events = Some(Events::load(server, ctx).await?);
+                    }
+                    match &events {
+                        Some(Ok(events)) => events.delete_file(server, caller, file).await?,
+                        Some(Err(err)) => Err(*err),
+                        None => Err(ItemError::AttachmentNotFound),
+                    }
+                }
+                GroupwareKind::Task => {
+                    if tasks.is_none() {
+                        tasks = Some(Tasks::load(server, ctx).await?);
+                    }
+                    match &tasks {
+                        Some(Ok(tasks)) => tasks.delete_file(server, caller, file).await?,
+                        Some(Err(err)) => Err(*err),
+                        None => Err(ItemError::AttachmentNotFound),
+                    }
+                }
+                GroupwareKind::Contact => Err(ItemError::AttachmentNotFound),
+            };
+            if let Some(outcome) = outcomes.get_mut(slot) {
+                *outcome = deleted;
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::DeleteAttachment);
     for outcome in outcomes {
@@ -312,6 +370,21 @@ pub(super) async fn rewrite_draft(
     let target_token = server
         .exchange_target_token(caller.access_token, account_id)
         .await?;
+    let mime = match edit
+        .content
+        .mime()
+        .map(|mime| {
+            decoded(
+                mime,
+                server.core.email.mail_max_size,
+                ItemError::MimeInvalid,
+            )
+        })
+        .transpose()
+    {
+        Ok(mime) => mime,
+        Err(err) => return Ok(Err(err)),
+    };
     for _ in 0..MAX_ATTEMPTS {
         let cache = server.get_cached_messages(account_id).await?;
         let Some(data) = cache
@@ -350,12 +423,25 @@ pub(super) async fn rewrite_draft(
         {
             return Ok(Err(ItemError::KeywordLimit));
         }
-        let Some((raw, _reservation)) = fetch_raw_message(server, account_id, document_id).await?
+        let fetched = match mime {
+            Some(_) => None,
+            None => match fetch_raw_message(server, account_id, document_id).await? {
+                Some(fetched) => Some(fetched),
+                None => return Ok(Err(ItemError::NotFound)),
+            },
+        };
+        let Some(raw) = mime
+            .as_deref()
+            .or_else(|| fetched.as_ref().map(|(raw, _)| raw.as_slice()))
         else {
             return Ok(Err(ItemError::NotFound));
         };
-        let Some(original) = MessageParser::new().parse(&raw) else {
-            return Ok(Err(ItemError::Unparsable));
+        let Some(original) = MessageParser::new().parse(raw) else {
+            return Ok(Err(if mime.is_some() {
+                ItemError::MimeInvalid
+            } else {
+                ItemError::Unparsable
+            }));
         };
         let root = original.root();
         let exchange = server.get_cached_exchange(account_id).await?;
@@ -394,7 +480,13 @@ pub(super) async fn rewrite_draft(
                 added: SmallVec::new(),
             }));
         }
-        let overrides = match edit.content.overrides(root) {
+        let account = if edit.content.requests_receipt() && sender_address(root).is_none() {
+            Some(server.account_info(account_id).await?)
+        } else {
+            None
+        };
+        let receipt_to = account.as_ref().and_then(owner_address);
+        let overrides = match edit.content.overrides(root, receipt_to.as_ref()) {
             Ok(overrides) => overrides,
             Err(err) => return Ok(Err(err)),
         };
@@ -562,19 +654,6 @@ pub(super) fn new_part<'x>(
         Attachment::Item(_, None) => Err(ItemError::MissingAttachedItem),
         Attachment::Reference(..) => Err(ItemError::ReferenceAttachment),
     }
-}
-
-fn is_mime_type(value: &str) -> bool {
-    value
-        .split_once('/')
-        .is_some_and(|(kind, subtype)| is_token(kind) && is_token(subtype))
-}
-
-fn is_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?=".contains(&byte))
 }
 
 fn content_location<'x>(fields: &'x AttachmentFields<'_>) -> Option<Cow<'x, str>> {

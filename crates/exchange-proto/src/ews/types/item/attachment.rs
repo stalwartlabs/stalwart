@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -24,7 +24,6 @@ ews_fields! {
         content_type: "ContentType" => Cow<'x, str>,
         content_id: "ContentId" => Cow<'x, str>,
         content_location: "ContentLocation" => Cow<'x, str>,
-        attachment_original_url: "AttachmentOriginalUrl" => Cow<'x, str>,
         size: "Size" => i32,
         last_modified_time: "LastModifiedTime" => DateTime,
         is_inline: "IsInline" => bool,
@@ -46,7 +45,6 @@ ews_fields! {
         attachment_thumbnail_url: "AttachmentThumbnailUrl" => Cow<'x, str>,
         attachment_preview_url: "AttachmentPreviewUrl" => Cow<'x, str>,
         permission_type: "PermissionType" => i32,
-        original_permission_type: "OriginalPermissionType" => i32,
         attachment_is_folder: "AttachmentIsFolder" => bool,
     }
 }

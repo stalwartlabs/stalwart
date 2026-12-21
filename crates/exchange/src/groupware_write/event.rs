@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,7 +13,11 @@ use calcard::{
     },
 };
 use common::{GroupwareResources, PROD_ID, Server};
-use groupware::{SizeWriter, calendar::write::EventWriteError};
+use exchange_proto::convert::ical::SendState;
+use groupware::{
+    SizeWriter,
+    calendar::{ArchivedCalendarEvent, EVENT_DRAFT, write::EventWriteError},
+};
 use jiff::Timestamp;
 use registry::schema::enums::StorageQuota;
 use smallvec::smallvec;
@@ -34,6 +38,22 @@ pub fn event_failure(err: EventWriteError) -> trc::Result<WriteFailure> {
         | EventWriteError::TooManyRecipients
         | EventWriteError::Scheduling(..) => Ok(WriteFailure::Invalid),
         EventWriteError::Store(err) => store_failure(err),
+    }
+}
+
+pub fn event_send_state(event: &ArchivedCalendarEvent) -> SendState {
+    if event.schedule_tag.is_some() {
+        SendState::Sent
+    } else {
+        event_flags_send_state(event.flags.to_native())
+    }
+}
+
+pub fn event_flags_send_state(flags: u16) -> SendState {
+    if flags & EVENT_DRAFT != 0 {
+        SendState::Draft
+    } else {
+        SendState::Unrecorded
     }
 }
 

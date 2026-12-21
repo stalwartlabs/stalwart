@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -326,6 +326,9 @@ impl DelegateRole {
     pub(crate) fn from_grants(grants: Bitmap<Acl>, target: AclTarget) -> GrantedRole {
         let visible = target.visible();
         let rights = member_rights(grants, visible, false);
+        if rights & !FolderRights::FOLDER_VISIBLE.bits() == 0 {
+            return GrantedRole::Role(DelegateRole::None);
+        }
         Self::ALL
             .into_iter()
             .find(|role| member_rights(role.grants(target), visible, false) == rights)

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,7 +14,7 @@ use crate::{
         item::ItemError,
     },
     mapi::nspi::{
-        page::{fold_cmp, fold_cmp_folded},
+        page::{fold_cmp_folded, sort_cmp},
         table::name_anr,
     },
 };
@@ -26,6 +26,7 @@ use exchange_proto::ews::{
     types::ids::{BaseFolderId, DistinguishedFolderId},
 };
 use groupware::contact::ContactCardContent;
+use std::cmp::Ordering;
 use store::roaring::RoaringBitmap;
 use trc::AddContext;
 use types::{collection::Collection, field::ContactField};
@@ -52,6 +53,7 @@ pub(crate) struct CardMatch {
     pub name: String,
     pub email: Option<String>,
     pub group: bool,
+    rank: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -110,20 +112,55 @@ impl CardQuery<'_> {
     }
 }
 
+impl CardMatches {
+    fn offer(&mut self, card: CardMatch, limit: usize) -> bool {
+        if let Some(email) = card.email.as_deref()
+            && let Some(kept) = self
+                .cards
+                .iter()
+                .find(|kept| same_address(kept, email))
+                .map(|kept| kept.rank)
+        {
+            match card.rank.cmp(&kept) {
+                Ordering::Greater => return true,
+                Ordering::Less => self.cards.retain(|kept| !same_address(kept, email)),
+                Ordering::Equal => {}
+            }
+        }
+        if self.cards.len() == limit {
+            self.complete = false;
+            return false;
+        }
+        self.cards.push(card);
+        true
+    }
+
+    fn sort(&mut self) {
+        self.cards.sort_unstable_by(|a, b| {
+            sort_cmp(&a.name, &b.name)
+                .then(a.rank.cmp(&b.rank))
+                .then(a.item.document_id.cmp(&b.item.document_id))
+        });
+    }
+}
+
 impl Contacts {
     pub(crate) async fn match_cards(
         &self,
         server: &Server,
-        address_book: u32,
+        address_books: &[u32],
         query: CardQuery<'_>,
         limit: usize,
     ) -> trc::Result<CardMatches> {
-        let documents = self
-            .members(address_book)
+        let documents = address_books
+            .iter()
+            .flat_map(|address_book| self.members(*address_book))
             .map(|item| item.document_id)
             .collect::<RoaringBitmap>();
-        let mut cards = Vec::new();
-        let mut complete = true;
+        let mut found = CardMatches {
+            cards: Vec::new(),
+            complete: true,
+        };
         server
             .archives(
                 self.account_id,
@@ -142,39 +179,52 @@ impl Contacts {
                     let Some(hit) = query.matches(card) else {
                         return Ok(true);
                     };
-                    if cards.len() == limit {
-                        complete = false;
-                        return Ok(false);
-                    }
-                    cards.push(CardMatch {
-                        item: GroupwareRef {
-                            container: address_book,
-                            document_id,
+                    let Some((rank, container)) =
+                        self.resources.item_by_id(document_id).and_then(|item| {
+                            let names = item.child_names();
+                            address_books
+                                .iter()
+                                .copied()
+                                .enumerate()
+                                .find(|(_, address_book)| {
+                                    names.iter().any(|name| name.parent_id == *address_book)
+                                })
+                        })
+                    else {
+                        return Ok(true);
+                    };
+                    Ok(found.offer(
+                        CardMatch {
+                            item: GroupwareRef {
+                                container,
+                                document_id,
+                            },
+                            name: card
+                                .property(&VCardProperty::Fn)
+                                .and_then(archived_text)
+                                .or(hit.email)
+                                .unwrap_or_default()
+                                .to_string(),
+                            email: hit.email.map(str::to_string),
+                            group: hit.group,
+                            rank,
                         },
-                        name: card
-                            .property(&VCardProperty::Fn)
-                            .and_then(archived_text)
-                            .or(hit.email)
-                            .unwrap_or_default()
-                            .to_string(),
-                        email: hit.email.map(str::to_string),
-                        group: hit.group,
-                    });
-                    Ok(true)
+                        limit,
+                    ))
                 },
             )
             .await
             .caused_by(trc::location!())?;
-        cards.sort_unstable_by(|a, b| fold_cmp(&a.name, &b.name));
-        Ok(CardMatches { cards, complete })
+        found.sort();
+        Ok(found)
     }
 }
 
-pub(crate) async fn resolve_address_book(
+pub(crate) async fn resolve_address_books(
     server: &Server,
     ctx: &EwsContext,
     folders: &[BaseFolderId<'_>],
-) -> trc::Result<Result<u32, Status<'static>>> {
+) -> trc::Result<Result<Vec<u32>, Status<'static>>> {
     let contacts = BaseFolderId::Distinguished(DistinguishedFolderId {
         name: DistinguishedFolderName::Contacts,
         change_key: None,
@@ -191,20 +241,39 @@ pub(crate) async fn resolve_address_book(
         }
     };
     let tree = ctx.folder_tree(server).await?;
-    Ok(
-        match resolve_folder(server, ctx, &tree, FolderSelector::from(folder)).await? {
-            Ok(entry) if !ctx.access.of(entry.node).reads_items() => {
-                Err(ItemError::Forbidden.status())
-            }
-            Ok(entry) => address_book_of(entry.node).ok_or_else(|| {
-                Status::error(
-                    ResponseCode::ErrorResolveNamesInvalidFolderType,
-                    NOT_CONTACTS,
-                )
-            }),
-            Err(status) => Err(status),
-        },
-    )
+    let selected = match resolve_folder(server, ctx, &tree, FolderSelector::from(folder)).await? {
+        Ok(entry) if !ctx.access.of(entry.node).reads_items() => Err(ItemError::Forbidden.status()),
+        Ok(entry) => address_book_of(entry.node).ok_or_else(|| {
+            Status::error(
+                ResponseCode::ErrorResolveNamesInvalidFolderType,
+                NOT_CONTACTS,
+            )
+        }),
+        Err(status) => Err(status),
+    };
+    if !folders.is_empty() {
+        return Ok(selected.map(|address_book| vec![address_book]));
+    }
+    let default = selected.as_ref().ok().copied();
+    let mut address_books = Vec::from_iter(default);
+    address_books.extend(tree.iter().filter_map(|entry| {
+        address_book_of(entry.node).filter(|address_book| {
+            Some(*address_book) != default && ctx.access.of(entry.node).reads_items()
+        })
+    }));
+    if let Some(others) = address_books.get_mut(usize::from(default.is_some())..) {
+        others.sort_unstable();
+    }
+    Ok(match selected {
+        Err(status) if address_books.is_empty() => Err(status),
+        _ => Ok(address_books),
+    })
+}
+
+fn same_address(card: &CardMatch, email: &str) -> bool {
+    card.email
+        .as_deref()
+        .is_some_and(|kept| kept.eq_ignore_ascii_case(email))
 }
 
 fn name_texts(card: &ArchivedVCard) -> impl Iterator<Item = &str> {

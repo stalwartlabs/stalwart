@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,7 +7,8 @@
 use super::{
     fai::{FaiRowFilter, holds_normal_fai_rows},
     groupware_move::{GroupwareMove, GroupwareRoute},
-    save::MailContainer,
+    meeting_copy::deleted_occurrences,
+    save::{Delivery, MailContainer},
 };
 use crate::{
     eas::folder_sync::MAX_STATE_ATTEMPTS,
@@ -20,6 +21,7 @@ use crate::{
             access::ItemWrite,
             execute::{RopContext, RopError, RopResult},
             folder::folder_data_type,
+            ics::kept::KeptSeries,
             state::{ServerObject, mail_container},
         },
         ids::{IdSpace, MapiId},
@@ -328,7 +330,7 @@ impl RopContext<'_, '_> {
         if !selection.groupware.is_empty() {
             partial |=
                 if !request.want_copy && self.in_deleted_items(source.mailbox_id, dest).await? {
-                    self.destroy_groupware(source, &mut selection.groupware)
+                    self.destroy_groupware(source, &mut selection.groupware, None)
                         .await?
                 } else {
                     true
@@ -379,7 +381,7 @@ impl RopContext<'_, '_> {
         message_ids: &EidArray<'_>,
     ) -> Result<bool, RopError> {
         let source = self.source_folder(rop.header.input_handle)?;
-        self.remove_selected(source, message_ids.iter()).await
+        self.remove_selected(source, message_ids.iter(), None).await
     }
 
     pub(in crate::mapi::emsmdb) async fn remove_message_ids(
@@ -387,6 +389,7 @@ impl RopContext<'_, '_> {
         mailbox_id: u32,
         counter: u64,
         message_ids: &[Eid],
+        kept: Option<&mut KeptSeries>,
     ) -> Result<bool, RopError> {
         self.remove_selected(
             SourceFolder {
@@ -394,6 +397,7 @@ impl RopContext<'_, '_> {
                 counter,
             },
             message_ids.iter().copied(),
+            kept,
         )
         .await
     }
@@ -402,6 +406,7 @@ impl RopContext<'_, '_> {
         &mut self,
         source: SourceFolder,
         message_ids: impl Iterator<Item = Eid>,
+        kept: Option<&mut KeptSeries>,
     ) -> Result<bool, RopError> {
         let mut selection = self.select(source, message_ids).await?;
         let mut partial = selection.partial;
@@ -426,7 +431,7 @@ impl RopContext<'_, '_> {
         }
         if !selection.groupware.is_empty() {
             partial |= self
-                .destroy_groupware(source, &mut selection.groupware)
+                .destroy_groupware(source, &mut selection.groupware, kept)
                 .await?;
         }
         selection.fai.append(&mut selection.normal_fai);
@@ -465,6 +470,7 @@ impl RopContext<'_, '_> {
                     AccountCategories::new(&exchange),
                     ObjectVersion::Server,
                     None,
+                    Delivery::Save,
                 )
                 .await
             {
@@ -669,7 +675,11 @@ impl RopContext<'_, '_> {
             _ => None,
         };
         for eid in message_ids {
-            match MapiId::from_eid(eid) {
+            let id = match &view {
+                Some(view) => view.item_id(source.counter, eid),
+                None => MapiId::from_eid(eid),
+            };
+            match id {
                 Some(id) if id.space == IdSpace::Fai => selection.fai.push(id.id),
                 Some(id) if groupware.is_some_and(|groupware| groupware.space() == id.space) => {
                     selection.groupware.push(id.id);
@@ -734,6 +744,7 @@ impl RopContext<'_, '_> {
                 counter: folder,
             },
             &mut vec![document_id],
+            None,
         )
         .await
     }
@@ -742,6 +753,7 @@ impl RopContext<'_, '_> {
         &mut self,
         source: SourceFolder,
         documents: &mut Vec<u32>,
+        mut kept: Option<&mut KeptSeries>,
     ) -> Result<bool, RopError> {
         let Some(container) = GroupwareContainer::of(source.counter) else {
             return Ok(true);
@@ -827,8 +839,28 @@ impl RopContext<'_, '_> {
                     };
                     let mut done = false;
                     for _ in 0..MAX_STATE_ATTEMPTS {
+                        let mut occurrences = None;
                         let deleted = match writer.prepare_delete(calendar, document_id).await {
-                            Ok(deletion) => {
+                            Ok(mut deletion) => {
+                                if kept.is_some() {
+                                    occurrences = match deleted_occurrences(
+                                        &writer,
+                                        document_id,
+                                        &mut deletion,
+                                    )
+                                    .await
+                                    {
+                                        Ok(occurrences) => occurrences,
+                                        Err(err) => {
+                                            trc::error!(
+                                                err.account_id(account_id)
+                                                    .document_id(document_id)
+                                                    .details("MAPI deleted series not kept")
+                                            );
+                                            None
+                                        }
+                                    };
+                                }
                                 writer
                                     .delete(deletion, None, ItipMode::Suppress, Some(path.clone()))
                                     .await
@@ -838,6 +870,11 @@ impl RopContext<'_, '_> {
                         let failure = match deleted {
                             Ok(()) => {
                                 done = true;
+                                if let (Some(kept), Some(occurrences)) =
+                                    (kept.as_deref_mut(), occurrences)
+                                {
+                                    kept.insert(occurrences);
+                                }
                                 break;
                             }
                             Err(err) => event_failure(err)?,

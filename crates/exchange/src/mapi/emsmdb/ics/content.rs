@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,6 +13,7 @@ use super::{
     stream::{Versions, encoder_charge, fx, sync_time},
 };
 use crate::{
+    ews::config::work_hours_current,
     folders::FolderNode,
     mapi::{
         emsmdb::{
@@ -58,7 +59,7 @@ use exchange_proto::{
         flags::{SynchronizationExtraFlags, SynchronizationFlags},
         fx::{FxEncoder, Marker, MessageChangeHeader, tags as subobject},
     },
-    ids::{Globcnt, ReplGuid},
+    ids::{Eid, Gid, Globcnt, ReplGuid, ReplId},
     mapi::{
         ErrorCode,
         prop::{
@@ -127,7 +128,7 @@ const MESSAGE_SKIP_TAGS: [PropTag; 16] = [
 #[derive(Default)]
 struct Scope {
     items: Vec<ScopeItem>,
-    outside: GlobSet,
+    outside: IdSet,
     heads: Vec<SpaceHead>,
     fai_cns: Vec<Globcnt>,
 }
@@ -137,17 +138,17 @@ struct Restricted<'x> {
     table: TableObject,
     fill: RowFill,
     uploaded: &'x IcsState,
-    guid: ReplGuid,
+    mailbox: &'x MailboxView,
 }
 
 struct MessageWrite<'x> {
     bag: &'x PropBag,
     content: &'x MessageContent,
     entry: &'x PlanEntry,
-    id: MapiId,
+    mid: Eid,
+    source: Gid,
     cn: ChangeNumber,
     versions: &'x Versions,
-    guids: &'x StoreGuids,
     config: &'x SyncConfig,
 }
 
@@ -172,7 +173,8 @@ impl RopContext<'_, '_> {
         self.require_folder_items(mailbox_id, folder.counter)
             .await?;
         let mailbox = self.mailbox(mailbox_id).await?;
-        let guid = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id).replica;
+        let replicas = mailbox.replicas();
+        let guid = replicas.own();
         let restriction = decode_restriction(&config.restriction)?;
         let restricted = match &restriction {
             Some(decoded) => {
@@ -192,7 +194,7 @@ impl RopContext<'_, '_> {
                     table,
                     fill,
                     uploaded,
-                    guid,
+                    mailbox: &mailbox,
                 })
             }
             None => None,
@@ -223,13 +225,12 @@ impl RopContext<'_, '_> {
         let fai_cns = std::mem::take(&mut scope.fai_cns);
         let mut planned = plan::plan(
             &PlanInput {
-                guid,
+                replicas,
                 uploaded,
                 heads: &scope.heads,
                 fai_heads: &[],
                 outside: &scope.outside,
                 order,
-                replicas: &mailbox.exchange.replicas,
             },
             scope.items,
         );
@@ -275,39 +276,66 @@ impl RopContext<'_, '_> {
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
         let parent_ids = MessageParent::new(&guids, &mailbox.exchange, folder_id);
         let named = AccountNamedProps::new(&mailbox.exchange);
-        self.request
-            .server
-            .fai_messages(mailbox_id, fai_folder, |id, fai| {
-                let Some(kind) = rows.select(FaiKind::from(&fai.kind)) else {
-                    return Ok(true);
-                };
-                let change = fai.change.to_native();
-                let cn = ChangeSpace::Exchange.cn(change);
-                let id = MapiId::new(IdSpace::Fai, id);
-                let item = ScopeItem {
-                    id: id.to_client_message().to_eid().counter,
-                    version: cn.map_or(ItemVersion::Unknown, ItemVersion::Known),
-                    kind,
-                    size: 0,
-                    order: change,
-                };
-                scope.fai_cns.extend(cn.map(ChangeNumber::globcnt));
-                if let Some(restricted) = restricted {
-                    let mut bag = PropBag::default();
-                    push_message_ids(&mut bag, &guids, &parent_ids, id);
-                    push_row_instance(&mut bag, id);
-                    push_scoped_content(&mut bag, &fai_props(fai).props, &named, ContentScope::Row);
-                    if !restricted.filter.matches(&|tag| bag.get(tag)) {
-                        scope.outside.insert(item.id);
+        let mut due = match rows.select(FaiKind::Associated) {
+            Some(_) => self.work_hours_target(mailbox_id, fai_folder).await?,
+            None => None,
+        };
+        loop {
+            let mut current = None;
+            self.request
+                .server
+                .fai_messages(mailbox_id, fai_folder, |id, fai| {
+                    let Some(kind) = rows.select(FaiKind::from(&fai.kind)) else {
                         return Ok(true);
+                    };
+                    if let Some(hours) = &due
+                        && current.is_none()
+                        && kind == ItemKind::Associated
+                    {
+                        current = work_hours_current(fai, hours);
                     }
-                }
-                scope.items.push(item);
-                Ok(true)
-            })
-            .await
-            .caused_by(trc::location!())?;
-        Ok(())
+                    let change = fai.change.to_native();
+                    let cn = ChangeSpace::Exchange.cn(change);
+                    let id = MapiId::new(IdSpace::Fai, id);
+                    let item = ScopeItem {
+                        id: id.to_client_message().to_eid(),
+                        version: cn.map_or(ItemVersion::Unknown, ItemVersion::Known),
+                        kind,
+                        size: 0,
+                        order: change,
+                    };
+                    scope.fai_cns.extend(cn.map(ChangeNumber::globcnt));
+                    if let Some(restricted) = restricted {
+                        let mut bag = PropBag::default();
+                        push_message_ids(&mut bag, &guids, &parent_ids, id);
+                        push_row_instance(&mut bag, id);
+                        push_scoped_content(
+                            &mut bag,
+                            &fai_props(fai).props,
+                            &named,
+                            ContentScope::Row,
+                        );
+                        if !restricted.filter.matches(&|tag| bag.get(tag)) {
+                            scope.outside.insert_eid(item.id);
+                            return Ok(true);
+                        }
+                    }
+                    scope.items.push(item);
+                    Ok(true)
+                })
+                .await
+                .caused_by(trc::location!())?;
+            let Some(hours) = due.take().filter(|_| current != Some(true)) else {
+                return Ok(());
+            };
+            if !self
+                .refresh_work_hours(mailbox_id, fai_folder, &hours)
+                .await
+            {
+                return Ok(());
+            }
+            *scope = Scope::default();
+        }
     }
 
     async fn restrict_normal(
@@ -315,17 +343,28 @@ impl RopContext<'_, '_> {
         restricted: &Restricted<'_>,
         scope: &mut Scope,
     ) -> Result<(), RopError> {
+        let replicas = restricted.mailbox.replicas();
+        let folder = restricted.table.folder.counter;
+        let row_key = |id: Eid| {
+            if id.replid == ReplId::LOCAL {
+                Some(id.counter.get())
+            } else {
+                restricted.mailbox.item_id(folder, id).map(MapiId::counter)
+            }
+        };
         let mut rows = scope
             .items
             .iter()
             .filter(|item| {
                 !item.kind.fai_row()
                     && (restricted.fill == RowFill::State
-                        || plan::is_candidate(restricted.uploaded, restricted.guid, item))
+                        || plan::is_candidate(restricted.uploaded, replicas, item))
             })
-            .map(|item| TableRow {
-                key: item.id.get(),
-                bag: PropBag::default(),
+            .filter_map(|item| {
+                Some(TableRow {
+                    key: row_key(item.id)?,
+                    bag: PropBag::default(),
+                })
             })
             .collect::<Vec<_>>();
         if rows.is_empty() {
@@ -344,9 +383,10 @@ impl RopContext<'_, '_> {
         rejected.sort_unstable();
         let outside = &mut scope.outside;
         scope.items.retain(|item| {
-            let excluded = !item.kind.fai_row() && rejected.binary_search(&item.id.get()).is_ok();
+            let excluded = !item.kind.fai_row()
+                && row_key(item.id).is_some_and(|key| rejected.binary_search(&key).is_ok());
             if excluded {
-                outside.insert(item.id);
+                outside.insert_eid(item.id);
             }
             !excluded
         });
@@ -380,7 +420,7 @@ impl RopContext<'_, '_> {
                         mailbox.email_item(container, item.document_id()),
                     );
                     scope.items.push(ScopeItem {
-                        id: id.to_eid().counter,
+                        id: id.to_eid(),
                         version: ChangeSpace::Email
                             .cn(item.change_id())
                             .map_or(ItemVersion::Unknown, ItemVersion::Known),
@@ -441,7 +481,7 @@ impl RopContext<'_, '_> {
                 _ => ItemVersion::Unknown,
             };
             scope.items.push(ScopeItem {
-                id: mailbox.client_item(stored, document_id).to_eid().counter,
+                id: mailbox.client_eid(stored, document_id),
                 version,
                 kind: ItemKind::Normal,
                 size: 0,
@@ -528,14 +568,19 @@ impl RopContext<'_, '_> {
             .await?;
         let mailbox = self.mailbox(mailbox_id).await?;
         let guids = StoreGuids::new(mailbox.exchange.store_instance, mailbox_id);
-        let Some(id) = MapiId::from_counter(entry.id.get()).and_then(|id| {
-            if entry.fai_row() {
-                id.from_client_fai()
-            } else {
-                Some(id)
-            }
-        }) else {
-            download.plan.skip(&entry, guids.replica);
+        let replicas = mailbox.replicas();
+        let Some((id, source)) = mailbox
+            .item_id(folder.counter, entry.id())
+            .and_then(|id| {
+                if entry.fai_row() {
+                    id.from_client_fai()
+                } else {
+                    Some(id)
+                }
+            })
+            .zip(replicas.gid(entry.id()))
+        else {
+            download.plan.skip(&entry, replicas);
             return Ok(());
         };
         let message = MessageObject {
@@ -548,7 +593,7 @@ impl RopContext<'_, '_> {
             recipient_columns: RecipientColumns::Unannounced,
         };
         let Some(stored) = mailbox.stored_item(folder.counter, id) else {
-            download.plan.skip(&entry, guids.replica);
+            download.plan.skip(&entry, replicas);
             return Ok(());
         };
         let loaded = match stored.space {
@@ -599,7 +644,7 @@ impl RopContext<'_, '_> {
         let (content, cn, client) = match loaded {
             Ok((content, Some(cn), client)) => (content, cn, client),
             Ok((_, None, _)) | Err(RopError::Code(_)) => {
-                download.plan.skip(&entry, guids.replica);
+                download.plan.skip(&entry, replicas);
                 return Ok(());
             }
             Err(err) => return Err(err),
@@ -608,7 +653,7 @@ impl RopContext<'_, '_> {
             return Ok(());
         }
         if encoder_charge(&download.encoder).saturating_add(content_size(&content)) > limit {
-            download.plan.skip(&entry, guids.replica);
+            download.plan.skip(&entry, replicas);
             return Ok(());
         }
         let names = AccountNamedProps::new(&mailbox.exchange);
@@ -620,10 +665,10 @@ impl RopContext<'_, '_> {
                 bag: &bag,
                 content: &content,
                 entry: &entry,
-                id: id.to_client_message(),
+                mid: id.to_client_message().to_eid(),
+                source,
                 cn,
                 versions: &Versions::of(client.as_ref(), cn, guids.replica),
-                guids: &guids,
                 config,
             },
             &names,
@@ -637,7 +682,7 @@ impl RopContext<'_, '_> {
                 if !download.encoder.rollback(checkpoint) {
                     return Err(RopError::Code(ErrorCode::ERROR));
                 }
-                download.plan.skip(&entry, guids.replica);
+                download.plan.skip(&entry, replicas);
                 Ok(())
             }
             Err(err) => Err(err),
@@ -677,13 +722,13 @@ fn write_message(
         bag,
         content,
         entry,
-        id,
+        mid,
+        source,
         cn,
         versions,
-        guids,
         config,
     } = message;
-    let source_key = guids.gid(id).to_wire();
+    let source_key = source.to_wire();
     let last_modified = match bag.get(tags::LAST_MODIFICATION_TIME) {
         Some(PropOut::Value(PropValue::Time(time))) => time,
         _ => sync_time(),
@@ -707,7 +752,7 @@ fn write_message(
             mid: config
                 .extra
                 .contains(SynchronizationExtraFlags::EID)
-                .then(|| id.to_eid()),
+                .then_some(mid),
             size: config
                 .extra
                 .contains(SynchronizationExtraFlags::MESSAGE_SIZE)
@@ -817,18 +862,13 @@ pub(super) fn write_children(
         }
         for (row, recipient) in content.recipients.iter().enumerate() {
             encoder.marker(Marker::StartRecip).map_err(fx)?;
-            if recipient
-                .get_any(PropKeyRef::Tag(tags::ROWID.id()))
-                .is_none()
-            {
-                encoder
-                    .prop(
-                        tags::ROWID,
-                        &PropValue::I32(i32::try_from(row).unwrap_or(i32::MAX)),
-                        names,
-                    )
-                    .map_err(fx)?;
-            }
+            let row_id = match recipient.get_any(PropKeyRef::Tag(tags::ROWID.id())) {
+                Some(OwnedPropValue::I32(row_id)) => *row_id,
+                _ => i32::try_from(row).unwrap_or(i32::MAX),
+            };
+            encoder
+                .prop(tags::ROWID, &PropValue::I32(row_id), names)
+                .map_err(fx)?;
             write_content_props(encoder, recipient, None, names)?;
             encoder.marker(Marker::EndToRecip).map_err(fx)?;
         }
@@ -923,7 +963,9 @@ fn write_content_props(
     for (key, value) in props.iter() {
         let key = key.as_ref();
         if let PropKeyRef::Tag(id) = key
-            && (PROVIDER_INTERNAL.contains(&id.0) || id == tags::ATTACH_NUMBER.id())
+            && (PROVIDER_INTERNAL.contains(&id.0)
+                || id == tags::ATTACH_NUMBER.id()
+                || id == tags::ROWID.id())
         {
             continue;
         }

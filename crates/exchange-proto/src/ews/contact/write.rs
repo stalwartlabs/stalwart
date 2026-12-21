@@ -1,10 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{ADDRESSES, EMAIL_KEYS, PHONES, file_as_id};
+use super::{ADDRESSES, EMAIL_KEYS, PHONES, file_as_id, gender_value};
 use crate::{
     common::FileTime,
     convert::{
@@ -13,22 +13,23 @@ use crate::{
         vcard::{
             patch_contact_from_message,
             props::{
-                ASSISTANT, BIRTHDAY, BODY, BUSINESS_HOME_PAGE, CHILDRENS_NAMES, COMPANY_NAME,
-                DEPARTMENT_NAME, DISPLAY_NAME, DISPLAY_NAME_PREFIX, EMAIL_SLOTS, GENERATION,
-                GIVEN_NAME, HOME_ADDRESS, INITIALS, LID_BIRTHDAY_LOCAL, LID_FILE_UNDER,
-                LID_FILE_UNDER_ID, LID_INSTANT_MESSAGING_ADDRESS, LID_POSTAL_ADDRESS_ID,
+                ALIAS, ASSISTANT, BIRTHDAY, BODY, BUSINESS_HOME_PAGE, CHILDRENS_NAMES, COMPANIES,
+                COMPANY_NAME, DEPARTMENT_NAME, DISPLAY_NAME, DISPLAY_NAME_PREFIX, EMAIL_SLOTS,
+                GENDER, GENERATION, GIVEN_NAME, HOME_ADDRESS, IM_ADDRESSES, INITIALS,
+                LID_BIRTHDAY_LOCAL, LID_FILE_UNDER, LID_FILE_UNDER_ID, LID_POSTAL_ADDRESS_ID,
                 LID_WEDDING_ANNIVERSARY_LOCAL, LID_YOMI_FIRST_NAME, LID_YOMI_LAST_NAME,
-                MANAGER_NAME, MIDDLE_NAME, NICKNAME, OFFICE_LOCATION, OTHER_ADDRESS, PROFESSION,
-                SENSITIVITY, SPOUSE_NAME, SURNAME, TITLE, WEDDING_ANNIVERSARY, WORK_ADDRESS,
-                address_lid,
+                MANAGER_NAME, MIDDLE_NAME, NICKNAME, OFFICE_LOCATION, OTHER_ADDRESS,
+                PERSONAL_HOME_PAGE, PHONETIC_FULL_NAME, PHONETIC_NICKNAME, PROFESSION, SENSITIVITY,
+                SPOUSE_NAME, SURNAME, TITLE, URL_SEPARATOR, URLS, WEDDING_ANNIVERSARY,
+                WORK_ADDRESS, address_lid,
             },
         },
     },
     ews::{
         item_edit::with_appended_category_names,
         schema::{
-            BodyType, DictionaryField, EmailAddressKey, ImAddressKey, PhoneNumberKey,
-            PhysicalAddressIndex, PhysicalAddressKey, Sensitivity, UnindexedField,
+            BodyType, ContactUrlKey, DictionaryField, EmailAddressKey, ImAddressKey,
+            PhoneNumberKey, PhysicalAddressIndex, PhysicalAddressKey, Sensitivity, UnindexedField,
         },
         types::{
             change::ItemChange,
@@ -56,7 +57,7 @@ const N_ADDITIONAL: usize = 2;
 type TextOf = for<'a> fn(&'a ContactFields<'_>) -> Option<&'a str>;
 type AddressPart = for<'a> fn(&'a PhysicalAddressFields<'_>) -> Option<&'a str>;
 
-const TEXT_FIELDS: [(UnindexedField, PropKeyRef<'static>, TextOf); 17] = [
+const TEXT_FIELDS: [(UnindexedField, PropKeyRef<'static>, TextOf); 22] = [
     (
         UnindexedField::ContactsFileAs,
         address_lid(LID_FILE_UNDER),
@@ -142,6 +143,27 @@ const TEXT_FIELDS: [(UnindexedField, PropKeyRef<'static>, TextOf); 17] = [
         PropKeyRef::Tag(SURNAME),
         |c| c.surname.as_deref(),
     ),
+    (
+        UnindexedField::ContactsPhoneticFirstName,
+        address_lid(LID_YOMI_FIRST_NAME),
+        |c| c.phonetic_first_name.as_deref(),
+    ),
+    (
+        UnindexedField::ContactsPhoneticLastName,
+        address_lid(LID_YOMI_LAST_NAME),
+        |c| c.phonetic_last_name.as_deref(),
+    ),
+    (
+        UnindexedField::ContactsPhoneticFullName,
+        PHONETIC_FULL_NAME,
+        |c| c.phonetic_full_name.as_deref(),
+    ),
+    (
+        UnindexedField::ContactsYomiNickname,
+        PHONETIC_NICKNAME,
+        |c| c.yomi_nickname.as_deref(),
+    ),
+    (UnindexedField::ContactsAlias, ALIAS, |c| c.alias.as_deref()),
 ];
 
 const CREATE_ONLY_TEXT: [(PropKeyRef<'static>, TextOf); 3] = [
@@ -175,7 +197,7 @@ const ADDRESS_PARTS: [(DictionaryField, AddressPart); 5] = [
     }),
 ];
 
-const WRITABLE: [UnindexedField; 10] = [
+const WRITABLE: [UnindexedField; 13] = [
     UnindexedField::ItemBody,
     UnindexedField::ContactsEmailAddresses,
     UnindexedField::ContactsPhoneNumbers,
@@ -186,6 +208,9 @@ const WRITABLE: [UnindexedField; 10] = [
     UnindexedField::ContactsChildren,
     UnindexedField::ContactsPostalAddressIndex,
     UnindexedField::ContactsImAddresses,
+    UnindexedField::ContactsCompanies,
+    UnindexedField::ContactsGender,
+    UnindexedField::ContactsUrls,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,6 +527,31 @@ impl ContactEdit {
                     );
                 }
             }
+            UnindexedField::ContactsCompanies => {
+                let names = item.and_then(|item| item.contact.companies.as_ref());
+                if item.is_none() || names.is_some() {
+                    self.props.set(
+                        COMPANIES.to_key(),
+                        OwnedPropValue::MvUnicode(
+                            names
+                                .into_iter()
+                                .flat_map(|names| &names.0)
+                                .map(|name| Box::from(name.as_ref()))
+                                .collect(),
+                        ),
+                    );
+                }
+            }
+            UnindexedField::ContactsGender => {
+                let value = match item.map(|item| item.contact.gender.as_deref()) {
+                    Some(None) => return Ok(true),
+                    Some(Some(gender)) => OwnedPropValue::I16(
+                        gender_value(gender).ok_or(ContactEditError::InvalidPropertySet)?,
+                    ),
+                    None => OwnedPropValue::Null,
+                };
+                self.props.set(PropKey::tag(GENDER), value);
+            }
             UnindexedField::ContactsPostalAddressIndex => {
                 let value = match item.map(|item| item.contact.postal_address_index) {
                     Some(None) => return Ok(true),
@@ -511,13 +561,53 @@ impl ContactEdit {
                 self.props
                     .set(address_lid(LID_POSTAL_ADDRESS_ID).to_key(), value);
             }
-            UnindexedField::ContactsImAddresses => match item {
-                Some(item) => {
-                    if let Some(address) = im_address1(&item.contact) {
-                        self.text(address_lid(LID_INSTANT_MESSAGING_ADDRESS), address);
+            UnindexedField::ContactsImAddresses => {
+                for (key, prop) in ImAddressKey::ALL.iter().zip(IM_ADDRESSES) {
+                    match item {
+                        Some(item) => {
+                            if let Some(address) = im_address(&item.contact, *key) {
+                                self.text(prop, address);
+                            }
+                        }
+                        None => self.text(prop, ""),
                     }
                 }
-                None => self.text(address_lid(LID_INSTANT_MESSAGING_ADDRESS), ""),
+            }
+            UnindexedField::ContactsUrls => match item.map(|item| item.contact.urls.as_ref()) {
+                Some(None) => return Ok(true),
+                Some(Some(urls)) => {
+                    let mut others = Vec::new();
+                    let mut personal = "";
+                    let mut business = "";
+                    for url in &urls.0 {
+                        let (Some(kind), Some(address)) = (url.url_type, url.address.as_deref())
+                        else {
+                            return Err(ContactEditError::InvalidPropertySet);
+                        };
+                        match kind {
+                            ContactUrlKey::Personal => personal = address,
+                            ContactUrlKey::Business => business = address,
+                            kind => others.push(Box::from(format!(
+                                "{}{URL_SEPARATOR}{}{URL_SEPARATOR}{address}",
+                                kind.as_str(),
+                                url.name.as_deref().unwrap_or_default()
+                            ))),
+                        }
+                    }
+                    self.text(PropKeyRef::Tag(PERSONAL_HOME_PAGE), personal);
+                    self.text(PropKeyRef::Tag(BUSINESS_HOME_PAGE), business);
+                    let value = if others.is_empty() {
+                        OwnedPropValue::Null
+                    } else {
+                        OwnedPropValue::MvUnicode(others.into_boxed_slice())
+                    };
+                    self.props.set(URLS.to_key(), value);
+                }
+                None => {
+                    self.text(PropKeyRef::Tag(PERSONAL_HOME_PAGE), "");
+                    self.text(PropKeyRef::Tag(BUSINESS_HOME_PAGE), "");
+                    self.props.set(URLS.to_key(), OwnedPropValue::Null);
+                }
             },
             _ => return Ok(false),
         }
@@ -568,17 +658,21 @@ impl ContactEdit {
                 (phone_key(entry_key), value)
             }
             DictionaryField::ContactsImAddress => {
-                if ImAddressKey::parse(index).ok_or(ContactEditError::InvalidPropertySet)?
-                    != ImAddressKey::ImAddress1
-                {
-                    return Ok(());
-                }
+                let entry_key =
+                    ImAddressKey::parse(index).ok_or(ContactEditError::InvalidPropertySet)?;
                 let value = item
                     .map(|item| {
-                        im_address1(&item.contact).ok_or(ContactEditError::InvalidPropertySet)
+                        im_address(&item.contact, entry_key)
+                            .ok_or(ContactEditError::InvalidPropertySet)
                     })
                     .transpose()?;
-                (Some(address_lid(LID_INSTANT_MESSAGING_ADDRESS)), value)
+                (
+                    ImAddressKey::ALL
+                        .iter()
+                        .position(|known| *known == entry_key)
+                        .and_then(|slot| IM_ADDRESSES.get(slot).copied()),
+                    value,
+                )
             }
             part => {
                 let entry_key =
@@ -722,12 +816,12 @@ fn address_key(key: PhysicalAddressKey, part: DictionaryField) -> Option<PropKey
     Some(address.key())
 }
 
-fn im_address1<'a>(contact: &'a ContactFields<'_>) -> Option<&'a str> {
+fn im_address<'a>(contact: &'a ContactFields<'_>, key: ImAddressKey) -> Option<&'a str> {
     contact
         .im_addresses
         .iter()
         .flat_map(|list| &list.0)
-        .find(|entry| entry.key == ImAddressKey::ImAddress1)
+        .find(|entry| entry.key == key)
         .map(|entry| entry.value.as_ref())
 }
 

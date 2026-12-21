@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,7 +7,12 @@
 use super::{
     context::{EwsCaller, EwsContext},
     folder::{FolderSelector, folder_id, resolve_folder},
-    item::{EmailIds, find::mailbox_of},
+    item::{
+        EmailIds,
+        bulk::{AssociatedId, open_associated},
+        find::mailbox_of,
+        write::placeholder_mailbox,
+    },
     reply::{RESPONSE_CAPACITY, ews_response},
     service::is_own,
 };
@@ -18,9 +23,11 @@ use crate::{
         category::{AccountCategories, CategoryNames, CategoryUse},
         fetch_raw_message,
     },
+    mapi::emsmdb::{rules::reply_template_mime, store::StoreGuids},
     rules::{
         RulesWrite, load_rules,
         map::{can_be_condition, can_be_exception},
+        reply::{InvalidReply, server_reply},
         save_rules,
     },
     store::{
@@ -58,15 +65,15 @@ use exchange_proto::{
             value::{DateTime, List, Strings},
         },
     },
-    ids::ews::EwsRuleId,
+    ids::ews::{EwsObjectId, EwsRuleId},
     rules::{
         Action, AddressField, Level, MAX_STRING_LEN, MAX_VALUES, ManagedRule, MeKind, MessageKind,
         Predicate, RECEIVED_SECONDS, RedirectKind, RuleBody, RuleId, RuleLogic, RuleSet, RuleState,
-        SensitivityLevel, ServerReply, TextField, is_valid_address, is_valid_text,
+        SensitivityLevel, ServerReply, TextField, is_valid_address,
     },
 };
 use http_proto::HttpResponse;
-use mail_parser::{MessageParser, PartKind};
+use mail_parser::MessageParser;
 use registry::{schema::prelude::Property, types::error::ValidationError};
 use std::{borrow::Cow, mem, sync::Arc};
 use store::write::{Archive, ArchiveBytes};
@@ -883,36 +890,34 @@ impl Lookups<'_> {
             return Ok(Err(MSG_TEMPLATE));
         }
         let ids = EmailIds::load(server, ctx).await?;
-        let Ok(item) = ids.resolve_item_id(ctx, self.mailboxes().await?, id) else {
-            return Ok(Err(MSG_TEMPLATE));
-        };
-        let Some((raw, _reservation)) =
-            fetch_raw_message(server, ctx.account.account_id, item.document_id).await?
-        else {
+        let fetched =
+            match EwsObjectId::decode(template).and_then(|object| AssociatedId::of(&object)) {
+                Some(Ok(target)) => match open_associated(server, ctx, target).await? {
+                    Ok(row) => {
+                        let guids =
+                            StoreGuids::new(ids.exchange().store_instance, ctx.account.account_id);
+                        reply_template_mime(server, &ctx.caller, guids, &row)
+                            .await?
+                            .map(|raw| (raw, None))
+                    }
+                    Err(_) => None,
+                },
+                Some(Err(_)) => None,
+                None => match ids.resolve_item_id(ctx, self.mailboxes().await?, id) {
+                    Ok(item) => fetch_raw_message(server, ctx.account.account_id, item.document_id)
+                        .await?
+                        .map(|(raw, reservation)| (raw, Some(reservation))),
+                    Err(_) => None,
+                },
+            };
+        let Some((raw, _reservation)) = fetched else {
             return Ok(Err(MSG_TEMPLATE));
         };
         let Some(message) = MessageParser::new().parse(&raw) else {
             return Ok(Err(MSG_TEMPLATE));
         };
-        let subject = message.subject().filter(|subject| !subject.is_empty());
-        if subject.is_some_and(|subject| !is_valid_text(subject)) {
-            return Ok(Err(MSG_TEMPLATE_SUBJECT));
-        }
-        let html_body = message
-            .html_body()
-            .next()
-            .filter(|part| matches!(part.kind(), PartKind::Html))
-            .and_then(|part| part.text())
-            .map(Cow::into_owned);
-        Ok(Ok(ServerReply {
-            template: template.to_string(),
-            subject: subject.map(str::to_string),
-            text_body: message
-                .body_text(0)
-                .map(Cow::into_owned)
-                .unwrap_or_default(),
-            html_body,
-        }))
+        Ok(server_reply(template.to_string(), &message)
+            .map_err(|InvalidReply::Subject| MSG_TEMPLATE_SUBJECT))
     }
 
     async fn folder(&mut self, target: &TargetFolderId<'_>) -> trc::Result<Option<u32>> {
@@ -926,6 +931,13 @@ impl Lookups<'_> {
         else {
             return Ok(None);
         };
+        if let FolderNode::Special(special) = entry.node
+            && special.mailbox_on_write()
+        {
+            return Ok(placeholder_mailbox(self.server, self.ctx, special)
+                .await?
+                .ok());
+        }
         let Some(mailbox_id) = mailbox_of(entry.node) else {
             return Ok(None);
         };
@@ -1365,7 +1377,7 @@ async fn delete_blob(
     }
 }
 
-fn inbox_fai() -> FaiFolder {
+pub(crate) fn inbox_fai() -> FaiFolder {
     FaiFolder::from(FolderRef {
         kind: FolderKind::Mailbox,
         id: INBOX_ID,

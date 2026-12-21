@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,6 +14,7 @@ use crate::{
             access::ItemWrite,
             execute::{RopContext, RopError, RopResult},
             message::fai::fai_client,
+            rules::is_rules_folder,
             staged::{ImportResolution, MessageImport, StagedMessage},
             state::{FolderObject, UNSAVED},
             store::StoreGuids,
@@ -25,10 +26,11 @@ use crate::{
         object::ConflictState,
     },
 };
+use common::cache::exchange::ItemKey;
 use exchange_proto::{
     convert::model::MessageContent,
     ics::{Pcl, flags::ImportFlags},
-    ids::{ReplGuid, Xid},
+    ids::{Gid, ReplGuid, Xid},
     mapi::{
         ErrorCode,
         rop::{
@@ -67,7 +69,8 @@ impl RopContext<'_, '_> {
         let fai_folder = self.fai_target(account_id, folder.counter).await?;
         let view = self.mailbox(account_id).await?;
         let guids = StoreGuids::new(view.exchange.store_instance, account_id);
-        let (id, key) = match guids.local_id(header.source_key) {
+        let source = header.source;
+        let (id, key) = match guids.local_gid(source) {
             Some(id) if id.space == IdSpace::Fai => (id.id, None),
             Some(id) if id.space == IdSpace::Email => {
                 let key = FaiClientKey::new(id.id).ok_or(ErrorCode::INVALID_PARAM)?;
@@ -79,8 +82,8 @@ impl RopContext<'_, '_> {
                 return self.stage_fai_import(
                     rop,
                     index,
-                    (collector, folder),
-                    (FaiImportTarget::New(None), kind),
+                    (collector, folder, source),
+                    (FaiImportTarget::New(None), kind, flags),
                     (version, ImportResolution::ForeignKey),
                 );
             }
@@ -102,7 +105,13 @@ impl RopContext<'_, '_> {
             (None, Some(_)) => return Err(RopError::Code(ErrorCode::INVALID_PARAM)),
         };
         let resolved = header.resolve(server_pcl.as_ref(), flags)?;
-        self.stage_fai_import(rop, index, (collector, folder), (target, kind), resolved)
+        self.stage_fai_import(
+            rop,
+            index,
+            (collector, folder, source),
+            (target, kind, flags),
+            resolved,
+        )
     }
 
     pub(super) async fn import_fai_move(
@@ -158,8 +167,8 @@ impl RopContext<'_, '_> {
         let (moved, change) = self
             .move_fai(
                 account_id,
-                (from, id),
-                to,
+                (from, id, is_rules_folder(source_folder)),
+                (to, is_rules_folder(folder.counter)),
                 key,
                 row,
                 (&version, guids.replica),
@@ -181,8 +190,8 @@ impl RopContext<'_, '_> {
         &mut self,
         rop: &DecodedRop<'_>,
         index: u8,
-        (collector, folder): (u32, FolderObject),
-        (target, kind): (FaiImportTarget, FaiKind),
+        (collector, folder, source): (u32, FolderObject, Gid),
+        (target, kind, flags): (FaiImportTarget, FaiKind, ImportFlags),
         (version, resolution): (ConflictState, ImportResolution),
     ) -> RopResult {
         let (base, item, message) = match target {
@@ -200,9 +209,11 @@ impl RopContext<'_, '_> {
         staged.import = Some(Box::new(MessageImport {
             collector,
             version,
-            item,
+            source,
+            item: item.map(ItemKey::local),
             resolution,
             stored_change: None,
+            flags,
         }));
         self.stage_import(rop, index, folder, message, staged)
     }

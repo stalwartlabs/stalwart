@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -59,7 +59,6 @@ use exchange_proto::{
 use groupware::cache::GroupwareCache;
 use groupware_log::{GROUPWARE_KINDS, GroupwareScan, KINDS};
 use http_proto::HttpResponse;
-use hyper::header::SET_COOKIE;
 use scan::{Cursor, Place, ScanEvent, ScanInput, ScanObject, Scope};
 use smallvec::SmallVec;
 use std::{borrow::Cow, slice, sync::Arc, time::Duration};
@@ -79,11 +78,11 @@ const INVALID_WATERMARK: &str = "The watermark is invalid.";
 const NOT_PULL: &str = "The subscription is not a pull subscription.";
 const TOO_MANY: &str = "The account has too many subscriptions.";
 const BUSY: &str = "The server cannot hold more subscription state right now.";
-const AFFINITY_COOKIE: &str = "X-BackEndOverrideCookie";
 const SECONDS_PER_MINUTE: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lookup {
+    Malformed,
     NotFound,
     Denied,
 }
@@ -380,9 +379,10 @@ pub(crate) fn lookup(
     principal: u32,
     id: &SubscriptionId<'_>,
 ) -> Result<Arc<EwsSubscription>, Lookup> {
-    let key = EwsSubscriptionId::decode(id.0.as_ref())
-        .filter(|key| key.account == ctx.account.account_id)
-        .ok_or(Lookup::NotFound)?;
+    let key = EwsSubscriptionId::decode(id.0.as_ref()).ok_or(Lookup::Malformed)?;
+    if key.account != ctx.account.account_id {
+        return Err(Lookup::NotFound);
+    }
     let subscription = match find(server, key.account, key.id, now()) {
         Found::Live(subscription) if subscription.id == key => subscription,
         Found::Live(_) | Found::Tombstone(_) | Found::Gone => return Err(Lookup::NotFound),
@@ -436,7 +436,9 @@ fn bury(server: &Server, subscription: Arc<EwsSubscription>, now: u64) {
 impl Lookup {
     fn status(self) -> Status<'static> {
         match self {
-            Lookup::NotFound => Status::error(ResponseCode::ErrorSubscriptionNotFound, NOT_FOUND),
+            Lookup::Malformed | Lookup::NotFound => {
+                Status::error(ResponseCode::ErrorSubscriptionNotFound, NOT_FOUND)
+            }
             Lookup::Denied => {
                 Status::error(ResponseCode::ErrorSubscriptionAccessDenied, ACCESS_DENIED)
             }
@@ -493,7 +495,7 @@ pub(crate) async fn subscribe(
     };
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::Subscribe);
-    let created = match outcome {
+    match outcome {
         Ok(subscription) => {
             messages.message(&MessageResult {
                 status: Status::SUCCESS,
@@ -512,26 +514,13 @@ pub(crate) async fn subscribe(
                     }),
                 }),
             });
-            true
         }
         Err(status) => {
             messages.message(&MessageResult::<SubscribeMessage> { status, body: None });
-            false
         }
-    };
+    }
     messages.finish();
-    let response = ews_response(out);
-    Ok(if created {
-        response.with_header(
-            SET_COOKIE,
-            format!(
-                "{AFFINITY_COOKIE}={}; Path=/; Secure; HttpOnly",
-                server.core.network.node_id
-            ),
-        )
-    } else {
-        response
-    })
+    Ok(ews_response(out))
 }
 
 struct Requested<'r, 'a> {

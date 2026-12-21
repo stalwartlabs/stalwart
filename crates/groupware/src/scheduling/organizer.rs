@@ -1,12 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use crate::scheduling::{
-    InstanceId, ItipDateTime, ItipEntryValue, ItipError, ItipMessage, ItipSnapshot, ItipSnapshots,
-    ItipSummary, RecurrenceId,
+    Attendee, InstanceId, ItipDateTime, ItipEntryValue, ItipError, ItipMessage, ItipSnapshot,
+    ItipSnapshots, ItipSummary, RecurrenceId,
     event_cancel::CancelScope,
     itip::{
         ItipExportAs, itip_add_tz, itip_build_envelope, itip_date_entry, itip_date_params,
@@ -74,6 +74,8 @@ pub(crate) fn organizer_handle_update(
     let mut added_exclusions: Vec<&ItipDateTime<'_>> = Vec::new();
     let mut exclusion_recipients: Vec<&str> = Vec::new();
     let mut cancelled_dates: Vec<i64> = Vec::new();
+    let mut forced_resend = false;
+    let mut main_changed = false;
 
     for (instance_id, instance) in &new_itip.components {
         if let Some(old_instance) = old_itip.components.get(instance_id) {
@@ -81,6 +83,7 @@ pub(crate) fn organizer_handle_update(
             let changed_attendees = instance.attendees != old_instance.attendees;
 
             if changed_entries || changed_attendees {
+                main_changed = main_changed || instance_id == &InstanceId::Main;
                 if changed_entries {
                     for entry in instance.entries.symmetric_difference(&old_instance.entries) {
                         increment_sequence = increment_sequence
@@ -155,6 +158,8 @@ pub(crate) fn organizer_handle_update(
                     exclusion_recipients.sort_unstable();
                     exclusion_recipients.dedup();
                 } else {
+                    increment_sequence = increment_sequence
+                        || instance.attendees.iter().any(Attendee::forces_request);
                     changed_instances.extend(instance.attendees.iter().filter_map(|attendee| {
                         if attendee.send_update_messages() {
                             Some((
@@ -166,6 +171,25 @@ pub(crate) fn organizer_handle_update(
                             None
                         }
                     }));
+                }
+            } else {
+                let num_changes = changed_instances.len();
+                changed_instances.extend(
+                    instance
+                        .attendees
+                        .iter()
+                        .filter(|attendee| attendee.forces_request())
+                        .map(|attendee| {
+                            (
+                                instance_id,
+                                attendee.email.email.as_str(),
+                                &ICalendarMethod::Request,
+                            )
+                        }),
+                );
+                if changed_instances.len() != num_changes {
+                    increment_sequence = true;
+                    forced_resend = true;
                 }
             }
         } else if instance_id != &InstanceId::Main {
@@ -267,7 +291,14 @@ pub(crate) fn organizer_handle_update(
                 .then(|| SequenceIncrement::new(&old_itip, &mut *increment_sequences)),
             false,
         ) {
-            Ok(messages_) => {
+            Ok(mut messages_) => {
+                if forced_resend && !main_changed {
+                    for message in &mut messages_ {
+                        message
+                            .to
+                            .retain(|email| send_full_update.contains(email.as_str()));
+                    }
+                }
                 let new_summary = new_itip
                     .main_instance_or_default()
                     .build_summary(Some(&new_itip.organizer), &[]);

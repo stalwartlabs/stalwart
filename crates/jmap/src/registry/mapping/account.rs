@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -44,7 +44,7 @@ use registry::{
     },
     types::{datetime::UTCDateTime, id::ObjectId},
 };
-use std::str::FromStr;
+use std::{borrow::Cow, str::FromStr};
 use store::{
     registry::{
         RegistryFilterOp,
@@ -85,6 +85,7 @@ pub(crate) async fn account_set(
             'outer: for (id, value) in set.update.drain(..) {
                 if id != Id::singleton() {
                     set.response.not_updated.append(id, SetError::not_found());
+                    continue;
                 }
 
                 for (key, value) in value.into_expanded_object() {
@@ -100,15 +101,17 @@ pub(crate) async fn account_set(
                         if let Err(err) =
                             account.patch(JsonPointerPatch::new(&ptr).with_create(false), value)
                         {
+                            account = old_account.clone();
                             set.response.not_updated.append(id, err.into());
-                            break 'outer;
+                            continue 'outer;
                         }
                     } else {
+                        account = old_account.clone();
                         set.response.not_updated.append(
                             id,
                             SetError::invalid_properties().with_property(key.into_owned()),
                         );
-                        break 'outer;
+                        continue 'outer;
                     }
                 }
 
@@ -120,7 +123,7 @@ pub(crate) async fn account_set(
                 {
                     account = old_account.clone();
                     set.response.not_updated.append(id, err);
-                    break 'outer;
+                    continue;
                 }
 
                 set.response.updated.append(id, None);
@@ -346,6 +349,14 @@ pub(crate) async fn account_set(
         }
 
         ObjectType::AppPassword | ObjectType::ApiKey => {
+            let owner_permissions = if set.account_id != set.access_token.account_id()
+                && (!set.create.is_empty() || !set.update.is_empty())
+            {
+                Cow::Owned(set.server.user_account_permissions(&old_account).await?)
+            } else {
+                Cow::Borrowed(set.access_token.account_permissions())
+            };
+
             // Process creations
             if !set.create.is_empty() {
                 let account_cache = set.server.account(set.account_id).await?;
@@ -428,9 +439,11 @@ pub(crate) async fn account_set(
                                 );
                                 continue 'outer;
                             }
-                            if let Err(err) =
-                                validate_credential_permissions(set.access_token, &credential)
-                            {
+                            if let Err(err) = validate_credential_permissions(
+                                set.access_token,
+                                &owner_permissions,
+                                &credential,
+                            ) {
                                 set.response.not_created.append(id, err);
                                 continue 'outer;
                             }
@@ -482,9 +495,11 @@ pub(crate) async fn account_set(
                                 );
                                 continue 'outer;
                             }
-                            if let Err(err) =
-                                validate_credential_permissions(set.access_token, &credential)
-                            {
+                            if let Err(err) = validate_credential_permissions(
+                                set.access_token,
+                                &owner_permissions,
+                                &credential,
+                            ) {
                                 set.response.not_created.append(id, err);
                                 continue 'outer;
                             }
@@ -598,7 +613,11 @@ pub(crate) async fn account_set(
                         && let Credential::AppPassword(old_sc) | Credential::ApiKey(old_sc) =
                             &*old_credential
                         && old_sc.permissions != new_sc.permissions
-                        && let Err(err) = validate_credential_permissions(set.access_token, new_sc)
+                        && let Err(err) = validate_credential_permissions(
+                            set.access_token,
+                            &owner_permissions,
+                            new_sc,
+                        )
                     {
                         set.response.not_updated.append(id, err);
                         continue 'outer;
@@ -941,12 +960,13 @@ fn is_secondary_credential(credential: &Credential, object_type: ObjectType, id:
 
 pub(crate) fn validate_credential_permissions(
     access_token: &AccessToken,
+    owner_permissions: &Permissions,
     credential: &SecondaryCredential,
 ) -> Result<(), SetError<Property>> {
     let effective = match &credential.permissions {
-        CredentialPermissions::Inherit => access_token.account_permissions().clone(),
+        CredentialPermissions::Inherit => owner_permissions.clone(),
         CredentialPermissions::Disable(list) => {
-            let mut effective = access_token.account_permissions().clone();
+            let mut effective = owner_permissions.clone();
             effective.clear_many(&Permissions::from_permission(list.permissions.as_slice()));
             effective
         }
@@ -959,3 +979,8 @@ pub(crate) fn validate_credential_permissions(
         .can_grant_permissions(effective)
         .map_err(build_set_error)
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/jmap/src/registry/mapping/account/tests.rs"]
+mod tests;

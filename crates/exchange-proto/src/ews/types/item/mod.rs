@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -17,14 +17,16 @@ use self::{
         MeetingResponseFields,
     },
     contact::{ContactFields, DistributionListFields},
-    response::{ResponseObject, ResponseObjectFields, ResponseObjectKind, ResponseObjectSet},
+    response::{
+        ResponseObject, ResponseObjectFields, ResponseObjectKind, ResponseObjectSet, ResponseShape,
+    },
     task::TaskFields,
 };
 use crate::{
     common::Guid,
     ews::{
         parser::{Child, ParseErrorKind, Parser, Result},
-        schema::{IconIndex, Importance, InferenceClassification, Sensitivity},
+        schema::{IconIndex, Importance, Sensitivity},
         types::{
             address::{Recipients, SingleRecipient},
             common::{Body, EffectiveRights, Flag, InternetHeaders, RetentionTag},
@@ -93,7 +95,6 @@ ews_fields! {
         reminder_minutes_before_start: "ReminderMinutesBeforeStart" => i32,
         display_cc: "DisplayCc" => Cow<'x, str>,
         display_to: "DisplayTo" => Cow<'x, str>,
-        display_bcc: "DisplayBcc" => Cow<'x, str>,
         has_attachments: "HasAttachments" => bool,
         extended_property: "ExtendedProperty" => Repeated<ExtendedProperty<'x>>,
         culture: "Culture" => Cow<'x, str>,
@@ -124,14 +125,11 @@ ews_fields! {
         mentions: "Mentions" => Recipients<'x>,
         mentioned_me: "MentionedMe" => bool,
         pending_social_activity_tag_ids: "PendingSocialActivityTagIds" => Strings<'x>,
-        at_all_mention: "AtAllMention" => bool,
-        can_delete: "CanDelete" => bool,
-        inference_classification: "InferenceClassification" => InferenceClassification,
+        inference_classification: "InferenceClassification" => Cow<'x, str>,
     }
     skip {
         "EntityExtractionResult", "RightsManagementLicenseData", "PredictedActionReasons",
-        "MentionsPreview", "MentionsEx", "AppliedHashtags", "AppliedHashtagsPreview", "Likes",
-        "LikesPreview",
+        "MentionsEx",
     }
 }
 
@@ -160,7 +158,7 @@ ews_fields! {
         sender_smtp_address: "SenderSMTPAddress" => Cow<'x, str>,
         mailbox_guids: "MailboxGuids" => List<Guid>,
     }
-    skip { "ApprovalRequestData", "VotingInformation", "ReminderMessageData", "MessageSafety" }
+    skip { "ApprovalRequestData", "VotingInformation", "ReminderMessageData" }
 }
 
 ews_fields! {
@@ -406,17 +404,27 @@ impl<'x> Item<'x> {
             ItemElement::Response(kind) => {
                 let mut object = Box::new(ResponseObject {
                     object_name: p.attr(attrs, "ObjectName")?,
+                    shape: ResponseShape::Direct,
                     item: ItemFields::default(),
                     message: MessageFields::default(),
                     extra: ResponseObjectFields::default(),
                 });
                 let ResponseObject {
+                    shape,
                     item,
                     message,
                     extra,
                     ..
                 } = &mut *object;
                 parse_fields(p, |p, c| {
+                    if c.local == "Message" && kind.composes_message() {
+                        p.expect_types(c)?;
+                        *shape = ResponseShape::Nested;
+                        parse_fields(p, |p, c| {
+                            Ok(item.parse_child(p, c)? || message.parse_child(p, c)?)
+                        })?;
+                        return Ok(true);
+                    }
                     Ok(item.parse_child(p, c)?
                         || message.parse_child(p, c)?
                         || extra.parse_child(p, c)?)

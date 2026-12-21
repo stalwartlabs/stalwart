@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -12,6 +12,7 @@ pub use complete::{
     Advance, TaskInstance, advance_recurring_todo, completed_copy, is_open_recurring_todo,
     next_task_instance, todo_completed_at,
 };
+pub(super) use patch::shift_start_due;
 pub(super) use patch::task as patch_task;
 pub(super) use to_message::task as task_message;
 
@@ -24,13 +25,13 @@ use crate::{
     mapi::prop::sets::PSETID_TASK,
 };
 use calcard::{
-    common::timezone::ZonedDateTime,
+    common::timezone::{Tz, ZonedDateTime},
     icalendar::{
         ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarProperty,
         ICalendarRecurrenceRule, ICalendarValue,
     },
 };
-use jiff::civil::Date;
+use jiff::{Span, civil::Date};
 
 pub(crate) const CLASS_TASK: &str = "IPM.Task";
 const STATUS_EXTENSION: &str = "X-MS-TASK-STATUS";
@@ -61,12 +62,17 @@ pub(crate) mod keys {
         PERCENT_COMPLETE, TASK_DATE_COMPLETED, TASK_DUE_DATE, TASK_F_RECURRING, TASK_RECURRENCE,
         TASK_START_DATE, TASK_STATUS,
     };
-    use crate::mapi::prop::PropKeyRef;
+    use crate::{
+        convert::ical::props::{COMMON_END, COMMON_START},
+        mapi::prop::PropKeyRef,
+    };
 
     pub(crate) const STATUS: PropKeyRef<'static> = TASK_STATUS.prop();
     pub(crate) const PERCENT: PropKeyRef<'static> = PERCENT_COMPLETE.prop();
     pub(crate) const START_DATE: PropKeyRef<'static> = TASK_START_DATE.prop();
     pub(crate) const DUE_DATE: PropKeyRef<'static> = TASK_DUE_DATE.prop();
+    pub(crate) const START: PropKeyRef<'static> = COMMON_START.prop();
+    pub(crate) const DUE: PropKeyRef<'static> = COMMON_END.prop();
     pub(crate) const DATE_COMPLETED: PropKeyRef<'static> = TASK_DATE_COMPLETED.prop();
     pub(crate) const RECURRING: PropKeyRef<'static> = TASK_F_RECURRING.prop();
     pub(crate) const RECURRENCE: PropKeyRef<'static> = TASK_RECURRENCE.prop();
@@ -91,6 +97,37 @@ impl TaskAnchor {
             TaskAnchor::Date(date) => date,
             TaskAnchor::Local { start, .. } => start.date(),
         }
+    }
+
+    pub(super) fn is_same_day_in(self, zone: Tz) -> bool {
+        match self {
+            TaskAnchor::Date(_)
+            | TaskAnchor::Local {
+                tz: Tz::Floating, ..
+            } => true,
+            TaskAnchor::Local { start, tz } => tz.from_local(start).is_some_and(|zoned| {
+                zone.from_timestamp(zoned.to_timestamp())
+                    .naive_local()
+                    .date()
+                    == start.date()
+            }),
+        }
+    }
+
+    pub(super) fn pattern_shift(self, rule: &ICalendarRecurrenceRule) -> Option<Span> {
+        self.first_pattern_date(rule)
+            .and_then(|first| self.date().until(first).ok())
+            .filter(|shift| shift.is_positive())
+    }
+
+    fn shifted(self, shift: Span) -> Option<Self> {
+        Some(match self {
+            TaskAnchor::Date(date) => TaskAnchor::Date(date.checked_add(shift).ok()?),
+            TaskAnchor::Local { start, tz } => TaskAnchor::Local {
+                start: start.checked_add(shift).ok()?,
+                tz,
+            },
+        })
     }
 
     pub(super) fn is_last(self, series: &Series<'_>, main: &ICalendarComponent) -> bool {
@@ -151,6 +188,14 @@ pub(crate) fn has_unmapped_recurrence(ical: &ICalendar) -> bool {
             has_recurrence(&series, main) && mapped_recurrence(&series, main).is_none()
         })
     })
+}
+
+pub(super) fn in_zone(value: ZonedDateTime, zone: Tz) -> ZonedDateTime {
+    if value.timezone().is_floating() {
+        zone.from_local(value.naive_local()).unwrap_or(value)
+    } else {
+        value
+    }
 }
 
 fn due_of(series: &Series<'_>, main: &ICalendarComponent) -> Option<ZonedDateTime> {

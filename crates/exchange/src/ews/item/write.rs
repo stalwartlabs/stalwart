@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -11,7 +11,9 @@ use super::{
     edit::{Attempt, EditRound, Edited, commit_edits},
     find::mailbox_of,
     get::Target,
-    id_only, mail_allowed, may_write_mailbox,
+    id_only,
+    junk::file_senders,
+    mail_allowed, may_write_mailbox,
     send::default_folder,
     transfer::{Destination, transfer_mail},
     writable_mail,
@@ -29,7 +31,10 @@ use crate::{
             write::{ContactWriter, contact_id_only},
         },
         context::{EwsCaller, EwsContext},
-        folder::{FolderSelector, cross_mailbox_status, resolve_folder, saved_folder_status},
+        folder::{
+            FolderSelector, cross_mailbox_status, resolve_folder, saved_folder_status,
+            write::{FolderOp, write_status},
+        },
         groupware::{
             GroupwareFields, GroupwareKind,
             items::{GroupwareItems, GroupwareRef},
@@ -41,14 +46,21 @@ use crate::{
             write::{TaskWriter, task_id_only, virtual_task_list},
         },
     },
-    folders::{FolderNode, SpecialFolder, access::ItemWrite},
+    folders::{
+        FolderNode, FolderWrites, SpecialFolder,
+        access::{ItemWrite, ViewRights},
+    },
     groupware_move::{GroupwareCopy, GroupwareMove, GroupwareMover, GroupwareRoute, Transfer},
-    mail::{FlagEdit, keywords_fit},
+    mail::{FlagEdit, MDN_SENT_BIT, keywords_fit},
     mail_copy::{Copied, CopyOrigin, MailCopier},
+    receipt::{ReceiptAction, ReceiptBatch, ReceiptKind, may_send_receipts, receipt_pending},
 };
 use ahash::AHashMap;
-use common::Server;
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess, mailbox::MailboxCacheAccess};
+use common::{Server, config::mailstore::limits::EmailLimits};
+use email::{
+    cache::{MessageCacheFetch, email::MessageCacheAccess, mailbox::MailboxCacheAccess},
+    sieve::rules::SenderListKind,
+};
 use exchange_proto::ews::{
     MessageResult, Operation, Status,
     requests::item::{ArchiveItem, DeleteItem, MarkAllItemsAsRead, MarkAsJunk, MoveCopyItem},
@@ -108,6 +120,41 @@ pub(crate) async fn delete_item(
         let passes = placement_passes(&decoded, |id| ids.decode(ctx, id).ok());
         let last_pass = passes.iter().flatten().copied().max().unwrap_or_default();
         let planned = decoded.iter().zip(&passes).collect::<Vec<_>>();
+        let suppressed = request.suppress_read_receipts.unwrap_or(false);
+        let mut receipts =
+            if may_send_receipts(caller.access_token, account_id) && (!suppressed || to_trash) {
+                let cache = server.get_cached_messages(account_id).await?;
+                let junk_id = cache
+                    .mailbox_by_role(&SpecialUse::Junk)
+                    .map(|mailbox| mailbox.document_id);
+                let trash_id = cache
+                    .mailbox_by_role(&SpecialUse::Trash)
+                    .map(|mailbox| mailbox.document_id);
+                let candidates = planned
+                    .iter()
+                    .filter(|(_, pass)| pass.is_some())
+                    .filter_map(|((id, _), _)| ids.decode(ctx, id).ok())
+                    .filter(|item| {
+                        Some(item.mailbox_id) != junk_id
+                            && (!suppressed || Some(item.mailbox_id) != trash_id)
+                    })
+                    .map(|item| item.document_id)
+                    .filter(|document_id| {
+                        cache
+                            .email_by_id(document_id)
+                            .is_some_and(|item| receipt_pending(item.keywords()))
+                    })
+                    .collect::<SmallVec<[u32; 8]>>();
+                let action = if suppressed {
+                    ReceiptAction::Clear
+                } else {
+                    ReceiptAction::Send
+                };
+                ReceiptBatch::resolve(action, server, ids.exchange(), account_id, &candidates).await
+            } else {
+                ReceiptBatch::default()
+            };
+        let limits = &server.core.email.limits;
         for pass in 0..=last_pass {
             let committed = commit_edits(
                 server,
@@ -147,10 +194,20 @@ pub(crate) async fn delete_item(
                     if !allowed {
                         return Ok(Err(ItemError::CannotDelete));
                     }
-                    place_or_remove(round, item, trash_id)
+                    place_or_remove(round, item, trash_id, Some((&receipts, limits)))
                 },
             )
             .await?;
+            receipts
+                .send(
+                    server,
+                    &caller.session.instance,
+                    account_id,
+                    caller.session.session_id,
+                    ReceiptKind::Deleted,
+                    &committed.receipts,
+                )
+                .await;
             for ((slot, outcome), _) in outcomes
                 .iter_mut()
                 .zip(committed.outcomes)
@@ -385,6 +442,7 @@ pub(super) fn place_or_remove(
     round: &mut EditRound<'_>,
     item: MailItem,
     trash_id: Option<u32>,
+    receipts: Option<(&ReceiptBatch, &EmailLimits)>,
 ) -> trc::Result<Result<Edited, ItemError>> {
     let Some(data) = round
         .cache
@@ -409,14 +467,40 @@ pub(super) fn place_or_remove(
     if let Err(err) = round.claim(item.document_id) {
         return Ok(Err(err));
     }
-    let written = match trash_id {
-        Some(trash_id) => round
-            .edits
-            .move_to(item.document_id, data, item.mailbox_id, trash_id)?,
-        None => round
-            .edits
-            .remove_from(item.document_id, data, item.mailbox_id)?,
+    let limits = receipts
+        .filter(|(batch, _)| {
+            batch.wants(item.document_id, data.keywords)
+                && data
+                    .mailboxes
+                    .iter()
+                    .all(|mailbox| mailbox.mailbox_id == item.mailbox_id)
+        })
+        .map(|(_, limits)| limits);
+    let (written, receipt) = match trash_id {
+        Some(trash_id) => {
+            let receipt = limits.is_some_and(|limits| keywords_fit(limits, &data, MDN_SENT_BIT, 0));
+            let keywords = if receipt { (MDN_SENT_BIT, 0) } else { (0, 0) };
+            (
+                round.edits.move_with_keywords(
+                    item.document_id,
+                    data,
+                    (item.mailbox_id, trash_id),
+                    keywords,
+                    None,
+                )?,
+                receipt,
+            )
+        }
+        None => (
+            round
+                .edits
+                .remove_from(item.document_id, data, item.mailbox_id)?,
+            limits.is_some(),
+        ),
     };
+    if written && receipt {
+        round.receipts.push(item.document_id);
+    }
     Ok(if written {
         Ok(Edited::Done)
     } else {
@@ -490,8 +574,14 @@ pub(crate) async fn move_copy_item(
         .iter()
         .any(|(_, target)| matches!(target, Target::Mail))
     {
-        match mailbox_of(entry.node) {
-            Some(to) if placement == Placement::Copy => {
+        let to = match entry.node {
+            FolderNode::Special(special) if special.mailbox_on_write() => {
+                placeholder_mailbox(server, ctx, special).await?
+            }
+            node => mailbox_of(node).ok_or_else(not_a_mail_folder),
+        };
+        match to {
+            Ok(to) if placement == Placement::Copy => {
                 if may_write_mailbox(ctx, to, ItemWrite::Create) {
                     copy_mail(server, ctx, caller, &decoded, &mut placed, to).await?;
                 } else {
@@ -504,7 +594,7 @@ pub(crate) async fn move_copy_item(
                     }
                 }
             }
-            Some(to) => {
+            Ok(to) => {
                 let ids = EmailIds::load(server, ctx).await?;
                 let committed = commit_edits(
                     server,
@@ -533,13 +623,13 @@ pub(crate) async fn move_copy_item(
                     }
                 }
             }
-            None => {
+            Err(status) => {
                 for (slot, _) in placed
                     .iter_mut()
                     .zip(&decoded)
                     .filter(|(_, (_, target))| matches!(target, Target::Mail))
                 {
-                    *slot = Err(not_a_mail_folder());
+                    *slot = Err(status.clone());
                 }
             }
         }
@@ -606,7 +696,7 @@ pub(crate) async fn move_copy_item(
                 (Target::Indexed(account, event, index), Ok(events)) => {
                     match events.check(*account, *event) {
                         Ok(event) => match events.load_ical(server, event).await? {
-                            Ok((ical, _))
+                            Ok((ical, ..))
                                 if matches!(
                                     indexed_instance(&ical, *index),
                                     Err(ItemError::NotRecurringMaster)
@@ -965,6 +1055,28 @@ pub(crate) async fn mark_as_junk(
         },
     )
     .await?;
+    let mut filed = request
+        .item_ids
+        .iter()
+        .zip(&committed.outcomes)
+        .filter(|(_, outcome)| outcome.is_ok())
+        .filter_map(|(id, _)| ids.decode(ctx, id).ok())
+        .map(|item| item.document_id)
+        .collect::<SmallVec<[u32; 8]>>();
+    filed.sort_unstable();
+    filed.dedup();
+    file_senders(
+        server,
+        caller.access_token,
+        account_id,
+        if request.is_junk {
+            SenderListKind::Blocked
+        } else {
+            SenderListKind::Safe
+        },
+        &filed,
+    )
+    .await;
 
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::MarkAsJunk);
     for outcome in &committed.outcomes {
@@ -1092,10 +1204,35 @@ pub(super) async fn destination(
     id: &TargetFolderId<'_>,
 ) -> trc::Result<Result<u32, Status<'static>>> {
     let tree = ctx.folder_tree(server).await?;
+    match resolve_folder(server, ctx, &tree, FolderSelector::from(id)).await? {
+        Ok(entry) => match entry.node {
+            FolderNode::Special(special) if special.mailbox_on_write() => {
+                placeholder_mailbox(server, ctx, special).await
+            }
+            node => Ok(mailbox_of(node).ok_or_else(not_a_mail_folder)),
+        },
+        Err(status) => Ok(Err(status)),
+    }
+}
+
+pub(crate) async fn placeholder_mailbox(
+    server: &Server,
+    ctx: &EwsContext,
+    special: SpecialFolder,
+) -> trc::Result<Result<u32, Status<'static>>> {
+    if !matches!(ctx.access, ViewRights::Owner) || !ctx.targets_caller() {
+        return Ok(Err(ItemError::Forbidden.status()));
+    }
     Ok(
-        match resolve_folder(server, ctx, &tree, FolderSelector::from(id)).await? {
-            Ok(entry) => mailbox_of(entry.node).ok_or_else(not_a_mail_folder),
-            Err(status) => Err(status),
+        match server
+            .folder_on_write(&ctx.caller, ctx.account.account_id, special)
+            .await?
+        {
+            Ok(folder) => {
+                ctx.folders_changed();
+                Ok(folder.id)
+            }
+            Err(err) => Err(write_status(err, FolderOp::Place)),
         },
     )
 }

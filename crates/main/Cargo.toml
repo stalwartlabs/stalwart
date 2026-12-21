@@ -1,13 +1,13 @@
 [package]
 name = "stalwart"
 description = "Stalwart Mail and Collaboration Server"
-authors = [ "Stalwart Labs LLC <hello@stalw.art>"]
+authors = [ "Stalwart Labs <hello@stalw.art>"]
 repository = "https://github.com/stalwartlabs/stalwart"
 homepage = "https://stalw.art"
 keywords = ["imap", "jmap", "smtp", "email", "mail", "webdav", "server"]
 categories = ["email"]
 license = "AGPL-3.0-only OR LicenseRef-SEL"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2024"
 
 [[bin]]

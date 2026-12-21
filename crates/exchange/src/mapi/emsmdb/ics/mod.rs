@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -10,6 +10,7 @@ pub mod hierarchy;
 pub mod import;
 pub mod import_fai;
 pub mod import_groupware;
+pub mod kept;
 pub mod plan;
 pub mod source;
 pub mod stream;

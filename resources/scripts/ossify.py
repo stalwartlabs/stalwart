@@ -9,7 +9,7 @@ This script removes SEL code from the Stalwart codebase by:
 Usage: python ossify.py <stalwart_repository>/crates
 """
 
-# SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+# SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 #
 # SPDX-License-Identifier: AGPL-3.0-only
 
@@ -73,7 +73,7 @@ def should_remove_file(file_path: str) -> bool:
     return False
 
 CRATE_ROOT_STUB = """/*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */

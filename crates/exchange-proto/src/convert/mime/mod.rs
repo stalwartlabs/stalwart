@@ -1,9 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+mod auto_response;
 mod body;
 mod export;
 mod fingerprint;
@@ -19,13 +20,15 @@ pub use body::{
     BodyKindRequest, BodySelection, BodySource, is_native_rtf, is_plain_text_echo, native_rtf,
     plain_text_html, select_body, source_html, source_text, stored_html,
 };
-pub use export::{export_html, is_inline_part, reference_ids};
+pub use export::{export_html, is_inline_part, mime_tag, reference_ids};
 pub use fingerprint::{AttachmentOrder, AttachmentSlot, attachment_slots};
-pub use import::{is_envelope_key, split_subject};
+pub(crate) use import::names_title;
+pub use import::{is_envelope_key, original_subject, split_subject};
+pub use smime::{MULTIPART_SIGNED, Signing};
 
 use crate::convert::{
     ConvertError,
-    context::{AddressResolver, ConvertOptions},
+    context::{AddressResolver, ConvertOptions, SubjectSource},
     model::{MessageContent, PropBag},
 };
 
@@ -34,7 +37,15 @@ pub fn mime_to_message(
     resolver: &impl AddressResolver,
     opts: &ConvertOptions<'_>,
 ) -> Result<MessageContent, ConvertError> {
-    import::message(msg.root(), resolver, opts)
+    import::message(msg.root(), resolver, opts, SubjectSource::Mail)
+}
+
+pub fn received_to_message(
+    msg: &Message<'_>,
+    resolver: &impl AddressResolver,
+    opts: &ConvertOptions<'_>,
+) -> Result<MessageContent, ConvertError> {
+    import::message(msg.root(), resolver, opts, SubjectSource::MeetingTitle)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,10 +58,11 @@ pub fn message_to_mime(
     content: &MessageContent,
     resolver: &impl AddressResolver,
     opts: &ConvertOptions<'_>,
+    subject: Option<&str>,
     calendar: Option<CalendarPart<'_>>,
     out: &mut Vec<u8>,
 ) -> Result<(), ConvertError> {
-    export::message(content, resolver, opts, calendar, out)
+    export::message(content, resolver, opts, subject, calendar, out)
 }
 
 pub fn derive_envelope_props(msg: &Message<'_>, calendar: Option<&'static str>, bag: &mut PropBag) {

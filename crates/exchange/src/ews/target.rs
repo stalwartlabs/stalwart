@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -113,6 +113,7 @@ pub(crate) async fn admitted(
             version: ctx.version,
             precision: ctx.precision,
             time_zone: ctx.time_zone,
+            has_time_zone: ctx.has_time_zone,
             account: EwsAccount {
                 account_id,
                 data_types: ctx.account.data_types,

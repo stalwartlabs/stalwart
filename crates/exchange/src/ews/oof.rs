@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -150,18 +150,7 @@ fn oof_settings(vacation: Option<VacationView>, now: u64) -> OofSettings<'static
         (true, None, None) => OofState::Enabled,
         (true, ..) => OofState::Scheduled,
     };
-    let duration = match (vacation.from, vacation.to) {
-        (Some(from), Some(to)) => window(from, to),
-        (Some(from), None) => window(
-            from,
-            OPEN_END_SECONDS.max(from.saturating_add(DEFAULT_WINDOW_SECONDS)),
-        ),
-        (None, Some(to)) => window(
-            hour_floor(now).min(to.saturating_sub(DEFAULT_WINDOW_SECONDS)),
-            to,
-        ),
-        (None, None) => default_window(now),
-    };
+    let duration = oof_window(vacation.from, vacation.to, now);
     let message = Cow::<str>::Owned(vacation.reply);
     OofSettings {
         oof_state,
@@ -229,6 +218,21 @@ fn reply_text<'x>(reply: Option<&'x ReplyBody<'_>>) -> Option<&'x str> {
 
 fn seconds(time: &DateTime) -> Option<u64> {
     u64::try_from(time.to_utc()?.0).ok()
+}
+
+pub(crate) fn oof_window(from: Option<u64>, to: Option<u64>, now: u64) -> TimeWindow {
+    match (from, to) {
+        (Some(from), Some(to)) => window(from, to),
+        (Some(from), None) => window(
+            from,
+            OPEN_END_SECONDS.max(from.saturating_add(DEFAULT_WINDOW_SECONDS)),
+        ),
+        (None, Some(to)) => window(
+            hour_floor(now).min(to.saturating_sub(DEFAULT_WINDOW_SECONDS)),
+            to,
+        ),
+        (None, None) => default_window(now),
+    }
 }
 
 fn window(from: u64, to: u64) -> TimeWindow {

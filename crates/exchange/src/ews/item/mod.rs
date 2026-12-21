@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -14,9 +14,11 @@ pub mod edit;
 pub mod fields;
 pub mod find;
 pub mod get;
+pub mod junk;
 pub mod props;
 pub mod recipients;
 pub mod render;
+pub(crate) mod respond;
 pub mod rows;
 pub mod send;
 pub mod sync;
@@ -24,7 +26,7 @@ pub mod transfer;
 pub mod update;
 pub mod write;
 
-use super::context::EwsContext;
+use super::{context::EwsContext, folder::item_effective_rights};
 use crate::{
     access::{WriteOp, allows_write},
     cache::ExchangeCacheFetch,
@@ -42,6 +44,7 @@ use exchange_proto::{
         Status,
         schema::ResponseCode,
         types::{
+            common::EffectiveRights,
             ids::{AttachmentId, BaseItemId, EwsIdStr, ItemId},
             item::{Item, ItemFields, MessageFields, MessageItem},
         },
@@ -66,7 +69,7 @@ const EXTENDED_PROPERTY: &str = "The extended property attribute combination is 
 const PROPERTY_APPEND: &str = "The property does not support append.";
 const MOVE_COPY_FAILED: &str = "The item cannot be placed in more folders.";
 const CONFLICT: &str = "The item changed while it was being saved; retry the request.";
-const UNSUPPORTED: &str = "Only MessageDisposition SaveOnly is supported when updating items.";
+const UNSUPPORTED: &str = "Only drafts can be sent while they are updated.";
 const STALE: &str = "The change key does not match the current version of the item.";
 const NOT_A_MESSAGE: &str = "Only messages can be created.";
 const MIME_INVALID: &str = "MimeContent could not be decoded.";
@@ -121,6 +124,11 @@ const NOT_STORED: &str = "Occurrences cannot be exported or uploaded; use the re
 const ASSOCIATED_RECORD: &str = "An associated item can only be uploaded with IsAssociated.";
 const ASSOCIATED_ATTACHMENTS: &str = "Associated items cannot have attachments.";
 const INVALID_FLAG: &str = "The flag status and dates do not form a valid flag.";
+const OCCURRENCE_ATTACHMENT: &str =
+    "Attachments of a recurring item are kept on the recurring master.";
+const ATTACHMENT_TOO_LARGE: &str =
+    "The attachment exceeds the size limit for calendar items and tasks.";
+const ATTACHMENT_TYPE: &str = "Calendar items and tasks accept only regular file attachments, not inline files or attached items.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MailItem {
@@ -131,6 +139,8 @@ pub(crate) struct MailItem {
 pub(crate) struct EmailIds {
     account_id: u32,
     exchange: Arc<ExchangeAccountCache>,
+    access: ViewRights,
+    caller: AccessToken,
 }
 
 impl EmailIds {
@@ -139,7 +149,13 @@ impl EmailIds {
         Ok(EmailIds {
             account_id,
             exchange: server.get_cached_exchange(account_id).await?,
+            access: ctx.access.clone(),
+            caller: ctx.caller.clone(),
         })
+    }
+
+    pub fn effective_rights(&self, mailbox_id: u32) -> EffectiveRights {
+        item_effective_rights(&self.access, &self.caller, mailbox_node(mailbox_id))
     }
 
     pub fn account_id(&self) -> u32 {
@@ -393,6 +409,9 @@ pub(crate) enum ItemError {
     AssociatedRecord,
     AssociatedAttachments,
     InvalidFlag,
+    OccurrenceAttachment,
+    AttachmentTooLarge,
+    AttachmentType,
 }
 
 impl ItemError {
@@ -588,6 +607,17 @@ impl ItemError {
             ItemError::InvalidFlag => {
                 Status::error(ResponseCode::ErrorInvalidArgument, INVALID_FLAG)
             }
+            ItemError::OccurrenceAttachment => {
+                Status::error(ResponseCode::ErrorInvalidOperation, OCCURRENCE_ATTACHMENT)
+            }
+            ItemError::AttachmentTooLarge => Status::error(
+                ResponseCode::ErrorAttachmentSizeLimitExceeded,
+                ATTACHMENT_TOO_LARGE,
+            ),
+            ItemError::AttachmentType => Status::error(
+                ResponseCode::ErrorUnsupportedTypeForConversion,
+                ATTACHMENT_TYPE,
+            ),
         }
     }
 }

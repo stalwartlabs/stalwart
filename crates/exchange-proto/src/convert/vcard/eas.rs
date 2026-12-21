@@ -1,10 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use std::borrow::Cow;
+
+use smallvec::SmallVec;
 
 use calcard::{
     common::Data,
@@ -14,17 +16,20 @@ use calcard::{
 use super::{
     patch,
     props::{
-        ACCOUNT, ASSISTANT, ASSISTANT_TELEPHONE_NUMBER, BIRTHDAY, BODY, BUSINESS_FAX_NUMBER,
-        BUSINESS_HOME_PAGE, BUSINESS_TELEPHONE_NUMBER, BUSINESS2_TELEPHONE_NUMBER,
-        CALLBACK_TELEPHONE_NUMBER, CAR_TELEPHONE_NUMBER, CHILDRENS_NAMES,
-        COMPANY_MAIN_PHONE_NUMBER, COMPANY_NAME, DEPARTMENT_NAME, DISPLAY_NAME,
-        DISPLAY_NAME_PREFIX, EMAIL_SLOTS, GENERATION, GIVEN_NAME, HOBBIES, HOME_ADDRESS_CITY,
-        HOME_ADDRESS_COUNTRY, HOME_ADDRESS_POSTAL_CODE, HOME_ADDRESS_STATE, HOME_ADDRESS_STREET,
-        HOME_FAX_NUMBER, HOME_TELEPHONE_NUMBER, HOME2_TELEPHONE_NUMBER, ISDN_NUMBER,
-        LID_FREE_BUSY_LOCATION, LID_INSTANT_MESSAGING_ADDRESS, LID_WORK_ADDRESS_CITY,
-        LID_WORK_ADDRESS_COUNTRY, LID_WORK_ADDRESS_POSTAL_CODE, LID_WORK_ADDRESS_STATE,
-        LID_WORK_ADDRESS_STREET, MANAGER_NAME, MIDDLE_NAME, MOBILE_TELEPHONE_NUMBER, NICKNAME,
-        OTHER_ADDRESS_CITY, OTHER_ADDRESS_COUNTRY, OTHER_ADDRESS_POSTAL_CODE, OTHER_ADDRESS_STATE,
+        ACCOUNT, ALIAS_NAME, ASSISTANT, ASSISTANT_TELEPHONE_NUMBER, BIRTHDAY, BODY,
+        BUSINESS_FAX_NUMBER, BUSINESS_HOME_PAGE, BUSINESS_TELEPHONE_NUMBER,
+        BUSINESS2_TELEPHONE_NUMBER, CALLBACK_TELEPHONE_NUMBER, CAR_TELEPHONE_NUMBER,
+        CHILDRENS_NAMES, COMPANY_MAIN_PHONE_NUMBER, COMPANY_NAME, CUSTOMER_ID, DEPARTMENT_NAME,
+        DISPLAY_NAME, DISPLAY_NAME_PREFIX, EMAIL_SLOTS, GENERATION, GIVEN_NAME,
+        GOVERNMENT_ID_NUMBER, HOBBIES, HOME_ADDRESS_CITY, HOME_ADDRESS_COUNTRY,
+        HOME_ADDRESS_POSTAL_CODE, HOME_ADDRESS_STATE, HOME_ADDRESS_STREET, HOME_FAX_NUMBER,
+        HOME_TELEPHONE_NUMBER, HOME2_TELEPHONE_NUMBER, IM_ADDRESS2_NAME, IM_ADDRESS3_NAME,
+        ISDN_NUMBER, LID_FILE_UNDER, LID_FREE_BUSY_LOCATION, LID_INSTANT_MESSAGING_ADDRESS,
+        LID_WORK_ADDRESS_CITY, LID_WORK_ADDRESS_COUNTRY, LID_WORK_ADDRESS_POSTAL_CODE,
+        LID_WORK_ADDRESS_STATE, LID_WORK_ADDRESS_STREET, LID_YOMI_COMPANY_NAME,
+        LID_YOMI_FIRST_NAME, LID_YOMI_LAST_NAME, MANAGER_NAME, MIDDLE_NAME,
+        MOBILE_TELEPHONE_NUMBER, NICKNAME, OFFICE_LOCATION, OTHER_ADDRESS_CITY,
+        OTHER_ADDRESS_COUNTRY, OTHER_ADDRESS_POSTAL_CODE, OTHER_ADDRESS_STATE,
         OTHER_ADDRESS_STREET, OTHER_TELEPHONE_NUMBER, PAGER_TELEPHONE_NUMBER, PERSONAL_HOME_PAGE,
         PRIMARY_FAX_NUMBER, PRIMARY_TELEPHONE_NUMBER, PROFESSION, RADIO_TELEPHONE_NUMBER,
         SPOUSE_NAME, SURNAME, TELEX_NUMBER, TITLE, TTY_TDD_PHONE_NUMBER, WEDDING_ANNIVERSARY,
@@ -53,7 +58,7 @@ use crate::{
         types::EasDateTime,
     },
     mapi::prop::{
-        OwnedPropValue, PropId, PropKey, PropKeyRef, PropType,
+        OwnedPropValue, PropId, PropKey, PropKeyRef,
         sets::{PS_PUBLIC_STRINGS, PSETID_ADDRESS},
     },
 };
@@ -107,13 +112,15 @@ macro_rules! fields {
     (
         tags { $($tag_field:ident = $tag:path => $tag_name:ident @ $tag_eas:path,)* }
         lids { $($lid_field:ident = $lid:path => $lid_name:ident @ $lid_eas:path,)* }
+        names { $($name_field:ident = $name:path => $name_name:ident @ $name_eas:path,)* }
         other_tags { $($other_tag_field:ident = $other_tag:path,)* }
         other_lids { $($other_lid_field:ident = $other_lid:path,)* }
     ) => {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         enum Field {
             $($tag_field,)*
             $($lid_field,)*
+            $($name_field,)*
             $($other_tag_field,)*
             $($other_lid_field,)*
         }
@@ -121,6 +128,7 @@ macro_rules! fields {
         const FIELDS: usize = [
             $(Field::$tag_field,)*
             $(Field::$lid_field,)*
+            $(Field::$name_field,)*
             $(Field::$other_tag_field,)*
             $(Field::$other_lid_field,)*
         ]
@@ -142,6 +150,13 @@ macro_rules! fields {
                         $($other_lid => Some(Field::$other_lid_field),)*
                         _ => None,
                     },
+                    PropKeyRef::Name {
+                        set: PS_PUBLIC_STRINGS,
+                        name,
+                    } => match name {
+                        $($name => Some(Field::$name_field),)*
+                        _ => None,
+                    },
                     _ => None,
                 }
             }
@@ -152,6 +167,7 @@ macro_rules! fields {
                     $(Field::$other_tag_field => PropKey::tag($other_tag),)*
                     $(Field::$lid_field => PropKey::lid(PSETID_ADDRESS, $lid),)*
                     $(Field::$other_lid_field => PropKey::lid(PSETID_ADDRESS, $other_lid),)*
+                    $(Field::$name_field => PropKey::name(PS_PUBLIC_STRINGS, $name),)*
                 }
             }
         }
@@ -160,6 +176,7 @@ macro_rules! fields {
             fn fill(&mut self, contact: &mut Contact<'c>) {
                 $(contact.$tag_name = self.take(Field::$tag_field);)*
                 $(contact.$lid_name = self.take(Field::$lid_field);)*
+                $(contact.$name_name = self.take(Field::$name_field);)*
             }
 
             fn diff_fields(&self, contact: &Contact<'_>, ghosting: Ghosting<'_>, props: &mut PropBag) {
@@ -173,6 +190,12 @@ macro_rules! fields {
                     Field::$lid_field,
                     contact.$lid_name.as_deref().map(|value| Field::$lid_field.incoming(value)),
                     ghosting.ghosts($lid_eas),
+                    props,
+                );)*
+                $(self.diff_text(
+                    Field::$name_field,
+                    contact.$name_name.as_deref(),
+                    ghosting.ghosts($name_eas),
                     props,
                 );)*
             }
@@ -207,7 +230,9 @@ fields!(
         ManagerName = MANAGER_NAME => manager_name @ c2::MANAGER_NAME,
         NickName = NICKNAME => nick_name @ c2::NICK_NAME,
         AccountName = ACCOUNT => account_name @ c2::ACCOUNT_NAME,
-        FileAs = DISPLAY_NAME => file_as @ c::FILE_AS,
+        OfficeLocation = OFFICE_LOCATION => office_location @ c::OFFICE_LOCATION,
+        CustomerId = CUSTOMER_ID => customer_id @ c2::CUSTOMER_ID,
+        GovernmentId = GOVERNMENT_ID_NUMBER => government_id @ c2::GOVERNMENT_ID,
         HomeStreet = HOME_ADDRESS_STREET => home_address_street @ c::HOME_ADDRESS_STREET,
         HomeCity = HOME_ADDRESS_CITY => home_address_city @ c::HOME_ADDRESS_CITY,
         HomeState = HOME_ADDRESS_STATE => home_address_state @ c::HOME_ADDRESS_STATE,
@@ -229,6 +254,14 @@ fields!(
         BusinessState = LID_WORK_ADDRESS_STATE => business_address_state @ c::BUSINESS_ADDRESS_STATE,
         BusinessPostalCode = LID_WORK_ADDRESS_POSTAL_CODE => business_address_postal_code @ c::BUSINESS_ADDRESS_POSTAL_CODE,
         BusinessCountry = LID_WORK_ADDRESS_COUNTRY => business_address_country @ c::BUSINESS_ADDRESS_COUNTRY,
+        YomiFirstName = LID_YOMI_FIRST_NAME => yomi_first_name @ c::YOMI_FIRST_NAME,
+        YomiLastName = LID_YOMI_LAST_NAME => yomi_last_name @ c::YOMI_LAST_NAME,
+        YomiCompanyName = LID_YOMI_COMPANY_NAME => yomi_company_name @ c::YOMI_COMPANY_NAME,
+    }
+    names {
+        ImAddress2 = IM_ADDRESS2_NAME => im_address2 @ c2::IM_ADDRESS2,
+        ImAddress3 = IM_ADDRESS3_NAME => im_address3 @ c2::IM_ADDRESS3,
+        Alias = ALIAS_NAME => alias @ c::ALIAS,
     }
     other_tags {
         BusinessHomePage = BUSINESS_HOME_PAGE,
@@ -243,11 +276,42 @@ fields!(
         Telex = TELEX_NUMBER,
         Profession = PROFESSION,
         Hobbies = HOBBIES,
+        DisplayName = DISPLAY_NAME,
     }
     other_lids {
         FreeBusyLocation = LID_FREE_BUSY_LOCATION,
+        FileAs = LID_FILE_UNDER,
     }
 );
+
+const PHONE_SOURCES: [Field; 6] = [
+    Field::PrimaryPhone,
+    Field::OtherPhone,
+    Field::CallbackPhone,
+    Field::TtyTddPhone,
+    Field::IsdnNumber,
+    Field::Telex,
+];
+const PHONE_SLOTS: [Field; 4] = [
+    Field::MobilePhone,
+    Field::HomePhone,
+    Field::Home2Phone,
+    Field::Business2Phone,
+];
+const RENDERED_PHONES: [Field; 12] = [
+    Field::AssistantPhone,
+    Field::BusinessPhone,
+    Field::Business2Phone,
+    Field::HomePhone,
+    Field::Home2Phone,
+    Field::MobilePhone,
+    Field::CarPhone,
+    Field::RadioPhone,
+    Field::Pager,
+    Field::BusinessFax,
+    Field::HomeFax,
+    Field::CompanyMainPhone,
+];
 
 impl Field {
     fn incoming(self, value: &str) -> &str {
@@ -269,6 +333,7 @@ struct EasSink<'c> {
     categories: Option<Vec<Cow<'c, str>>>,
     children: Option<Vec<Cow<'c, str>>>,
     picture: Option<Base64Text<'c>>,
+    placed: SmallVec<[(Field, Field); PHONE_SLOTS.len()]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -306,6 +371,7 @@ impl Default for EasSink<'_> {
             categories: None,
             children: None,
             picture: None,
+            placed: SmallVec::new(),
         }
     }
 }
@@ -325,7 +391,32 @@ impl<'c> EasSink<'c> {
             .filter(|value| !value.is_empty())
     }
 
+    fn place_phones(&mut self) {
+        let mut slots = PHONE_SLOTS.into_iter();
+        for source in PHONE_SOURCES {
+            let sink = &*self;
+            let Some(number) = sink.value(source) else {
+                continue;
+            };
+            if RENDERED_PHONES
+                .into_iter()
+                .any(|phone| sink.value(phone) == Some(number))
+            {
+                continue;
+            }
+            let Some(slot) = slots.by_ref().find(|slot| sink.value(*slot).is_none()) else {
+                break;
+            };
+            let number = self.values.get_mut(source as usize).and_then(Option::take);
+            if let Some(value) = self.values.get_mut(slot as usize) {
+                *value = number;
+                self.placed.push((slot, source));
+            }
+        }
+    }
+
     fn finish(mut self) -> EasContact<'c> {
+        self.place_phones();
         let mut contact = Contact {
             web_page: self
                 .take(Field::BusinessHomePage)
@@ -337,6 +428,9 @@ impl<'c> EasSink<'c> {
             picture: self.picture.take(),
             ..Contact::default()
         };
+        contact.file_as = self
+            .take(Field::FileAs)
+            .or_else(|| self.take(Field::DisplayName));
         self.fill(&mut contact);
         EasContact {
             contact,
@@ -344,12 +438,14 @@ impl<'c> EasSink<'c> {
         }
     }
 
-    fn plan(&self, update: &ContactUpdate<'_>) -> Result<Plan, ConvertError> {
+    fn plan(mut self, update: &ContactUpdate<'_>) -> Result<Plan, ConvertError> {
+        self.place_phones();
         let contact = update.contact;
         let ghosting = update.ghosting;
         let mut props = PropBag::new();
         self.diff_fields(contact, ghosting, &mut props);
-        self.diff_display_name(contact, &mut props);
+        self.diff_file_as(contact, ghosting, &mut props);
+        self.diff_display_name(contact, ghosting, &mut props);
         let web_page = match (
             self.value(Field::BusinessHomePage),
             self.value(Field::PersonalHomePage),
@@ -390,6 +486,10 @@ impl<'c> EasSink<'c> {
 
     fn diff_text(&self, field: Field, new: Option<&str>, ghosted: bool, props: &mut PropBag) {
         let old = self.value(field);
+        let (field, ghosted) = match self.placed.iter().find(|(slot, _)| *slot == field) {
+            Some((_, source)) => (*source, true),
+            None => (field, ghosted),
+        };
         let next = match new {
             Some(new) if !new.is_empty() => {
                 if old == Some(new) {
@@ -404,23 +504,98 @@ impl<'c> EasSink<'c> {
         props.set(field.key(), OwnedPropValue::Unicode(next.into()));
     }
 
-    fn diff_display_name(&self, contact: &Contact<'_>, props: &mut PropBag) {
-        let key = PropKey::tag(DISPLAY_NAME);
-        let cleared = match props.get(key.as_ref(), PropType::Unicode) {
-            Some(OwnedPropValue::Unicode(value)) => value.is_empty(),
-            Some(_) => false,
-            None => self.value(Field::FileAs).is_none(),
-        };
-        if !cleared {
-            return;
+    fn current<'v>(&'v self, field: Field, new: Option<&'v str>, ghosted: bool) -> Option<&'v str> {
+        match new {
+            None if ghosted => self.value(field),
+            new => new,
         }
-        match composed_name(contact) {
-            Some(name) if self.value(Field::FileAs) != Some(name.as_str()) => {
-                props.set(key, OwnedPropValue::Unicode(name.into()));
+    }
+
+    fn diff_file_as(&self, contact: &Contact<'_>, ghosting: Ghosting<'_>, props: &mut PropBag) {
+        let stored = self.value(Field::FileAs);
+        let shown = stored.or_else(|| self.value(Field::DisplayName));
+        let next = match contact.file_as.as_deref() {
+            Some(new) if !new.is_empty() => {
+                if shown == Some(new) {
+                    return;
+                }
+                new
             }
-            _ => {
-                props.remove(key.as_ref(), PropType::Unicode);
+            None if ghosting == Ghosting::Off || ghosting.ghosts(c::FILE_AS) => return,
+            _ if stored.is_none() => return,
+            _ => "",
+        };
+        props.set(Field::FileAs.key(), OwnedPropValue::Unicode(next.into()));
+    }
+
+    fn diff_display_name(
+        &self,
+        contact: &Contact<'_>,
+        ghosting: Ghosting<'_>,
+        props: &mut PropBag,
+    ) {
+        let part = |field, new, tag| self.current(field, new, ghosting.ghosts(tag));
+        let old = self.value(Field::DisplayName);
+        let next = composed_name(
+            [
+                part(
+                    Field::FirstName,
+                    contact.first_name.as_deref(),
+                    c::FIRST_NAME,
+                ),
+                part(
+                    Field::MiddleName,
+                    contact.middle_name.as_deref(),
+                    c::MIDDLE_NAME,
+                ),
+                part(Field::LastName, contact.last_name.as_deref(), c::LAST_NAME),
+            ],
+            part(
+                Field::CompanyName,
+                contact.company_name.as_deref(),
+                c::COMPANY_NAME,
+            ),
+            part(
+                Field::Email1,
+                contact.email1_address.as_deref(),
+                c::EMAIL1_ADDRESS,
+            ),
+        );
+        let next = match old {
+            None => next.or_else(|| {
+                contact
+                    .file_as
+                    .as_deref()
+                    .filter(|file_as| !file_as.is_empty())
+                    .map(str::to_string)
+            }),
+            Some(old) => {
+                let derived = composed_name(
+                    [
+                        self.value(Field::FirstName),
+                        self.value(Field::MiddleName),
+                        self.value(Field::LastName),
+                    ],
+                    self.value(Field::CompanyName),
+                    self.value(Field::Email1),
+                );
+                let stored_file_as = self.value(Field::FileAs);
+                let file_as_cleared = stored_file_as.is_none()
+                    && match contact.file_as.as_deref() {
+                        Some(file_as) => file_as.is_empty(),
+                        None => !ghosting.ghosts(c::FILE_AS),
+                    };
+                let tracked = derived.as_deref() == Some(old) || stored_file_as == Some(old);
+                next.filter(|next| {
+                    next != old && (file_as_cleared || (tracked && derived.as_ref() != Some(next)))
+                })
             }
+        };
+        if let Some(name) = next {
+            props.set(
+                Field::DisplayName.key(),
+                OwnedPropValue::Unicode(name.into()),
+            );
         }
     }
 
@@ -559,33 +734,22 @@ fn same_list(old: &[Cow<'_, str>], new: &[Cow<'_, str>]) -> bool {
         .eq(new.iter().filter(|value| !value.is_empty()))
 }
 
-fn composed_name(contact: &Contact<'_>) -> Option<String> {
+fn composed_name(
+    names: [Option<&str>; 3],
+    company: Option<&str>,
+    email: Option<&str>,
+) -> Option<String> {
     let mut name = String::new();
-    for part in [
-        &contact.first_name,
-        &contact.middle_name,
-        &contact.last_name,
-    ]
-    .into_iter()
-    .filter_map(|part| part.as_deref())
-    .filter(|part| !part.is_empty())
-    {
+    for part in names.into_iter().flatten().filter(|part| !part.is_empty()) {
         if !name.is_empty() {
             name.push(' ');
         }
         name.push_str(part);
     }
     if name.is_empty() {
-        name = contact
-            .company_name
-            .as_deref()
+        name = company
             .filter(|company| !company.is_empty())
-            .or_else(|| {
-                contact
-                    .email1_address
-                    .as_deref()
-                    .map(|address| Field::Email1.incoming(address))
-            })
+            .or_else(|| email.map(|address| Field::Email1.incoming(address)))
             .unwrap_or_default()
             .to_string();
     }

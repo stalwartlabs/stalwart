@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -38,19 +38,15 @@ impl ServerVersionInfo {
         let (major, minor, major_build, minor_build) = match version {
             ExchangeVersion::Exchange2007 => (8, 0, 685, 24),
             ExchangeVersion::Exchange2007Sp1 => (8, 1, 240, 6),
-            ExchangeVersion::Exchange2009 | ExchangeVersion::Exchange2010 => (14, 0, 639, 21),
+            ExchangeVersion::Exchange2010 => (14, 0, 639, 21),
             ExchangeVersion::Exchange2010Sp1 => (14, 1, 218, 15),
             ExchangeVersion::Exchange2010Sp2 => (14, 2, 247, 5),
             ExchangeVersion::Exchange2012 | ExchangeVersion::Exchange2013 => (15, 0, 516, 32),
             ExchangeVersion::Exchange2013Sp1 => (15, 0, 847, 32),
-            ExchangeVersion::Exchange2015 | ExchangeVersion::Exchange2016 => (15, 1, 225, 42),
+            ExchangeVersion::Exchange2015 | ExchangeVersion::Exchange2016 => (15, 1, 2507, 6),
             ExchangeVersion::V2015_10_05
             | ExchangeVersion::V2016_01_06
             | ExchangeVersion::V2016_04_13
-            | ExchangeVersion::V2016_07_13
-            | ExchangeVersion::V2016_10_10
-            | ExchangeVersion::V2017_01_07
-            | ExchangeVersion::V2017_04_14
             | ExchangeVersion::V2017_07_11 => (15, 0, 847, 32),
         };
         ServerVersionInfo {

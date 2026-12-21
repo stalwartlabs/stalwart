@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -8,13 +8,17 @@ use std::{borrow::Cow, fmt::Write};
 
 use bytes::Bytes;
 use mail_parser::{
-    AddressList, HeaderName, Headers, MessagePart, MessageRef, PartKind, html_to_text,
+    AddressList, HeaderName, Headers, MessageParser, MessagePart, MessageRef, PartKind,
+    html_to_text,
 };
 
 use super::{
-    ends_with_ignore_case,
+    auto_response,
+    export::unbracket,
     mdn::{self, Disposition, Mdn},
-    smime::{CONTENT_TYPE, MULTIPART_SIGNED, SMIME_FILE_NAME, SUFFIX_SMIME, SUFFIX_SMIME_SIGNED},
+    smime::{
+        CONTENT_TYPE, MULTIPART_SIGNED, SMIME_FILE_NAME, SUFFIX_SMIME, SUFFIX_SMIME_SIGNED, Signing,
+    },
     starts_with_ignore_case,
 };
 use crate::{
@@ -26,9 +30,12 @@ use crate::{
             Address, AddressTags, FlatEntryListWriter, SENDER, SENT_REPRESENTING, SmtpRecipient,
             set_address, smtp_recipient,
         },
-        context::{AddressResolver, BodyPreference, ConvertOptions, TnefPolicy},
+        context::{AddressResolver, BodyPreference, ConvertOptions, SubjectSource, TnefPolicy},
         conversation::ConversationIndex,
-        ical::{calendar_part_class, merge_meeting_props},
+        ical::{
+            calendar_part_class, merge_meeting_props,
+            props::{CANCELED_PREFIX, CLASS_CANCELED, CLASS_REQUEST},
+        },
         model::{AttachData, Attachment, MessageContent, PropBag},
         tags::{
             self, CONTENT_CLASS_NAME, LID_INFO_PATH_FORM_NAME, RECIPIENT_FLAG_SENDABLE,
@@ -45,8 +52,6 @@ use crate::{
 
 const SMTP: &str = "SMTP";
 const DEFAULT_CLASS: &str = "IPM.Note";
-const CLASS_SMIME_SIGNED: &str = "IPM.Note.SMIME.MultipartSigned";
-const CLASS_SMIME: &str = "IPM.Note.SMIME";
 const MEETING_CLASS_PREFIX: &str = "IPM.Schedule.Meeting.";
 const CUSTOM_CONTENT_CLASS: &str = "urn:content-class:custom.";
 const CLASS_CUSTOM: &str = "IPM.Note.Custom.";
@@ -70,8 +75,6 @@ const TNEF_BODY_DERIVED: [PropId; 8] = [
 ];
 const CLASS_NDR: &str = "REPORT.IPM.Note.NDR";
 const CLASS_DR: &str = "REPORT.IPM.Note.DR";
-const P7M_EXTENSION: &str = ".p7m";
-const PKCS7_SIGNATURE: &[u8] = b"pkcs7-signature";
 const OCTET_STREAM: &str = "application/octet-stream";
 const MAX_PREFIX_CHARS: usize = 3;
 const HIDDEN_HEADER_PREFIXES: [&str; 2] = ["x-ms-exchange-organization-", "x-ms-exchange-forest-"];
@@ -80,6 +83,7 @@ const ALLOWED_HIDDEN_PREFIX: &str = "x-ms-exchange-organization-auth";
 struct Context<'r, 'o> {
     resolver: &'r dyn AddressResolver,
     opts: &'r ConvertOptions<'o>,
+    subject: SubjectSource,
     decoded: u64,
 }
 
@@ -87,10 +91,12 @@ pub(super) fn message(
     msg: MessageRef<'_>,
     resolver: &dyn AddressResolver,
     opts: &ConvertOptions<'_>,
+    subject: SubjectSource,
 ) -> Result<MessageContent, ConvertError> {
     let mut context = Context {
         resolver,
         opts,
+        subject,
         decoded: 0,
     };
     context.message(msg, 0)
@@ -222,6 +228,15 @@ pub(super) fn envelope(msg: MessageRef<'_>, calendar: Option<&'static str>, bag:
     }) {
         set(bag, tags::SENSITIVITY, OwnedPropValue::I32(sensitivity));
     }
+    if let Some(suppress) =
+        raw_text(headers, auto_response::HEADER).and_then(auto_response::from_header)
+    {
+        set(
+            bag,
+            tags::AUTO_RESPONSE_SUPPRESS,
+            OwnedPropValue::I32(suppress),
+        );
+    }
     if headers.contains("Disposition-Notification-To") {
         set(
             bag,
@@ -276,7 +291,12 @@ impl Context<'_, '_> {
         if is_meeting_class(&content.props)
             && let Some(calendar) = calendar_part(msg).and_then(|part| part.text())
         {
-            merge_meeting_props(&calendar, &mut content.props);
+            let subject = if depth == 0 {
+                self.subject
+            } else {
+                SubjectSource::Mail
+            };
+            merge_meeting_props(&calendar, subject, &mut content.props);
         }
         self.recipients(msg, &mut content.recipients);
         let signing = structure_class(msg, None).unwrap_or(Signing::None);
@@ -633,13 +653,6 @@ impl Context<'_, '_> {
 }
 
 #[derive(Clone, Copy)]
-enum Signing {
-    None,
-    Opaque,
-    Clear,
-}
-
-#[derive(Clone, Copy)]
 enum ClassRequirement {
     Fax,
     Voice,
@@ -661,11 +674,7 @@ fn message_class(
         .map(Cow::Borrowed)
         .or_else(|| content_class.and_then(|value| content_class_base(msg, value, bag)))
     else {
-        return Cow::Borrowed(match signing {
-            Signing::None => DEFAULT_CLASS,
-            Signing::Opaque => CLASS_SMIME,
-            Signing::Clear => CLASS_SMIME_SIGNED,
-        });
+        return Cow::Borrowed(signing.class().unwrap_or(DEFAULT_CLASS));
     };
     match signing {
         Signing::None => base,
@@ -681,58 +690,26 @@ fn structure_class(msg: MessageRef<'_>, report: Option<&Mdn<'_>>) -> Result<Sign
     };
     let main = ctype.ctype();
     let subtype = ctype.subtype().unwrap_or_default();
-    let multipart = || main.eq_ignore_ascii_case("multipart");
-    let application = || main.eq_ignore_ascii_case("application");
-    hashify::fnc_map_ignore_case!(subtype.as_bytes(),
-        "signed" => {
-            if multipart()
-                && ctype.attribute("protocol").is_some_and(|protocol| {
-                    protocol
-                        .as_bytes()
-                        .windows(PKCS7_SIGNATURE.len())
-                        .any(|window| window.eq_ignore_ascii_case(PKCS7_SIGNATURE))
-                })
-            {
-                return Ok(Signing::Clear);
-            }
-        },
-        "report" => {
-            if multipart()
-                && let Some(kind) = ctype.attribute("report-type")
-            {
-                hashify::fnc_map_ignore_case!(kind.as_bytes(),
-                    "delivery-status" => {
-                        return Err(if report_failed(msg) { CLASS_NDR } else { CLASS_DR });
-                    },
-                    "disposition-notification" => {
-                        return Err(report.map_or(Disposition::Read, Mdn::disposition).class());
-                    },
-                    _ => {}
-                );
-            }
-        },
-        "pkcs7-mime" => {
-            if application() {
-                return Ok(Signing::Opaque);
-            }
-        },
-        "x-pkcs7-mime" => {
-            if application() {
-                return Ok(Signing::Opaque);
-            }
-        },
-        "octet-stream" => {
-            if application()
-                && root
-                    .attachment_name()
-                    .is_some_and(|name| ends_with_ignore_case(name, P7M_EXTENSION))
-            {
-                return Ok(Signing::Opaque);
-            }
-        },
-        _ => {}
-    );
-    Ok(Signing::None)
+    if main.eq_ignore_ascii_case("multipart")
+        && subtype.eq_ignore_ascii_case("report")
+        && let Some(kind) = ctype.attribute("report-type")
+    {
+        hashify::fnc_map_ignore_case!(kind.as_bytes(),
+            "delivery-status" => {
+                return Err(if report_failed(msg) { CLASS_NDR } else { CLASS_DR });
+            },
+            "disposition-notification" => {
+                return Err(report.map_or(Disposition::Read, Mdn::disposition).class());
+            },
+            _ => {}
+        );
+    }
+    Ok(Signing::detect(
+        main,
+        subtype,
+        || ctype.attribute("protocol"),
+        || root.attachment_name(),
+    ))
 }
 
 fn content_class_base(
@@ -840,7 +817,12 @@ fn calendar_part(msg: MessageRef<'_>) -> Option<MessagePart<'_>> {
 fn calendar_class(msg: MessageRef<'_>) -> Option<&'static str> {
     let part = calendar_part(msg)?;
     let method = part.content_type()?.attribute("method")?;
-    calendar_part_class(method, part.text().as_deref())
+    let sender = msg
+        .headers()
+        .from()
+        .and_then(|list| list.first())
+        .and_then(|from| from.address());
+    calendar_part_class(method, part.text().as_deref(), sender)
 }
 
 fn is_meeting_class(bag: &PropBag) -> bool {
@@ -917,18 +899,58 @@ pub fn split_subject(subject: &str) -> (&str, &str) {
         return ("", subject);
     };
     let count = prefix.chars().count();
+    let normalized = rest.trim_start_matches(' ');
     let valid = (1..=MAX_PREFIX_CHARS).contains(&count)
+        && normalized.len() < rest.len()
         && prefix
             .chars()
             .all(|c| !c.is_ascii_digit() && !c.is_whitespace() && c != ':');
     if !valid {
         return ("", subject);
     }
-    let normalized = rest.trim_start_matches(' ');
     let prefix_len = subject.len().saturating_sub(normalized.len());
     subject
         .split_at_checked(prefix_len)
         .unwrap_or(("", subject))
+}
+
+pub(crate) fn names_title(subject: &str, title: &str) -> bool {
+    let title = title.trim();
+    !title.is_empty()
+        && subject.match_indices(title).any(|(at, _)| {
+            let bounded = |next: Option<char>| next.is_none_or(|c| !c.is_alphanumeric());
+            subject.split_at_checked(at).is_some_and(|(before, rest)| {
+                bounded(before.chars().next_back())
+                    && rest
+                        .strip_prefix(title)
+                        .is_some_and(|after| bounded(after.chars().next()))
+            })
+        })
+}
+
+pub fn original_subject(props: &PropBag) -> Option<String> {
+    if !matches!(
+        props.get_any(PropKeyRef::Tag(tags::MESSAGE_FLAGS)),
+        Some(OwnedPropValue::I32(flags)) if flags & message_flags::UNSENT == 0
+    ) {
+        return None;
+    }
+    let shown = props.subject()?;
+    let title = match props.text(tags::MESSAGE_CLASS)? {
+        CLASS_REQUEST => shown.as_ref(),
+        CLASS_CANCELED => shown.strip_prefix(CANCELED_PREFIX)?,
+        _ => return None,
+    };
+    let id = unbracket(props.text(tags::INTERNET_MESSAGE_ID)?);
+    let headers = MessageParser::new()
+        .parse_headers(props.text(tags::TRANSPORT_MESSAGE_HEADERS)?.as_bytes())?;
+    if headers.message_id() != Some(id) {
+        return None;
+    }
+    headers
+        .subject()
+        .filter(|subject| *subject != shown && names_title(subject, title))
+        .map(str::to_string)
 }
 
 fn bracketed(id: &str) -> String {

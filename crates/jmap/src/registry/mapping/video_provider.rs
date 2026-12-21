@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -104,7 +104,7 @@ pub(crate) async fn video_provider_query(
 async fn visible_providers(server: &Server, tenant_id: Option<u32>) -> trc::Result<Vec<Id>> {
     let limit = server.core.jmap.get_max_objects;
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     if tenant_id.is_some() {
@@ -125,7 +125,7 @@ async fn visible_providers(server: &Server, tenant_id: Option<u32>) -> trc::Resu
         .await
         .caused_by(trc::location!())?;
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     {
@@ -149,7 +149,7 @@ async fn visible_providers(server: &Server, tenant_id: Option<u32>) -> trc::Resu
 
 fn is_visible(object: &Object, tenant_id: Option<u32>) -> bool {
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     {
@@ -165,7 +165,7 @@ fn is_visible(object: &Object, tenant_id: Option<u32>) -> bool {
 
 fn caller_tenant(access_token: &AccessToken) -> Option<u32> {
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     {

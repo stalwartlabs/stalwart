@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -40,7 +40,7 @@ pub(crate) enum CounterKey {
     },
     Queue(QueueCounter),
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     Tenant(u32),
@@ -74,7 +74,7 @@ impl CounterKey {
                 return Some(CounterKey::Queue(QueueCounter::Size(*key)));
             }
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             ValueClass::TenantQuota(tenant_id) => return Some(CounterKey::Tenant(*tenant_id)),
@@ -100,7 +100,7 @@ impl CounterKey {
             } => (counter.into(), account_id),
             CounterKey::Queue(counter) => (counter.into(), 0),
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             CounterKey::Tenant(tenant_id) => (ValueClass::TenantQuota(tenant_id), 0),
@@ -134,7 +134,7 @@ impl CounterKey {
                 (CounterKind::QueueQuotaSize.byte(), 0, 0, key)
             }
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             CounterKey::Tenant(tenant_id) => (

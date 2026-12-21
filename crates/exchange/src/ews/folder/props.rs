@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -28,9 +28,10 @@ pub(crate) enum FolderProp {
     LastModified,
     EntryId,
     AttrHidden,
+    AttrReadOnly,
 }
 
-pub(crate) const EXTENDED_PROPS: [(u16, MapiPropertyTypeName, FolderProp); 10] = [
+pub(crate) const EXTENDED_PROPS: [(u16, MapiPropertyTypeName, FolderProp); 11] = [
     (
         0x3001,
         MapiPropertyTypeName::String,
@@ -72,6 +73,11 @@ pub(crate) const EXTENDED_PROPS: [(u16, MapiPropertyTypeName, FolderProp); 10] =
         0x10F4,
         MapiPropertyTypeName::Boolean,
         FolderProp::AttrHidden,
+    ),
+    (
+        0x10F6,
+        MapiPropertyTypeName::Boolean,
+        FolderProp::AttrReadOnly,
     ),
 ];
 

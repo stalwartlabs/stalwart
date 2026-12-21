@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -15,6 +15,7 @@ use super::{
     string_mode,
 };
 use crate::{
+    folders::FolderNode,
     mapi::{
         emsmdb::{
             access::ItemWrite,
@@ -24,13 +25,12 @@ use crate::{
             staged::{attachment_size, content_size},
             state::{
                 AttachmentObject, MessageObject, RecipientColumns, ServerObject, TransferKind,
-                mail_container,
             },
             store::StoreGuids,
         },
         ids::{ChangeNumber, ChangeSpace, IdSpace, MapiId},
     },
-    store::named::AccountNamedProps,
+    store::{FolderKind, FolderRef, named::AccountNamedProps},
 };
 use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
@@ -51,7 +51,9 @@ use exchange_proto::{
         },
     },
 };
-use types::type_state::DataType;
+use groupware::calendar::privacy::EventPrivacy;
+use types::{acl::Acl, type_state::DataType};
+use utils::map::bitmap::Bitmap;
 
 const COPY_MESSAGES_FLAGS: u8 = FastTransferCopyFlags::MOVE
     | FastTransferCopyFlags::UNUSED1
@@ -97,6 +99,7 @@ enum CopyItems {
         mailbox_id: u32,
         folder: u64,
         ids: Box<[u64]>,
+        transfer: Transfer,
     },
     Message(Box<MessageObject>),
     Attachment(Box<AttachmentObject>),
@@ -110,6 +113,22 @@ impl CopyItems {
     fn is_message_root(&self) -> bool {
         matches!(self, CopyItems::Message(_))
     }
+
+    fn is_move(&self) -> bool {
+        matches!(
+            self,
+            CopyItems::Messages {
+                transfer: Transfer::Move,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Copy,
+    Move,
 }
 
 enum Unit {
@@ -175,6 +194,7 @@ impl CopySource {
                 mailbox_id,
                 folder,
                 ids,
+                ..
             } => ids
                 .get(self.cursor)
                 .map(|&message| Unit::Message(object(*mailbox_id, *folder, message))),
@@ -240,7 +260,6 @@ impl CopySource {
         content: &MessageContent,
         bag: &PropBag,
         versions: Option<&Versions>,
-        guids: &StoreGuids,
         names: &dyn NamedPropMap,
     ) -> Result<(), RopError> {
         let listed = match self.items {
@@ -271,7 +290,7 @@ impl CopySource {
                 )
                 .map_err(fx)?;
             if self.identity == Identity::Send {
-                write_identity(encoder, id, bag, versions, guids, names)?;
+                write_identity(encoder, bag, versions, names)?;
             }
         }
         write_message_props(encoder, bag, &content.props, filter, None, names)?;
@@ -302,19 +321,49 @@ impl RopContext<'_, '_> {
             Some(_) => return Err(RopError::Code(ErrorCode::NOT_SUPPORTED)),
             None => return Err(RopError::Code(ErrorCode::NULL_OBJECT)),
         };
-        if !self.types.contains(DataType::Email) {
-            return Err(RopError::Code(ErrorCode::ACCESS_DENIED));
-        }
+        let (folder_id, node) = folder
+            .id()
+            .and_then(|id| Some((id, id.to_node()?)))
+            .ok_or(ErrorCode::NOT_SUPPORTED)?;
+        self.check_folder_type(node)?;
         self.require_folder_items(folder.mailbox_id, folder.counter)
             .await?;
-        if mail_container(folder.counter).is_none() {
+        let FolderNode::Stored(FolderRef {
+            kind: kind @ (FolderKind::Mailbox | FolderKind::Calendar | FolderKind::AddressBook),
+            id: container,
+        }) = node
+        else {
             return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
-        }
-        let folder_id = folder.id().ok_or(ErrorCode::OBJECT_DELETED)?;
-        let (deletable, fai_deletable) = if flags.contains(FastTransferCopyFlags::MOVE) {
+        };
+        let transfer = if flags.contains(FastTransferCopyFlags::MOVE) {
+            Transfer::Move
+        } else {
+            Transfer::Copy
+        };
+        let view = self.mailbox(folder.mailbox_id).await?;
+        let mut masked = None;
+        let (deletable, fai_deletable) = if transfer == Transfer::Move {
+            let rights = self.view_rights(folder.mailbox_id).await?;
+            let mut deletable = rights.of(node).deletes_items(node)
+                && self
+                    .write_allowed(folder.mailbox_id, folder.counter, ItemWrite::Delete)
+                    .await?;
+            if deletable && kind == FolderKind::Calendar && !rights.sends_as_owner() {
+                masked = self
+                    .container_resources(folder.mailbox_id, DataType::CalendarEvent)
+                    .await?
+                    .filter(|events| {
+                        events.has_access_to_container(
+                            self.request.access_token,
+                            container,
+                            Bitmap::from_iter([Acl::RemoveItems, Acl::ModifyItemsOwn]),
+                        )
+                    })
+                    .map(|events| (rights, events));
+                deletable = masked.is_some();
+            }
             (
-                self.write_allowed(folder.mailbox_id, folder.counter, ItemWrite::Delete)
-                    .await?,
+                deletable,
                 self.write_allowed(folder.mailbox_id, folder.counter, ItemWrite::Associated)
                     .await?,
             )
@@ -325,7 +374,10 @@ impl RopContext<'_, '_> {
         if deletable || fai_deletable {
             ids.reserve(request.message_ids.len());
             for eid in request.message_ids.iter() {
-                let Some(id) = MapiId::from_eid(eid).filter(|id| !id.space.is_folder()) else {
+                let Some(id) = view
+                    .item_id(folder.counter, eid)
+                    .filter(|id| !id.space.is_folder())
+                else {
                     continue;
                 };
                 let id = if id.space != IdSpace::Fai
@@ -333,7 +385,12 @@ impl RopContext<'_, '_> {
                         .message_in_folder(folder.mailbox_id, folder_id, id)
                         .await?
                 {
-                    deletable.then_some(id)
+                    let masked = masked.as_ref().is_some_and(|(rights, events)| {
+                        view.stored_item(folder.counter, id).is_none_or(|event| {
+                            rights.privacy(events, event.id) != EventPrivacy::Public
+                        })
+                    });
+                    (deletable && !masked).then_some(id)
                 } else {
                     id.from_client_fai().filter(|_| fai_deletable)
                 };
@@ -347,6 +404,7 @@ impl RopContext<'_, '_> {
                 mailbox_id: folder.mailbox_id,
                 folder: folder.counter,
                 ids: ids.into_boxed_slice(),
+                transfer,
             },
             filter: None,
             subobjects: Subobjects::Copy,
@@ -529,8 +587,12 @@ impl RopContext<'_, '_> {
             };
             let skipped = listed
                 && match &step {
-                    Err(RopError::Code(ErrorCode::NOT_FOUND | ErrorCode::OBJECT_DELETED)) => true,
-                    Err(RopError::Code(_)) => source.recovery == Recovery::Skip,
+                    Err(RopError::Code(ErrorCode::NOT_FOUND | ErrorCode::OBJECT_DELETED)) => {
+                        !self.move_keeps_item(source).await?
+                    }
+                    Err(RopError::Code(_)) => {
+                        source.recovery == Recovery::Skip && !source.items.is_move()
+                    }
                     _ => false,
                 };
             if !matches!(step, Ok(Step::Written)) && !source.encoder.rollback(checkpoint) {
@@ -549,6 +611,26 @@ impl RopContext<'_, '_> {
             in_progress: u16::try_from(source.cursor).unwrap_or(u16::MAX),
             total: u16::try_from(total).unwrap_or(u16::MAX),
         })
+    }
+
+    async fn move_keeps_item(&mut self, source: &CopySource) -> Result<bool, RopError> {
+        let CopyItems::Messages {
+            mailbox_id,
+            folder,
+            ids,
+            transfer: Transfer::Move,
+        } = &source.items
+        else {
+            return Ok(false);
+        };
+        let item = ids
+            .get(source.cursor)
+            .and_then(|&id| MapiId::from_counter(id))
+            .filter(|id| id.space != IdSpace::Fai);
+        match item.zip(MapiId::from_counter(*folder)) {
+            Some((id, folder)) => self.message_in_folder(*mailbox_id, folder, id).await,
+            None => Ok(false),
+        }
     }
 
     async fn write_copy(
@@ -570,16 +652,11 @@ impl RopContext<'_, '_> {
         let bag = message_bag(message, content, &mailbox, categories);
         let guids = StoreGuids::new(mailbox.exchange.store_instance, message.mailbox_id);
         let versions = match source.identity {
-            Identity::Send => self.copy_cn(&mailbox, message).map(|cn| {
-                let client = self
-                    .loaded_for(message)
-                    .and_then(|loaded| loaded.client.as_ref());
-                Versions::of(client, cn, guids.replica)
-            }),
+            Identity::Send => self.copy_versions(&mailbox, message, &guids).await?,
             Identity::Strip => None,
         };
         let names = AccountNamedProps::new(&mailbox.exchange);
-        source.write(message, content, &bag, versions.as_ref(), &guids, &names)?;
+        source.write(message, content, &bag, versions.as_ref(), &names)?;
         if encoder_charge(&source.encoder) > limit {
             return defer(pending);
         }
@@ -622,6 +699,15 @@ impl RopContext<'_, '_> {
         let Some(id) = message.id().filter(|_| message.path.is_empty()) else {
             return Ok(());
         };
+        if let Some(acknowledged) = message
+            .staged
+            .and_then(|staged| self.staged().message(staged))
+            .and_then(|staged| staged.acknowledged.as_ref())
+        {
+            bag.push_binary(tags::CHANGE_KEY, &acknowledged.change_key);
+            bag.push_binary(tags::PREDECESSOR_CHANGE_LIST, &acknowledged.pcl);
+            return Ok(());
+        }
         let mailbox = self.mailbox(message.mailbox_id).await?;
         let guids = StoreGuids::new(mailbox.exchange.store_instance, message.mailbox_id);
         let versions = if id.space == IdSpace::Fai && message.staged.is_some() {
@@ -641,23 +727,7 @@ impl RopContext<'_, '_> {
                         Err(err) => return Err(err),
                     }
                 }
-                stored => {
-                    let groupware = stored
-                        .and_then(|stored| Some((stored.space.groupware()?, stored.id)))
-                        .zip(self.item_change(message));
-                    match (groupware, self.copy_cn(&mailbox, message)) {
-                        (Some((item, change)), Some(cn)) => {
-                            let client = self.groupware_client(&mailbox, item, change).await?;
-                            Some(Versions::of(client.as_ref(), cn, guids.replica))
-                        }
-                        (_, cn) => cn.map(|cn| {
-                            let client = self
-                                .loaded_for(message)
-                                .and_then(|loaded| loaded.client.as_ref());
-                            Versions::of(client, cn, guids.replica)
-                        }),
-                    }
-                }
+                _ => self.copy_versions(&mailbox, message, &guids).await?,
             }
         };
         if let Some(versions) = versions {
@@ -665,6 +735,30 @@ impl RopContext<'_, '_> {
             bag.push_binary(tags::PREDECESSOR_CHANGE_LIST, &versions.pcl);
         }
         Ok(())
+    }
+
+    async fn copy_versions(
+        &mut self,
+        mailbox: &MailboxView,
+        message: &MessageObject,
+        guids: &StoreGuids,
+    ) -> Result<Option<Versions>, RopError> {
+        let Some(cn) = self.copy_cn(mailbox, message) else {
+            return Ok(None);
+        };
+        let groupware = message
+            .id()
+            .and_then(|id| mailbox.stored_item(message.folder, id))
+            .and_then(|stored| Some((stored.space.groupware()?, stored.id)))
+            .zip(self.item_change(message));
+        if let Some((item, change)) = groupware {
+            let client = self.groupware_client(mailbox, item, change).await?;
+            return Ok(Some(Versions::of(client.as_ref(), cn, guids.replica)));
+        }
+        let client = self
+            .loaded_for(message)
+            .and_then(|loaded| loaded.client.as_ref());
+        Ok(Some(Versions::of(client, cn, guids.replica)))
     }
 
     fn copy_cn(&mut self, mailbox: &MailboxView, message: &MessageObject) -> Option<ChangeNumber> {
@@ -700,16 +794,15 @@ impl RopContext<'_, '_> {
 
 fn write_identity(
     encoder: &mut FxEncoder,
-    id: MapiId,
     bag: &PropBag,
     versions: Option<&Versions>,
-    guids: &StoreGuids,
     names: &dyn NamedPropMap,
 ) -> Result<(), RopError> {
-    let source_key = guids.gid(id.to_client_message()).to_wire();
-    encoder
-        .prop(tags::SOURCE_KEY, &PropValue::Binary(&source_key), names)
-        .map_err(fx)?;
+    if let Some(PropOut::Value(source_key @ PropValue::Binary(_))) = bag.get(tags::SOURCE_KEY) {
+        encoder
+            .prop(tags::SOURCE_KEY, &source_key, names)
+            .map_err(fx)?;
+    }
     if let Some(PropOut::Value(time @ PropValue::Time(_))) = bag.get(tags::LAST_MODIFICATION_TIME) {
         encoder
             .prop(tags::LAST_MODIFICATION_TIME, &time, names)

@@ -1,17 +1,23 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+mod window;
+
 use common::{Server, auth::AccessToken};
 use email::sieve::{
     ingest::SieveScriptIngest,
-    rules::managed::{ManagedActivity, ManagedSieveScript, SaveError},
+    rules::{
+        VacationResponse,
+        managed::{ManagedActivity, ManagedSieveScript, SaveError},
+    },
 };
 use mail_parser::{html_to_text, text_to_html};
 use std::borrow::Cow;
 use trc::AddContext;
+use window::managed_vacation_window;
 
 const MAX_WRITE_ATTEMPTS: usize = 3;
 pub(crate) const MAX_REPLY_LEN: usize = 2048;
@@ -111,6 +117,10 @@ pub(crate) async fn read_vacation(
     else {
         return Ok(None);
     };
+    Ok(Some(vacation_view(vacation, read)))
+}
+
+fn vacation_view(vacation: VacationResponse, read: ReplyRead) -> VacationView {
     let (format, reply) = match read {
         ReplyRead::Convert(preferred) => {
             let (format, reply) = reported_reply(
@@ -122,13 +132,30 @@ pub(crate) async fn read_vacation(
         }
         ReplyRead::Stored => stored_reply(vacation.html_body, vacation.text_body),
     };
-    Ok(Some(VacationView {
+    VacationView {
         active: vacation.is_enabled,
         from: vacation.from_date,
         to: vacation.to_date,
         format,
         reply,
-    }))
+    }
+}
+
+pub(crate) async fn vacation_reply_in_effect(
+    server: &Server,
+    account_id: u32,
+    now: u64,
+) -> trc::Result<Option<VacationView>> {
+    if !vacation_in_effect(server, account_id, now).await? {
+        return Ok(None);
+    }
+    Ok(server
+        .managed_script_read(account_id)
+        .await
+        .caused_by(trc::location!())?
+        .vacation
+        .filter(|vacation| vacation.is_enabled)
+        .map(|vacation| vacation_view(vacation, ReplyRead::Convert(ReplyFormat::Html))))
 }
 
 pub(crate) async fn vacation_in_effect(
@@ -144,18 +171,13 @@ pub(crate) async fn vacation_in_effect(
     {
         return Ok(false);
     }
-    let Some(vacation) = server
-        .managed_script_read(account_id)
+    let Some(window) = managed_vacation_window(server, account_id)
         .await
         .caused_by(trc::location!())?
-        .vacation
     else {
         return Ok(false);
     };
-    if !vacation.is_enabled
-        || vacation.from_date.is_some_and(|from| from > now)
-        || vacation.to_date.is_some_and(|to| now > to)
-    {
+    if !window.contains(now) {
         return Ok(false);
     }
     server

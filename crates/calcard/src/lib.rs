@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -35,6 +35,20 @@ pub enum Entry {
 }
 
 const PRESIZE_BYTES_PER_SLOT: usize = 8;
+const MIN_REPEATED_NAME_BYTES: usize = 64 * 1024;
+
+pub(crate) struct NameBudget(usize);
+
+impl NameBudget {
+    pub(crate) fn take(&mut self, name_len: usize, repeats: usize) -> usize {
+        let allowed = self
+            .0
+            .checked_div(name_len)
+            .map_or(repeats, |available| repeats.min(available));
+        self.0 -= allowed * name_len;
+        allowed
+    }
+}
 
 pub struct Parser<'x> {
     pub(crate) input: &'x [u8],
@@ -45,6 +59,7 @@ pub struct Parser<'x> {
     pub(crate) token_buf: Vec<Token<'x>>,
     pub(crate) last_token_end: usize,
     presize_budget: usize,
+    pub(crate) name_budget: NameBudget,
 }
 
 impl<'x> Parser<'x> {
@@ -58,6 +73,7 @@ impl<'x> Parser<'x> {
             token_buf: Vec::new(),
             last_token_end: usize::MAX,
             presize_budget: input.len() / PRESIZE_BYTES_PER_SLOT,
+            name_budget: NameBudget(input.len().max(MIN_REPEATED_NAME_BYTES)),
         }
     }
 

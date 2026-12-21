@@ -1,13 +1,13 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
     page::{
-        AbKind, Anchor, Page, RowKey, RowRef, Seek, Strategy, Window, display_name, fold, fraction,
-        select, target,
+        AbKind, Anchor, Page, RowKey, RowRef, Seek, Strategy, Window, display_name, fraction,
+        select, sort_cmp, target,
     },
     scan::{
         AbView, Addresses, Detail, DirectoryScan, ScanScope, directory_ref_from_email, visible_key,
@@ -59,7 +59,6 @@ pub struct AbEntry {
     pub mid: MinimalId,
     pub kind: AbKind,
     pub display_name: Box<str>,
-    pub sort_key: Box<str>,
     pub account: Box<str>,
     pub smtp: Box<str>,
     pub proxies: Box<[Box<str>]>,
@@ -111,7 +110,6 @@ impl AbEntry {
 
     fn heap_bytes(&self) -> u64 {
         let texts = self.display_name.len()
-            + self.sort_key.len()
             + self.account.len()
             + self.smtp.len()
             + self.dn.len()
@@ -192,6 +190,10 @@ impl<'x> Book<'x> {
 
     pub fn set_resource_detail(&mut self, detail: ResourceDetail) {
         self.resource_detail = detail;
+    }
+
+    pub fn server_guid(&self) -> &Guid {
+        &self.server_guid
     }
 
     pub fn server(&self) -> &'x Server {
@@ -455,7 +457,9 @@ impl AddressBook {
     }
 
     pub fn from_entries(mut entries: Vec<AbEntry>) -> Self {
-        entries.sort_unstable_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.mid.cmp(&b.mid)));
+        entries.sort_unstable_by(|a, b| {
+            sort_cmp(&a.display_name, &b.display_name).then(a.mid.cmp(&b.mid))
+        });
         AddressBook {
             entries,
             memory: None,
@@ -484,6 +488,15 @@ pub async fn directory_entry(
     access_token: &AccessToken,
     principal: DirectoryRef,
 ) -> trc::Result<Option<AbEntry>> {
+    directory_entry_detail(server, access_token, principal, ResourceDetail::Kind).await
+}
+
+pub async fn directory_entry_detail(
+    server: &Server,
+    access_token: &AccessToken,
+    principal: DirectoryRef,
+    detail: ResourceDetail,
+) -> trc::Result<Option<AbEntry>> {
     let Some(key) = visible_ref(server, access_token, principal).await? else {
         return Ok(None);
     };
@@ -491,7 +504,7 @@ pub async fn directory_entry(
         server,
         &deployment_guid(&server.core.network.server_name),
         &key,
-        ResourceDetail::Kind,
+        detail,
     )
     .await
 }
@@ -612,7 +625,6 @@ pub(crate) async fn entry(
         principal,
         mid,
         kind,
-        sort_key: fold(&display_name).into_boxed_str(),
         display_name,
         account: subject.account_name().into(),
         smtp,

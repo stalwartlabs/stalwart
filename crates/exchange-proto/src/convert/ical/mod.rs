@@ -1,14 +1,19 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 mod alarm;
+mod answers;
+mod attach;
 mod attendees;
+mod carrier;
+mod counter;
 pub mod eas;
 mod forward;
 mod itip;
+mod kept;
 mod meeting;
 mod occurrences;
 mod participation;
@@ -33,7 +38,18 @@ use std::{
 };
 
 pub use alarm::{OccurrenceReminder, set_occurrence_reminder};
-pub use forward::{EventText, ForwardError, Organizer, event_text, forwarded_event, publish};
+pub use answers::{
+    MeetingAnswers, is_exception, is_meeting_attendee, is_received_copy, set_occurrence_answers,
+};
+pub use attach::{
+    AttachError, EventAttachment, EventAttachmentRef, MAX_EVENT_FILES, NewEventAttachment,
+    add_event_attachment, add_event_attachments, event_attachments, find_event_attachment,
+    has_event_attachments, is_mime_type, media_type, remove_event_attachment,
+    replace_event_attachments,
+};
+pub use forward::{
+    EventText, ForwardError, Organizer, event_text, forwarded_event, publish, request,
+};
 pub use occurrences::{EventOccurrence, EventOccurrences, OccurrenceBounds};
 pub use task::{
     Advance, TaskInstance, advance_recurring_todo, completed_copy, is_open_recurring_todo,
@@ -41,9 +57,9 @@ pub use task::{
 };
 
 pub use meeting::{
-    AttendeeLists, AttendeeRole, Invitation, InvitationSpan, Invitee, MeetingRole,
-    event_invitation, event_invitation_span, event_meeting_role, event_response_requested,
-    set_event_attendees, set_event_response_requested,
+    AttendeeLists, AttendeeRole, Invitation, InvitationAttendee, InvitationSpan, Invitee,
+    MeetingRole, event_attendees, event_invitation, event_invitation_span, event_meeting_role,
+    event_response_requested, set_event_attendees, set_event_response_requested,
 };
 
 use crate::{
@@ -51,20 +67,24 @@ use crate::{
     convert::{
         ConvertError,
         blob::AppointmentRecur,
-        context::{AddressResolver, ConvertOptions, NoDirectory},
+        context::{AddressResolver, ConvertOptions, NoDirectory, SubjectSource},
+        mime::names_title,
         model::{MessageContent, PatchReport, PropBag},
         tags,
     },
-    mapi::prop::{OwnedPropValue, PropId, PropKeyRef},
+    mapi::prop::{OwnedPropValue, PropId, PropKey, PropKeyRef},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecurrenceId(pub Timestamp);
 
+pub use counter::{CounterProposal, event_counter_proposal, meeting_proposal, proposal_zone};
 pub use itip::MeetingMessage;
+pub use kept::{KeptLimits, KeptOccurrences, PersonalData};
 pub use participation::{
-    MeetingProgress, ParticipationError, force_reply, has_recorded_reply, invited_address,
-    meeting_progress, set_meeting_state, set_participation,
+    MeetingProgress, ParticipationError, force_reply, force_update, has_recorded_reply,
+    invited_address, meeting_progress, response_component, set_comment, set_meeting_state,
+    set_participation,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +100,13 @@ pub enum IndexedInstance {
     Deleted,
     OutOfRange,
     NotRecurring,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendState {
+    Draft,
+    Sent,
+    Unrecorded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,28 +164,37 @@ pub fn event_to_message(
     resolver: &impl AddressResolver,
     opts: &ConvertOptions<'_>,
 ) -> Result<MessageContent, ConvertError> {
-    event_to_message_inner(ical, instance, EventParts::ALL, resolver, opts)
+    event_to_message_inner(
+        ical,
+        instance,
+        EventParts::ALL,
+        SendState::Unrecorded,
+        resolver,
+        opts,
+    )
 }
 
 pub fn event_parts_to_message(
     ical: &ICalendar,
     instance: Option<RecurrenceId>,
     parts: EventParts,
+    send: SendState,
     resolver: &impl AddressResolver,
     opts: &ConvertOptions<'_>,
 ) -> Result<MessageContent, ConvertError> {
-    event_to_message_inner(ical, instance, parts, resolver, opts)
+    event_to_message_inner(ical, instance, parts, send, resolver, opts)
 }
 
 fn event_to_message_inner(
     ical: &ICalendar,
     instance: Option<RecurrenceId>,
     parts: EventParts,
+    send: SendState,
     resolver: &dyn AddressResolver,
     _opts: &ConvertOptions<'_>,
 ) -> Result<MessageContent, ConvertError> {
     let series = series::Series::new(ical).ok_or(ConvertError::Unsupported)?;
-    to_message::event(&series, instance, parts, resolver)
+    to_message::event(&series, instance, parts, send, resolver)
 }
 
 pub fn event_mime_text(ical: &ICalendar) -> String {
@@ -191,6 +227,12 @@ pub fn event_override_ical(ical: &ICalendar, instance: RecurrenceId) -> Option<I
 }
 
 fn override_ical(ical: &ICalendar, keep: usize) -> Option<ICalendar> {
+    let mut single = ical.clone();
+    keep_event(&mut single, keep).then_some(single)
+}
+
+#[must_use]
+fn keep_event(ical: &mut ICalendar, keep: usize) -> bool {
     let others = ical
         .components
         .iter()
@@ -200,8 +242,7 @@ fn override_ical(ical: &ICalendar, keep: usize) -> Option<ICalendar> {
         })
         .filter_map(|(index, _)| u32::try_from(index).ok())
         .collect::<Vec<_>>();
-    let mut single = ical.clone();
-    single.remove_component_ids(&others).then_some(single)
+    ical.remove_component_ids(&others)
 }
 
 pub fn is_event_override(ical: &ICalendar, instance: RecurrenceId) -> bool {
@@ -233,7 +274,7 @@ pub fn event_recurrence(ical: &ICalendar) -> Option<AppointmentRecur> {
     let master = series
         .component(series.master?)
         .filter(|master| master.is_recurrent())?;
-    to_message::appointment_recur(&series, master, &series.span(master)?)
+    to_message::appointment_pattern(&series, &series.span(master)?)
 }
 
 pub fn event_times(
@@ -295,11 +336,11 @@ pub fn event_instance_at(ical: &ICalendar, index: usize) -> IndexedInstance {
     let Some(series) = series::Series::new(ical).filter(series::Series::is_recurring) else {
         return IndexedInstance::NotRecurring;
     };
-    match series.nth_instance(index) {
-        Some(id) if series.excluded(id) => IndexedInstance::Deleted,
-        Some(id) => IndexedInstance::Instance(id),
-        None => IndexedInstance::OutOfRange,
-    }
+    series.instance_at(index)
+}
+
+pub fn event_original_start(ical: &ICalendar, instance: RecurrenceId) -> Timestamp {
+    series::Series::new(ical).map_or(instance.0, |series| series.original_instant(instance))
 }
 
 pub fn patch_event_from_message(
@@ -349,8 +390,27 @@ pub fn meeting_instance(props: &PropBag) -> Result<Option<RecurrenceId>, Convert
     itip::instance_start(props).map(|start| start.map(RecurrenceId))
 }
 
-pub fn meeting_response_status(props: &PropBag) -> Option<ICalendarParticipationStatus> {
-    itip::response_status(props)
+pub fn meeting_names_occurrence(props: &PropBag) -> bool {
+    itip::names_occurrence(props)
+}
+
+pub fn meeting_instance_date(props: &PropBag) -> Option<Date> {
+    itip::unresolved_instance_date(props)
+}
+
+pub fn meeting_occurrence(ical: &ICalendar, date: Date) -> Option<RecurrenceId> {
+    series::Series::new(ical)?.occurrence_on(date)
+}
+
+pub fn carried_occurrence(ical: &ICalendar, id: RecurrenceId) -> RecurrenceId {
+    series::Series::new(ical).map_or(id, |series| series_occurrence(&series, id))
+}
+
+fn series_occurrence(series: &series::Series<'_>, id: RecurrenceId) -> RecurrenceId {
+    if series.find_override(id).is_some() || series.is_instance(id) {
+        return id;
+    }
+    series.carrier_instance(id.0).unwrap_or(id)
 }
 
 pub fn meeting_to_itip(
@@ -359,8 +419,10 @@ pub fn meeting_to_itip(
     content: &MessageContent,
     sender: &str,
     resolver: &dyn AddressResolver,
+    occurrence: Option<RecurrenceId>,
+    stored: Option<&ICalendar>,
 ) -> Result<(), ConvertError> {
-    itip::to_itip(ical, message, content, sender, resolver)
+    itip::to_itip(ical, message, content, sender, resolver, occurrence, stored)
 }
 
 pub fn zone_definition_blob(tz: Tz, year: i16) -> Vec<u8> {
@@ -372,8 +434,9 @@ pub fn zone_definition_blob(tz: Tz, year: i16) -> Vec<u8> {
 pub fn task_to_message(
     ical: &ICalendar,
     _opts: &ConvertOptions<'_>,
+    zone: Tz,
 ) -> Result<MessageContent, ConvertError> {
-    task::task_message(ical)
+    task::task_message(ical, zone)
 }
 
 pub fn has_unmapped_task_recurrence(ical: &ICalendar) -> bool {
@@ -384,8 +447,9 @@ pub fn patch_task_from_message(
     ical: &mut ICalendar,
     changes: &PropBag,
     _opts: &ConvertOptions<'_>,
+    zone: Tz,
 ) -> Result<PatchReport, ConvertError> {
-    task::patch_task(ical, changes, Timestamp::now())
+    task::patch_task(ical, changes, Timestamp::now(), zone)
 }
 
 pub(crate) fn method_class(
@@ -396,8 +460,7 @@ pub(crate) fn method_class(
         None | Some(ICalendarMethod::Publish) => Some(props::CLASS_APPOINTMENT),
         Some(ICalendarMethod::Request | ICalendarMethod::Add) => Some(props::CLASS_REQUEST),
         Some(ICalendarMethod::Cancel) => Some(props::CLASS_CANCELED),
-        Some(ICalendarMethod::Counter) => Some(props::CLASS_RESP_TENT),
-        Some(ICalendarMethod::Reply) => Some(match partstat {
+        Some(ICalendarMethod::Reply | ICalendarMethod::Counter) => Some(match partstat {
             Some(ICalendarParticipationStatus::Accepted) => props::CLASS_RESP_POS,
             Some(ICalendarParticipationStatus::Declined) => props::CLASS_RESP_NEG,
             _ => props::CLASS_RESP_TENT,
@@ -406,7 +469,11 @@ pub(crate) fn method_class(
     }
 }
 
-pub fn calendar_part_class(method: &str, calendar: Option<&str>) -> Option<&'static str> {
+pub fn calendar_part_class(
+    method: &str,
+    calendar: Option<&str>,
+    sender: Option<&str>,
+) -> Option<&'static str> {
     let method = hashify::map_ignore_case!(method.trim().as_bytes(), ICalendarMethod,
         "PUBLISH" => ICalendarMethod::Publish,
         "REQUEST" => ICalendarMethod::Request,
@@ -417,13 +484,13 @@ pub fn calendar_part_class(method: &str, calendar: Option<&str>) -> Option<&'sta
         "COUNTER" => ICalendarMethod::Counter,
         "DECLINECOUNTER" => ICalendarMethod::Declinecounter,
     )?;
-    if *method != ICalendarMethod::Reply {
-        return method_class(Some(method), None);
+    match method {
+        ICalendarMethod::Reply | ICalendarMethod::Counter => Some(reply_class(calendar, sender)),
+        _ => method_class(Some(method), None),
     }
-    Some(reply_class(calendar))
 }
 
-pub(crate) fn merge_meeting_props(calendar: &str, bag: &mut PropBag) {
+pub(crate) fn merge_meeting_props(calendar: &str, subject: SubjectSource, bag: &mut PropBag) {
     let Ok(ical) = ICalendar::parse(calendar) else {
         return;
     };
@@ -437,24 +504,64 @@ pub(crate) fn merge_meeting_props(calendar: &str, bag: &mut PropBag) {
             .and_then(|main| series.recurrence_id(main)),
     };
     let parts = EventParts::RECURRENCE | EventParts::TIME_ZONES | EventParts::RECIPIENTS;
-    let Ok(content) = to_message::event(&series, instance, parts, &NoDirectory) else {
+    let Ok(content) = to_message::event(
+        &series,
+        instance,
+        parts,
+        SendState::Unrecorded,
+        &NoDirectory,
+    ) else {
         return;
     };
+    let prefix = match subject {
+        SubjectSource::MeetingTitle => title_prefix(bag, &content.props),
+        SubjectSource::Mail => None,
+    };
+    if let Some(prefix) = prefix {
+        bag.set(
+            PropKey::tag(tags::SUBJECT_PREFIX),
+            OwnedPropValue::Unicode(prefix.into()),
+        );
+    }
     for (key, value) in content.props.into_entries() {
         let carried = match key.as_ref() {
             PropKeyRef::Lid { .. } => true,
-            PropKeyRef::Tag(id) => MEETING_MESSAGE_TAGS.contains(&id),
+            PropKeyRef::Tag(id) => {
+                MEETING_MESSAGE_TAGS.contains(&id) || (prefix.is_some() && TITLE_TAGS.contains(&id))
+            }
             PropKeyRef::Name { .. } => false,
         };
         if carried {
             bag.set(key, value);
         }
     }
+    if prefix.is_some_and(|prefix| !prefix.is_empty())
+        && let Some(subject) = bag.composed_subject().map(Cow::into_owned)
+    {
+        bag.set(
+            PropKey::tag(tags::SUBJECT),
+            OwnedPropValue::Unicode(subject.into()),
+        );
+    }
     if instance.is_some() {
         for lid in [props::IS_EXCEPTION, props::IS_RECURRING] {
             bag.set(lid.key(), OwnedPropValue::Bool(true));
         }
     }
+}
+
+fn title_prefix(mail: &PropBag, event: &PropBag) -> Option<&'static str> {
+    mail.text(tags::INTERNET_MESSAGE_ID)?;
+    let subject = mail.text(tags::SUBJECT)?;
+    let title = event.text(tags::SUBJECT)?;
+    let (prefix, title) = match mail.text(tags::MESSAGE_CLASS)? {
+        props::CLASS_REQUEST => ("", title),
+        props::CLASS_CANCELED if subject != title => title
+            .strip_prefix(props::CANCELED_PREFIX)
+            .map_or((props::CANCELED_PREFIX, title), |title| ("", title)),
+        _ => return None,
+    };
+    names_title(subject, title).then_some(prefix)
 }
 
 const MEETING_MESSAGE_TAGS: [PropId; 4] = [
@@ -464,20 +571,27 @@ const MEETING_MESSAGE_TAGS: [PropId; 4] = [
     props::REPLY_REQUESTED,
 ];
 
+const TITLE_TAGS: [PropId; 2] = [tags::SUBJECT, tags::NORMALIZED_SUBJECT];
+
 pub const REPLY_CLASSES: [&str; 3] = [
     props::CLASS_RESP_POS,
     props::CLASS_RESP_TENT,
     props::CLASS_RESP_NEG,
 ];
 
-pub fn reply_class(calendar: Option<&str>) -> &'static str {
-    let ical = calendar.and_then(|text| ICalendar::parse(text).ok());
-    let partstat = ical.as_ref().and_then(|ical| {
-        ical.components
-            .iter()
-            .filter(|component| component.component_type.is_event_or_todo())
-            .find_map(to_message::partstat)
-    });
+pub fn reply_class(calendar: Option<&str>, sender: Option<&str>) -> &'static str {
+    match calendar.and_then(|text| ICalendar::parse(text).ok()) {
+        Some(ical) => parsed_reply_class(&ical, sender),
+        None => props::CLASS_RESP_TENT,
+    }
+}
+
+pub fn parsed_reply_class(ical: &ICalendar, sender: Option<&str>) -> &'static str {
+    let partstat = ical
+        .components
+        .iter()
+        .filter(|component| component.component_type.is_event_or_todo())
+        .find_map(|component| to_message::sender_partstat(component, sender));
     method_class(Some(&ICalendarMethod::Reply), partstat).unwrap_or(props::CLASS_RESP_TENT)
 }
 

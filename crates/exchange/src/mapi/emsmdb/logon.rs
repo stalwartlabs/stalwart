@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -75,7 +75,7 @@ const DELEGATE_REPLICA_LIMIT: usize = MAX_FOREIGN_REPLICAS / 2;
 const SECONDS_PER_DAY: i64 = 86_400;
 const ZERO_EID: Eid = Eid::from_le_u64(0);
 const ZERO_REPLID: ReplId = ReplId(0);
-const ZERO_REPL_GUID: ReplGuid = ReplGuid(Guid([0; 16]));
+pub(super) const ZERO_REPL_GUID: ReplGuid = ReplGuid(Guid([0; 16]));
 const ZERO_LONG_TERM_ID: LongTermId = LongTermId {
     gid: Gid {
         guid: ZERO_REPL_GUID,
@@ -447,6 +447,25 @@ impl RopContext<'_, '_> {
         self.respond(rop, index, &LongTermIdFromIdResponse { long_term_id })
     }
 
+    pub(super) async fn register_replica(
+        &mut self,
+        mailbox_id: u32,
+        guid: [u8; 16],
+    ) -> trc::Result<Option<u16>> {
+        let limit = if self.request.access_token.is_account_id(mailbox_id) {
+            MAX_FOREIGN_REPLICAS
+        } else {
+            DELEGATE_REPLICA_LIMIT
+        };
+        let replid = self
+            .request
+            .server
+            .register_exchange_replica(mailbox_id, guid, limit)
+            .await?;
+        self.invalidate_mailbox();
+        Ok(replid)
+    }
+
     pub async fn id_from_long_term_id(
         &mut self,
         rop: &DecodedRop<'_>,
@@ -464,19 +483,14 @@ impl RopContext<'_, '_> {
             let replid = match mailbox.exchange.replica_id(&guid) {
                 Some(replid) => replid,
                 None => {
-                    let (limit, exhausted) = if self.request.access_token.is_account_id(mailbox.id)
-                    {
-                        (MAX_FOREIGN_REPLICAS, ErrorCode::PARAMETER_OVERFLOW)
+                    let exhausted = if self.request.access_token.is_account_id(mailbox.id) {
+                        ErrorCode::PARAMETER_OVERFLOW
                     } else {
-                        (DELEGATE_REPLICA_LIMIT, ErrorCode::NOT_FOUND)
+                        ErrorCode::NOT_FOUND
                     };
-                    let registered = self
-                        .request
-                        .server
-                        .register_exchange_replica(mailbox.id, guid, limit)
-                        .await?;
-                    self.invalidate_mailbox();
-                    registered.ok_or(exhausted)?
+                    self.register_replica(mailbox.id, guid)
+                        .await?
+                        .ok_or(exhausted)?
                 }
             };
             Eid::new(ReplId(replid), gid.counter)

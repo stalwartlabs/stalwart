@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -9,10 +9,9 @@ use crate::{
     ews::{
         bulk::BulkRecord,
         types::{
-            generated::GroupSummary,
             ids::ItemId,
             item::Item,
-            value::{EwsValue, M, T},
+            value::{M, T},
         },
     },
     xml::XmlWriter,
@@ -120,7 +119,6 @@ impl ResponseMessage for UploadItemsMessage<'_> {
 pub struct GroupedItems<'x> {
     pub group_index: Cow<'x, str>,
     pub items: Vec<Item<'x>>,
-    pub group_summary: Option<GroupSummary<'x>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,9 +153,6 @@ impl ResponseMessage for FindItemMessage<'_> {
                     w.start(T, "GroupedItems");
                     w.leaf(T, "GroupIndex", &group.group_index);
                     write_items(w, T, &group.items);
-                    if let Some(summary) = &group.group_summary {
-                        summary.write(w, "GroupSummary");
-                    }
                     w.end(T, "GroupedItems");
                 }
                 w.end(T, "Groups");

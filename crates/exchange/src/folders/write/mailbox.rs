@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -144,7 +144,7 @@ pub(super) async fn sync_issues(
     }))
 }
 
-async fn special_mailbox(
+pub(super) async fn special_mailbox(
     server: &Server,
     access_token: &AccessToken,
     account_id: u32,
@@ -191,7 +191,7 @@ async fn special_mailbox(
                             .into_err()
                             .account_id(account_id)
                             .document_id(created)
-                            .details("MAPI logon kept a duplicate Sync Issues mailbox")
+                            .details("Kept a duplicate special mailbox")
                             .caused_by(trc::location!())
                     );
                 }

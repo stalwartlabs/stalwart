@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -64,7 +64,7 @@ pub(crate) async fn queued_message_set(
     set.fail_all_create("Queued messages cannot be created");
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let tenant_id = set.access_token.tenant_id();
@@ -80,7 +80,7 @@ pub(crate) async fn queued_message_set(
         };
         let archived_message = archive.to_unarchived::<Message>()?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if tenant_id.is_some_and(|tenant_id| !archived_message.inner.has_tenant(tenant_id)) {
@@ -264,7 +264,7 @@ pub(crate) async fn queued_message_set(
         };
 
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if tenant_id.is_some_and(|tenant_id| !message.message.has_tenant(tenant_id)) {
@@ -305,7 +305,7 @@ pub(crate) async fn queued_message_get(
     };
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let tenant_id = get.access_token.tenant_id();
@@ -320,7 +320,7 @@ pub(crate) async fn queued_message_get(
         };
         let message_in = message_archive.unarchive::<Message>()?;
         // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         if tenant_id.is_some_and(|tenant_id| !message_in.has_tenant(tenant_id)) {
@@ -347,7 +347,7 @@ pub(crate) async fn queued_message_query(
     let mut filter_to = None;
 
     // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL
     #[cfg(feature = "enterprise")]
     let tenant_id = req.access_token.tenant_id();
@@ -470,7 +470,7 @@ pub(crate) async fn queued_message_query(
 
         match tenant_id {
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Some(tenant_id) => {
@@ -550,7 +550,7 @@ pub(crate) async fn queued_message_query(
         let mut entries = Vec::new();
         match tenant_id {
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             Some(tenant_id) => {
@@ -687,7 +687,7 @@ fn queue_event_key(queue_name: QueueName, due: u64, queue_id: u64) -> ValueKey<V
 }
 
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 async fn iterate_tenant_messages(

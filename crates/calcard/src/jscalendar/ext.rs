@@ -1,10 +1,16 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::jscalendar::{JSCalendarId, JSCalendarProperty, JSCalendarType, JSCalendarValue, Uuid5};
+use crate::{
+    common::jsprop::{
+        ordered::SCAN_LIMIT,
+        patch::{PatchIndex, pointer_key},
+    },
+    jscalendar::{JSCalendarId, JSCalendarProperty, JSCalendarType, JSCalendarValue, Uuid5},
+};
 use jmap_tools::{JsonPointer, JsonPointerItem, Key, Map, Value};
 use std::{
     mem::{self, discriminant},
@@ -52,6 +58,13 @@ pub(crate) trait JSCalendarObjectExt<'x, I: JSCalendarId, B: JSCalendarId> {
 
 pub(crate) trait JSCalendarValueExt<I: JSCalendarId>: Sized {
     fn apply_jsprop(&mut self, pointer: &[JsonPointerItem<JSCalendarProperty<I>>], patch: Self);
+    fn apply_jsprops(&mut self, patches: Vec<(JsonPointer<JSCalendarProperty<I>>, Self)>);
+    fn apply_indexed_jsprop(
+        &mut self,
+        index: &mut PatchIndex,
+        pointer: &[JsonPointerItem<JSCalendarProperty<I>>],
+        patch: Self,
+    );
 }
 
 pub trait JSCalendarPatch {
@@ -267,14 +280,55 @@ impl<I: JSCalendarId, B: JSCalendarId> JSCalendarValueExt<I>
         if obj.iter().any(|(key, _)| key.matches_pointer_item(last)) {
             return;
         }
-        let key = match last {
-            JsonPointerItem::Key(key) => key.clone(),
-            JsonPointerItem::Number(number) => Key::Owned(number.to_string()),
-            JsonPointerItem::Root | JsonPointerItem::Wildcard | JsonPointerItem::Invalid(_) => {
-                return;
+        if let Some(key) = pointer_key(last) {
+            obj.insert_unchecked(key, patch);
+        }
+    }
+
+    fn apply_jsprops(&mut self, patches: Vec<(JsonPointer<JSCalendarProperty<I>>, Self)>) {
+        if patches.len() <= SCAN_LIMIT {
+            for (pointer, patch) in patches {
+                self.apply_jsprop(pointer.as_slice(), patch);
             }
+        } else {
+            let mut index = PatchIndex::default();
+            for (pointer, patch) in patches {
+                self.apply_indexed_jsprop(&mut index, pointer.as_slice(), patch);
+            }
+        }
+    }
+
+    fn apply_indexed_jsprop(
+        &mut self,
+        mut index: &mut PatchIndex,
+        pointer: &[JsonPointerItem<JSCalendarProperty<I>>],
+        patch: Self,
+    ) {
+        let (Some((last, parents)), false) = (pointer.split_last(), patch.is_null()) else {
+            return;
         };
-        obj.insert_unchecked(key, patch);
+        let mut current = self;
+        for item in parents {
+            let Value::Object(obj) = current else {
+                return;
+            };
+            let Some(position) = index.position(obj.as_vec(), item) else {
+                return;
+            };
+            let Some((_, next)) = obj.as_mut_vec().get_mut(position) else {
+                return;
+            };
+            current = next;
+            index = index.child(position);
+        }
+        let Value::Object(obj) = current else {
+            return;
+        };
+        if index.position(obj.as_vec(), last).is_none()
+            && let Some(key) = pointer_key(last)
+        {
+            obj.insert_unchecked(key, patch);
+        }
     }
 }
 

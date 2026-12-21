@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -88,6 +88,15 @@ impl GroupwareFields for CalendarFieldSet {
         if self.has(CalendarFieldSet::PARENT) {
             item.item.parent_folder_id = Some(events.parent_id(loaded));
         }
+        if self.has(CalendarFieldSet::EFFECTIVE_RIGHTS) {
+            item.item.effective_rights = Some(events.effective_rights(loaded));
+        }
+        if self.has(CalendarFieldSet::HAS_ATTACHMENTS) {
+            item.item.has_attachments = Some(!loaded.files.is_empty());
+        }
+        if self.has(CalendarFieldSet::ATTACHMENTS) {
+            item.item.attachments = events.file_list(loaded);
+        }
         if let Some(occurrences) = loaded.occurrences.as_deref() {
             let info = |occurrence: &EventOccurrence| OccurrenceInfo {
                 item_id: Some(events.occurrence_id(
@@ -97,7 +106,7 @@ impl GroupwareFields for CalendarFieldSet {
                 )),
                 start: Some(utc(occurrence.start.as_second())),
                 end: Some(utc(occurrence.end.as_second())),
-                original_start: Some(utc(occurrence.instance.0.as_second())),
+                original_start: Some(utc(occurrence.original.as_second())),
             };
             let calendar = &mut item.calendar;
             if self.has(CalendarFieldSet::FIRST_OCCURRENCE) {

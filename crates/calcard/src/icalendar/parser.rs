@@ -1,12 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
 use super::*;
 use crate::{
-    Entry, Parser, StopChar, Token,
+    Entry, NameBudget, Parser, StopChar, Token,
     common::{
         CalendarScale, Encoding, PartialDateTime,
         decode::{Decoded, ValueDecoder},
@@ -17,7 +17,11 @@ use crate::{
     icalendar::{ICalendarDay, ICalendarWeekday},
 };
 use smallvec::{SmallVec, smallvec};
-use std::{iter::Peekable, mem::take, slice::Iter};
+use std::{
+    iter::Peekable,
+    mem::{replace, take},
+    slice::Iter,
+};
 
 const EMPTY_CALENDAR_LINE: &str = "BEGIN:VCALENDAR";
 const COMPONENT_CAPACITY: usize = 4;
@@ -272,20 +276,28 @@ struct ParamValues {
 }
 
 impl ParamValues {
-    fn push(&mut self, kind: &ParamKind, token: Token<'_>, params: &mut Params) {
+    fn push(
+        &mut self,
+        kind: &ParamKind,
+        token: Token<'_>,
+        params: &mut Params,
+        name_budget: &mut NameBudget,
+    ) {
         self.count += 1;
         match kind {
             ParamKind::Known(name) => params.push_known(name, token),
             ParamKind::Charset => params.charset = Some(token.into_string()),
             ParamKind::Encoding => params.encoding = Encoding::parse(token.text.as_ref()),
-            ParamKind::Other(name) => {
-                if let Some(value) = self.last_other.replace(token.into_string()) {
+            ParamKind::Other(name) => match &mut self.last_other {
+                None => self.last_other = Some(token.into_string()),
+                Some(last) if name_budget.take(name.as_str().len(), 1) == 1 => {
                     params.params.push(ICalendarParameter::new(
                         name.clone(),
-                        ICalendarParameterValue::Text(value),
+                        ICalendarParameterValue::Text(replace(last, token.into_string())),
                     ));
                 }
-            }
+                Some(_) => {}
+            },
             ParamKind::Pending => {}
         }
     }
@@ -590,7 +602,7 @@ impl Parser<'_> {
                                 if buffered {
                                     self.token_buf.push(token);
                                 } else {
-                                    values.push(&kind, token, params);
+                                    values.push(&kind, token, params, &mut self.name_budget);
                                 }
                             }
                             None => {
@@ -634,18 +646,23 @@ impl Parser<'_> {
                 }
             }
             ParamKind::Other(name) => {
-                if self.token_buf.is_empty() {
-                    params
-                        .params
-                        .push(ICalendarParameter::new(name, ICalendarParameterValue::Null));
-                } else {
-                    params.params.extend(self.token_buf.drain(..).map(|token| {
-                        ICalendarParameter::new(
-                            name.clone(),
-                            ICalendarParameterValue::Text(token.into_string()),
-                        )
-                    }));
-                }
+                let repeats = self
+                    .name_budget
+                    .take(name.as_str().len(), self.token_buf.len().saturating_sub(1));
+                let mut values = self
+                    .token_buf
+                    .drain(..)
+                    .map(|token| ICalendarParameterValue::Text(token.into_string()));
+                params.params.extend(
+                    values
+                        .by_ref()
+                        .take(repeats)
+                        .map(|value| ICalendarParameter::new(name.clone(), value)),
+                );
+                params.params.push(ICalendarParameter::new(
+                    name,
+                    values.next().unwrap_or(ICalendarParameterValue::Null),
+                ));
             }
             ParamKind::Pending => {}
         }

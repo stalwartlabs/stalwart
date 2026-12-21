@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -87,6 +87,7 @@ impl<T: SessionStream> Session<T> {
 
         // Build RCPT
         let default_domain = &self.server.core.email.default_domain_name;
+        let received: Box<str> = to.address.as_ref().into();
         let address = if to.address.eq_ignore_ascii_case(POSTMASTER) && !default_domain.is_empty() {
             format!("{POSTMASTER}@{default_domain}")
         } else {
@@ -99,6 +100,7 @@ impl<T: SessionStream> Session<T> {
             address,
             flags: to.flags,
             dsn_info: to.orcpt.map(|e| e.into_owned()),
+            received,
         };
 
         if self.data.rcpt_to.contains(&rcpt) {
@@ -230,6 +232,7 @@ impl<T: SessionStream> Session<T> {
                 if !self.data.rcpt_to.contains(&new_addr) {
                     new_addr.flags = orig_addr.flags;
                     new_addr.dsn_info = orig_addr.dsn_info;
+                    new_addr.received = orig_addr.received;
                     new_addr.mark_rewritten(orig_addr.address_lcase);
                     self.data.rcpt_to.push(new_addr);
                 } else {
@@ -436,6 +439,7 @@ impl<T: SessionStream> Session<T> {
                 };
                 if member_addr != list_addr {
                     member_addr.dsn_info = Some(list_received.to_string());
+                    member_addr.received = list_addr.received.clone();
                     member_addr.flags =
                         (list_addr.flags & !RCPT_NOTIFY_MASK) | RCPT_NOTIFY_NEVER | RCPT_REWRITTEN;
                     expanded.push(member_addr);

@@ -1,12 +1,19 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{FolderKind, account::bump_objects_epoch, object::StoredPlacement};
+use super::{
+    FolderKind,
+    account::bump_objects_epoch,
+    object::{StoredAlias, StoredPlacement},
+};
 use crate::cache::ExchangeCacheFetch;
-use common::{Server, cache::exchange::FolderKey};
+use common::{
+    Server,
+    cache::exchange::{FolderKey, ItemKey},
+};
 use store::write::{BatchBuilder, metadata::ExchangeClass};
 use trc::AddContext;
 use types::collection::Collection;
@@ -22,7 +29,7 @@ pub struct GroupwareAlias {
     pub kind: GroupwareKind,
     pub container: u32,
     pub document_id: u32,
-    pub item: u32,
+    pub key: ItemKey,
 }
 
 impl GroupwareKind {
@@ -76,9 +83,12 @@ pub async fn set_groupware_alias(
         .with_document(alias.document_id)
         .set(
             ExchangeClass::Alias,
-            StoredPlacement {
-                container: alias.container,
-                item: alias.item,
+            StoredAlias {
+                placement: StoredPlacement {
+                    container: alias.container,
+                    item: alias.key.item,
+                },
+                replid: alias.key.replid,
             }
             .serialize(),
         );

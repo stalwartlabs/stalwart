@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -11,7 +11,7 @@ use super::{
     mail_search::MailSearch,
     response::{EasResponse, MAX_RESPONSE_BYTES},
     search::{MAX_MAIL_RESULTS, mail_options, range_len, respond, truncation_limit},
-    sync::groupware::{GroupwareTarget, load_item, render_context},
+    sync::groupware::{GroupwareKind, GroupwareTarget, load_item, render_context},
 };
 use crate::folders::FolderNode;
 use common::Server;
@@ -91,8 +91,15 @@ pub async fn groupware_search(
             }
             let size = hit.size as usize;
             budget = budget.saturating_sub(charge.map_or(size, |limit| size.min(limit)));
-            if let Some(item) =
-                load_item(server, ctx.account_id, kind, hit.document_id, body).await?
+            if let Some(item) = load_item(
+                server,
+                ctx.account_id,
+                kind,
+                scope.target.container_id,
+                hit.document_id,
+                body,
+            )
+            .await?
             {
                 let server_id = ctx.server_id(scope.target.container_id, hit.document_id);
                 items.push((server_id, item));
@@ -102,7 +109,7 @@ pub async fn groupware_search(
     let context = if items.is_empty() {
         None
     } else {
-        Some(render_context(server, ctx.account_id, ctx.version).await?)
+        Some(render_context(server, ctx, kind == GroupwareKind::Tasks).await?)
     };
     let collection_id = ctx.collection_id(scope.node);
     let results: Vec<SearchResult<'_>> = context

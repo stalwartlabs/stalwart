@@ -1,13 +1,14 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 use super::{
     early_reply::NewMeeting,
+    event_files::{FilesError, StagedFiles},
     load::{MAX_DECODED, convert_error, convert_options},
-    meeting_copy::replaced_attendee_item,
+    meeting_copy::{Replaced, replaced_attendee_item},
     object_row::is_category,
     save::{SaveMode, SaveTarget, Saved},
 };
@@ -30,19 +31,19 @@ use crate::{
         },
         ids::{ChangeSpace, IdSpace, MapiId},
     },
-    store::{FolderKind, FolderRef, alias::GroupwareKind},
+    store::{FolderKind, FolderRef, alias::GroupwareKind, named::AccountNamedProps},
 };
-use calcard::icalendar::{ICalendar, ICalendarParticipationStatus};
+use calcard::{common::timezone::Tz, icalendar::ICalendar};
 use exchange_proto::{
     convert::{
         BlobLimits,
         blob::TaskRecur,
         context::ConvertOptions,
         ical::{
-            drop_unscheduled_event_draft, has_recorded_reply, has_unmapped_task_recurrence,
-            meeting_response_status, meeting_uid, patch_event_from_message,
-            patch_task_from_message, recipients_changed, set_attendees_from_recipients,
-            set_participation,
+            AttachError, KeptLimits, MeetingAnswers, drop_unscheduled_event_draft,
+            has_unmapped_task_recurrence, is_meeting_attendee, is_received_copy, meeting_uid,
+            patch_event_from_message, patch_task_from_message, recipients_changed,
+            set_attendees_from_recipients,
         },
         mime::{BodySource, source_html, source_text},
         model::{AttachData, MessageContent, PropBag as ContentBag},
@@ -53,7 +54,9 @@ use exchange_proto::{
     },
     mapi::{
         ErrorCode,
-        prop::{OwnedPropValue, PropId, PropKey, PropKeyRef, sets::PSETID_TASK, tags},
+        prop::{
+            NamedPropMap, OwnedPropValue, PropId, PropKey, PropKeyRef, sets::PSETID_TASK, tags,
+        },
     },
 };
 use groupware::{
@@ -99,6 +102,8 @@ struct Written {
     id: MapiId,
     origin: Option<u64>,
     change: Option<u64>,
+    restored: bool,
+    unchanged: bool,
 }
 
 impl Written {
@@ -107,6 +112,8 @@ impl Written {
             id,
             origin: Some(origin),
             change,
+            restored: false,
+            unchanged: true,
         }
     }
 }
@@ -171,10 +178,11 @@ impl CalendarItem {
         ical: &mut ICalendar,
         changes: &ContentBag,
         opts: &ConvertOptions<'_>,
+        zone: Tz,
     ) -> Result<(), RopError> {
         match self {
             CalendarItem::Event => patch_event_from_message(ical, None, changes, opts),
-            CalendarItem::Task => patch_task_from_message(ical, changes, opts),
+            CalendarItem::Task => patch_task_from_message(ical, changes, opts, zone),
         }
         .map_err(convert_error)?;
         Ok(())
@@ -202,17 +210,25 @@ impl Edited {
         }
     }
 
-    fn changes(&self, staged: &ContentBag, stored: &ContentBag) -> Result<ContentBag, RopError> {
+    fn changes(
+        &self,
+        staged: &ContentBag,
+        stored: &ContentBag,
+        named: &impl NamedPropMap,
+    ) -> Result<ContentBag, RopError> {
         let mut changes = ContentBag::new();
         for (key, value) in staged.iter().filter(|(key, _)| self.covers(key.as_ref())) {
             if stored.get_any(key.as_ref()) != Some(value) {
                 changes.set(key.clone(), value.clone());
             }
         }
-        for (key, value) in stored.iter().filter(|(key, _)| self.covers(key.as_ref())) {
-            if staged.get_any(key.as_ref()).is_none() {
-                changes.set(key.clone(), cleared(value));
-            }
+        for (key, value) in stored.iter().filter(|(key, _)| {
+            let key = key.as_ref();
+            self.covers(key)
+                && staged.get_any(key).is_none()
+                && (matches!(key, PropKeyRef::Tag(_)) || named.id(key).is_some())
+        }) {
+            changes.set(key.clone(), cleared(value));
         }
         let subject = PropKey::tag(tags::SUBJECT.id());
         if staged.get_any(subject.as_ref()).is_none()
@@ -233,7 +249,7 @@ impl Edited {
 
     fn covers(&self, key: PropKeyRef<'_>) -> bool {
         match &self.touched {
-            Touched::Structure => true,
+            Touched::Recipients(_) | Touched::Structure => true,
             Touched::Keys(keys) => {
                 keys.iter().any(|touched| touched.as_ref() == key)
                     || (self.flags && TouchedFlags::is_flag_key(key))
@@ -282,7 +298,7 @@ impl RopContext<'_, '_> {
         &mut self,
         message: &MessageObject,
         folder: GroupwareFolder,
-        target: SaveTarget,
+        target: SaveTarget<'_>,
         uid: Option<String>,
     ) -> Result<Saved, RopError> {
         let folder_id = MapiId::from_counter(message.folder).ok_or(ErrorCode::NOT_FOUND)?;
@@ -312,6 +328,8 @@ impl RopContext<'_, '_> {
             origin: written.origin,
             row: RowBaseline::Untracked,
             change: written.change,
+            restored: written.restored,
+            unchanged: written.unchanged,
         })
     }
 
@@ -319,7 +337,7 @@ impl RopContext<'_, '_> {
         &mut self,
         message: &MessageObject,
         address_book: u32,
-        target: SaveTarget,
+        target: SaveTarget<'_>,
         uid: Option<String>,
     ) -> Result<Written, RopError> {
         if !self.types.contains(DataType::ContactCard) {
@@ -401,6 +419,8 @@ impl RopContext<'_, '_> {
                 id: MapiId::new(IdSpace::Contact, written.document_id),
                 origin: etag_origin(&written.etag),
                 change: written.change_id,
+                restored: false,
+                unchanged: false,
             });
         };
         if base.space != IdSpace::Contact {
@@ -416,7 +436,12 @@ impl RopContext<'_, '_> {
             return Err(RopError::Code(ErrorCode::OBJECT_MODIFIED));
         }
         let stored = self.stored_content(message).await?;
-        let changes = edited.changes(&content.props, &stored.props)?;
+        let view = self.mailbox(account_id).await?;
+        let changes = edited.changes(
+            &content.props,
+            &stored.props,
+            &AccountNamedProps::new(&view.exchange),
+        )?;
         let group_edit = if group {
             let name = changes
                 .iter()
@@ -443,11 +468,13 @@ impl RopContext<'_, '_> {
             None
         };
         let photo = match &edited.touched {
-            Touched::Structure if group => None,
-            Touched::Structure => match (ContactPhoto::of(&content), ContactPhoto::of(&stored)) {
-                (ContactPhoto::Unavailable, _) | (_, ContactPhoto::Unavailable) => None,
-                (staged, stored) => (staged != stored).then(|| staged.bytes()),
-            },
+            Touched::Recipients(_) | Touched::Structure if group => None,
+            Touched::Recipients(_) | Touched::Structure => {
+                match (ContactPhoto::of(&content), ContactPhoto::of(&stored)) {
+                    (ContactPhoto::Unavailable, _) | (_, ContactPhoto::Unavailable) => None,
+                    (staged, stored) => (staged != stored).then(|| staged.bytes()),
+                }
+            }
             Touched::Keys(_) => None,
         };
         drop(stored);
@@ -513,6 +540,8 @@ impl RopContext<'_, '_> {
                         id: base,
                         origin: etag_origin(&written.etag),
                         change: written.change_id,
+                        restored: false,
+                        unchanged: false,
                     });
                 }
                 Err(err) => match card_failure(err)? {
@@ -528,7 +557,7 @@ impl RopContext<'_, '_> {
         &mut self,
         message: &MessageObject,
         (calendar, item): (u32, CalendarItem),
-        target: SaveTarget,
+        target: SaveTarget<'_>,
         uid: Option<String>,
     ) -> Result<Written, RopError> {
         if !self.types.contains(DataType::CalendarEvent) {
@@ -544,6 +573,10 @@ impl RopContext<'_, '_> {
         let guids = self.store_guids(account_id).await?;
         let org = org_dn().ok_or(ErrorCode::ERROR)?;
         let opts = convert_options(&org, guids);
+        let zone = match item {
+            CalendarItem::Task => self.cached_zone(account_id).await?,
+            CalendarItem::Event => Tz::UTC,
+        };
         let server = self.request.server;
         let resources = server
             .fetch_groupware_resources(account_id, account_id, SyncCollection::Calendar)
@@ -561,24 +594,25 @@ impl RopContext<'_, '_> {
             account_info: &account_info,
         };
         let organizer = account_info.addresses().first().map_or("", String::as_str);
+        let files =
+            StagedFiles::of(&content, server.core.groupware.max_ical_size).map_err(files_error)?;
         let Some(base) = target.base else {
+            let occurrence_files = files.check_occurrences(&content, None);
             let uid = uid.unwrap_or_else(|| item.uid(&content.props));
             let mut ical = item.skeleton(&uid);
-            item.patch(&mut ical, &content.props, &opts)?;
+            item.patch(&mut ical, &content.props, &opts, zone)?;
             let changes = created_body_changes(&content.props)?;
             if !changes.is_empty() {
-                item.patch(&mut ical, &changes, &opts)?;
+                item.patch(&mut ical, &changes, &opts, zone)?;
             }
+            files.apply(&mut ical).map_err(attach_error)?;
             if item == CalendarItem::Event {
                 let resolver =
                     DirectoryResolver::for_content(server, self.request.access_token, &content)
                         .await?;
                 set_attendees_from_recipients(&mut ical, &content, organizer, &resolver)
                     .map_err(convert_error)?;
-                record_response(&mut ical, &content.props, account_info.addresses());
-                drop_unscheduled_event_draft(&mut ical);
             }
-            let size = ical_size(server, &ical).ok_or(ErrorCode::TOO_BIG)?;
             let new = writer
                 .prepare_create(calendar, &ical)
                 .await
@@ -610,6 +644,38 @@ impl RopContext<'_, '_> {
                 )),
                 Err(err) => return Err(event_error(err)),
             };
+            let mut restored = false;
+            if item == CalendarItem::Event {
+                let limits = &server.core.groupware;
+                let mut answers = MeetingAnswers::of(&content, &content.props);
+                let kept = match (&replaced, target.collector) {
+                    (Some((replaced, _)), _) => replaced.occurrences.as_ref(),
+                    (None, Some(collector)) => self
+                        .kept_series(collector)
+                        .and_then(|series| series.get(&uid)),
+                    (None, None) => None,
+                };
+                if let Some(kept) = kept {
+                    restored = kept.restore(
+                        &mut ical,
+                        &mut answers,
+                        account_info.addresses(),
+                        KeptLimits {
+                            max_size: limits.max_ical_size,
+                            max_embedded: (limits.max_attachments_size != 0)
+                                .then_some(limits.max_attachments_size),
+                        },
+                    );
+                }
+                answers.record(&mut ical, account_info.addresses(), limits.max_ical_size);
+                drop_unscheduled_event_draft(&mut ical);
+            }
+            let size = ical_size(server, &ical).ok_or(ErrorCode::TOO_BIG)?;
+            if replaced.is_none()
+                && !is_received_copy(&content.props, &ical, account_info.addresses())
+            {
+                occurrence_files.map_err(files_error)?;
+            }
             let new_meeting = replaced
                 .is_none()
                 .then(|| NewMeeting::of(&ical, &content.props, account_info.addresses()))
@@ -622,13 +688,19 @@ impl RopContext<'_, '_> {
             };
             let written = match replaced {
                 None => writer.create(new, input).await,
-                Some((deletion, path)) => {
+                Some((Replaced { deletion, .. }, path)) => {
                     writer
                         .create_replacing(new, input, deletion, Some(path))
                         .await
                 }
             }
             .map_err(event_error)?;
+            if let Some(series) = target
+                .collector
+                .and_then(|collector| self.kept_series(collector))
+            {
+                series.remove(&uid);
+            }
             if let Some(new_meeting) = new_meeting {
                 Box::pin(new_meeting.apply_early_replies(
                     server,
@@ -642,6 +714,8 @@ impl RopContext<'_, '_> {
                 id: MapiId::new(IdSpace::Event, written.document_id),
                 origin: etag_origin(&written.etag),
                 change: written.change_id,
+                restored,
+                unchanged: false,
             });
         };
         if base.space != IdSpace::Event {
@@ -657,7 +731,12 @@ impl RopContext<'_, '_> {
             return Err(RopError::Code(ErrorCode::OBJECT_MODIFIED));
         }
         let stored = self.stored_content(message).await?;
-        let mut changes = edited.changes(&content.props, &stored.props)?;
+        let view = self.mailbox(account_id).await?;
+        let mut changes = edited.changes(
+            &content.props,
+            &stored.props,
+            &AccountNamedProps::new(&view.exchange),
+        )?;
         if let Some(html) = html_change(&content.props, |key| changes.get_any(key).is_some())? {
             changes.set(PropKey::tag(tags::HTML.id()), html);
         }
@@ -667,7 +746,7 @@ impl RopContext<'_, '_> {
             .filter(|uid| meeting_uid(&stored.props).as_ref() != Some(uid))
             .map(Cow::into_owned);
         let resolver = match (item, &edited.touched) {
-            (CalendarItem::Event, Touched::Structure) => Some(
+            (CalendarItem::Event, Touched::Recipients(_) | Touched::Structure) => Some(
                 DirectoryResolver::for_content(server, self.request.access_token, &content).await?,
             ),
             _ => None,
@@ -675,8 +754,18 @@ impl RopContext<'_, '_> {
         let attendees = resolver.as_ref().filter(|resolver| {
             recipients_changed(&content.recipients, &stored.recipients, *resolver)
         });
+        if !is_meeting_attendee(&stored.props) {
+            files
+                .check_occurrences(&content, Some(&stored))
+                .map_err(files_error)?;
+        }
+        let files_changed = files.changed_from(&stored);
+        let answers = (item == CalendarItem::Event).then(|| MeetingAnswers::of(&content, &changes));
+        let answered = answers
+            .as_ref()
+            .is_some_and(|answers| answers.adds_to(&stored));
         drop(stored);
-        if changes.is_empty() && attendees.is_none() {
+        if changes.is_empty() && attendees.is_none() && !files_changed && !answered {
             let change = self.loaded_for(message).and_then(|loaded| loaded.change);
             return Ok(Written::unchanged(base, current, change));
         }
@@ -700,7 +789,10 @@ impl RopContext<'_, '_> {
             if item == CalendarItem::Task && has_unmapped_task_recurrence(&ical) {
                 return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
             }
-            item.patch(&mut ical, &changes, &opts)?;
+            item.patch(&mut ical, &changes, &opts, zone)?;
+            if files_changed {
+                files.apply(&mut ical).map_err(attach_error)?;
+            }
             if let Some(uid) = &adopted_uid {
                 set_event_uid(&mut ical, uid);
             }
@@ -708,8 +800,12 @@ impl RopContext<'_, '_> {
                 set_attendees_from_recipients(&mut ical, &content, organizer, resolver)
                     .map_err(convert_error)?;
             }
-            if item == CalendarItem::Event {
-                record_response(&mut ical, &changes, account_info.addresses());
+            if let Some(answers) = &answers {
+                answers.record(
+                    &mut ical,
+                    account_info.addresses(),
+                    server.core.groupware.max_ical_size,
+                );
                 drop_unscheduled_event_draft(&mut ical);
             }
             if ical_size(server, &ical).is_none() {
@@ -724,6 +820,8 @@ impl RopContext<'_, '_> {
                         id: base,
                         origin: etag_origin(&written.etag),
                         change: written.change_id,
+                        restored: false,
+                        unchanged: false,
                     });
                 }
                 Ok(EventWrite::Unchanged) => return Ok(Written::unchanged(base, etag, change)),
@@ -740,26 +838,14 @@ impl RopContext<'_, '_> {
     }
 }
 
-fn record_response(ical: &mut ICalendar, changes: &ContentBag, addresses: &[String]) {
-    if let Some(status) = meeting_response_status(changes)
-        && (status != ICalendarParticipationStatus::NeedsAction
-            || !has_recorded_reply(ical, addresses))
-    {
-        let _ = set_participation(ical, addresses, None, status);
-    }
-}
-
 fn body_change(
     props: &ContentBag,
     changed: impl Fn(PropKeyRef<'_>) -> bool,
 ) -> Result<Option<OwnedPropValue>, RopError> {
-    let source = if changed(PropKeyRef::Tag(tags::BODY.id())) && has_text(props, tags::BODY.id()) {
+    if changed(PropKeyRef::Tag(tags::BODY.id())) && has_text(props, tags::BODY.id()) {
         return Ok(None);
-    } else if changed(PropKeyRef::Tag(tags::HTML.id())) {
-        BodySource::Html
-    } else if changed(PropKeyRef::Tag(tags::RTF_COMPRESSED.id())) {
-        BodySource::Rtf
-    } else {
+    }
+    let Some(source) = changed_source(props, changed) else {
         return Ok(None);
     };
     let text = source_text(props, source, MAX_DECODED).map_err(convert_error)?;
@@ -789,16 +875,26 @@ fn html_change(
     props: &ContentBag,
     changed: impl Fn(PropKeyRef<'_>) -> bool,
 ) -> Result<Option<OwnedPropValue>, RopError> {
-    let source = if changed(PropKeyRef::Tag(tags::HTML.id())) {
-        BodySource::Html
-    } else if changed(PropKeyRef::Tag(tags::RTF_COMPRESSED.id())) {
-        BodySource::Rtf
-    } else {
+    let Some(source) = changed_source(props, changed) else {
         return Ok(None);
     };
     Ok(source_html(props, source, MAX_DECODED)
         .map_err(convert_error)?
         .map(|html| OwnedPropValue::Unicode(html.into())))
+}
+
+fn changed_source(
+    props: &ContentBag,
+    changed: impl Fn(PropKeyRef<'_>) -> bool,
+) -> Option<BodySource> {
+    let rtf = changed(PropKeyRef::Tag(tags::RTF_COMPRESSED.id()));
+    if changed(PropKeyRef::Tag(tags::HTML.id())) && (!rtf || has_text(props, tags::HTML.id())) {
+        Some(BodySource::Html)
+    } else if rtf {
+        Some(BodySource::Rtf)
+    } else {
+        None
+    }
 }
 
 fn group_notes(props: &ContentBag) -> ContentBag {
@@ -815,6 +911,7 @@ fn has_text(props: &ContentBag, id: PropId) -> bool {
     match props.get_any(PropKeyRef::Tag(id)) {
         Some(OwnedPropValue::Unicode(text)) => !text.is_empty(),
         Some(OwnedPropValue::String8(text)) => !text.is_empty(),
+        Some(OwnedPropValue::Binary(bytes)) => !bytes.is_empty(),
         _ => false,
     }
 }
@@ -851,6 +948,20 @@ fn task_recurrence_supported(props: &ContentBag) -> bool {
         (Some(OwnedPropValue::Bool(true)), None) => false,
         _ => true,
     }
+}
+
+fn files_error(err: FilesError) -> RopError {
+    RopError::Code(match err {
+        FilesError::TooBig => ErrorCode::TOO_BIG,
+        FilesError::OccurrenceFile => ErrorCode::NOT_SUPPORTED,
+    })
+}
+
+fn attach_error(err: AttachError) -> RopError {
+    RopError::Code(match err {
+        AttachError::TooMany => ErrorCode::TOO_BIG,
+        AttachError::NoMaster | AttachError::NotFound => ErrorCode::NOT_SUPPORTED,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

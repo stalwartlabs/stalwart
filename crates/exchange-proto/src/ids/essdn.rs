@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -19,6 +19,34 @@ impl OrgDn {
     pub fn as_str(&self) -> &str {
         &self.org
     }
+
+    pub fn dn(&self) -> String {
+        let mut dn = String::with_capacity(ORG_PREFIX.len().saturating_add(self.org.len()));
+        dn.push_str(ORG_PREFIX);
+        dn.push_str(&self.org);
+        dn
+    }
+
+    pub fn object_dn(&self, rdn: &str) -> String {
+        let mut dn = String::with_capacity(
+            ORG_PREFIX
+                .len()
+                .saturating_add(self.org.len())
+                .saturating_add(ADMIN_GROUP.len())
+                .saturating_add(OBJECT_PREFIX.len())
+                .saturating_add(rdn.len()),
+        );
+        dn.push_str(ORG_PREFIX);
+        dn.push_str(&self.org);
+        dn.push_str(ADMIN_GROUP);
+        dn.push_str(OBJECT_PREFIX);
+        dn.push_str(rdn);
+        dn
+    }
+}
+
+pub fn organization_rdn(dn: &[u8]) -> Option<&[u8]> {
+    strip_prefix_ci_bytes(dn, ORG_PREFIX.as_bytes()).filter(|org| is_rdn(org))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

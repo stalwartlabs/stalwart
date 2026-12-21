@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -11,6 +11,7 @@ use exchange_proto::{
         responses::{
             ShapeB,
             attachment::AttachmentInfoMessage,
+            availability::GetUserAvailabilityResponse,
             folder::EmptyMessage,
             item::{ItemInfoMessage, UpdateItemMessage},
             mailtips::GetPasswordExpirationDateBody,
@@ -200,14 +201,16 @@ struct ShapeCError<'s, 'x> {
 
 impl XmlWrite for ShapeCError<'_, '_> {
     fn write(&self, w: &mut XmlWriter<'_>) {
+        if self.op == Operation::GetUserAvailability {
+            GetUserAvailabilityResponse::default().write(w);
+            return;
+        }
         let root = self.op.response_root();
         w.start(M, root);
-        if self.op != Operation::GetUserAvailability {
-            w.start(M, OOF_MESSAGE)
-                .attr("ResponseClass", self.status.class.as_str());
-            self.status.write_children(w);
-            w.end(M, OOF_MESSAGE);
-        }
+        w.start(M, OOF_MESSAGE)
+            .attr("ResponseClass", self.status.class.as_str());
+        self.status.write_children(w);
+        w.end(M, OOF_MESSAGE);
         w.end(M, root);
     }
 }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -13,7 +13,7 @@ use crate::{
             access::ItemWrite,
             execute::{RopContext, RopError, RopResult},
             folder_write::OpenFolder,
-            message::save::MailContainer,
+            message::save::{Delivery, MailContainer},
             staged::StagedObject,
             state::{AttachmentObject, MessageObject, ServerObject, TransferKind, mail_container},
         },
@@ -411,6 +411,7 @@ impl RopContext<'_, '_> {
                 AccountCategories::from_table(categories),
                 ObjectVersion::Server,
                 None,
+                Delivery::Save,
             )
             .await?;
         if created.respelled {

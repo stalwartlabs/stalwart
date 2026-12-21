@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -29,6 +29,7 @@ use exchange_proto::mapi::{
     rop::{DecodedRop, PENDING_LEN, RopId, RopRequest, requests::RegisterNotification},
 };
 use groupware::cache::GroupwareCache;
+use smallvec::SmallVec;
 use store::query::log::{CappedChanges, Change, Query};
 use trc::AddContext;
 use types::{
@@ -43,6 +44,7 @@ const SESSION_INDEX: u16 = 0;
 const DOCUMENT_ID_MASK: u64 = u32::MAX as u64;
 
 const NOTIFY_READ_CAP: usize = 512;
+const TOUCHED_INLINE: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Span {
@@ -490,6 +492,7 @@ impl RopContext<'_, '_> {
             })
         };
         let mut groupware_deletes = false;
+        let mut touched: SmallVec<[u32; TOUCHED_INLINE]> = SmallVec::new();
         for change in &changes.changes {
             match *change {
                 Change::InsertContainer(id) | Change::UpdateContainer(id) => {
@@ -615,11 +618,27 @@ impl RopContext<'_, '_> {
                                     tree.get(*node).is_some() && rights.of(*node).reads_items()
                                 })
                             {
+                                let folder = MapiId::from_node(node);
                                 let message = match node {
-                                    FolderNode::Stored(folder) => view.client_item(folder, id),
+                                    FolderNode::Stored(stored) => {
+                                        if !touched.contains(&stored.id) {
+                                            touched.push(stored.id);
+                                            let total =
+                                                groupware_count(resources, stored.id, &rights);
+                                            events.objects.push(ObjectEvent::Modified {
+                                                folder,
+                                                message: None,
+                                                counts: Some((
+                                                    u32::try_from(total).unwrap_or(u32::MAX),
+                                                    0,
+                                                )),
+                                            });
+                                        }
+                                        view.client_item(stored, id)
+                                    }
                                     FolderNode::Special(_) => MapiId::new(group.items, id),
                                 };
-                                item_event(events, MapiId::from_node(node), message, created);
+                                item_event(events, folder, message, created);
                             }
                         }
                     }
@@ -639,23 +658,29 @@ impl RopContext<'_, '_> {
                 _ => {}
             }
         }
-        if groupware_deletes && let Some(resources) = &resources {
-            for entry in tree.iter() {
-                let FolderNode::Stored(folder) = entry.node else {
-                    continue;
-                };
-                if folder.kind != group.folders || !rights.of(entry.node).reads_items() {
-                    continue;
+        match &resources {
+            Some(resources) if groupware_deletes => {
+                for entry in tree.iter() {
+                    let FolderNode::Stored(folder) = entry.node else {
+                        continue;
+                    };
+                    if folder.kind != group.folders
+                        || !rights.of(entry.node).reads_items()
+                        || touched.contains(&folder.id)
+                    {
+                        continue;
+                    }
+                    let folder_id = MapiId::from_node(entry.node);
+                    let total = groupware_count(resources, folder.id, &rights);
+                    events.objects.push(ObjectEvent::Modified {
+                        folder: folder_id,
+                        message: None,
+                        counts: Some((u32::try_from(total).unwrap_or(u32::MAX), 0)),
+                    });
+                    events.contents.push(folder_id.counter());
                 }
-                let folder_id = MapiId::from_node(entry.node);
-                let total = groupware_count(resources, folder.id, &rights);
-                events.objects.push(ObjectEvent::Modified {
-                    folder: folder_id,
-                    message: None,
-                    counts: Some((u32::try_from(total).unwrap_or(u32::MAX), 0)),
-                });
-                events.contents.push(folder_id.counter());
             }
+            _ => {}
         }
         events.seal();
         Ok(covered)

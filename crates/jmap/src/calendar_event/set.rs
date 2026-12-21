@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -77,7 +77,7 @@ use groupware::{
         ItipError, ItipMessages,
         event_create::{itip_attendee_create, itip_create, itip_unscheduled_update},
         event_update::itip_update,
-        itip::{itip_assign_organizer, itip_unreachable_recipient},
+        itip::{itip_assign_organizer, itip_strip_force_send, itip_unreachable_recipient},
         recipient::RecipientPolicy,
     },
 };
@@ -1238,6 +1238,9 @@ impl CalendarEventSet for Server {
                             DocumentId = document_id,
                             Reason = err.to_compact_string(),
                         );
+                        if !matches!(err, ItipError::NoSchedulingInfo) {
+                            itip_strip_force_send(&mut new_content.data.event);
+                        }
 
                         // Event changed, but there are no iTIP messages to send
                         if let Some(schedule_tag) = &mut new_calendar_event.schedule_tag {
@@ -1245,21 +1248,24 @@ impl CalendarEventSet for Server {
                         }
                     }
                 }
-            } else if let Some(reason) = itip_status.reason() {
-                if itip_status.is_denied() {
-                    update.fail(
-                        &mut response,
-                        SetError::forbidden().with_description(reason),
-                    );
-                    continue 'update;
-                }
+            } else {
+                if let Some(reason) = itip_status.reason() {
+                    if itip_status.is_denied() {
+                        update.fail(
+                            &mut response,
+                            SetError::forbidden().with_description(reason),
+                        );
+                        continue 'update;
+                    }
 
-                trc::event!(
-                    Calendar(trc::CalendarEvent::ItipMessageError),
-                    AccountId = account_id,
-                    DocumentId = document_id,
-                    Reason = reason,
-                );
+                    trc::event!(
+                        Calendar(trc::CalendarEvent::ItipMessageError),
+                        AccountId = account_id,
+                        DocumentId = document_id,
+                        Reason = reason,
+                    );
+                }
+                itip_strip_force_send(&mut new_content.data.event);
             }
 
             // Validate quota
@@ -2010,18 +2016,24 @@ impl CalendarEventSet for Server {
                         AccountId = account_id,
                         Reason = err.to_compact_string(),
                     );
+                    if !matches!(err, ItipError::NoSchedulingInfo) {
+                        itip_strip_force_send(&mut content.data.event);
+                    }
                 }
             }
-        } else if let Some(reason) = itip_status.reason() {
-            if itip_status.is_denied() {
-                return Ok(Err(SetError::forbidden().with_description(reason)));
-            }
+        } else {
+            if let Some(reason) = itip_status.reason() {
+                if itip_status.is_denied() {
+                    return Ok(Err(SetError::forbidden().with_description(reason)));
+                }
 
-            trc::event!(
-                Calendar(trc::CalendarEvent::ItipMessageError),
-                AccountId = account_id,
-                Reason = reason,
-            );
+                trc::event!(
+                    Calendar(trc::CalendarEvent::ItipMessageError),
+                    AccountId = account_id,
+                    Reason = reason,
+                );
+            }
+            itip_strip_force_send(&mut content.data.event);
         }
 
         // Validate quota

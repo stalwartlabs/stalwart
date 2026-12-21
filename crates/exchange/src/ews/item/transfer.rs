@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -289,7 +289,7 @@ pub(super) async fn transfer_mail(
                     return Ok(Err(ItemError::Conflict));
                 }
                 match writable_mail(ctx, round.cache, *item, MailWrite::Move) {
-                    Ok(item) => place_or_remove(round, item, None),
+                    Ok(item) => place_or_remove(round, item, None, None),
                     Err(err) => Ok(Err(err)),
                 }
             },

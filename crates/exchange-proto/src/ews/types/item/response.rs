@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,6 +7,7 @@
 use super::{ItemFields, MessageFields};
 use crate::{
     ews::{
+        item_edit::utc_in,
         parser::{Parser, Result},
         types::{
             common::Body,
@@ -16,6 +17,8 @@ use crate::{
     },
     xml::{Attrs, XmlWriter},
 };
+use calcard::common::timezone::Tz;
+use jiff::Timestamp;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +71,15 @@ impl ResponseObjectKind {
             ResponseObjectKind::AddItemToMyCalendar => "AddItemToMyCalendar",
             ResponseObjectKind::ProposeNewTime => "ProposeNewTime",
         }
+    }
+
+    pub const fn composes_message(self) -> bool {
+        matches!(
+            self,
+            ResponseObjectKind::ReplyTo
+                | ResponseObjectKind::ReplyAll
+                | ResponseObjectKind::Forward
+        )
     }
 
     const fn bit(self) -> u16 {
@@ -138,15 +150,45 @@ ews_fields! {
     pub struct ResponseObjectFields<'x> {
         reference_item_id: "ReferenceItemId" => ItemId<'x>,
         new_body_content: "NewBodyContent" => Body<'x>,
-        is_specific_message_reply: "IsSpecificMessageReply" => bool,
         proposed_start: "ProposedStart" => DateTime,
         proposed_end: "ProposedEnd" => DateTime,
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposedTime {
+    Absent,
+    Range { start: Timestamp, end: Timestamp },
+    Invalid,
+}
+
+impl ResponseObjectFields<'_> {
+    pub fn proposed_time(&self, zone: Tz) -> ProposedTime {
+        match (&self.proposed_start, &self.proposed_end) {
+            (None, None) => ProposedTime::Absent,
+            (Some(start), Some(end)) => match (instant_in(start, zone), instant_in(end, zone)) {
+                (Some(start), Some(end)) => ProposedTime::Range { start, end },
+                _ => ProposedTime::Invalid,
+            },
+            _ => ProposedTime::Invalid,
+        }
+    }
+}
+
+fn instant_in(date: &DateTime, zone: Tz) -> Option<Timestamp> {
+    utc_in(date, zone).and_then(|utc| Timestamp::from_second(utc.0).ok())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseShape {
+    Direct,
+    Nested,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResponseObject<'x> {
     pub object_name: Option<Cow<'x, str>>,
+    pub shape: ResponseShape,
     pub item: ItemFields<'x>,
     pub message: MessageFields<'x>,
     pub extra: ResponseObjectFields<'x>,

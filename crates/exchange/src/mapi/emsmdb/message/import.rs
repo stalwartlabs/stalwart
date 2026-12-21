@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -11,7 +11,7 @@ use super::{
         category_names, encode_key, push_native_body,
     },
     recipient_order::push_recipient_order,
-    save::{MailFlags, SaveMode, SaveTarget, Saved, category_target, write_error},
+    save::{Delivery, MailFlags, SaveMode, SaveTarget, Saved, category_target, write_error},
 };
 use crate::{
     cache::ExchangeCacheFetch,
@@ -34,9 +34,12 @@ use crate::{
         },
     },
 };
+use common::cache::exchange::ItemKey;
 use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     convert::model::MessageContent,
+    ics::flags::ImportFlags,
+    ids::Gid,
     mapi::{ErrorCode, prop::tags},
 };
 use store::write::{BatchBuilder, PendingId};
@@ -48,15 +51,17 @@ use types::{
 
 pub(super) struct ImportSave {
     pub version: ConflictState,
-    pub item: Option<u32>,
+    pub source: Gid,
+    pub item: Option<ItemKey>,
     pub stored_change: Option<u64>,
+    pub flags: ImportFlags,
 }
 
 impl RopContext<'_, '_> {
     pub(super) async fn save_import(
         &mut self,
         message: &MessageObject,
-        target: SaveTarget,
+        target: SaveTarget<'_>,
         import: ImportSave,
     ) -> Result<Saved, RopError> {
         let container = mail_container(message.folder).ok_or(ErrorCode::NOT_SUPPORTED)?;
@@ -64,8 +69,18 @@ impl RopContext<'_, '_> {
         let version = ObjectVersion::Client(import.version);
         match target.base {
             None => {
+                let forward = self.sent_forward(message, container).await?;
+                let delivery = forward
+                    .as_deref()
+                    .map_or(target.delivery, Delivery::Forward);
                 let created = self
-                    .create_mail(message, container, version, import.item)
+                    .create_mail(
+                        message,
+                        container,
+                        version,
+                        import.item.map(|key| key.item),
+                        delivery,
+                    )
                     .await?;
                 Ok(Saved {
                     folder,
@@ -73,6 +88,8 @@ impl RopContext<'_, '_> {
                     origin: created.origin,
                     row: RowBaseline::Untracked,
                     change: Some(created.change),
+                    restored: false,
+                    unchanged: false,
                 })
             }
             Some(base) => {
@@ -85,6 +102,8 @@ impl RopContext<'_, '_> {
                     origin: Some(u64::from(origin)),
                     row: RowBaseline::Untracked,
                     change: Some(change),
+                    restored: false,
+                    unchanged: false,
                 })
             }
         }
@@ -95,7 +114,7 @@ impl RopContext<'_, '_> {
         message: &MessageObject,
         container: u32,
         base: MapiId,
-        target: SaveTarget,
+        target: SaveTarget<'_>,
         version: ObjectVersion,
     ) -> Result<(u32, u64), RopError> {
         let account_id = message.mailbox_id;
@@ -130,6 +149,9 @@ impl RopContext<'_, '_> {
                 .write_import_row(account_id, document_id, version, None)
                 .await?;
             return Ok((document_id, change));
+        }
+        if target.delivery.is_prepared() {
+            return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
         }
         let uploaded = self.staged_message(message)?.content.clone();
         let stored = self.stored_content(message).await?;

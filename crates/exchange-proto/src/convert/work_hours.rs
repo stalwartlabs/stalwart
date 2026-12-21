@@ -1,10 +1,15 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{blob::TzRule, roaming::UTF8_BOM};
+use super::{
+    blob::{TzRule, iana_to_windows, windows_territory_zone},
+    roaming::UTF8_BOM,
+};
+use std::io::Write;
+
 use crate::{
     common::SystemTime,
     ews::{schema::DayOfWeek, types::recurrence::DaysOfWeek},
@@ -26,6 +31,7 @@ pub struct WorkHours {
     pub start_minutes: u16,
     pub end_minutes: u16,
     pub days: DaysOfWeek,
+    pub territory_zone: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +51,7 @@ impl WorkHours {
         let mut start = None;
         let mut end = None;
         let mut days = None;
+        let mut territory_zone = None;
         let mut section = Section::Zone;
         let mut section_depth = 0;
         loop {
@@ -55,6 +62,12 @@ impl WorkHours {
                         "WorkHoursVersion1" => {},
                         "TimeZone" => {},
                         "ChangeDate" => {},
+                        "Name" => {
+                            let text = tokenizer.text().ok()?;
+                            if section == Section::Zone {
+                                territory_zone = windows_territory_zone(text.trim());
+                            }
+                        },
                         "Standard" => {
                             section = Section::Standard;
                             section_depth = tokenizer.depth();
@@ -153,7 +166,70 @@ impl WorkHours {
             start_minutes,
             end_minutes,
             days: days.filter(|days| !days.is_empty())?,
+            territory_zone,
         })
+    }
+
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let _ = write!(
+            out,
+            concat!(
+                "<?xml version=\"1.0\"?><Root xmlns=\"WorkingHours.xsd\"><WorkHoursVersion1>",
+                "<TimeZone><Bias>{}</Bias>"
+            ),
+            self.zone.bias
+        );
+        for (section, bias, date) in [
+            (
+                "Standard",
+                self.zone.standard_bias,
+                &self.zone.standard_date,
+            ),
+            (
+                "DaylightSavings",
+                self.zone.daylight_bias,
+                &self.zone.daylight_date,
+            ),
+        ] {
+            let _ = write!(
+                out,
+                concat!(
+                    "<{section}><Bias>{bias}</Bias><ChangeDate><Time>{hour:02}:{minute:02}:{second:02}</Time>",
+                    "<Date>{year:04}/{month:02}/{day:02}</Date><DayOfWeek>{day_of_week}</DayOfWeek>",
+                    "</ChangeDate></{section}>"
+                ),
+                section = section,
+                bias = bias,
+                hour = date.hour,
+                minute = date.minute,
+                second = date.second,
+                year = date.year,
+                month = date.month,
+                day = date.day,
+                day_of_week = date.day_of_week,
+            );
+        }
+        if let Some(name) = self.territory_zone.and_then(iana_to_windows) {
+            let _ = write!(out, "<Name>{name}</Name>");
+        }
+        let _ = write!(
+            out,
+            concat!(
+                "</TimeZone><TimeSlot><Start>{:02}:{:02}:00</Start>",
+                "<End>{:02}:{:02}:00</End></TimeSlot><WorkDays>"
+            ),
+            self.start_minutes / MINUTES_PER_HOUR,
+            self.start_minutes % MINUTES_PER_HOUR,
+            self.end_minutes / MINUTES_PER_HOUR,
+            self.end_minutes % MINUTES_PER_HOUR,
+        );
+        for (index, day) in self.days.iter().enumerate() {
+            if index > 0 {
+                out.push(b' ');
+            }
+            out.extend_from_slice(day.as_str().as_bytes());
+        }
+        out.extend_from_slice(b"</WorkDays></WorkHoursVersion1></Root>");
     }
 }
 

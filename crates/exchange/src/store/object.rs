@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -12,7 +12,7 @@ use crate::cache::ExchangeCacheFetch;
 use common::{
     Server,
     auth::ChangedBy,
-    cache::exchange::{ExchangeAccountCache, Placement},
+    cache::exchange::{ExchangeAccountCache, LOCAL_REPLID, Placement},
     storage::index::CurrentObject,
 };
 use email::message::{
@@ -62,6 +62,12 @@ impl ArchiveCompression for ExchangeObject {}
 pub struct StoredPlacement {
     pub container: u32,
     pub item: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredAlias {
+    pub placement: StoredPlacement,
+    pub replid: u16,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -258,6 +264,28 @@ impl StoredPlacement {
         Some(StoredPlacement {
             container: u32::from_be_bytes(*container),
             item: u32::from_be_bytes(*item),
+        })
+    }
+}
+
+impl StoredAlias {
+    pub fn serialize(self) -> Vec<u8> {
+        let mut bytes = self.placement.serialize();
+        if self.replid != LOCAL_REPLID {
+            bytes.extend_from_slice(&self.replid.to_be_bytes());
+        }
+        bytes
+    }
+
+    pub fn deserialize(bytes: &[u8]) -> Option<Self> {
+        let (placement, replid) = bytes.split_at_checked(U32_LEN * 2)?;
+        Some(StoredAlias {
+            placement: StoredPlacement::deserialize(placement)?,
+            replid: match replid {
+                [] => LOCAL_REPLID,
+                [high, low] => u16::from_be_bytes([*high, *low]),
+                _ => return None,
+            },
         })
     }
 }

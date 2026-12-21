@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -58,7 +58,7 @@ impl PersonaFieldSet {
         let mut fields = match shape.base {
             BaseShape::IdOnly => 0,
             BaseShape::Default => Self::DEFAULT,
-            BaseShape::AllProperties | BaseShape::PcxPeopleSearch => Self::ALL,
+            BaseShape::AllProperties => Self::ALL,
         };
         for path in shape.additional.iter().flat_map(|paths| &paths.0) {
             if let Path::Field(field) = path {
@@ -95,6 +95,7 @@ impl PersonaFieldSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonaKind {
     Person,
+    Room,
     DistributionList,
 }
 
@@ -102,6 +103,7 @@ impl PersonaKind {
     pub fn as_str(self) -> &'static str {
         match self {
             PersonaKind::Person => "Person",
+            PersonaKind::Room => "Room",
             PersonaKind::DistributionList => "DistributionList",
         }
     }

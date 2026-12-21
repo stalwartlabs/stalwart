@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -44,7 +44,7 @@ impl CalendarWriter<'_, TaskFieldSet> {
         task_list: u32,
         item: &TaskItem<'_>,
     ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
-        let edit = match TaskEdit::from_item(item, self.items.request_zone) {
+        let edit = match TaskEdit::from_item(item, self.items.request_zone, self.items.zone) {
             Ok(edit) => edit,
             Err(err) => return Ok(Err(edit_error(err))),
         };
@@ -65,7 +65,7 @@ impl CalendarWriter<'_, TaskFieldSet> {
         expected_change: Option<u64>,
         changes: &[ItemChange<'_>],
     ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
-        let mut edit = TaskEdit::new(self.items.request_zone);
+        let mut edit = TaskEdit::new(self.items.request_zone, self.items.zone);
         for change in changes {
             if let Err(err) = edit.change(change) {
                 return Ok(Err(edit_error(err)));

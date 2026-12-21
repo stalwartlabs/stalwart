@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -85,7 +85,7 @@ impl EasProvision for Server {
                     if acknowledged.is_some() {
                         response.status = ProvisionStatus::PROTOCOL_ERROR;
                     }
-                    if wipe == WipeState::AccountOnly && ctx.version.is_16() {
+                    if wipe == WipeState::AccountOnly {
                         response.account_only_remote_wipe = true;
                     } else {
                         response.remote_wipe = true;

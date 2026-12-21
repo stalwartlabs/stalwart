@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -27,6 +27,7 @@ pub struct RecipientPolicy {
     pub visibility: AttendeeVisibility,
     pub max_recipients: usize,
     pub max_instances: usize,
+    pub max_ical_size: usize,
 }
 
 impl AttendeeVisibility {
@@ -45,6 +46,7 @@ impl RecipientPolicy {
             visibility: AttendeeVisibility::from_event_flags(event_flags),
             max_recipients: config.itip_outbound_max_recipients,
             max_instances: config.max_ical_instances,
+            max_ical_size: config.max_ical_size,
         }
     }
 }

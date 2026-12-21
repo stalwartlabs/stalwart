@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -79,6 +79,9 @@ pub trait ImpliedRights {
 impl ImpliedRights for Bitmap<Acl> {
     fn with_implied_rights(mut self, collection: Collection) -> Self {
         if collection == Collection::Calendar {
+            if self.contains(Acl::ReadItems) {
+                self.insert(Acl::SchedulingReadFreeBusy);
+            }
             for right in CalendarRight::all_rights() {
                 let implied_by = right.implied_by_acl();
                 if !implied_by.is_empty() && implied_by.iter().all(|acl| self.contains(*acl)) {

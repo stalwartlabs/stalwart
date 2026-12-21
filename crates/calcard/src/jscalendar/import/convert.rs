@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -7,9 +7,11 @@
 use crate::{
     common::{
         blob::{BlobIdGenerator, NoBlobIds},
+        budget::CopyBudget,
         export::ImportError,
         jsprop::{
-            JSPropPointer,
+            JSPropPointer, MAX_UNCHARGED_ID_LENGTH,
+            ordered::PositionIndex,
             text::{IntoAsciiLowercase, PointerString},
         },
         timezone::{Tz, ZonedDateTime},
@@ -18,15 +20,19 @@ use crate::{
     jscalendar::{
         ext::JSCalendarObjectExt,
         import::{
-            EntryState, ImportContext, ImportOptions, State, params::ExtractParams,
-            props::ICalendarBinary,
+            EntryState, ImportContext, ImportOptions, State,
+            params::ExtractParams,
+            props::{ICalendarBinary, upsert_member},
         },
         *,
     },
 };
+use ahash::AHashMap;
 use jmap_tools::{JsonPointer, JsonPointerItem, Key, Map, Value};
 use smallvec::{IntoIter, SmallVec};
-use std::mem;
+use std::{iter, mem};
+
+const MIN_COPIED_BYTES: usize = 64 * 1024;
 
 impl ICalendar {
     pub fn into_jscalendar<I: JSCalendarId, B: JSCalendarId>(self) -> JSCalendar<'static, I, B> {
@@ -39,30 +45,46 @@ impl ICalendar {
         options: ImportOptions<G>,
     ) -> Result<JSCalendar<'static, I, B>, ImportError> {
         match self.convert_jscalendar(options) {
-            (js_calendar, false) => Ok(js_calendar),
-            (_, true) => Err(ImportError::BlobIdFailed),
+            (js_calendar, None) => Ok(js_calendar),
+            (_, Some(error)) => Err(error),
         }
     }
 
     fn convert_jscalendar<I: JSCalendarId, B: JSCalendarId, G: BlobIdGenerator<B>>(
         mut self,
         mut options: ImportOptions<G>,
-    ) -> (JSCalendar<'static, I, B>, bool) {
+    ) -> (JSCalendar<'static, I, B>, Option<ImportError>) {
         let tz_resolver = self.build_owned_tz_resolver();
+        let max_copied_size = options.max_copied_size;
         let mut context = options.context();
         if let Some(blob_ids) = &mut context.blob_ids {
             blob_ids.expect_sizes(self.binary_link_sizes());
         }
+        if max_copied_size.is_none()
+            && self
+                .components
+                .iter()
+                .any(ICalendarComponent::is_recurrence_override)
+        {
+            context.copy_budget = CopyBudget::new(self.contents_size(), MIN_COPIED_BYTES);
+        }
         let js_calendar = JSCalendar(
             self.to_jscalendar(&tz_resolver, 0, &mut context)
-                .into_root_object(),
+                .into_root_object(&mut context.copy_budget),
         );
-        let has_failed = context
+        let error = if context
             .blob_ids
             .as_ref()
-            .is_some_and(|blob_ids| blob_ids.has_failed());
+            .is_some_and(|blob_ids| blob_ids.has_failed())
+        {
+            Some(ImportError::BlobIdFailed)
+        } else {
+            max_copied_size
+                .filter(|_| context.copy_budget.has_refused())
+                .map(|max| ImportError::CopySizeExceeded { max })
+        };
 
-        (js_calendar, has_failed)
+        (js_calendar, error)
     }
 }
 
@@ -76,6 +98,7 @@ impl ICalendar {
     ) -> State<I, B> {
         let mut state = State {
             include_ical_components: options.include_ical_components,
+            max_id_length: options.max_id_length,
             ..Default::default()
         };
 
@@ -93,6 +116,7 @@ impl ICalendar {
         let mut unsupported_component_ids = Vec::new();
         let mut uid_jsid_mappings = Vec::new();
         let mut has_locations = false;
+        let mut has_method = false;
         let mut task_anchors = None;
         let component_ids = std::mem::take(&mut component.component_ids);
         if state.component_type == ICalendarComponentType::VCalendar {
@@ -115,19 +139,19 @@ impl ICalendar {
                     component_type @ (ICalendarComponentType::Participant
                     | ICalendarComponentType::VLocation),
                 ) => {
-                    let entries = state.get_mut_object_or_insert(match component_type {
+                    let property = match component_type {
                         ICalendarComponentType::Participant => JSCalendarProperty::Participants,
                         ICalendarComponentType::VLocation => {
                             has_locations = true;
                             JSCalendarProperty::Locations
                         }
                         _ => unreachable!(),
-                    });
+                    };
                     let mut subcomponent_state =
                         self.to_jscalendar(tz_resolver, component_id, options);
                     let jsid = subcomponent_state.jsid.take();
-                    let subcomponent = subcomponent_state.into_object();
-                    entries.insert_named(jsid, subcomponent);
+                    let subcomponent = subcomponent_state.into_object(&mut options.copy_budget);
+                    state.insert_component(property, jsid, subcomponent);
                 }
                 (
                     ICalendarComponentType::VEvent | ICalendarComponentType::VTodo,
@@ -151,7 +175,8 @@ impl ICalendar {
                             ICalendarProperty::Jsid => {
                                 jsid = std::mem::take(&mut entry.values)
                                     .pop()
-                                    .and_then(|v| v.into_text());
+                                    .and_then(|v| v.into_text())
+                                    .filter(|jsid| jsid.len() <= options.max_id_length);
                             }
                             _ => {}
                         }
@@ -172,16 +197,24 @@ impl ICalendar {
 
         // Process alarms
         if !alarm_component_ids.is_empty() {
+            let mut jsids_by_uid = AHashMap::new();
+            if alarm_with_related {
+                for (uid, jsid) in &uid_jsid_mappings {
+                    jsids_by_uid.entry(uid.as_str()).or_insert(jsid.as_ref());
+                }
+            }
             for (component_id, jsid) in alarm_component_ids {
-                if alarm_with_related
+                if !jsids_by_uid.is_empty()
                     && let Some(alarm) = self.components.get_mut(component_id as usize)
                 {
                     for entry in &mut alarm.entries {
                         if matches!(entry.name, ICalendarProperty::RelatedTo) {
                             for value in &mut entry.values {
-                                if let Some((_, jsid)) = value.as_text().and_then(|uid| {
-                                    uid_jsid_mappings.iter().find(|(u, _)| u == uid)
-                                }) {
+                                if let Some(jsid) =
+                                    value.as_text().and_then(|uid| jsids_by_uid.get(uid))
+                                    && (jsid.len() <= MAX_UNCHARGED_ID_LENGTH
+                                        || options.copy_budget.take(jsid.len()))
+                                {
                                     *value = ICalendarValue::Text(jsid.to_string());
                                 }
                             }
@@ -194,7 +227,7 @@ impl ICalendar {
                     .insert_unchecked(
                         Key::from(jsid),
                         self.to_jscalendar(tz_resolver, component_id, options)
-                            .into_object(),
+                            .into_object(&mut options.copy_budget),
                     );
             }
         }
@@ -266,10 +299,10 @@ impl ICalendar {
                 if options.return_first {
                     return component;
                 }
-                group_objects.push(component.into_object());
+                group_objects.push(component.into_object(&mut options.copy_budget));
                 group_objects.extend(instances.into_iter().map(|mut instance| {
                     instance.start_at_recurrence_id();
-                    instance.into_object()
+                    instance.into_object(&mut options.copy_budget)
                 }));
             }
         }
@@ -377,7 +410,7 @@ impl ICalendar {
                 Some(ICalendarValue::Binary(_)) => ICalendarValueType::Binary,
                 _ => ICalendarValueType::Uri,
             };
-            let mut link_id = (is_link && entry.entry.jsid().is_none())
+            let mut link_id = (is_link && entry.entry.member_id(state.max_id_length).is_none())
                 .then(|| {
                     value
                         .as_ref()
@@ -757,7 +790,8 @@ impl ICalendar {
                             )
                         })
                     {
-                        let participant_id = state.find_participant_by_address(uri.as_ref());
+                        let participant_id = state
+                            .find_participant_by_address(uri.as_ref(), &mut options.copy_budget);
 
                         state.map_named_entry_with_id(
                             &mut entry,
@@ -817,18 +851,11 @@ impl ICalendar {
                     | ICalendarComponentType::VTodo
                     | ICalendarComponentType::VCalendar,
                 ) => {
-                    let obj = state
-                        .entries
-                        .entry(Key::Property(JSCalendarProperty::Keywords))
-                        .or_insert_with(Value::new_object)
-                        .as_object_mut()
-                        .unwrap();
-                    obj.upsert(Key::Owned(value), Value::Bool(true));
-                    for value in values {
-                        if let Some(value) = value.into_text() {
-                            obj.upsert(Key::from(value), Value::Bool(true));
-                        }
-                    }
+                    state.upsert_flags(
+                        JSCalendarProperty::Keywords,
+                        iter::once(Key::Owned(value))
+                            .chain(values.filter_map(ICalendarValue::into_text).map(Key::from)),
+                    );
                     entry.set_converted_to_property(&JSCalendarProperty::<I>::Keywords);
                 }
                 (
@@ -871,18 +898,11 @@ impl ICalendar {
                     | ICalendarComponentType::VTodo
                     | ICalendarComponentType::VCalendar,
                 ) => {
-                    let obj = state
-                        .entries
-                        .entry(Key::Property(JSCalendarProperty::Categories))
-                        .or_insert_with(Value::new_object)
-                        .as_object_mut()
-                        .unwrap();
-                    obj.upsert(Key::Owned(value), Value::Bool(true));
-                    for value in values {
-                        if let Some(value) = value.into_text() {
-                            obj.upsert(Key::from(value), Value::Bool(true));
-                        }
-                    }
+                    state.upsert_flags(
+                        JSCalendarProperty::Categories,
+                        iter::once(Key::Owned(value))
+                            .chain(values.filter_map(ICalendarValue::into_text).map(Key::from)),
+                    );
                     entry.set_converted_to_property(&JSCalendarProperty::<I>::Categories);
                 }
                 (
@@ -946,7 +966,7 @@ impl ICalendar {
                     ICalendarComponentType::VEvent | ICalendarComponentType::VTodo,
                 ) if !entry.entry.is_derived() => {
                     let coord2 = values.next().and_then(|v| v.as_float()).unwrap_or_default();
-                    if entry.entry.jsid().is_none()
+                    if entry.entry.member_id(state.max_id_length).is_none()
                         && let Some(main_location_id) = main_location_id.take()
                     {
                         entry
@@ -1022,13 +1042,14 @@ impl ICalendar {
                     Some(ICalendarValue::Text(value)),
                     ICalendarComponentType::VEvent | ICalendarComponentType::VTodo,
                 ) => {
-                    let location_id = if let Some(location_id) = entry.entry.jsid() {
-                        main_location_id = Some(location_id.to_string());
-                        location_id
-                    } else {
-                        main_location_id = Some(uuid5(&value));
-                        main_location_id.as_deref().unwrap()
-                    };
+                    let location_id =
+                        if let Some(location_id) = entry.entry.member_id(state.max_id_length) {
+                            main_location_id = Some(location_id.to_string());
+                            location_id
+                        } else {
+                            main_location_id = Some(uuid5(&value));
+                            main_location_id.as_deref().unwrap()
+                        };
 
                     if has_locations {
                         state.entries.insert(
@@ -1061,18 +1082,11 @@ impl ICalendar {
                     Some(ICalendarValue::Text(value)),
                     ICalendarComponentType::VLocation,
                 ) => {
-                    let obj = state
-                        .entries
-                        .entry(Key::Property(JSCalendarProperty::LocationTypes))
-                        .or_insert_with(Value::new_object)
-                        .as_object_mut()
-                        .unwrap();
-                    obj.upsert(Key::Owned(value), Value::Bool(true));
-                    for value in values {
-                        if let Some(value) = value.into_text() {
-                            obj.upsert(Key::from(value), Value::Bool(true));
-                        }
-                    }
+                    state.upsert_flags(
+                        JSCalendarProperty::LocationTypes,
+                        iter::once(Key::Owned(value))
+                            .chain(values.filter_map(ICalendarValue::into_text).map(Key::from)),
+                    );
                     entry.set_converted_to_property(&JSCalendarProperty::<I>::LocationTypes);
                 }
 
@@ -1466,7 +1480,8 @@ impl ICalendar {
                             ));
                             let key_name = key.to_string().into_owned();
 
-                            state.insert_recurrence_override(
+                            state.upsert_member(
+                                JSCalendarProperty::RecurrenceOverrides,
                                 key,
                                 Value::Object(Map::from(vec![(
                                     Key::Property(JSCalendarProperty::Duration),
@@ -1521,12 +1536,6 @@ impl ICalendar {
                             state.tz_start = dt.timezone().to_resolved();
                         }
 
-                        let overrides = state
-                            .entries
-                            .entry(Key::Property(JSCalendarProperty::RecurrenceOverrides))
-                            .or_insert_with(Value::new_object)
-                            .as_object_mut()
-                            .unwrap();
                         let value = Value::Object(Map::from(
                             if matches!(entry.entry.name, ICalendarProperty::Exdate) {
                                 vec![(
@@ -1537,6 +1546,14 @@ impl ICalendar {
                                 vec![]
                             },
                         ));
+
+                        let overrides = state
+                            .entries
+                            .entry(Key::Property(JSCalendarProperty::RecurrenceOverrides))
+                            .or_insert_with(Value::new_object)
+                            .as_object_mut()
+                            .unwrap();
+                        let path = mem::discriminant(&JSCalendarProperty::RecurrenceOverrides);
 
                         for (pos, dt) in [dt]
                             .into_iter()
@@ -1562,7 +1579,13 @@ impl ICalendar {
                                 });
                             }
 
-                            overrides.upsert(key, value.clone());
+                            upsert_member(
+                                &mut state.key_indexes,
+                                (path, None),
+                                overrides,
+                                key,
+                                value.clone(),
+                            );
                         }
                     } else {
                         entry.entry.values =
@@ -1761,13 +1784,19 @@ impl ICalendar {
                     Some(ICalendarValue::Method(value)),
                     ICalendarComponentType::VCalendar,
                 ) => {
-                    for object in &mut group_objects {
-                        object.as_object_mut().unwrap().insert_unchecked(
-                            Key::Property(JSCalendarProperty::Method),
-                            Value::Element(JSCalendarValue::Method(value.clone())),
-                        );
+                    if !mem::replace(&mut has_method, true) {
+                        for object in &mut group_objects {
+                            object.as_object_mut().unwrap().insert_unchecked(
+                                Key::Property(JSCalendarProperty::Method),
+                                Value::Element(JSCalendarValue::Method(value.clone())),
+                            );
+                        }
+                        continue;
                     }
-                    continue;
+                    if !options.keep_repeated_methods {
+                        continue;
+                    }
+                    entry.entry.values = values.prepend(Some(ICalendarValue::Method(value)));
                 }
                 (
                     ICalendarProperty::PercentComplete,
@@ -1829,13 +1858,15 @@ impl ICalendar {
                 ) => {
                     let mut rels: Map<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>> =
                         Map::from(vec![]);
+                    let mut rels_index = PositionIndex::default();
                     for param in std::mem::take(&mut entry.entry.params) {
                         match (param.name, param.value) {
                             (
                                 ICalendarParameterName::Reltype,
                                 ICalendarParameterValue::Reltype(value),
                             ) => {
-                                rels.upsert(
+                                rels_index.upsert(
+                                    rels.as_mut_vec(),
                                     match value {
                                         ICalendarRelationshipType::Child => {
                                             Key::Property(JSCalendarProperty::RelationValue(
@@ -1871,7 +1902,11 @@ impl ICalendar {
                                 ICalendarParameterName::Reltype,
                                 ICalendarParameterValue::Text(value),
                             ) => {
-                                rels.upsert(Key::Owned(value), Value::Bool(true));
+                                rels_index.upsert(
+                                    rels.as_mut_vec(),
+                                    Key::Owned(value),
+                                    Value::Bool(true),
+                                );
                             }
                             (name, value) => {
                                 entry.entry.params.push(ICalendarParameter { name, value });
@@ -1886,23 +1921,18 @@ impl ICalendar {
                         ])
                     });
 
-                    state
-                        .entries
-                        .entry(Key::Property(JSCalendarProperty::RelatedTo))
-                        .or_insert_with(Value::new_object)
-                        .as_object_mut()
-                        .unwrap()
-                        .upsert(
-                            Key::Owned(value),
-                            Value::Object(Map::from(if !rels.is_empty() {
-                                vec![(
-                                    Key::Property(JSCalendarProperty::Relation),
-                                    Value::Object(rels),
-                                )]
-                            } else {
-                                vec![]
-                            })),
-                        );
+                    state.upsert_member(
+                        JSCalendarProperty::RelatedTo,
+                        Key::Owned(value),
+                        Value::Object(Map::from(if !rels.is_empty() {
+                            vec![(
+                                Key::Property(JSCalendarProperty::Relation),
+                                Value::Object(rels),
+                            )]
+                        } else {
+                            vec![]
+                        })),
+                    );
                 }
                 (
                     ICalendarProperty::ShowWithoutTime,
@@ -2084,7 +2114,9 @@ impl ICalendar {
                     continue;
                 }
                 (ICalendarProperty::Jsid, Some(ICalendarValue::Text(value)), _) => {
-                    state.jsid = Some(value);
+                    if value.len() <= state.max_id_length {
+                        state.jsid = Some(value);
+                    }
                     continue;
                 }
                 (ICalendarProperty::Jsid, _, _) => {

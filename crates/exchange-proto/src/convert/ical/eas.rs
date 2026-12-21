@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use calcard::{
-    common::timezone::ZonedDateTime,
+    common::timezone::{Tz, ZonedDateTime},
     icalendar::{
         ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry,
         ICalendarParameterName, ICalendarParameterValue, ICalendarParticipationRole,
@@ -15,13 +15,14 @@ use calcard::{
         ICalendarUserTypes, ICalendarValue,
     },
 };
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 use super::{
     RecurrenceId,
     alarm::{AlarmState, current_state},
+    carrier::{Carrier, RenderedPattern},
     series::{Series, Span},
-    task::task_anchor,
+    task::{in_zone, task_anchor},
     to_message::{
         address, alarm_fire, description_text, disallows_counter, first_text, html_description,
         importance, keywords, ranged_busy_status, reminder, sensitivity, tz_definition,
@@ -56,7 +57,7 @@ pub use meeting::{
     MeetingHistory, MeetingKind, MeetingRevision, MeetingVersion, meeting_request_to_eas,
     meeting_version,
 };
-pub use todo::{TaskUpdate, TaskWrite, todo_from_eas};
+pub use todo::{TaskUpdate, TaskWrite, TaskWritten, todo_from_eas};
 pub(super) use todo::{is_display_alarm, set_reminder};
 
 const MINUTES_PER_DAY: u32 = 1440;
@@ -272,11 +273,21 @@ fn render_event<'c>(
 
     let mut exception_bodies = Vec::new();
     if let Some(master) = series.master.and_then(|index| series.component(index))
-        && let Some((rendered, first)) = recurrence(&series, master, &span)
+        && let Some((rendered, first, pattern)) = recurrence(&series, master, &span)
     {
         calendar.recurrence = Some(rendered);
         if render == Render::Full {
-            let (exceptions, bodies) = exceptions(&series, main, version, first);
+            let hides = hides_declined(main, own_addresses);
+            let declined =
+                |component: &ICalendarComponent| hides && declined_by(component, own_addresses);
+            let (exceptions, bodies) = match &pattern {
+                RenderedPattern::Carrier(carrier) => {
+                    carrier_exceptions(&series, main, &span, version, carrier, declined)
+                }
+                RenderedPattern::Rule(rule) => {
+                    exceptions(&series, master, main, rule, version, first, declined)
+                }
+            };
             if !exceptions.is_empty() {
                 calendar.exceptions = Some(List(exceptions));
                 exception_bodies = bodies;
@@ -326,12 +337,13 @@ fn component_calendar<'c>(
     }
 }
 
-pub fn todo_to_eas(ical: &ICalendar) -> Option<EasTask<'_>> {
+pub fn todo_to_eas(ical: &ICalendar, zone: Tz) -> Option<EasTask<'_>> {
     let (series, main) = todo_parts(ical)?;
     let start = main
         .property(&ICalendarProperty::Dtstart)
-        .and_then(|entry| series.resolve_first(entry));
-    let due = main
+        .and_then(|entry| series.resolve_first(entry))
+        .map(|start| in_zone(start, zone));
+    let stored_due = main
         .property(&ICalendarProperty::Due)
         .and_then(|entry| series.resolve_first(entry))
         .or_else(|| {
@@ -340,6 +352,7 @@ pub fn todo_to_eas(ical: &ICalendar) -> Option<EasTask<'_>> {
                 .filter(|_| start.is_some())
                 .map(|span| span.end)
         });
+    let due = stored_due.map(|due| in_zone(due, zone));
     let completed = main
         .property(&ICalendarProperty::Completed)
         .and_then(|entry| series.resolve_first(entry));
@@ -376,7 +389,7 @@ pub fn todo_to_eas(ical: &ICalendar) -> Option<EasTask<'_>> {
         .master
         .and_then(|index| series.component(index))
         .and_then(|master| {
-            let start = series.span(master).map(|span| span.start).or(due)?;
+            let start = series.span(master).map(|span| span.start).or(stored_due)?;
             let rule = first_rule(master)?;
             let anchor = task_anchor(&series, master)?;
             let recur = TaskRecur::from_rrule(rule, anchor).ok()?;
@@ -476,21 +489,25 @@ fn common_name(entry: &ICalendarEntry) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-fn recurrence(
-    series: &Series<'_>,
+fn recurrence<'c>(
+    series: &Series<'c>,
     master: &ICalendarComponent,
     span: &Span,
-) -> Option<(Recurrence, u32)> {
-    let rule = first_rule(master)?;
-    let pattern = RecurrencePattern::from_rrule(
-        rule,
+) -> Option<(Recurrence, u32, RenderedPattern<'c>)> {
+    let pattern = series.rendered_pattern()?;
+    let rule = match &pattern {
+        RenderedPattern::Rule(rule) => Cow::Borrowed(*rule),
+        RenderedPattern::Carrier(carrier) => Cow::Owned(carrier.rule()),
+    };
+    let recur = RecurrencePattern::from_rrule(
+        &rule,
         span.start.naive_local(),
         series.tz,
         RuleCount::Dtstart,
     )
     .ok()?;
-    pattern_recurrence(series, master, rule, &pattern)
-        .map(|recurrence| (recurrence, pattern.start_date))
+    let rendered = pattern_recurrence(series, master, &rule, &recur)?;
+    Some((rendered, recur.start_date, pattern))
 }
 
 fn first_rule(master: &ICalendarComponent) -> Option<&ICalendarRecurrenceRule> {
@@ -607,19 +624,31 @@ fn pattern_recurrence(
 
 fn exceptions<'c>(
     series: &Series<'c>,
+    master: &ICalendarComponent,
     main: &'c ICalendarComponent,
+    rule: &ICalendarRecurrenceRule,
     version: ProtocolVersion,
     first: u32,
+    declined: impl Fn(&ICalendarComponent) -> bool,
 ) -> (Vec<CalendarException<'c>>, Vec<(usize, &'c str)>) {
     let in_pattern = |instant: Timestamp| {
         local_minutes(series.local(instant)).is_some_and(|minutes| minutes >= first)
     };
-    let mut exceptions: Vec<(CalendarException<'c>, Option<&'c str>)> = series
+    let dated = master.has_property(&ICalendarProperty::Rdate);
+    let mut excluded: Vec<RecurrenceId> = series
         .exdates()
-        .map(|zoned| zoned.to_timestamp())
-        .filter(|instant| in_pattern(*instant))
+        .map(|zoned| RecurrenceId(zoned.to_timestamp()))
+        .filter(|id| in_pattern(id.0))
+        .collect();
+    if dated {
+        excluded.sort_unstable();
+        excluded.dedup();
+        series.retain_rule_instances(rule, &mut excluded);
+    }
+    let mut exceptions: Vec<(CalendarException<'c>, Option<&'c str>)> = excluded
+        .into_iter()
         .take(MAX_LIST_ITEMS)
-        .map(|instant| (deleted(instant), None))
+        .map(|id| (deleted(id.0), None))
         .collect();
     let main_has_reminder = series
         .span(main)
@@ -630,6 +659,9 @@ fn exceptions<'c>(
         .take(MAX_LIST_ITEMS)
         .collect();
     series.retain_instances(&mut instances);
+    if dated {
+        series.retain_rule_instances(rule, &mut instances);
+    }
     for (index, component, id) in series.overrides() {
         if exceptions.len() >= MAX_LIST_ITEMS {
             break;
@@ -637,63 +669,178 @@ fn exceptions<'c>(
         if instances.binary_search(&id).is_err() || !in_pattern(id.0) {
             continue;
         }
-        if matches!(component.status(), Some(ICalendarStatus::Cancelled)) {
+        if matches!(component.status(), Some(ICalendarStatus::Cancelled)) || declined(component) {
             exceptions.push((deleted(id.0), None));
             continue;
         }
-        let Some(span) = series.span(component) else {
+        let Some(modified) = modified_exception(
+            series,
+            main,
+            index,
+            component,
+            version,
+            id.0,
+            main_has_reminder,
+        ) else {
             continue;
         };
-        let differs = |property: &ICalendarProperty| {
-            let text = first_text(component, property);
-            (text != first_text(main, property)).then_some(text.unwrap_or_default())
-        };
-        let location = differs(&ICalendarProperty::Location);
-        let floating_all_day = span.all_day && version >= ProtocolVersion::V160;
-        let (start, end) = if floating_all_day {
-            (local_as_utc(span.start), local_as_utc(span.end))
-        } else {
-            (utc(span.start.to_timestamp()), utc(span.end.to_timestamp()))
-        };
-        let mut exception = CalendarException {
-            deleted: Some(0),
-            exception_start_time: Some(compact(id.0)),
-            instance_id: Some(compact(id.0)),
-            start_time: Some(Compact(start)),
-            end_time: Some(Compact(end)),
-            all_day_event: Some(u8::from(span.all_day)),
-            subject: differs(&ICalendarProperty::Summary).map(Cow::Borrowed),
-            location: location.map(Cow::Borrowed),
-            location_details: location.map(location_details),
-            busy_status: Some(narrow(ranged_busy_status(component))),
-            reminder: reminder(series, index, &span)
-                .map(|minutes| OrEmpty(Some(minutes)))
-                .or(main_has_reminder.then_some(OrEmpty(None))),
-            ..Default::default()
-        };
-        if !same_properties(component, main, &ICalendarProperty::Class) {
-            exception.sensitivity = component
-                .property(&ICalendarProperty::Class)
-                .and_then(|entry| entry.values.first())
-                .map(|value| narrow(sensitivity(value)));
-        }
-        if !same_properties(component, main, &ICalendarProperty::Categories) {
-            exception.categories = Some(categories(component).unwrap_or_default());
-        }
-        if !same_properties(component, main, &ICalendarProperty::Attendee) {
-            let attendees: Vec<Attendee<'c>> = component
-                .properties(&ICalendarProperty::Attendee)
-                .filter_map(|entry| Some(attendee(entry, address(entry)?)))
-                .take(MAX_LIST_ITEMS)
-                .collect();
-            if !attendees.is_empty() || !component.has_property(&ICalendarProperty::Attendee) {
-                exception.attendees = Some(List(attendees));
-            }
-        }
-        exceptions.push((exception, differs(&ICalendarProperty::Description)));
+        exceptions.push(modified);
     }
     exceptions.sort_unstable_by_key(|(exception, _)| exception.exception_start_time);
     exceptions.dedup_by_key(|(exception, _)| exception.exception_start_time);
+    let bodies = exceptions
+        .iter()
+        .enumerate()
+        .filter_map(|(position, (_, body))| Some((position, (*body)?)))
+        .collect();
+    (
+        exceptions
+            .into_iter()
+            .map(|(exception, _)| exception)
+            .collect(),
+        bodies,
+    )
+}
+
+fn modified_exception<'c>(
+    series: &Series<'c>,
+    main: &'c ICalendarComponent,
+    index: usize,
+    component: &'c ICalendarComponent,
+    version: ProtocolVersion,
+    original: Timestamp,
+    main_has_reminder: bool,
+) -> Option<(CalendarException<'c>, Option<&'c str>)> {
+    let span = series.span(component)?;
+    let differs = |property: &ICalendarProperty| {
+        let text = first_text(component, property);
+        (text != first_text(main, property)).then_some(text.unwrap_or_default())
+    };
+    let location = differs(&ICalendarProperty::Location);
+    let floating_all_day = span.all_day && version >= ProtocolVersion::V160;
+    let (start, end) = if floating_all_day {
+        (local_as_utc(span.start), local_as_utc(span.end))
+    } else {
+        (utc(span.start.to_timestamp()), utc(span.end.to_timestamp()))
+    };
+    let mut exception = CalendarException {
+        deleted: Some(0),
+        exception_start_time: Some(compact(original)),
+        instance_id: Some(compact(original)),
+        start_time: Some(Compact(start)),
+        end_time: Some(Compact(end)),
+        all_day_event: Some(u8::from(span.all_day)),
+        subject: differs(&ICalendarProperty::Summary).map(Cow::Borrowed),
+        location: location.map(Cow::Borrowed),
+        location_details: location.map(location_details),
+        busy_status: Some(narrow(ranged_busy_status(component))),
+        reminder: reminder(series, index, &span)
+            .map(|minutes| OrEmpty(Some(minutes)))
+            .or(main_has_reminder.then_some(OrEmpty(None))),
+        ..Default::default()
+    };
+    if !same_properties(component, main, &ICalendarProperty::Class) {
+        exception.sensitivity = component
+            .property(&ICalendarProperty::Class)
+            .and_then(|entry| entry.values.first())
+            .map(|value| narrow(sensitivity(value)));
+    }
+    if !same_properties(component, main, &ICalendarProperty::Categories) {
+        exception.categories = Some(categories(component).unwrap_or_default());
+    }
+    if !same_properties(component, main, &ICalendarProperty::Attendee) {
+        let attendees: Vec<Attendee<'c>> = component
+            .properties(&ICalendarProperty::Attendee)
+            .filter_map(|entry| Some(attendee(entry, address(entry)?)))
+            .take(MAX_LIST_ITEMS)
+            .collect();
+        if !attendees.is_empty() || !component.has_property(&ICalendarProperty::Attendee) {
+            exception.attendees = Some(List(attendees));
+        }
+    }
+    Some((exception, differs(&ICalendarProperty::Description)))
+}
+
+fn carrier_exceptions<'c>(
+    series: &Series<'c>,
+    main: &'c ICalendarComponent,
+    span: &Span,
+    version: ProtocolVersion,
+    carrier: &Carrier,
+    declined: impl Fn(&ICalendarComponent) -> bool,
+) -> (Vec<CalendarException<'c>>, Vec<(usize, &'c str)>) {
+    let occurrence = |day: Date| {
+        series
+            .tz
+            .from_local(day.to_datetime(carrier.time()))
+            .map(|zoned| zoned.to_timestamp())
+    };
+    let duration = span.duration();
+    let main_has_reminder = reminder(series, series.main, span).is_some();
+    let mut overrides: Vec<(Timestamp, usize, &'c ICalendarComponent)> = series
+        .overrides()
+        .map(|(index, component, id)| (id.0, index, component))
+        .collect();
+    overrides.sort_unstable_by_key(|(instance, _, _)| *instance);
+    let mut exceptions: Vec<(CalendarException<'c>, Option<&'c str>)> = Vec::new();
+    for day in carrier.days() {
+        let Some(original) = occurrence(day) else {
+            continue;
+        };
+        let Some(slot) = carrier.slot(day).filter(|slot| !slot.excluded) else {
+            exceptions.push((deleted(original), None));
+            continue;
+        };
+        let found = overrides
+            .binary_search_by_key(&slot.instance, |(instance, _, _)| *instance)
+            .ok()
+            .and_then(|position| overrides.get(position));
+        match found {
+            Some((_, _, component))
+                if matches!(component.status(), Some(ICalendarStatus::Cancelled))
+                    || declined(component) =>
+            {
+                exceptions.push((deleted(original), None));
+            }
+            Some((_, index, component)) => {
+                if let Some(modified) = modified_exception(
+                    series,
+                    main,
+                    *index,
+                    component,
+                    version,
+                    original,
+                    main_has_reminder,
+                ) {
+                    exceptions.push(modified);
+                }
+            }
+            None if slot.moved => {
+                let floating_all_day = span.all_day && version >= ProtocolVersion::V160;
+                let start = series.at(slot.instance);
+                let (start, end) = match start.to_timestamp().checked_add(duration) {
+                    Ok(end) if floating_all_day => {
+                        (local_as_utc(start), local_as_utc(series.at(end)))
+                    }
+                    Ok(end) => (utc(slot.instance), utc(end)),
+                    Err(_) => continue,
+                };
+                exceptions.push((
+                    CalendarException {
+                        deleted: Some(0),
+                        exception_start_time: Some(compact(original)),
+                        instance_id: Some(compact(original)),
+                        start_time: Some(Compact(start)),
+                        end_time: Some(Compact(end)),
+                        all_day_event: Some(u8::from(span.all_day)),
+                        ..Default::default()
+                    },
+                    None,
+                ));
+            }
+            None => {}
+        }
+    }
     let bodies = exceptions
         .iter()
         .enumerate()
@@ -721,6 +868,44 @@ fn location_details(display_name: &str) -> Location<'_> {
         display_name: Some(Cow::Borrowed(display_name)),
         ..Default::default()
     }
+}
+
+fn hides_declined(main: &ICalendarComponent, own_addresses: &[String]) -> bool {
+    let is_own = |smtp: &str| {
+        own_addresses
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(smtp))
+    };
+    main.property(&ICalendarProperty::Organizer)
+        .and_then(address)
+        .is_some_and(|smtp| !is_own(smtp))
+        && main
+            .properties(&ICalendarProperty::Attendee)
+            .filter(|entry| address(entry).is_some_and(is_own))
+            .last()
+            .is_none_or(|entry| !is_declined(entry))
+}
+
+fn declined_by(component: &ICalendarComponent, own_addresses: &[String]) -> bool {
+    component
+        .properties(&ICalendarProperty::Attendee)
+        .any(|entry| {
+            is_declined(entry)
+                && address(entry).is_some_and(|smtp| {
+                    own_addresses
+                        .iter()
+                        .any(|own| own.eq_ignore_ascii_case(smtp))
+                })
+        })
+}
+
+fn is_declined(entry: &ICalendarEntry) -> bool {
+    matches!(
+        entry.parameter(&ICalendarParameterName::Partstat),
+        Some(ICalendarParameterValue::Partstat(
+            ICalendarParticipationStatus::Declined
+        ))
+    )
 }
 
 fn deleted<'c>(instant: Timestamp) -> CalendarException<'c> {

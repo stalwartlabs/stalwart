@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -18,7 +18,7 @@ use crate::{
             items::{GroupwareItems, GroupwareRef},
             write::unreadable,
         },
-        item::{EmailIds, ItemError, attachment::MAX_CONTENT_BYTES},
+        item::{EmailIds, ItemError, attachment::MAX_CONTENT_BYTES, respond::ORIGINAL_LINK_KEY},
         reply::{RESPONSE_CAPACITY, ews_response},
         task::Tasks,
     },
@@ -186,7 +186,10 @@ async fn export_mail(
                 object
                     .properties
                     .iter()
-                    .filter(|property| !is_recipient_order_entry(&property.key))
+                    .filter(|property| {
+                        !is_recipient_order_entry(&property.key)
+                            && property.key.as_slice() != ORIGINAL_LINK_KEY
+                    })
                     .map(|property| RawProperty {
                         key: property.key.as_slice(),
                         value: property.value.as_slice(),

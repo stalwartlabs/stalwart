@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+ * SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
  *
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
@@ -82,7 +82,7 @@ use jmap::{
 };
 use jmap_proto::request::{Request, capability::Session};
 // SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
 use scim::request::ScimRequestHandler;
@@ -279,17 +279,25 @@ impl ParseHttp for Server {
                                 .assert_is_member(account_id)
                                 .map_err(|err| err.details(UPLOAD_OWN_ACCOUNT_ONLY))?;
 
-                            return match fetch_body(
-                                &mut req,
+                            let max_size =
                                 if !access_token.has_permission(Permission::UnlimitedUploads) {
                                     self.core.jmap.upload_max_size
                                 } else {
                                     0
-                                },
-                                session.session_id,
-                            )
-                            .await
+                                };
+                            if let Some(declared) = req
+                                .body()
+                                .size_hint()
+                                .exact()
+                                .filter(|&declared| max_size != 0 && declared > max_size as u64)
                             {
+                                return Err(trc::LimitEvent::SizeUpload
+                                    .into_err()
+                                    .ctx(trc::Key::Size, declared)
+                                    .ctx(trc::Key::Limit, max_size));
+                            }
+
+                            return match fetch_body(&mut req, max_size, session.session_id).await {
                                 Some(bytes) => Ok(self
                                     .blob_upload(
                                         account_id,
@@ -603,7 +611,7 @@ impl ParseHttp for Server {
                 _ => (),
             },
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             "scim" => {
@@ -778,7 +786,7 @@ impl ParseHttp for Server {
                         return self.handle_branding_request(&req).await;
                     }
                     // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
                     // SPDX-License-Identifier: LicenseRef-SEL
                     #[cfg(feature = "enterprise")]
                     Some("image") => {
@@ -858,7 +866,7 @@ impl ParseHttp for Server {
                 _ => (),
             },
             // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs LLC <hello@stalw.art>
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             "logo" if self.is_enterprise_edition() => {
