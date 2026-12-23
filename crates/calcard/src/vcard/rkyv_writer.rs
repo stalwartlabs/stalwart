@@ -197,11 +197,13 @@ impl ArchivedVCardEntry {
                 }
             }
 
-            if self.values.iter().take(max_values).any(|v| match v {
-                ArchivedVCardValue::Text(s) => !s.is_ascii(),
-                ArchivedVCardValue::Component(items) => items.iter().any(|s| !s.is_ascii()),
-                _ => false,
-            }) {
+            if matches!(version, VCardVersion::V2_1)
+                && self.values.iter().take(max_values).any(|v| match v {
+                    ArchivedVCardValue::Text(s) => !s.is_ascii(),
+                    ArchivedVCardValue::Component(items) => items.iter().any(|s| !s.is_ascii()),
+                    _ => false,
+                })
+            {
                 out.write_atomic(";CHARSET=UTF-8")?;
             }
         }
