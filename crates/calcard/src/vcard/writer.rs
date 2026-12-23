@@ -280,12 +280,7 @@ impl VCardEntry {
                         let media_type = v.content_type.as_deref().unwrap_or_default();
                         out.write_str("data:")?;
                         out.write_str(media_type)?;
-                        if escape_semicolon {
-                            out.write_atomic("\\;")?;
-                        } else {
-                            out.write_str(";")?;
-                        }
-                        out.write_atomic("base64\\,")?;
+                        out.write_atomic(";base64,")?;
                     }
                     out.write_base64(&v.data)?;
                 }
