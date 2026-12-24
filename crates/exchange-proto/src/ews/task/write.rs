@@ -42,13 +42,14 @@ use jiff::{Timestamp, civil::Time, tz::TimeZone};
 
 const MAX_PERCENT: f64 = 100.0;
 
-const CREATE_FIELDS: [UnindexedField; 13] = [
+const CREATE_FIELDS: [UnindexedField; 14] = [
     UnindexedField::ItemSubject,
     UnindexedField::ItemBody,
     UnindexedField::ItemSensitivity,
     UnindexedField::ItemImportance,
     UnindexedField::ItemCategories,
     UnindexedField::ItemReminderIsSet,
+    UnindexedField::ItemReminderDueBy,
     UnindexedField::ItemReminderNextTime,
     UnindexedField::TaskStartDate,
     UnindexedField::TaskDueDate,
@@ -232,8 +233,11 @@ impl TaskEdit {
                 Some(Some(set)) => (REMINDER_SET.prop(), OwnedPropValue::Bool(set)),
                 None => (REMINDER_SET.prop(), OwnedPropValue::Bool(false)),
             },
-            UnindexedField::ItemReminderNextTime => {
-                match item.map(|item| item.item.reminder_next_time.as_ref()) {
+            UnindexedField::ItemReminderDueBy | UnindexedField::ItemReminderNextTime => {
+                match item.map(|item| match field {
+                    UnindexedField::ItemReminderDueBy => item.item.reminder_due_by.as_ref(),
+                    _ => item.item.reminder_next_time.as_ref(),
+                }) {
                     Some(None) => return Ok(false),
                     Some(Some(date)) => (
                         REMINDER_TIME.prop(),
@@ -243,6 +247,7 @@ impl TaskEdit {
                                 .ok_or(TaskEditError::InvalidPropertySet)?,
                         ),
                     ),
+                    None if field == UnindexedField::ItemReminderDueBy => return Ok(true),
                     None => return Err(TaskEditError::InvalidPropertySet),
                 }
             }
@@ -340,7 +345,11 @@ impl TaskEdit {
 }
 
 fn is_unstored(field: UnindexedField) -> bool {
-    (field.is_unstored_groupware_field() && field != UnindexedField::ItemReminderIsSet)
+    (field.is_unstored_groupware_field()
+        && !matches!(
+            field,
+            UnindexedField::ItemReminderIsSet | UnindexedField::ItemReminderDueBy
+        ))
         || matches!(
             field,
             UnindexedField::TaskActualWork
