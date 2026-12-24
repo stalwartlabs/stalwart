@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{context::EasContext, sync::estimate::mail_folder};
+use super::{context::EasContext, folder_sync::ROOT_PARENT_ID, sync::estimate::mail_folder};
 use ::email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use common::{MessageStoreCache, Server, cache::email::MessageRef};
 use exchange_proto::eas::kql::{FreeText, KqlNode, KqlProperty};
@@ -124,6 +124,10 @@ impl MailSearch {
         collection_id: &str,
         deep: bool,
     ) -> Result<(), ScopeError> {
+        if collection_id == ROOT_PARENT_ID {
+            self.add_root(cache, deep);
+            return Ok(());
+        }
         let node = ctx
             .collection_node(collection_id)
             .ok_or(ScopeError::UnknownFolder)?;
@@ -134,6 +138,14 @@ impl MailSearch {
         }
         self.add_mailbox(cache, folder.id, deep);
         Ok(())
+    }
+
+    /// The root folder holds no mail of its own, so only a deep traversal finds any.
+    fn add_root(&mut self, cache: &MessageStoreCache, deep: bool) {
+        let scope = self.scope.get_or_insert_default();
+        if deep {
+            scope.extend(cache.mailboxes.items.iter().map(|m| m.document_id));
+        }
     }
 
     pub fn add_mailbox(&mut self, cache: &MessageStoreCache, mailbox_id: u32, deep: bool) {
