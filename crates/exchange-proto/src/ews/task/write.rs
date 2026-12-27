@@ -234,22 +234,30 @@ impl TaskEdit {
                 None => (REMINDER_SET.prop(), OwnedPropValue::Bool(false)),
             },
             UnindexedField::ItemReminderDueBy | UnindexedField::ItemReminderNextTime => {
-                match item.map(|item| match field {
-                    UnindexedField::ItemReminderDueBy => item.item.reminder_due_by.as_ref(),
-                    _ => item.item.reminder_next_time.as_ref(),
-                }) {
-                    Some(None) => return Ok(false),
-                    Some(Some(date)) => (
-                        REMINDER_TIME.prop(),
-                        OwnedPropValue::Time(
-                            utc_in(date, self.request_zone)
-                                .map(|seconds| FileTime::from_utc(seconds, 0))
-                                .ok_or(TaskEditError::InvalidPropertySet)?,
-                        ),
+                let is_due_by = field == UnindexedField::ItemReminderDueBy;
+                let Some(item) = item else {
+                    return if is_due_by {
+                        Ok(true)
+                    } else {
+                        Err(TaskEditError::InvalidPropertySet)
+                    };
+                };
+                let date = if is_due_by {
+                    &item.item.reminder_due_by
+                } else {
+                    &item.item.reminder_next_time
+                };
+                let Some(date) = date else {
+                    return Ok(false);
+                };
+                (
+                    REMINDER_TIME.prop(),
+                    OwnedPropValue::Time(
+                        utc_in(date, self.request_zone)
+                            .map(|seconds| FileTime::from_utc(seconds, 0))
+                            .ok_or(TaskEditError::InvalidPropertySet)?,
                     ),
-                    None if field == UnindexedField::ItemReminderDueBy => return Ok(true),
-                    None => return Err(TaskEditError::InvalidPropertySet),
-                }
+                )
             }
             UnindexedField::TaskStatus => {
                 let level = match item.map(|item| item.task.status) {
