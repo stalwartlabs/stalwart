@@ -42,13 +42,14 @@ use jiff::{Timestamp, civil::Time, tz::TimeZone};
 
 const MAX_PERCENT: f64 = 100.0;
 
-const CREATE_FIELDS: [UnindexedField; 13] = [
+const CREATE_FIELDS: [UnindexedField; 14] = [
     UnindexedField::ItemSubject,
     UnindexedField::ItemBody,
     UnindexedField::ItemSensitivity,
     UnindexedField::ItemImportance,
     UnindexedField::ItemCategories,
     UnindexedField::ItemReminderIsSet,
+    UnindexedField::ItemReminderDueBy,
     UnindexedField::ItemReminderNextTime,
     UnindexedField::TaskStartDate,
     UnindexedField::TaskDueDate,
@@ -232,19 +233,31 @@ impl TaskEdit {
                 Some(Some(set)) => (REMINDER_SET.prop(), OwnedPropValue::Bool(set)),
                 None => (REMINDER_SET.prop(), OwnedPropValue::Bool(false)),
             },
-            UnindexedField::ItemReminderNextTime => {
-                match item.map(|item| item.item.reminder_next_time.as_ref()) {
-                    Some(None) => return Ok(false),
-                    Some(Some(date)) => (
-                        REMINDER_TIME.prop(),
-                        OwnedPropValue::Time(
-                            utc_in(date, self.request_zone)
-                                .map(|seconds| FileTime::from_utc(seconds, 0))
-                                .ok_or(TaskEditError::InvalidPropertySet)?,
-                        ),
+            UnindexedField::ItemReminderDueBy | UnindexedField::ItemReminderNextTime => {
+                let is_due_by = field == UnindexedField::ItemReminderDueBy;
+                let Some(item) = item else {
+                    return if is_due_by {
+                        Ok(true)
+                    } else {
+                        Err(TaskEditError::InvalidPropertySet)
+                    };
+                };
+                let date = if is_due_by {
+                    &item.item.reminder_due_by
+                } else {
+                    &item.item.reminder_next_time
+                };
+                let Some(date) = date else {
+                    return Ok(false);
+                };
+                (
+                    REMINDER_TIME.prop(),
+                    OwnedPropValue::Time(
+                        utc_in(date, self.request_zone)
+                            .map(|seconds| FileTime::from_utc(seconds, 0))
+                            .ok_or(TaskEditError::InvalidPropertySet)?,
                     ),
-                    None => return Err(TaskEditError::InvalidPropertySet),
-                }
+                )
             }
             UnindexedField::TaskStatus => {
                 let level = match item.map(|item| item.task.status) {
@@ -340,7 +353,11 @@ impl TaskEdit {
 }
 
 fn is_unstored(field: UnindexedField) -> bool {
-    (field.is_unstored_groupware_field() && field != UnindexedField::ItemReminderIsSet)
+    (field.is_unstored_groupware_field()
+        && !matches!(
+            field,
+            UnindexedField::ItemReminderIsSet | UnindexedField::ItemReminderDueBy
+        ))
         || matches!(
             field,
             UnindexedField::TaskActualWork
