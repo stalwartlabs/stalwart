@@ -202,11 +202,13 @@ impl VCardEntry {
                 }
             }
 
-            if self.values.iter().take(max_values).any(|v| match v {
-                VCardValue::Text(s) => !s.is_ascii(),
-                VCardValue::Component(items) => items.iter().any(|s| !s.is_ascii()),
-                _ => false,
-            }) {
+            if matches!(version, VCardVersion::V2_1)
+                && self.values.iter().take(max_values).any(|v| match v {
+                    VCardValue::Text(s) => !s.is_ascii(),
+                    VCardValue::Component(items) => items.iter().any(|s| !s.is_ascii()),
+                    _ => false,
+                })
+            {
                 out.write_atomic(";CHARSET=UTF-8")?;
             }
         }
