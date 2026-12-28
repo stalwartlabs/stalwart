@@ -51,6 +51,7 @@ pub use forward::{
     EventText, ForwardError, Organizer, event_text, forwarded_event, publish, request,
 };
 pub use occurrences::{EventOccurrence, EventOccurrences, OccurrenceBounds};
+pub use patch::{keep_own_changes, keep_stored_marks, stored_marks};
 pub use task::{
     Advance, TaskInstance, advance_recurring_todo, completed_copy, is_open_recurring_todo,
     next_task_instance, todo_completed_at,
@@ -376,6 +377,10 @@ pub fn set_attendees_from_recipients(
 
 pub fn clear_event_draft(ical: &mut ICalendar) {
     patch::clear_draft(ical);
+}
+
+pub fn is_event_marked_sent(ical: &ICalendar) -> bool {
+    patch::is_marked_sent(ical)
 }
 
 pub fn drop_unscheduled_event_draft(ical: &mut ICalendar) {

@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ElementLocation, is_trusted_domain, is_url_redirector, qr::SpamFilterAnalyzeQr};
+use super::{
+    ElementLocation, RepeatedLookup, is_url_redirector, lookup_url_redirector,
+    qr::SpamFilterAnalyzeQr,
+};
 use crate::modules::dnsbl::check_dnsbl;
 use crate::modules::expression::StringResolver;
 use crate::modules::html::SRC;
 use crate::{
-    Hostname, SpamFilterContext, TextPart,
+    Hostname, SpamFilterContext, TextPart, TextTokens,
     analysis::to_lowercase_cow,
     modules::html::{A, HREF, HtmlToken},
 };
@@ -26,6 +29,7 @@ use store::ahash::AHashSet;
 use utils::error_chain;
 
 const HTTPS_SCHEME: &str = "https://";
+const MAX_HOMOGRAPH_LOOKUPS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UrlScheme {
@@ -85,7 +89,10 @@ impl SpamFilterAnalyzeUrl for Server {
                     if let Some(url_parsed) = &url.element.url_parsed {
                         let host_sld = url_parsed.host.sld_or_default();
                         if checked_domains.insert(host_sld)
-                            && is_trusted_domain(self, host_sld, ctx.input.span_id).await
+                            && ctx
+                                .trust_answers
+                                .is_trusted(self, host_sld, ctx.input.span_id)
+                                .await
                         {
                             trusted_domains.insert(host_sld.into());
                         }
@@ -93,6 +100,7 @@ impl SpamFilterAnalyzeUrl for Server {
                 }
             }
 
+            let mut checked_redirectors: AHashSet<&str> = AHashSet::new();
             for url in &urls {
                 let mut url_has_zwsp = false;
                 if !url.element.url.is_ascii() {
@@ -138,12 +146,16 @@ impl SpamFilterAnalyzeUrl for Server {
                 if let Some(ip) = url_parsed.host.ip {
                     // Check IP DNSBL
                     check_dnsbl(self, ctx, &IpResolver::new(ip), Element::Ip, url.location).await;
-                } else if !redirector_slds.contains(host_sld)
-                    && is_url_redirector(self, host_sld, ctx.input.span_id).await
+                } else if !checked_redirectors.contains(host_sld)
+                    && let Some(is_redirector) =
+                        lookup_url_redirector(self, host_sld, ctx.input.span_id).await
                 {
-                    // Check for redirectors
-                    ctx.result.add_tag("REDIRECTOR_URL");
-                    redirector_slds.insert(host_sld.into());
+                    checked_redirectors.insert(host_sld);
+                    if is_redirector {
+                        // Check for redirectors
+                        ctx.result.add_tag("REDIRECTOR_URL");
+                        redirector_slds.insert(host_sld.into());
+                    }
                 }
             }
 
@@ -198,12 +210,14 @@ impl SpamFilterAnalyzeUrl for Server {
                                         redirect_count += 1;
                                         continue;
                                     } else {
-                                        if is_trusted_domain(
-                                            self,
-                                            location_parsed.host.sld_or_default(),
-                                            ctx.input.span_id,
-                                        )
-                                        .await
+                                        if ctx
+                                            .trust_answers
+                                            .is_trusted(
+                                                self,
+                                                location_parsed.host.sld_or_default(),
+                                                ctx.input.span_id,
+                                            )
+                                            .await
                                         {
                                             trusted_domains.insert(
                                                 location_parsed.host.sld_or_default().into(),
@@ -231,6 +245,15 @@ impl SpamFilterAnalyzeUrl for Server {
 
             urls.extend(redirected_urls);
 
+            let max_redirects = self.core.spam.url_redirect.max_urls;
+            if max_redirects > 0 && redirect_fetches > max_redirects {
+                ctx.result.add_tag("REDIRECT_LIMIT_EXCEEDED");
+            }
+
+            let mut unicode_hosts: AHashSet<&str> = AHashSet::new();
+            let mut homograph_lookups = 0;
+            let mut checked_slds: AHashSet<(&str, Location)> = AHashSet::new();
+            let is_repeatable = self.core.spam.dnsbl.domain.is_repeatable;
             for (el, url_parsed) in urls.iter().filter_map(|el| {
                 el.element
                     .url_parsed
@@ -241,19 +264,22 @@ impl SpamFilterAnalyzeUrl for Server {
                 let is_explicit_link = el.element.is_explicit_link();
 
                 if host.ip.is_none() {
-                    if !host.fqdn.is_ascii() {
-                        if let Ok(cured_host) =
-                            decancer::cure(&host.fqdn, decancer::Options::default())
+                    if !host.fqdn.is_ascii() && unicode_hosts.insert(host.fqdn.as_str()) {
+                        if homograph_lookups <= MAX_HOMOGRAPH_LOOKUPS
+                            && let Ok(cured_host) =
+                                decancer::cure(&host.fqdn, decancer::Options::default())
+                            && *cured_host != *host.fqdn
                         {
-                            let cured_host = cured_host.to_string();
-                            if cured_host != host.fqdn
-                                && matches!(self.dns_exists_ip(&cured_host).await, Ok(true))
-                            {
+                            homograph_lookups += 1;
+                            if homograph_lookups > MAX_HOMOGRAPH_LOOKUPS {
+                                ctx.result.add_tag("HOMOGRAPH_LIMIT_EXCEEDED");
+                            } else if matches!(self.dns_exists_ip(&cured_host).await, Ok(true)) {
                                 ctx.result.add_tag("HOMOGRAPH_URL");
                             }
                         }
 
-                        if host.fqdn.is_mixed_charset() {
+                        if !ctx.result.has_tag("MIXED_CHARSET_URL") && host.fqdn.is_mixed_charset()
+                        {
                             ctx.result.add_tag("MIXED_CHARSET_URL");
                         }
                     }
@@ -262,6 +288,7 @@ impl SpamFilterAnalyzeUrl for Server {
                     if is_explicit_link
                         && let Some(sld) = &host.sld
                         && !trusted_domains.contains(sld.as_str())
+                        && (!is_repeatable || checked_slds.insert((sld.as_str(), el.location)))
                     {
                         check_dnsbl(
                             self,
@@ -298,7 +325,10 @@ impl SpamFilterAnalyzeUrl for Server {
         let guard = match cache.get(url) {
             Some(SpamLookup::Redirect(location)) => return Some(location),
             Some(_) => return None,
-            None if *fetches >= self.core.spam.url_redirect.max_urls => return None,
+            None if *fetches >= self.core.spam.url_redirect.max_urls => {
+                *fetches += 1;
+                return None;
+            }
             None => match cache.get_value_or_guard_async(&Box::<str>::from(url)).await {
                 Ok(SpamLookup::Redirect(location)) => return Some(location),
                 Ok(_) => return None,
@@ -332,7 +362,8 @@ pub fn collect_urls(
 ) -> AHashSet<ElementLocation<UrlParts<'static>>> {
     let mut urls: AHashSet<ElementLocation<UrlParts<'static>>> = AHashSet::new();
     let mut inferred_urls: AHashSet<ElementLocation<UrlParts<'static>>> = AHashSet::new();
-    for token in &ctx.output.subject_tokens {
+    let mut recipient_domains = RepeatedLookup::new();
+    for token in ctx.output.subject_tokens.addresses() {
         if let TokenType::Url(url) | TokenType::UrlNoScheme(url) = token {
             collect_url(
                 &mut urls,
@@ -351,7 +382,7 @@ pub fn collect_urls(
         };
 
         let (tokens, hidden_tokens) = match part {
-            TextPart::Plain { tokens, .. } => (tokens.as_slice(), &[][..]),
+            TextPart::Plain { tokens, .. } => (tokens, &[][..]),
             TextPart::Html {
                 html_tokens,
                 tokens,
@@ -384,26 +415,26 @@ pub fn collect_urls(
                         }
                     }
                 }
-                (tokens.as_slice(), hidden_tokens.as_slice())
+                (tokens, hidden_tokens.as_slice())
             }
-            TextPart::None => (&[][..], &[][..]),
+            TextPart::None => continue,
         };
 
-        for token in tokens.iter().chain(hidden_tokens) {
+        for token in tokens.addresses().chain(hidden_tokens) {
             match token {
                 TokenType::Url(url) | TokenType::UrlNoScheme(url) => {
                     if !ctx.input.is_train
                         && is_body
                         && !ctx.result.has_tag("RCPT_DOMAIN_IN_BODY")
                         && let Some(url_parsed) = &url.url_parsed
+                        && recipient_domains.contains(
+                            ctx.output
+                                .all_recipients()
+                                .map(|rcpt| rcpt.email.domain_part.sld_or_default()),
+                            url_parsed.host.sld_or_default(),
+                        )
                     {
-                        let host = url_parsed.host.sld_or_default();
-                        for rcpt in ctx.output.all_recipients() {
-                            if rcpt.email.domain_part.sld_or_default() == host {
-                                ctx.result.add_tag("RCPT_DOMAIN_IN_BODY");
-                                break;
-                            }
-                        }
+                        ctx.result.add_tag("RCPT_DOMAIN_IN_BODY");
                     }
 
                     collect_url(&mut urls, &mut inferred_urls, url.as_ref(), text_location);
@@ -494,66 +525,34 @@ fn collect_url(
     }
 }
 
-fn is_single_url<T, E, U, I>(tokens: &[TokenType<T, E, U, I>]) -> bool {
-    let mut url_count = 0;
-    let mut word_count = 0;
-
-    for token in tokens {
-        match token {
+fn is_single_url(tokens: &TextTokens<'_>) -> bool {
+    let mut urls = tokens
+        .addresses()
+        .filter(|token| matches!(token, TokenType::Url(_) | TokenType::UrlNoScheme(_)));
+    let mut words = tokens.iter().filter(|token| {
+        matches!(
+            token,
             TokenType::Alphabetic(_)
-            | TokenType::Alphanumeric(_)
-            | TokenType::Integer(_)
-            | TokenType::Email(_)
-            | TokenType::Float(_) => {
-                word_count += 1;
-            }
-            TokenType::Url(_) | TokenType::UrlNoScheme(_) => {
-                url_count += 1;
-            }
-            _ => {}
-        }
-    }
+                | TokenType::Alphanumeric(_)
+                | TokenType::Integer(_)
+                | TokenType::Email(_)
+                | TokenType::Float(_)
+        )
+    });
 
-    url_count == 1 && word_count <= 1
+    urls.next().is_some() && urls.next().is_none() && words.nth(1).is_none()
 }
 
-fn is_single_html_url<T, E, U, I>(
-    html_tokens: &[HtmlToken<'_>],
-    tokens: &[TokenType<T, E, U, I>],
-) -> bool {
-    let mut url_count = 0;
-    let mut word_count = 0;
-
-    for token in tokens {
-        match token {
-            TokenType::Alphabetic(_)
-            | TokenType::Alphanumeric(_)
-            | TokenType::Integer(_)
-            | TokenType::Email(_)
-            | TokenType::Float(_) => {
-                word_count += 1;
-            }
-            TokenType::Url(_) | TokenType::UrlNoScheme(_) => {
-                url_count += 1;
-            }
-            _ => {}
-        }
-    }
-
-    if word_count > 1 || url_count != 1 {
-        return false;
-    }
-
-    url_count = 0;
-
-    for token in html_tokens {
-        if matches!(token, HtmlToken::StartTag { name, attributes, .. } if *name == A && attributes.iter().any(|(k, _)| *k == HREF))
-        {
-            url_count += 1;
-        }
-    }
-
-    url_count == 1
+fn is_single_html_url(html_tokens: &[HtmlToken<'_>], tokens: &TextTokens<'_>) -> bool {
+    is_single_url(tokens)
+        && html_tokens
+            .iter()
+            .filter(|token| {
+                matches!(token, HtmlToken::StartTag { name, attributes, .. }
+                    if *name == A && attributes.iter().any(|(k, _)| *k == HREF))
+            })
+            .count()
+            == 1
 }
 
 impl PartialEq for UrlParts<'_> {

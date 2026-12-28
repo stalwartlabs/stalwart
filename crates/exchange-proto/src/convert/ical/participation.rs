@@ -10,7 +10,7 @@ use calcard::icalendar::{
     ICalendarScheduleAgentValue, ICalendarScheduleForceSendValue, ICalendarUserTypes,
     ICalendarValue,
 };
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
     RecurrenceId,
@@ -62,7 +62,7 @@ pub fn set_participation(
     {
         return Err(ParticipationError::NotRecurring);
     }
-    let mut overrides: SmallVec<[usize; 4]> = match instance {
+    let mut overrides: SmallVec<usize, 4> = match instance {
         Some(_) => SmallVec::new(),
         None => series.overrides().map(|(index, _, _)| index).collect(),
     };
@@ -95,7 +95,7 @@ pub fn force_reply(
     let Ok(index) = target(ical, instance) else {
         return false;
     };
-    let mut indexes: SmallVec<[usize; 4]> = SmallVec::new();
+    let mut indexes: SmallVec<usize, 4> = SmallVec::new();
     indexes.push(index);
     if instance.is_none()
         && let Some(series) = Series::new(ical)
@@ -157,9 +157,6 @@ fn is_client_scheduled(entry: &ICalendarEntry) -> bool {
 fn force_component(component: &mut ICalendarComponent, own_addresses: &[String]) -> bool {
     let mut forced = false;
     for entry in own_attendees(component, &|entry| is_own(entry, own_addresses)) {
-        if is_client_scheduled(entry) {
-            continue;
-        }
         entry
             .params
             .retain(|param| param.name != ICalendarParameterName::ScheduleForceSend);
@@ -197,7 +194,7 @@ pub fn set_comment(ical: &mut ICalendar, instance: Option<RecurrenceId>, comment
     component.entries.push(ICalendarEntry {
         name: ICalendarProperty::Comment,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Text(comment.into())],
+        values: SmallVec::from([ICalendarValue::Text(comment.into())]),
     });
     true
 }

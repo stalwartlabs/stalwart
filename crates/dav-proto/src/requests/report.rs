@@ -8,14 +8,14 @@ use crate::{
     Depth,
     parser::{
         DavParser, Error, RawElement, Token, XmlValueParser, property::TimeRangeFromRaw,
-        tokenizer::Tokenizer,
+        requested::RequestedProperties, tokenizer::Tokenizer,
     },
     schema::{
         Element, NamedElement, Namespace,
         property::DavProperty,
         request::{
             AclPrincipalPropSet, AddressbookQuery, CalendarQuery, CardFilter, CompFilter,
-            ExpandProperty, ExpandPropertyItem, FreeBusyQuery, MultiGet, PrincipalMatch,
+            ExpandProperty, ExpandPropertyItem, FreeBusyQuery, Hrefs, MultiGet, PrincipalMatch,
             PrincipalPropertySearch, PropFind, Report, SyncCollection, Timezone,
         },
     },
@@ -113,7 +113,7 @@ impl DavParser for CalendarQuery {
                         ns: Namespace::Dav,
                         element: Element::Prop,
                     } => {
-                        cq.properties = PropFind::Prop(stream.collect_properties(Vec::new())?);
+                        cq.properties = PropFind::Prop(RequestedProperties::collect(stream)?);
                     }
                     NamedElement {
                         ns: Namespace::CalDav,
@@ -180,7 +180,7 @@ impl DavParser for AddressbookQuery {
                         ns: Namespace::Dav,
                         element: Element::Prop,
                     } => {
-                        aq.properties = PropFind::Prop(stream.collect_properties(Vec::new())?);
+                        aq.properties = PropFind::Prop(RequestedProperties::collect(stream)?);
                     }
                     NamedElement {
                         ns: Namespace::CardDav,
@@ -236,7 +236,7 @@ impl DavParser for MultiGet {
     fn parse(stream: &mut Tokenizer<'_>) -> crate::parser::Result<Self> {
         let mut mg = MultiGet {
             properties: PropFind::AllProp(vec![]),
-            hrefs: vec![],
+            hrefs: Hrefs::default(),
         };
 
         loop {
@@ -259,15 +259,13 @@ impl DavParser for MultiGet {
                         ns: Namespace::Dav,
                         element: Element::Prop,
                     } => {
-                        mg.properties = PropFind::Prop(stream.collect_properties(Vec::new())?);
+                        mg.properties = PropFind::Prop(RequestedProperties::collect(stream)?);
                     }
                     NamedElement {
                         ns: Namespace::Dav,
                         element: Element::Href,
                     } => {
-                        if let Some(href) = stream.collect_string_value()? {
-                            mg.hrefs.push(href);
-                        }
+                        stream.append_href(&mut mg.hrefs)?;
                     }
                     name => return Err(name.into_unexpected()),
                 },
@@ -298,7 +296,7 @@ impl DavParser for SyncCollection {
                         ns: Namespace::Dav,
                         element: Element::Prop,
                     } => {
-                        sc.properties = PropFind::Prop(stream.collect_properties(Vec::new())?);
+                        sc.properties = PropFind::Prop(RequestedProperties::collect(stream)?);
                     }
                     NamedElement {
                         ns: Namespace::Dav,
@@ -420,10 +418,10 @@ impl RawElement<'_> {
 
 impl XmlValueParser for Depth {
     fn parse_bytes(bytes: &[u8]) -> Option<Self> {
-        Depth::parse(bytes)
+        Depth::parse(bytes.trim_ascii())
     }
 
     fn parse_str(text: &str) -> Option<Self> {
-        Depth::parse(text.as_bytes())
+        Depth::parse(text.as_bytes().trim_ascii())
     }
 }

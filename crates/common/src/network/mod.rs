@@ -108,6 +108,8 @@ pub trait SessionStream: AsyncRead + AsyncWrite + Unpin + 'static + Sync + Send 
     fn tls_version_and_cipher(&self) -> (Cow<'static, str>, Cow<'static, str>);
 }
 
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub async fn ready_or_timeout<F: Future>(duration: Duration, future: F) -> Option<F::Output> {
     let mut future = pin!(future);
     match future.as_mut().now_or_never() {

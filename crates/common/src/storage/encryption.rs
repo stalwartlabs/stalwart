@@ -14,6 +14,7 @@ use registry::schema::{
     enums::HeaderProtection as RegistryHeaderProtection,
     structs::{EncryptionSettings, PublicKey},
 };
+use std::borrow::Cow;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use utils::cache::CacheItemWeight;
 
@@ -184,15 +185,32 @@ impl PublicKeyParse for PublicKey {
     }
 }
 
+pub fn openpgp_key_for(key: &str, address: &str, now: u64) -> Option<Vec<u8>> {
+    crypto::parse_public_keys_for(&decode_key_text(key), address, now)
+        .ok()?
+        .into_iter()
+        .find(|key| {
+            key.parsed
+                .addresses
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(address))
+        })
+        .map(|key| key.key)
+}
+
 pub(crate) fn parse_key_text(key: &str, now: u64) -> Result<ParsedKeys, KeyError> {
+    crypto::parse_public_keys(&decode_key_text(key), now)
+}
+
+fn decode_key_text(key: &str) -> Cow<'_, [u8]> {
     let key = key.trim_ascii();
     if !key.starts_with("-----")
         && let Ok(binary) = LENIENT.decode(key.as_bytes())
         && !binary.is_empty()
     {
-        crypto::parse_public_keys(&binary, now)
+        Cow::Owned(binary)
     } else {
-        crypto::parse_public_keys(key.as_bytes(), now)
+        Cow::Borrowed(key.as_bytes())
     }
 }
 

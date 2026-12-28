@@ -74,7 +74,7 @@ impl CompilerState<'_> {
                         token_info.line_pos,
                     )?;
 
-                    match_type = self.parse_match_type(word)?;
+                    match_type = self.parse_match_type_without_vars(word)?;
                 }
                 Token::Tag(Word::Comparator) => {
                     self.validate_argument(2, None, token_info.line_num, token_info.line_pos)?;

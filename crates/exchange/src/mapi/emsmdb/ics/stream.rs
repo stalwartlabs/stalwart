@@ -18,22 +18,19 @@ use crate::{
         emsmdb::{
             access::ViewRights,
             execute::{RopContext, RopError},
-            folder::{REN_FOLDERS, change_time, folder_bag, push_inbox_ren_entry_ids},
-            message::{
-                load::ClientVersion,
-                object_row::{decode_property, encode_key},
+            folder::{
+                FOLDER_ORDER_TAGS, IPM_ARCHIVE_ENTRY_ID, REN_FOLDERS, SORT_PARENT_ID,
+                SORT_POSITION, change_time, folder_bag, push_archive_entry_id,
+                push_inbox_ren_entry_ids,
             },
-            props::{PropBag, PropOut},
+            message::load::ClientVersion,
+            props::{PropBag, PropDemand, PropOut},
             state::{FolderObject, TransferObject},
             store::{Replicas, StoreGuids},
         },
         ids::{ChangeNumber, ChangeSpace, MapiId},
     },
-    store::{
-        FolderKind, FolderRef,
-        named::AccountNamedProps,
-        object::{ConflictState, ExchangeObject},
-    },
+    store::{FolderKind, FolderRef, named::AccountNamedProps, object::ConflictState},
 };
 use common::cache::exchange::ExchangeAccountCache;
 use exchange_proto::{
@@ -46,7 +43,7 @@ use exchange_proto::{
     ids::{ReplGuid, Xid},
     mapi::{
         ErrorCode,
-        prop::{NamedPropMap, PropKeyRef, PropTag, PropValue, tags},
+        prop::{NamedPropMap, PropTag, PropValue, tags},
         rop::requests::FastTransferSourceGetBuffer,
     },
 };
@@ -58,6 +55,12 @@ pub(super) const TRANSFER_BUFFER_MAX: usize = 0xFFFF;
 const MIN_DOWNLOAD_HEADROOM: u64 = TRANSFER_BUFFER_MAX as u64;
 const CHANGE_KEY_LEN: usize = 22;
 const PCL_LEN: usize = 23;
+const INBOX_STORED_TAGS: [PropTag; 4] = [
+    SORT_POSITION,
+    SORT_PARENT_ID,
+    tags::ADDITIONAL_REN_ENTRY_IDS,
+    IPM_ARCHIVE_ENTRY_ID,
+];
 
 pub struct Fill {
     pub finished: bool,
@@ -104,8 +107,9 @@ pub fn folder_cn(tree: &FolderTree, entry: &FolderEntry) -> Option<ChangeNumber>
     let change_id = match entry.special {
         Some(SpecialFolder::Inbox) => REN_FOLDERS
             .into_iter()
+            .chain([SpecialFolder::Archive])
             .filter_map(|folder| tree.special(folder))
-            .fold(entry.change_id, |cn, ren| cn.max(ren.change_id)),
+            .fold(entry.change_id, |cn, named| cn.max(named.change_id)),
         _ => entry.change_id,
     };
     folder_space(entry).cn(change_id.max(1))
@@ -130,8 +134,8 @@ pub(super) fn sync_time() -> FileTime {
 }
 
 pub(crate) struct Versions {
-    pub(crate) change_key: SmallVec<[u8; CHANGE_KEY_LEN]>,
-    pub(crate) pcl: SmallVec<[u8; PCL_LEN]>,
+    pub(crate) change_key: SmallVec<u8, CHANGE_KEY_LEN>,
+    pub(crate) pcl: SmallVec<u8, PCL_LEN>,
 }
 
 impl Versions {
@@ -142,8 +146,8 @@ impl Versions {
     pub(super) fn of(client: Option<&ClientVersion>, cn: ChangeNumber, guid: ReplGuid) -> Self {
         match client {
             Some(client) if client.current => Versions {
-                change_key: SmallVec::from_slice(&client.change_key),
-                pcl: SmallVec::from_slice(&client.pcl),
+                change_key: SmallVec::from(&*client.change_key),
+                pcl: SmallVec::from(&*client.pcl),
             },
             Some(client) => {
                 Self::merged(cn.xid(guid), Pcl::decode(&client.pcl).unwrap_or_default())
@@ -385,23 +389,23 @@ impl RopContext<'_, '_> {
             return Ok(());
         };
         let root = folder.id().and_then(MapiId::to_node);
+        let is_inbox = current.special == Some(SpecialFolder::Inbox);
+        let stored_tags = if is_inbox {
+            &INBOX_STORED_TAGS[..]
+        } else {
+            &FOLDER_ORDER_TAGS[..]
+        };
         let mut stored = PropBag::default();
-        if current.special == Some(SpecialFolder::Inbox)
-            && config.tags.allows(tags::ADDITIONAL_REN_ENTRY_IDS)
-        {
-            if let Some(row) = self.folder_row(mailbox_id, current.node).await? {
-                let key = encode_key(PropKeyRef::Tag(tags::ADDITIONAL_REN_ENTRY_IDS.id()));
-                if let Some((_, value)) = row
-                    .unarchive::<ExchangeObject>()?
-                    .property(&key)
-                    .and_then(|value| decode_property(&key, value))
-                {
-                    stored.push_owned(
-                        PropTag::new(tags::ADDITIONAL_REN_ENTRY_IDS.id(), value.ptype()),
-                        &value,
-                    );
-                }
-            }
+        if stored_tags.iter().any(|tag| config.tags.allows(*tag)) {
+            self.push_folder_row(
+                mailbox_id,
+                current.node,
+                PropDemand::Tags(stored_tags),
+                &mut stored,
+            )
+            .await?;
+        }
+        if is_inbox {
             push_inbox_ren_entry_ids(
                 &mut stored,
                 &tree,
@@ -410,6 +414,7 @@ impl RopContext<'_, '_> {
                 &mailbox.exchange,
                 &rights,
             );
+            push_archive_entry_id(&mut stored, &tree, current, &guids, &mailbox.exchange);
         }
         let names = AccountNamedProps::new(&mailbox.exchange);
         write_folder(
@@ -557,10 +562,12 @@ fn write_folder(
         }
         .map_err(fx)?;
     }
-    if let Some(PropOut::Value(ids)) = stored.get(tags::ADDITIONAL_REN_ENTRY_IDS) {
-        encoder
-            .prop(tags::ADDITIONAL_REN_ENTRY_IDS, &ids, names)
-            .map_err(fx)?;
+    for tag in INBOX_STORED_TAGS {
+        if config.tags.allows(tag)
+            && let Some(PropOut::Value(value)) = stored.get(tag)
+        {
+            encoder.prop(tag, &value, names).map_err(fx)?;
+        }
     }
     Ok(())
 }

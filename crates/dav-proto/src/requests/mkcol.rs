@@ -5,7 +5,11 @@
  */
 
 use crate::{
-    parser::{DavParser, Token, tokenizer::Tokenizer, value::InheritedLang},
+    parser::{
+        DavParser, Token,
+        tokenizer::Tokenizer,
+        value::{InheritedLang, RequestLang},
+    },
     schema::{Element, NamedElement, Namespace, request::MkCol},
 };
 
@@ -41,6 +45,7 @@ impl DavParser for MkCol {
             other => return Err(other.into_unexpected()),
         };
 
+        let mut request = RequestLang::new(request);
         loop {
             match stream.token()? {
                 Token::ElementStart {
@@ -54,7 +59,7 @@ impl DavParser for MkCol {
                     let prop = stream.expect_named_element_raw(NamedElement::dav(Element::Prop))?;
                     stream.collect_property_values(
                         |value| mkcol.props.push(value),
-                        &mut InheritedLang::new(&prop, &raw, &request),
+                        &mut InheritedLang::new(&prop, &raw, &mut request),
                     )?;
                     stream.expect_element_end()?;
                 }

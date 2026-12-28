@@ -16,7 +16,7 @@ use calcard::{
     },
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{
     RecurrenceId,
@@ -219,7 +219,7 @@ fn series_recurrence_id(
     Some(ICalendarEntry {
         name: ICalendarProperty::RecurrenceId,
         params: param.into_iter().collect(),
-        values: smallvec![ICalendarValue::PartialDateTime(value)],
+        values: SmallVec::from([ICalendarValue::PartialDateTime(value)]),
     })
 }
 
@@ -365,7 +365,7 @@ pub(super) fn to_itip(
         component.entries.push(ICalendarEntry {
             name: ICalendarProperty::Status,
             params: Vec::new(),
-            values: smallvec![ICalendarValue::Status(ICalendarStatus::Cancelled)],
+            values: SmallVec::from([ICalendarValue::Status(ICalendarStatus::Cancelled)]),
         });
     }
     let calendar = ical
@@ -379,7 +379,7 @@ pub(super) fn to_itip(
     calendar.entries.push(ICalendarEntry {
         name: ICalendarProperty::Method,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Method(message.method())],
+        values: SmallVec::from([ICalendarValue::Method(message.method())]),
     });
     ical.add_missing_timezones();
     Ok(())

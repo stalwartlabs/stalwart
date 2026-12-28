@@ -40,7 +40,7 @@ use crate::{
 use ahash::AHashMap;
 use common::Server;
 use email::{
-    cache::{MessageCacheFetch, email::MessageCacheAccess},
+    cache::email::MessageCacheAccess,
     message::ingest::{IngestEmail, IngestSource},
 };
 use exchange_proto::{
@@ -68,19 +68,19 @@ use types::{collection::Collection, keyword::DRAFT};
 const MAX_ATTEMPTS: usize = 5;
 const MESSAGE_RFC822: &str = "message/rfc822";
 
-type AddedParts = SmallVec<[Option<(AttachmentPath, PartFingerprint)>; 4]>;
+type AddedParts = SmallVec<Option<(AttachmentPath, PartFingerprint)>, 4>;
 
 pub(super) struct Rewritten {
     item: MailItem,
     identity: u32,
     change_id: u64,
-    missing: SmallVec<[usize; 4]>,
+    missing: SmallVec<usize, 4>,
     added: AddedParts,
 }
 
 struct Removal {
     item: MailItem,
-    entries: SmallVec<[(usize, u16, PartFingerprint); 4]>,
+    entries: SmallVec<(usize, u16, PartFingerprint), 4>,
 }
 
 pub(crate) async fn create_attachment(
@@ -121,7 +121,7 @@ pub(crate) async fn create_attachment(
             server,
             ctx,
             caller,
-            item,
+            ids.placement(item),
             &[],
             &accepted,
             &DraftEdit::default(),
@@ -177,8 +177,8 @@ pub(crate) async fn delete_attachment(
 ) -> trc::Result<HttpResponse> {
     let mut outcomes = vec![Err(ItemError::NotFound); request.attachment_ids.len()];
     let mut removals: Vec<Removal> = Vec::new();
-    let mut photos = SmallVec::<[(usize, PhotoRef); 1]>::new();
-    let mut files = SmallVec::<[(usize, FileRef); 1]>::new();
+    let mut photos = SmallVec::<(usize, PhotoRef), 1>::new();
+    let mut files = SmallVec::<(usize, FileRef), 1>::new();
     let mut by_item = AHashMap::new();
     let ids = EmailIds::load(server, ctx).await?;
     for ((slot, id), outcome) in request
@@ -226,7 +226,7 @@ pub(crate) async fn delete_attachment(
             removal.entries.push((slot, index, target.fingerprint));
         }
     }
-    let mut removed = SmallVec::<[(u16, PartFingerprint); 4]>::new();
+    let mut removed = SmallVec::<(u16, PartFingerprint), 4>::new();
     for removal in &removals {
         removed.clear();
         removed.extend(
@@ -239,7 +239,7 @@ pub(crate) async fn delete_attachment(
             server,
             ctx,
             caller,
-            removal.item,
+            ids.placement(removal.item),
             &removed,
             &[],
             &DraftEdit::default(),
@@ -357,12 +357,11 @@ pub(super) async fn rewrite_draft(
     server: &Server,
     ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    item: MailItem,
+    identity: StoredPlacement,
     removed: &[(u16, PartFingerprint)],
     added: &[NewPart<'_>],
     edit: &DraftEdit<'_>,
 ) -> trc::Result<Result<Rewritten, ItemError>> {
-    let document_id = item.document_id;
     let account_id = ctx.account.account_id;
     let owner = server
         .exchange_quota_owner(caller.access_token, account_id)
@@ -385,13 +384,23 @@ pub(super) async fn rewrite_draft(
         Ok(mime) => mime,
         Err(err) => return Ok(Err(err)),
     };
+    let mut absent = None;
     for _ in 0..MAX_ATTEMPTS {
-        let cache = server.get_cached_messages(account_id).await?;
+        let (exchange, cache) = server.get_cached_mail(account_id).await?;
+        let document_id = exchange.email_document(identity.container, identity.item);
+        let item = MailItem {
+            mailbox_id: identity.container,
+            document_id,
+        };
         let Some(data) = cache
             .message_data(document_id)
             .filter(|data| data.has_mailbox_id(item.mailbox_id))
         else {
-            return Ok(Err(ItemError::NotFound));
+            if absent.replace(document_id) == Some(document_id) {
+                return Ok(Err(ItemError::NotFound));
+            }
+            server.mark_exchange_stale(account_id);
+            continue;
         };
         let item = match writable_mail(ctx, &cache, item, MailWrite::Edit) {
             Ok(item) => item,
@@ -444,13 +453,8 @@ pub(super) async fn rewrite_draft(
             }));
         };
         let root = original.root();
-        let exchange = server.get_cached_exchange(account_id).await?;
-        let identity = StoredPlacement {
-            container: item.mailbox_id,
-            item: exchange.email_item(item.mailbox_id, document_id),
-        };
-        let mut dropped = SmallVec::<[PartId; 4]>::new();
-        let mut unresolved = SmallVec::<[(usize, u16, PartFingerprint); 4]>::new();
+        let mut dropped = SmallVec::<PartId, 4>::new();
+        let mut unresolved = SmallVec::<(usize, u16, PartFingerprint), 4>::new();
         for (position, &(index, fingerprint)) in removed.iter().enumerate() {
             match root.attachments().nth(usize::from(index)) {
                 Some(part)
@@ -590,7 +594,7 @@ pub(super) fn with_attachments(
 
 pub(super) fn added_paths(message: MessageRef<'_>, rebuilt: &Rebuilt) -> AddedParts {
     if message.attachments().len() != rebuilt.attachments {
-        return SmallVec::from_elem(None, rebuilt.added.len());
+        return smallvec::from_elem(None, rebuilt.added.len());
     }
     rebuilt
         .added

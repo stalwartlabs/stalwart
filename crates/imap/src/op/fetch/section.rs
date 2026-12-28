@@ -20,15 +20,16 @@ use utils::chained_bytes::ChainedBytes;
 
 const CONTENT_PREFIX: &[u8] = b"content-";
 const MAX_FIELDS_CAPACITY: usize = 16 * 1024;
+const FIELDS_FRAMING_LEN: usize = 32;
+
+pub struct HeaderFields {
+    item_open: Vec<u8>,
+    is_not: bool,
+    matcher: HeaderMatcher,
+}
 
 pub(super) trait MessageSections {
-    fn write_header_fields(
-        &self,
-        buf: &mut Vec<u8>,
-        headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
-    );
+    fn write_header_fields(&self, buf: &mut Vec<u8>, headers: &[u8], fields: &HeaderFields);
     fn header<'x>(&self, raw: RawMessage<'x>) -> Option<ChainedBytes<'x>>;
     fn body_section<'x>(
         &self,
@@ -36,7 +37,7 @@ pub(super) trait MessageSections {
         sources: &'x mut DecodedSources,
         sections: &[Section],
         partial: Option<(u32, u32)>,
-        matcher: Option<&HeaderMatcher>,
+        header_fields: Option<&HeaderFields>,
     ) -> Option<BodyContents<'x>>;
     fn binary<'x>(
         &self,
@@ -49,20 +50,14 @@ pub(super) trait MessageSections {
 }
 
 impl MessageSections for MessageView<'_> {
-    fn write_header_fields(
-        &self,
-        buf: &mut Vec<u8>,
-        headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
-    ) {
+    fn write_header_fields(&self, buf: &mut Vec<u8>, headers: &[u8], fields: &HeaderFields) {
         let part = self.root_part();
-        let fields = part.headers();
+        let list = part.headers();
         let gap = part.header_gap(&SourceView::Bytes(headers));
         if gap.is_empty() {
-            fields.write_header_fields(buf, headers, section, matcher, |_| true);
+            list.write_header_fields(buf, headers, fields, |_| true);
         } else {
-            fields.write_header_fields(buf, headers, section, matcher, |header| {
+            list.write_header_fields(buf, headers, fields, |header| {
                 !gap.contains(&header.field_range().start)
             });
         }
@@ -80,7 +75,7 @@ impl MessageSections for MessageView<'_> {
         sources: &'x mut DecodedSources,
         sections: &[Section],
         partial: Option<(u32, u32)>,
-        matcher: Option<&HeaderMatcher>,
+        header_fields: Option<&HeaderFields>,
     ) -> Option<BodyContents<'x>> {
         let mut part = self.root_part();
         if sections.is_empty() {
@@ -126,8 +121,8 @@ impl MessageSections for MessageView<'_> {
                 }
                 Section::HeaderFields { not, fields } => {
                     let built;
-                    let matcher = match matcher {
-                        Some(matcher) => matcher,
+                    let matcher = match header_fields {
+                        Some(header_fields) => &header_fields.matcher,
                         None => {
                             built = HeaderMatcher::new(fields.iter().map(String::as_str));
                             &built
@@ -329,13 +324,30 @@ impl<'a> PartSections<'a> for PartView<'a> {
     }
 }
 
+impl HeaderFields {
+    pub fn new(section: &Section) -> Option<Self> {
+        let Section::HeaderFields { not, fields } = section else {
+            return None;
+        };
+        let names_len = fields.iter().map(|field| field.len() + 1).sum::<usize>();
+        let mut item_open = Vec::with_capacity(names_len + FIELDS_FRAMING_LEN);
+        item_open.extend_from_slice(b"BODY[");
+        section.serialize(&mut item_open);
+        item_open.extend_from_slice(b"] {");
+        Some(HeaderFields {
+            item_open,
+            is_not: *not,
+            matcher: HeaderMatcher::new(fields.iter().map(String::as_str)),
+        })
+    }
+}
+
 trait HeaderFieldsWriter {
     fn write_header_fields(
         &self,
         buf: &mut Vec<u8>,
         headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
+        fields: &HeaderFields,
         keep: impl Fn(&HeaderView<'_>) -> bool,
     );
 }
@@ -345,15 +357,13 @@ impl HeaderFieldsWriter for HeaderList<'_> {
         &self,
         buf: &mut Vec<u8>,
         headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
+        fields: &HeaderFields,
         keep: impl Fn(&HeaderView<'_>) -> bool,
     ) {
-        let not = matches!(section, Section::HeaderFields { not: true, .. });
         let selected = || {
             self.iter().filter(|header| {
                 keep(header)
-                    && matcher.matches(*header, headers) != not
+                    && fields.matcher.matches(*header, headers) != fields.is_not
                     && headers.get(header.field_range()).is_some()
             })
         };
@@ -361,9 +371,7 @@ impl HeaderFieldsWriter for HeaderList<'_> {
             .map(|header| header.field_range().len())
             .sum::<usize>()
             + 2;
-        buf.extend_from_slice(b"BODY[");
-        section.serialize(buf);
-        buf.extend_from_slice(b"] {");
+        buf.extend_from_slice(&fields.item_open);
         push_int(buf, len);
         buf.extend_from_slice(b"}\r\n");
         for header in selected() {

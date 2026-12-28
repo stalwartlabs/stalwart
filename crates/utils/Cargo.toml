@@ -1,19 +1,19 @@
 [package]
 name = "utils"
-version = "1.3.2"
+version = "1.4.0"
 edition = "2024"
 
 [dependencies]
 trc = { path = "../trc" }
-rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 rustls-pki-types = { version = "1" }
 rustls-platform-verifier = "0.7"
-tokio = { version = "1.54", features = ["net", "macros", "signal", "rt-multi-thread"] }
+tokio = { version = "1.55", features = ["net", "macros", "signal", "rt-multi-thread"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 serde = { version = "1.0", features = ["derive"]}
-mail-auth = { version = "0.17.0" }
+mail-auth = { version = "0.17.4" }
 ahash = { version = "0.8", features = ["serde"] }
-jiff = "1.0.3"
+jiff = "1.1.1"
 aws-lc-rs = { version = "1" }
 encodify = "1.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"]}
@@ -23,7 +23,9 @@ psl = "2"
 url = "2.5"
 hashify = "0.3"
 idna = "1.1"
-quick_cache = "0.7"
+icu_casemap = "2"
+writeable = "0.6"
+quick_cache = "1.0"
 rkyv.workspace = true
 compact_str = "0.10.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
@@ -31,16 +33,16 @@ nohash-hasher = "0.2.0"
 arcstr = "1.2.0"
 memchr = "2.8"
 simdutf8 = "0.1.5"
-libc = "0.2.191"
+libc = "0.2.192"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"] }
 
 [features]
 enterprise = ["trc/enterprise"]
 
 [dev-dependencies]
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.55", features = ["full"] }
 
 [lints]
 workspace = true

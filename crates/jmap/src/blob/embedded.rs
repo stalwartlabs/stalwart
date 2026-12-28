@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::download::{BlobDownload, is_shared_item_readable};
+use super::download::{BlobDownload, SharedItems};
 use calcard::{
     common::{
         blob::{BlobIdGenerator, BlobIdOutcome},
@@ -21,11 +21,19 @@ use calcard::{
     jscontact::{JSContact, JSContactProperty, export::ExportOptions as ContactExportOptions},
     vcard::VCard,
 };
-use common::{PROD_ID, Server, auth::AccessToken, network::memory::MemoryReservation};
+use common::{
+    PROD_ID, Server, auth::AccessToken, config::groupware::GroupwareConfig,
+    network::memory::MemoryReservation,
+};
 use encodify::base64::LENIENT;
 use groupware::{
+    SizeWriter,
     cache::GroupwareCache,
-    calendar::{CalendarEventContent, privacy::EventPrivacy},
+    calendar::{
+        CalendarEventContent,
+        participants::UnaddressedParticipants,
+        privacy::{CachedEventPrivacy, EventPrivacy},
+    },
     contact::ContactCardContent,
 };
 use jmap_proto::error::set::{InvalidProperty, SetError};
@@ -57,6 +65,14 @@ pub struct ResolvedBlobs {
     _memory: Vec<MemoryReservation>,
 }
 
+pub struct EventWithIgnoredGuests<'x>(JSCalendar<'x, Id, BlobId>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventSize {
+    pub bytes: usize,
+    pub participants: usize,
+}
+
 pub enum EmbeddingError {
     NotFound(Vec<BlobId>),
     TooLarge { max_size: usize },
@@ -66,6 +82,41 @@ const MAX_EVENT_TIME_ZONES: usize = 64;
 
 type EventMap<'x> = Map<'x, JSCalendarProperty<Id>, JSCalendarValue<Id, BlobId>>;
 type EventValue<'x> = Value<'x, JSCalendarProperty<Id>, JSCalendarValue<Id, BlobId>>;
+type EventExportError = SetError<JSCalendarProperty<Id>>;
+
+pub(crate) trait ImportFailure {
+    fn into_event(self) -> trc::Error;
+}
+
+trait ExportFailure {
+    fn into_set_error<P: Property>(self, object: &str, format: &str) -> SetError<P>;
+}
+
+trait EventBlobs {
+    fn resolve_event_blobs(
+        &self,
+        access_token: &AccessToken,
+        js_calendar: &JSCalendar<'_, Id, BlobId>,
+    ) -> impl Future<Output = trc::Result<Result<ResolvedBlobs, EventExportError>>> + Send;
+}
+
+trait EventExport {
+    fn export_event(
+        self,
+        limits: &GroupwareConfig,
+        resolver: impl FnMut(&BlobId) -> Option<Vec<u8>>,
+    ) -> Result<ICalendar, EventExportError>;
+}
+
+trait EventProductId {
+    fn event_prod_id(&self) -> Option<String>;
+}
+
+trait ExportedCalendar {
+    fn references_more_time_zones_than(&self, max: usize) -> bool;
+
+    fn set_prod_id(&mut self, prod_id: Option<String>);
+}
 
 struct InstanceCopies<'a, 'x> {
     event: &'a EventMap<'x>,
@@ -99,7 +150,14 @@ pub trait EmbeddedExport: Sync + Send {
         &self,
         access_token: &AccessToken,
         js_calendar: JSCalendar<'_, Id, BlobId>,
-    ) -> impl Future<Output = trc::Result<Result<ICalendar, SetError<JSCalendarProperty<Id>>>>> + Send;
+    ) -> impl Future<Output = trc::Result<Result<ICalendar, EventExportError>>> + Send;
+
+    fn export_checked_icalendar(
+        &self,
+        access_token: &AccessToken,
+        js_calendar: JSCalendar<'_, Id, BlobId>,
+        with_ignored_guests: EventWithIgnoredGuests<'_>,
+    ) -> impl Future<Output = trc::Result<Result<(ICalendar, EventSize), EventExportError>>> + Send;
 
     fn export_vcard(
         &self,
@@ -135,7 +193,43 @@ impl BlobIdGenerator<BlobId> for EmbeddedBlobIds {
     }
 }
 
+impl<'x> EventWithIgnoredGuests<'x> {
+    pub fn new(js_calendar: JSCalendar<'x, Id, BlobId>) -> Self {
+        EventWithIgnoredGuests(js_calendar)
+    }
+
+    fn check(
+        self,
+        blobs: &ResolvedBlobs,
+        limits: &GroupwareConfig,
+    ) -> Result<EventSize, EventExportError> {
+        self.0
+            .export_event(limits, |blob_id| blobs.get(blob_id).map(<[u8]>::to_vec))
+            .map(|ical| EventSize::of(&ical))
+    }
+}
+
+impl EventSize {
+    fn of(ical: &ICalendar) -> Self {
+        EventSize {
+            bytes: SizeWriter::ical(ical),
+            participants: ical.max_participants_per_component(),
+        }
+    }
+
+    fn beyond(self, stored: EventSize) -> Self {
+        EventSize {
+            bytes: self.bytes.saturating_sub(stored.bytes),
+            participants: self.participants.saturating_sub(stored.participants),
+        }
+    }
+}
+
 impl ResolvedBlobs {
+    fn get(&self, blob_id: &BlobId) -> Option<&[u8]> {
+        self.blobs.get(blob_id).map(Vec::as_slice)
+    }
+
     pub fn take(&mut self, blob_id: &BlobId) -> Option<Vec<u8>> {
         self.blobs.remove(blob_id)
     }
@@ -230,7 +324,7 @@ impl EmbeddedBlobs for Server {
                     .caused_by(trc::location!())?;
 
                 Ok(matching_binary(
-                    content.data.event.blob_binaries(),
+                    content.unfiltered().event.blob_binaries(),
                     &blob_id.hash,
                 ))
             }
@@ -323,22 +417,23 @@ impl EmbeddedBlobs for Server {
         Ok(if access_token.is_member(account_id) {
             true
         } else {
-            is_shared_item_readable(&resources, resource, access_token)
-                && resource
-                    .event_flags()
-                    .is_none_or(|flags| EventPrivacy::from_flags(flags).is_public())
+            resources.is_shared_item_readable(resource, access_token)
+                && (collection == Collection::ContactCard
+                    || resource
+                        .event_privacy()
+                        .is_some_and(EventPrivacy::is_public))
         })
     }
 }
 
-impl EmbeddedExport for Server {
-    async fn export_icalendar(
+impl EventBlobs for Server {
+    async fn resolve_event_blobs(
         &self,
         access_token: &AccessToken,
-        js_calendar: JSCalendar<'_, Id, BlobId>,
-    ) -> trc::Result<Result<ICalendar, SetError<JSCalendarProperty<Id>>>> {
+        js_calendar: &JSCalendar<'_, Id, BlobId>,
+    ) -> trc::Result<Result<ResolvedBlobs, EventExportError>> {
         let max_instances = self.core.groupware.max_ical_instances;
-        let instance_copies = InstanceCopies::of(&js_calendar);
+        let instance_copies = InstanceCopies::of(js_calendar);
         if instance_copies
             .iter()
             .map(|copies| copies.instances)
@@ -353,102 +448,107 @@ impl EmbeddedExport for Server {
         }
 
         let max_size = self.core.groupware.max_ical_size;
-        let mut resolved = match self
+        let resolved = match self
             .resolve_blobs(access_token, js_calendar.blob_ids(), max_size)
             .await?
         {
             Ok(resolved) => resolved,
             Err(err) => return Ok(Err(err.into())),
         };
-        if instance_copies
-            .iter()
-            .map(|copies| copies.size(&resolved))
-            .fold(resolved.size(js_calendar.blob_ids()), usize::saturating_add)
-            > max_size
-        {
-            return Ok(Err(EmbeddingError::TooLarge { max_size }.into()));
-        }
-
-        let event_prod_id = js_calendar
-            .0
-            .as_object_and_get(&Key::Property(JSCalendarProperty::Entries))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|event| event.as_object_and_get(&Key::Property(JSCalendarProperty::ProdId)))
-            .find_map(Value::as_str)
-            .map(Cow::into_owned);
-        let mut ical = match js_calendar.into_icalendar_with_report(
-            CalendarExportOptions::new()
-                .max_expansions(max_instances)
-                .max_embedded_size(max_size)
-                .max_output_size(max_size)
-                .with_blob_resolver(|blob_id: &BlobId| resolved.take(blob_id)),
-        ) {
-            Ok((ical, rejected_patches)) => match rejected_patches.into_iter().next() {
-                Some(rejected) => {
-                    return Ok(Err(export_error(
-                        ExportError::InvalidPatch {
-                            recurrence_id: rejected.recurrence_id,
-                            pointer: rejected.pointer,
-                        },
-                        "calendar event",
-                        "iCalendar",
-                    )));
-                }
-                None => ical,
+        Ok(
+            if instance_copies
+                .iter()
+                .map(|copies| copies.size(&resolved))
+                .fold(resolved.size(js_calendar.blob_ids()), usize::saturating_add)
+                > max_size
+            {
+                Err(EmbeddingError::TooLarge { max_size }.into())
+            } else {
+                Ok(resolved)
             },
-            Err(err) => return Ok(Err(export_error(err, "calendar event", "iCalendar"))),
-        };
-        let mut tz_ids = AHashSet::with_capacity(4);
-        if ical
-            .components
-            .iter()
-            .filter(|component| {
-                !matches!(
-                    component.component_type,
-                    ICalendarComponentType::VTimezone
-                        | ICalendarComponentType::Standard
-                        | ICalendarComponentType::Daylight
-                )
-            })
-            .flat_map(|component| &component.entries)
-            .flat_map(|entry| &entry.params)
-            .filter(|param| param.name == ICalendarParameterName::Tzid)
-            .filter_map(|param| param.value.as_text())
-            .any(|tz_id| tz_ids.insert(tz_id) && tz_ids.len() > MAX_EVENT_TIME_ZONES)
-        {
-            return Ok(Err(SetError::invalid_properties()
+        )
+    }
+}
+
+impl EventExport for JSCalendar<'_, Id, BlobId> {
+    fn export_event(
+        self,
+        limits: &GroupwareConfig,
+        resolver: impl FnMut(&BlobId) -> Option<Vec<u8>>,
+    ) -> Result<ICalendar, EventExportError> {
+        let prod_id = self.event_prod_id();
+        let (mut ical, rejected_patches) = self
+            .into_icalendar_with_report(
+                CalendarExportOptions::new()
+                    .max_expansions(limits.max_ical_instances)
+                    .max_embedded_size(limits.max_ical_size)
+                    .max_output_size(limits.max_ical_size)
+                    .with_blob_resolver(resolver),
+            )
+            .map_err(|err| err.into_set_error("calendar event", "iCalendar"))?;
+        if let Some(rejected) = rejected_patches.into_iter().next() {
+            return Err(ExportError::InvalidPatch {
+                recurrence_id: rejected.recurrence_id,
+                pointer: rejected.pointer,
+            }
+            .into_set_error("calendar event", "iCalendar"));
+        }
+        if ical.references_more_time_zones_than(MAX_EVENT_TIME_ZONES) {
+            return Err(SetError::invalid_properties()
                 .with_property(JSCalendarProperty::TimeZone)
                 .with_description(format!(
                     "An event cannot reference more than {MAX_EVENT_TIME_ZONES} time zones."
-                ))));
+                )));
         }
-        if let Some(root) = ical
-            .components
-            .first_mut()
-            .filter(|root| root.component_type == ICalendarComponentType::VCalendar)
-        {
-            match root.property_mut(&ICalendarProperty::Prodid) {
-                Some(entry) => {
-                    if let Some(prod_id) = event_prod_id {
-                        entry.values = [ICalendarValue::Text(prod_id)].into();
-                    }
-                }
-                None => root.entries.push(
-                    ICalendarEntry::new(ICalendarProperty::Prodid)
-                        .with_value(event_prod_id.unwrap_or_else(|| PROD_ID.to_string())),
-                ),
-            }
-        }
+        ical.set_prod_id(prod_id);
         ical.add_missing_timezones();
 
-        Ok(assert_embedded_size(
+        assert_embedded_size(
             ical.embedded_size(),
             ical,
-            self.core.groupware.max_attachments_size,
+            limits.max_attachments_size,
             "attachments",
-        ))
+        )
+    }
+}
+
+impl EmbeddedExport for Server {
+    async fn export_icalendar(
+        &self,
+        access_token: &AccessToken,
+        js_calendar: JSCalendar<'_, Id, BlobId>,
+    ) -> trc::Result<Result<ICalendar, EventExportError>> {
+        Ok(
+            match self.resolve_event_blobs(access_token, &js_calendar).await? {
+                Ok(mut blobs) => {
+                    js_calendar.export_event(&self.core.groupware, |blob_id| blobs.take(blob_id))
+                }
+                Err(err) => Err(err),
+            },
+        )
+    }
+
+    async fn export_checked_icalendar(
+        &self,
+        access_token: &AccessToken,
+        js_calendar: JSCalendar<'_, Id, BlobId>,
+        with_ignored_guests: EventWithIgnoredGuests<'_>,
+    ) -> trc::Result<Result<(ICalendar, EventSize), EventExportError>> {
+        let limits = &self.core.groupware;
+        let mut blobs = match self
+            .resolve_event_blobs(access_token, &with_ignored_guests.0)
+            .await?
+        {
+            Ok(blobs) => blobs,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok(with_ignored_guests
+            .check(&blobs, limits)
+            .and_then(|checked| {
+                let ical = js_calendar.export_event(limits, |blob_id| blobs.take(blob_id))?;
+                let ignored = checked.beyond(EventSize::of(&ical));
+                Ok((ical, ignored))
+            }))
     }
 
     async fn export_vcard(
@@ -475,7 +575,7 @@ impl EmbeddedExport for Server {
                 .with_blob_resolver(|blob_id: &BlobId| resolved.take(blob_id)),
         ) {
             Ok(card) => card,
-            Err(err) => return Ok(Err(export_error(err, "contact", "vCard"))),
+            Err(err) => return Ok(Err(err.into_set_error("contact", "vCard"))),
         };
 
         Ok(assert_embedded_size(
@@ -502,29 +602,97 @@ impl<P: Property> From<EmbeddingError> for SetError<P> {
     }
 }
 
-fn export_error<P: Property>(err: ExportError, object: &str, format: &str) -> SetError<P> {
-    match err {
-        ExportError::EmbeddedSizeExceeded { max } => SetError::too_large().with_description(
-            format!("The embedded binaries exceed the maximum object size of {max} bytes."),
-        ),
-        ExportError::OutputSizeExceeded { max } => SetError::too_large().with_description(format!(
-            "The {format} exceeds the maximum size of {max} bytes."
-        )),
-        ExportError::UnresolvedBlob { blob_id } => {
-            SetError::invalid_properties().with_description(unresolved_description([blob_id]))
+impl ExportFailure for ExportError {
+    fn into_set_error<P: Property>(self, object: &str, format: &str) -> SetError<P> {
+        match self {
+            ExportError::EmbeddedSizeExceeded { max } => SetError::too_large().with_description(
+                format!("The embedded binaries exceed the maximum object size of {max} bytes."),
+            ),
+            ExportError::OutputSizeExceeded { max } => SetError::too_large().with_description(
+                format!("The {format} exceeds the maximum size of {max} bytes."),
+            ),
+            ExportError::UnresolvedBlob { blob_id } => {
+                SetError::invalid_properties().with_description(unresolved_description([blob_id]))
+            }
+            ExportError::InvalidPatch {
+                recurrence_id,
+                pointer,
+            } => SetError::invalid_properties()
+                .with_property(InvalidProperty::Path(vec![
+                    Key::Owned("recurrenceOverrides".to_string()),
+                    Key::Owned(escape_pointer_token(recurrence_id)),
+                    Key::Owned(escape_pointer_token(pointer)),
+                ]))
+                .with_description(
+                    "The patch object could not be applied to the recurrence override.",
+                ),
+            err => SetError::invalid_properties()
+                .with_description(format!("Failed to convert {object} to {format}: {err}.")),
         }
-        ExportError::InvalidPatch {
-            recurrence_id,
-            pointer,
-        } => SetError::invalid_properties()
-            .with_property(InvalidProperty::Path(vec![
-                Key::Owned("recurrenceOverrides".to_string()),
-                Key::Owned(escape_pointer_token(recurrence_id)),
-                Key::Owned(escape_pointer_token(pointer)),
-            ]))
-            .with_description("The patch object could not be applied to the recurrence override."),
-        err => SetError::invalid_properties()
-            .with_description(format!("Failed to convert {object} to {format}: {err}.")),
+    }
+}
+
+impl ImportFailure for ImportError {
+    fn into_event(self) -> trc::Error {
+        trc::StoreEvent::UnexpectedError
+            .caused_by(trc::location!())
+            .reason(self)
+            .details("Failed to generate a blob id for an embedded binary.")
+    }
+}
+
+impl EventProductId for JSCalendar<'_, Id, BlobId> {
+    fn event_prod_id(&self) -> Option<String> {
+        self.0
+            .as_object_and_get(&Key::Property(JSCalendarProperty::Entries))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|event| event.as_object_and_get(&Key::Property(JSCalendarProperty::ProdId)))
+            .find_map(Value::as_str)
+            .map(Cow::into_owned)
+    }
+}
+
+impl ExportedCalendar for ICalendar {
+    fn references_more_time_zones_than(&self, max: usize) -> bool {
+        let mut tz_ids = AHashSet::with_capacity(4);
+        self.components
+            .iter()
+            .filter(|component| {
+                !matches!(
+                    component.component_type,
+                    ICalendarComponentType::VTimezone
+                        | ICalendarComponentType::Standard
+                        | ICalendarComponentType::Daylight
+                )
+            })
+            .flat_map(|component| &component.entries)
+            .flat_map(|entry| &entry.params)
+            .filter(|param| param.name == ICalendarParameterName::Tzid)
+            .filter_map(|param| param.value.as_text())
+            .any(|tz_id| tz_ids.insert(tz_id) && tz_ids.len() > max)
+    }
+
+    fn set_prod_id(&mut self, prod_id: Option<String>) {
+        let Some(root) = self
+            .components
+            .first_mut()
+            .filter(|root| root.component_type == ICalendarComponentType::VCalendar)
+        else {
+            return;
+        };
+        match root.property_mut(&ICalendarProperty::Prodid) {
+            Some(entry) => {
+                if let Some(prod_id) = prod_id {
+                    entry.values = [ICalendarValue::Text(prod_id)].into();
+                }
+            }
+            None => root.entries.push(
+                ICalendarEntry::new(ICalendarProperty::Prodid)
+                    .with_value(prod_id.unwrap_or_else(|| PROD_ID.to_string())),
+            ),
+        }
     }
 }
 
@@ -548,13 +716,6 @@ fn matching_binary<'x>(
     binaries
         .find(|data| &BlobHash::generate(data) == hash)
         .map(<[u8]>::to_vec)
-}
-
-pub fn import_error(err: ImportError) -> trc::Error {
-    trc::StoreEvent::UnexpectedError
-        .caused_by(trc::location!())
-        .reason(err)
-        .details("Failed to generate a blob id for an embedded binary.")
 }
 
 fn escape_pointer_token(token: String) -> String {

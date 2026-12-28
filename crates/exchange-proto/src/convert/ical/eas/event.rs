@@ -17,7 +17,7 @@ use calcard::{
     },
 };
 use jiff::{SignedDuration, Timestamp, civil::Time, tz::Offset};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
     attendee_status, attendee_type,
@@ -376,7 +376,7 @@ fn override_exception(
     component.entries.retain(|entry| {
         !matches!(
             entry.name,
-            ICalendarProperty::Dtstart | ICalendarProperty::Dtend
+            ICalendarProperty::Dtstart | ICalendarProperty::Dtend | ICalendarProperty::Duration
         )
     });
     component
@@ -419,7 +419,7 @@ fn override_exception(
 }
 
 fn category_entry(categories: &Categories<'_>) -> Option<ICalendarEntry> {
-    let values: SmallVec<[ICalendarValue; 1]> = categories
+    let values: SmallVec<ICalendarValue, 1> = categories
         .0
         .iter()
         .filter(|category| !category.is_empty())
@@ -452,7 +452,7 @@ fn organizer_entry(
     Ok(ICalendarEntry {
         name: ICalendarProperty::Organizer,
         params,
-        values: smallvec![mailto(organizer)],
+        values: SmallVec::from([mailto(organizer)]),
     })
 }
 
@@ -496,7 +496,7 @@ fn rrule_entry(rule: Box<ICalendarRecurrenceRule>) -> ICalendarEntry {
     ICalendarEntry {
         name: ICalendarProperty::Rrule,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::RecurrenceRule(rule)],
+        values: SmallVec::from([ICalendarValue::RecurrenceRule(rule)]),
     }
 }
 
@@ -518,7 +518,7 @@ fn fill_texts(
 }
 
 fn remove_display_alarms(ical: &mut ICalendar, index: usize) -> Result<usize, ConvertError> {
-    let alarms: SmallVec<[u32; 2]> = ical
+    let alarms: SmallVec<u32, 2> = ical
         .components
         .get(index)
         .ok_or(ConvertError::Unsupported)?
@@ -553,19 +553,19 @@ fn add_alarm(ical: &mut ICalendar, main: usize, minutes: u32) -> Result<(), Conv
             ICalendarEntry {
                 name: ICalendarProperty::Action,
                 params: Vec::new(),
-                values: smallvec![ICalendarValue::Action(ICalendarAction::Display)],
+                values: SmallVec::from([ICalendarValue::Action(ICalendarAction::Display)]),
             },
             ICalendarEntry {
                 name: ICalendarProperty::Description,
                 params: Vec::new(),
-                values: smallvec![ICalendarValue::Text(REMINDER_DESCRIPTION.into())],
+                values: SmallVec::from([ICalendarValue::Text(REMINDER_DESCRIPTION.into())]),
             },
             ICalendarEntry {
                 name: ICalendarProperty::Trigger,
                 params: Vec::new(),
-                values: smallvec![ICalendarValue::Duration(ICalendarDuration::from_seconds(
-                    -i64::from(minutes) * SECONDS_PER_MINUTE
-                ))],
+                values: SmallVec::from([ICalendarValue::Duration(
+                    ICalendarDuration::from_seconds(-i64::from(minutes) * SECONDS_PER_MINUTE),
+                )]),
             },
         ],
         component_ids: Vec::new(),
@@ -603,7 +603,7 @@ fn attendee_entry(
     Some(ICalendarEntry {
         name: ICalendarProperty::Attendee,
         params,
-        values: smallvec![mailto(email)],
+        values: SmallVec::from([mailto(email)]),
     })
 }
 

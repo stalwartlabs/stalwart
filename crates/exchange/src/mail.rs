@@ -37,14 +37,14 @@ use std::{iter, mem};
 use store::{
     ValueKey,
     roaring::RoaringBitmap,
-    write::{BatchBuilder, PendingId, metadata::ExchangeClass},
+    write::{BatchBuilder, PendingId, assert::AssertValue, metadata::ExchangeClass},
 };
 use trc::AddContext;
 use types::{
     blob_hash::BlobHash,
     collection::{Collection, SyncCollection, VanishedCollection},
-    field::EmailField,
-    keyword::{ANSWERED, DELETED, FLAGGED, FORWARDED, Keyword, MDN_SENT, SEEN},
+    field::{EmailField, Field},
+    keyword::{ANSWERED, DELETED, DRAFT, FLAGGED, FORWARDED, Keyword, MDN_SENT, SEEN},
 };
 
 pub mod category;
@@ -52,6 +52,7 @@ pub mod category;
 pub use category::{AccountCategories, CategoryOutcome};
 
 pub(crate) const SEEN_BIT: u32 = 1 << SEEN;
+const DRAFT_BIT: u32 = 1 << DRAFT;
 const FLAGGED_BIT: u32 = 1 << FLAGGED;
 const ANSWERED_BIT: u32 = 1 << ANSWERED;
 const FORWARDED_BIT: u32 = 1 << FORWARDED;
@@ -73,7 +74,7 @@ pub struct MailEdits {
     batch: BatchBuilder,
     touched: RoaringBitmap,
     destroy: RoaringBitmap,
-    seen_mailboxes: SmallVec<[u32; 4]>,
+    seen_mailboxes: SmallVec<u32, 4>,
     spam_samples: SpamSamples,
     spellings: SpellingChanges,
     aliases: AliasEpoch,
@@ -158,6 +159,13 @@ impl MailEdits {
         }
     }
 
+    pub(crate) fn merge(&mut self, data: &MessageData, diff: KeywordDiff) {
+        if data.keywords & DRAFT_BIT != 0 {
+            self.batch.assert_value(Field::ARCHIVE, AssertValue::Some);
+        }
+        merge_keywords(&mut self.batch, data.thread_id, diff);
+    }
+
     pub fn take_touched(&mut self) -> RoaringBitmap {
         mem::take(&mut self.touched)
     }
@@ -183,9 +191,8 @@ impl MailEdits {
         if (added | removed) & SEEN_BIT != 0 {
             self.note_seen(data);
         }
-        merge_keywords(
-            &mut self.batch,
-            data.thread_id,
+        self.merge(
+            data,
             KeywordDiff::Patch {
                 added,
                 removed,
@@ -212,9 +219,8 @@ impl MailEdits {
         if (added | removed) & SEEN_BIT != 0 {
             self.note_seen(data);
         }
-        merge_keywords(
-            &mut self.batch,
-            data.thread_id,
+        self.merge(
+            data,
             KeywordDiff::Patch {
                 added,
                 removed,
@@ -241,7 +247,7 @@ impl MailEdits {
         keywords: &[Keyword],
     ) -> trc::Result<FlagOutcome> {
         let mut bits = data.keywords & (SERVER_SET_KEYWORDS | !KEYWORD_BITS);
-        let mut extra = SmallVec::<[&str; 8]>::new();
+        let mut extra = SmallVec::<&str, 8>::new();
         for keyword in keywords {
             match keyword.id() {
                 Ok(id) => bits |= 1 << id,
@@ -277,11 +283,7 @@ impl MailEdits {
         if (bits ^ data.keywords) & SEEN_BIT != 0 {
             self.note_seen(data);
         }
-        merge_keywords(
-            &mut self.batch,
-            data.thread_id,
-            KeywordDiff::replace(keywords.to_vec()),
-        );
+        self.merge(data, KeywordDiff::replace(keywords.to_vec()));
         self.commit_point();
         Ok(FlagOutcome::Changed)
     }

@@ -6,15 +6,13 @@
 
 use crate::{
     api::{
-        metadata::{
-            MetadataType, ObjectMetadata, ResourceScope, filter_containers, flagged_documents,
-        },
+        items::{MatchedItems, RankItems},
+        metadata::{MatchContainers, MetadataType, ObjectMetadata, ResourceScope},
         query::QueryResponseBuilder,
     },
-    calendar_event::query::{matched_items, rank_comparator},
     changes::state::JmapCacheState,
 };
-use common::{Server, auth::AccessToken};
+use common::{GroupwareResources, Server, auth::AccessToken};
 use groupware::cache::GroupwareCache;
 use jmap_proto::{
     method::query::{Filter, QueryRequest, QueryResponse},
@@ -24,6 +22,8 @@ use jmap_proto::{
     },
     request::{MaybeInvalid, capability::CapabilityIds},
 };
+use nlp::language::Language;
+use std::vec::IntoIter;
 use store::{
     roaring::RoaringBitmap,
     search::{ContactSearchField, QueryResults, SearchFilter, SearchQuery},
@@ -56,7 +56,6 @@ impl ContactCardQuery for Server {
         using: CapabilityIds,
     ) -> trc::Result<QueryResponse> {
         let account_id = request.account_id.document_id();
-        let mut filters = Vec::with_capacity(request.filter.len());
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::ContactCard);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
         let metadata_query =
@@ -72,219 +71,58 @@ impl ContactCardQuery for Server {
             )
             .await?;
         let is_shared = access_token.is_shared(account_id);
-        let mask = if is_shared {
+        let mut mask = if is_shared {
             cache.shared_items(access_token, [Acl::ReadItems], true)
         } else {
             cache.document_ids(false).collect()
         };
-        let mut metadata_leaves = metadata
+        let metadata_matches = metadata
             .evaluate(self, account_id, &metadata_query, || {
-                flagged_documents(&cache, ResourceScope::Items, is_shared.then_some(&mask))
+                ResourceScope::Items.flagged_documents(&cache, is_shared.then_some(&mask))
             })
-            .await?
-            .into_iter();
-
-        for cond in std::mem::take(&mut request.filter) {
-            match cond {
-                Filter::Property(cond) => match cond {
-                    ContactCardFilter::InAddressBook(MaybeInvalid::Value(id)) => {
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.children_ids(id.document_id()),
-                        )))
-                    }
-                    ContactCardFilter::Name(value)
-                    | ContactCardFilter::NameGiven(value)
-                    | ContactCardFilter::NameSurname(value)
-                    | ContactCardFilter::NameSurname2(value) => {
-                        filters.push(SearchFilter::has_keyword(ContactSearchField::Name, value));
-                    }
-                    ContactCardFilter::Nickname(value) => {
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Nickname,
-                            value,
-                        ));
-                    }
-                    ContactCardFilter::Organization(value) => {
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Organization,
-                            value,
-                        ));
-                    }
-                    ContactCardFilter::Phone(value) => {
-                        filters.push(SearchFilter::has_keyword(ContactSearchField::Phone, value));
-                    }
-                    ContactCardFilter::OnlineService(value) => {
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::OnlineService,
-                            value,
-                        ));
-                    }
-                    ContactCardFilter::Address(value) => {
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Address,
-                            value,
-                        ));
-                    }
-                    ContactCardFilter::Note(value) => {
-                        filters.push(SearchFilter::has_text_detect(
-                            ContactSearchField::Note,
-                            value,
-                            self.core.email.default_language,
-                        ));
-                    }
-                    ContactCardFilter::HasMember(value) => {
-                        filters.push(SearchFilter::has_keyword(ContactSearchField::Member, value));
-                    }
-                    ContactCardFilter::Kind(value) => {
-                        filters.push(SearchFilter::text_eq(ContactSearchField::Kind, value));
-                    }
-                    ContactCardFilter::Uid(uid) => {
-                        filters.push(SearchFilter::is_in_set(cache.uid_matches(&uid)));
-                    }
-                    ContactCardFilter::Email(email) => filters.push(SearchFilter::has_keyword(
-                        ContactSearchField::Email,
-                        sanitize_email(&email).unwrap_or(email),
-                    )),
-                    ContactCardFilter::Text(value) => {
-                        filters.push(SearchFilter::Or);
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Name,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Nickname,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Organization,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Email,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Phone,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::OnlineService,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_keyword(
-                            ContactSearchField::Address,
-                            value.clone(),
-                        ));
-                        filters.push(SearchFilter::has_text_detect(
-                            ContactSearchField::Note,
-                            value,
-                            self.core.email.default_language,
-                        ));
-                        filters.push(SearchFilter::End);
-                    }
-                    ContactCardFilter::CreatedBefore(before) => {
-                        let before = before.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.created_at()
-                                    .filter(|created_at| *created_at < before)
-                                    .map(|_| r.document_id())
-                            }),
-                        )));
-                    }
-                    ContactCardFilter::CreatedAfter(after) => {
-                        let after = after.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.created_at()
-                                    .filter(|created_at| *created_at > after)
-                                    .map(|_| r.document_id())
-                            }),
-                        )));
-                    }
-                    ContactCardFilter::UpdatedBefore(before) => {
-                        let before = before.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.modified_at()
-                                    .filter(|modified_at| *modified_at < before)
-                                    .map(|_| r.document_id())
-                            }),
-                        )));
-                    }
-                    ContactCardFilter::UpdatedAfter(after) => {
-                        let after = after.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.modified_at()
-                                    .filter(|modified_at| *modified_at > after)
-                                    .map(|_| r.document_id())
-                            }),
-                        )));
-                    }
-                    ContactCardFilter::Metadata(_) => {
-                        filters.push(SearchFilter::is_in_set(
-                            metadata_leaves.next().unwrap_or_default(),
-                        ));
-                    }
-                    unsupported => {
-                        return Err(trc::JmapEvent::UnsupportedFilter
-                            .into_err()
-                            .details(unsupported.into_string()));
-                    }
-                },
-                Filter::And => {
-                    filters.push(SearchFilter::And);
-                }
-                Filter::Or => {
-                    filters.push(SearchFilter::Or);
-                }
-                Filter::Not => {
-                    filters.push(SearchFilter::Not);
-                }
-                Filter::Close => {
-                    filters.push(SearchFilter::End);
-                }
-            }
+            .await?;
+        if request.matches_nothing() {
+            mask.clear();
         }
-
+        let filter = std::mem::take(&mut request.filter);
+        let mut filters = ContactFilters {
+            cache: &cache,
+            default_language: self.core.email.default_language,
+            metadata_matches: metadata_matches.into_iter(),
+            conditions: Vec::with_capacity(filter.len()),
+        };
+        for cond in filter {
+            filters.push(cond)?;
+        }
         let sort = request
             .sort
             .take()
             .unwrap_or_default()
             .into_iter()
-            .map(|comparator| match comparator.property {
-                ContactCardComparator::Created => {
-                    Ok((ContactSortKey::Created, comparator.is_ascending))
-                }
-                ContactCardComparator::Updated => {
-                    Ok((ContactSortKey::Updated, comparator.is_ascending))
-                }
-                other => Err(trc::JmapEvent::UnsupportedSort
-                    .into_err()
-                    .details(other.into_string())),
+            .map(|comparator| {
+                ContactSortKey::parse(comparator.property).map(|key| (key, comparator.is_ascending))
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<trc::Result<Vec<_>>>()?;
 
         let results = self
             .search_store()
             .filter_account(
                 SearchQuery::new(SearchIndex::Contacts)
-                    .with_filters(filters)
+                    .with_filters(filters.conditions)
                     .with_account_id(account_id)
                     .with_mask(mask),
             )
             .await?;
         let results = if results.len() > 1 && !sort.is_empty() {
-            let items = matched_items(&cache, &results);
+            let items = cache.matched_items(&results);
             let comparators = sort
                 .into_iter()
                 .map(|(key, is_ascending)| match key {
                     ContactSortKey::Created => {
-                        rank_comparator(&items, |item| item.created_at(), is_ascending)
+                        items.rank_by(|item| item.created_at(), is_ascending)
                     }
                     ContactSortKey::Updated => {
-                        rank_comparator(&items, |item| item.modified_at(), is_ascending)
+                        items.rank_by(|item| item.modified_at(), is_ascending)
                     }
                 })
                 .collect();
@@ -350,14 +188,11 @@ impl ContactCardQuery for Server {
         };
         let leaves = metadata
             .evaluate(self, account_id, &metadata_query, || {
-                flagged_documents(
-                    &cache,
-                    ResourceScope::Containers,
-                    (!is_member).then_some(&readable),
-                )
+                ResourceScope::Containers
+                    .flagged_documents(&cache, (!is_member).then_some(&readable))
             })
             .await?;
-        let results = filter_containers(&request.filter, leaves, readable);
+        let results = request.filter.matching_containers(leaves, readable);
 
         let mut response = QueryResponseBuilder::new(
             results.len() as usize,
@@ -380,4 +215,135 @@ impl ContactCardQuery for Server {
 enum ContactSortKey {
     Created,
     Updated,
+}
+
+impl ContactSortKey {
+    fn parse(property: ContactCardComparator) -> trc::Result<Self> {
+        match property {
+            ContactCardComparator::Created => Ok(ContactSortKey::Created),
+            ContactCardComparator::Updated => Ok(ContactSortKey::Updated),
+            unsupported => Err(trc::JmapEvent::UnsupportedSort
+                .into_err()
+                .details(unsupported.into_string())),
+        }
+    }
+}
+
+const TEXT_KEYWORD_FIELDS: &[ContactSearchField] = &[
+    ContactSearchField::Name,
+    ContactSearchField::Nickname,
+    ContactSearchField::Organization,
+    ContactSearchField::Email,
+    ContactSearchField::Phone,
+    ContactSearchField::OnlineService,
+    ContactSearchField::Address,
+];
+
+struct ContactFilters<'x> {
+    cache: &'x GroupwareResources,
+    default_language: Language,
+    metadata_matches: IntoIter<RoaringBitmap>,
+    conditions: Vec<SearchFilter>,
+}
+
+impl ContactFilters<'_> {
+    fn push(&mut self, filter: Filter<ContactCardFilter>) -> trc::Result<()> {
+        let condition = match filter {
+            Filter::Property(ContactCardFilter::Text(text)) => {
+                self.conditions.push(SearchFilter::Or);
+                self.conditions.extend(
+                    TEXT_KEYWORD_FIELDS
+                        .iter()
+                        .map(|field| SearchFilter::has_keyword(*field, text.clone())),
+                );
+                self.conditions.push(self.note(text));
+                SearchFilter::End
+            }
+            Filter::Property(condition) => self.condition(condition)?,
+            Filter::And => SearchFilter::And,
+            Filter::Or => SearchFilter::Or,
+            Filter::Not => SearchFilter::Not,
+            Filter::Close => SearchFilter::End,
+        };
+        self.conditions.push(condition);
+        Ok(())
+    }
+
+    fn note(&self, text: String) -> SearchFilter {
+        SearchFilter::has_text_detect(ContactSearchField::Note, text, self.default_language)
+    }
+
+    fn condition(&mut self, condition: ContactCardFilter) -> trc::Result<SearchFilter> {
+        let cache = self.cache;
+        Ok(match condition {
+            ContactCardFilter::InAddressBook(MaybeInvalid::Value(id)) => SearchFilter::is_in_set(
+                RoaringBitmap::from_iter(cache.children_ids(id.document_id())),
+            ),
+            ContactCardFilter::Name(value)
+            | ContactCardFilter::NameGiven(value)
+            | ContactCardFilter::NameSurname(value)
+            | ContactCardFilter::NameSurname2(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Name, value)
+            }
+            ContactCardFilter::Nickname(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Nickname, value)
+            }
+            ContactCardFilter::Organization(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Organization, value)
+            }
+            ContactCardFilter::Phone(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Phone, value)
+            }
+            ContactCardFilter::OnlineService(value) => {
+                SearchFilter::has_keyword(ContactSearchField::OnlineService, value)
+            }
+            ContactCardFilter::Address(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Address, value)
+            }
+            ContactCardFilter::Email(email) => SearchFilter::has_keyword(
+                ContactSearchField::Email,
+                sanitize_email(&email).unwrap_or(email),
+            ),
+            ContactCardFilter::HasMember(value) => {
+                SearchFilter::has_keyword(ContactSearchField::Member, value)
+            }
+            ContactCardFilter::Note(value) => self.note(value),
+            ContactCardFilter::Kind(value) => {
+                SearchFilter::text_eq(ContactSearchField::Kind, value)
+            }
+            ContactCardFilter::Uid(uid) => SearchFilter::is_in_set(cache.uid_matches(&uid)),
+            ContactCardFilter::CreatedBefore(date) => {
+                let date = date.timestamp();
+                SearchFilter::is_in_set(
+                    cache.matching(|r| r.created_at().is_some_and(|created| created < date)),
+                )
+            }
+            ContactCardFilter::CreatedAfter(date) => {
+                let date = date.timestamp();
+                SearchFilter::is_in_set(
+                    cache.matching(|r| r.created_at().is_some_and(|created| created > date)),
+                )
+            }
+            ContactCardFilter::UpdatedBefore(date) => {
+                let date = date.timestamp();
+                SearchFilter::is_in_set(
+                    cache.matching(|r| r.modified_at().is_some_and(|modified| modified < date)),
+                )
+            }
+            ContactCardFilter::UpdatedAfter(date) => {
+                let date = date.timestamp();
+                SearchFilter::is_in_set(
+                    cache.matching(|r| r.modified_at().is_some_and(|modified| modified > date)),
+                )
+            }
+            ContactCardFilter::Metadata(_) => {
+                SearchFilter::is_in_set(self.metadata_matches.next().unwrap_or_default())
+            }
+            unsupported => {
+                return Err(trc::JmapEvent::UnsupportedFilter
+                    .into_err()
+                    .details(unsupported.into_string()));
+            }
+        })
+    }
 }

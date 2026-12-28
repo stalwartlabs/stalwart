@@ -4,54 +4,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::calendar_event::CalendarSyntheticId;
-use calcard::{
-    icalendar::ICalendar,
-    jscalendar::{JSCalendarPrivacy, JSCalendarProperty, JSCalendarValue},
-};
+use crate::calendar_event::{CalendarSyntheticId, EventValue};
+use calcard::jscalendar::{JSCalendarPrivacy, JSCalendarProperty, JSCalendarValue};
 use common::{GroupwareResources, storage::dav::CachedUid};
-use groupware::calendar::privacy::{EventPrivacy, EventViewer, ICalendarPrivacy, PrivacyDenied};
-use jmap_proto::{error::set::SetError, request::MaybeInvalid};
+use groupware::calendar::privacy::{CachedEventPrivacy, EventPrivacy};
+use jmap_proto::request::MaybeInvalid;
 use jmap_tools::{Key, Value};
 use std::borrow::Cow;
 use store::{
     ahash::{AHashMap, AHashSet},
     roaring::RoaringBitmap,
 };
-use types::{blob::BlobId, id::Id};
+use types::id::Id;
 use utils::map::vec_map::VecMap;
-
-type EventValue<'x> = Value<'x, JSCalendarProperty<Id>, JSCalendarValue<Id, BlobId>>;
-
-pub(super) fn assert_privacy_access(
-    privacy: EventPrivacy,
-    viewer: EventViewer,
-) -> Result<(), SetError<JSCalendarProperty<Id>>> {
-    privacy.check_access(viewer).map_err(|denied| match denied {
-        PrivacyDenied::Forbidden => SetError::forbidden()
-            .with_description("Private events can only be modified by the calendar owner."),
-        PrivacyDenied::NotFound => SetError::not_found(),
-    })
-}
-
-pub(super) fn assert_privacy_allowed(
-    ical: &ICalendar,
-    viewer: EventViewer,
-) -> Result<(), SetError<JSCalendarProperty<Id>>> {
-    if ical.privacy().may_be_set_by(viewer) {
-        Ok(())
-    } else {
-        Err(SetError::invalid_properties()
-            .with_property(JSCalendarProperty::Privacy)
-            .with_description("Only the calendar owner can set a privacy other than public."))
-    }
-}
-
-pub(super) fn uid_privacy_conflict() -> SetError<JSCalendarProperty<Id>> {
-    SetError::invalid_properties()
-        .with_property(JSCalendarProperty::Privacy)
-        .with_description("All events with the same UID must have the same privacy.")
-}
 
 #[derive(Default)]
 pub(super) struct UidPrivacyConflicts {
@@ -59,30 +24,55 @@ pub(super) struct UidPrivacyConflicts {
     pub updates: RoaringBitmap,
 }
 
+pub(super) struct UidCreate<'x> {
+    id: &'x String,
+    uid: Cow<'x, str>,
+    privacy: EventPrivacy,
+}
+
+impl<'x> UidCreate<'x> {
+    pub fn new(id: &'x String, object: &'x EventValue<'_>) -> Option<Self> {
+        UidCreate::with_source(id, object, None, EventPrivacy::Public)
+    }
+
+    pub fn with_source(
+        id: &'x String,
+        object: &'x EventValue<'_>,
+        source_uid: Option<&'x str>,
+        source_privacy: EventPrivacy,
+    ) -> Option<Self> {
+        let uid = match object.property(JSCalendarProperty::Uid) {
+            Some(Value::Str(uid)) => uid.cached_uid(),
+            _ => Cow::Borrowed(source_uid?),
+        };
+        Some(UidCreate {
+            id,
+            uid,
+            privacy: object.patched_privacy().unwrap_or(source_privacy),
+        })
+    }
+}
+
 impl UidPrivacyConflicts {
-    pub fn new(
+    pub fn new<'x>(
         cache: &GroupwareResources,
-        creates: Option<&VecMap<String, EventValue<'_>>>,
+        creates: impl IntoIterator<Item = UidCreate<'x>>,
         updates: Option<&VecMap<MaybeInvalid<Id>, EventValue<'_>>>,
         will_destroy: &[Id],
     ) -> Self {
         let mut touched: AHashMap<Cow<'_, str>, UidEvents<'_>> = AHashMap::new();
 
-        for (create_id, object) in creates.into_iter().flat_map(|creates| creates.iter()) {
-            if let Some(Value::Str(uid)) = object_property(object, JSCalendarProperty::Uid) {
-                let events = touched.entry(uid.cached_uid()).or_default();
-                events.create_ids.push(create_id);
-                events
-                    .create_privacies
-                    .push(patched_privacy(object).unwrap_or_default());
-            }
+        for UidCreate { id, uid, privacy } in creates {
+            let events = touched.entry(uid).or_default();
+            events.create_ids.push(id);
+            events.create_privacies.push(privacy);
         }
 
         let mut patched: AHashMap<u32, EventPrivacy> = AHashMap::new();
         for (id, object) in updates.into_iter().flat_map(|updates| updates.iter()) {
             if let MaybeInvalid::Value(id) = id
                 && !id.is_synthetic()
-                && let Some(privacy) = patched_privacy(object)
+                && let Some(privacy) = object.patched_privacy()
                 && let Some(uid) = cache
                     .resources
                     .find(id.document_id(), false)
@@ -102,14 +92,8 @@ impl UidPrivacyConflicts {
                 cache
                     .resources
                     .find_by_uid(Cow::Borrowed(uid.as_ref()))
-                    .map(|resource| {
-                        (
-                            resource.document_id(),
-                            resource
-                                .event_flags()
-                                .map(EventPrivacy::from_flags)
-                                .unwrap_or_default(),
-                        )
+                    .filter_map(|resource| {
+                        Some((resource.document_id(), resource.event_privacy()?))
                     }),
             );
         }
@@ -156,23 +140,28 @@ struct UidEvents<'x> {
     documents: Vec<(u32, EventPrivacy)>,
 }
 
-fn object_property<'x, 'y>(
-    object: &'y EventValue<'x>,
-    property: JSCalendarProperty<Id>,
-) -> Option<&'y EventValue<'x>> {
-    object
-        .as_object()
-        .and_then(|object| object.get(&Key::Property(property)))
+trait PatchedEvent<'x> {
+    fn property(&self, property: JSCalendarProperty<Id>) -> Option<&EventValue<'x>>;
+
+    fn patched_privacy(&self) -> Option<EventPrivacy>;
 }
 
-fn patched_privacy(object: &EventValue<'_>) -> Option<EventPrivacy> {
-    match object_property(object, JSCalendarProperty::Privacy)? {
-        Value::Element(JSCalendarValue::Privacy(privacy)) => Some(match privacy {
-            JSCalendarPrivacy::Public => EventPrivacy::Public,
-            JSCalendarPrivacy::Private => EventPrivacy::Private,
-            JSCalendarPrivacy::Secret => EventPrivacy::Secret,
-        }),
-        Value::Null => Some(EventPrivacy::Public),
-        _ => None,
+impl<'x> PatchedEvent<'x> for EventValue<'x> {
+    fn property(&self, property: JSCalendarProperty<Id>) -> Option<&EventValue<'x>> {
+        self.as_object()
+            .and_then(|object| object.get(&Key::Property(property)))
+    }
+
+    fn patched_privacy(&self) -> Option<EventPrivacy> {
+        match self.property(JSCalendarProperty::Privacy)? {
+            Value::Element(JSCalendarValue::Privacy(privacy)) => Some(match privacy {
+                JSCalendarPrivacy::Public => EventPrivacy::Public,
+                JSCalendarPrivacy::Private => EventPrivacy::Private,
+                JSCalendarPrivacy::Secret => EventPrivacy::Secret,
+            }),
+            Value::Str(_) => Some(EventPrivacy::Private),
+            Value::Null => Some(EventPrivacy::Public),
+            _ => None,
+        }
     }
 }

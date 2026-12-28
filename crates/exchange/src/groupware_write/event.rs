@@ -16,11 +16,11 @@ use common::{GroupwareResources, PROD_ID, Server};
 use exchange_proto::convert::ical::SendState;
 use groupware::{
     SizeWriter,
-    calendar::{ArchivedCalendarEvent, EVENT_DRAFT, write::EventWriteError},
+    calendar::{ArchivedCalendarEvent, EVENT_DRAFT, event::writer::EventWriteError},
 };
 use jiff::Timestamp;
 use registry::schema::enums::StorageQuota;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 const ICAL_EXTENSION: &str = ".ics";
 const ICAL_VERSION: &str = "2.0";
@@ -35,7 +35,9 @@ pub fn event_failure(err: EventWriteError) -> trc::Result<WriteFailure> {
         | EventWriteError::UnsupportedComponent
         | EventWriteError::ScheduleTagMismatch
         | EventWriteError::UserData(_)
+        | EventWriteError::TooManyAttendees(_)
         | EventWriteError::TooManyRecipients
+        | EventWriteError::Refused(_)
         | EventWriteError::Scheduling(..) => Ok(WriteFailure::Invalid),
         EventWriteError::Store(err) => store_failure(err),
     }
@@ -106,14 +108,14 @@ fn skeleton(
     let text = |name, value: &str| ICalendarEntry {
         name,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Text(value.to_string())],
+        values: SmallVec::from([ICalendarValue::Text(value.to_string())]),
     };
     let stamp = |name| ICalendarEntry {
         name,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::PartialDateTime(
-            PartialDateTime::from_utc_timestamp(now.as_second())
-        )],
+        values: SmallVec::from([ICalendarValue::PartialDateTime(
+            PartialDateTime::from_utc_timestamp(now.as_second()),
+        )]),
     };
     let mut entries = Vec::with_capacity(2 + times.len());
     entries.push(text(ICalendarProperty::Uid, uid));
@@ -145,7 +147,7 @@ pub fn set_event_uid(ical: &mut ICalendar, uid: &str) {
             ICalendarComponentType::VEvent | ICalendarComponentType::VTodo
         )
     }) {
-        let values = smallvec![ICalendarValue::Text(uid.to_string())];
+        let values = SmallVec::from([ICalendarValue::Text(uid.to_string())]);
         match component
             .entries
             .iter_mut()

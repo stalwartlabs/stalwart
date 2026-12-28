@@ -42,7 +42,7 @@ pub fn fn_dedup<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'x> {
     let mut result = Vec::with_capacity(capacity);
 
     if arr.len() <= LINEAR_DEDUP_MAX {
-        let mut seen: SmallVec<[DedupKey<'_>; LINEAR_DEDUP_MAX]> = SmallVec::new();
+        let mut seen: SmallVec<DedupKey<'_>, LINEAR_DEDUP_MAX> = SmallVec::new();
         for item in arr.iter() {
             let key = DedupKey::from(item);
             if !seen.contains(&key) {
@@ -113,9 +113,10 @@ pub fn fn_cosine_similarity<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable
     let mut magnitude_b = 0;
 
     for count in word_freq.values() {
-        dot_product += count[0] * count[1];
-        magnitude_a += count[0] * count[0];
-        magnitude_b += count[1] * count[1];
+        let [count_a, count_b] = count.map(u64::from);
+        dot_product += count_a * count_b;
+        magnitude_a += count_a * count_a;
+        magnitude_b += count_b * count_b;
     }
 
     if magnitude_a != 0 && magnitude_b != 0 {
@@ -141,9 +142,10 @@ pub fn cosine_similarity(a: &[&str], b: &[&str]) -> f64 {
     let mut magnitude_b = 0;
 
     for count in word_freq.values() {
-        dot_product += count[0] * count[1];
-        magnitude_a += count[0] * count[0];
-        magnitude_b += count[1] * count[1];
+        let [count_a, count_b] = count.map(u64::from);
+        dot_product += count_a * count_b;
+        magnitude_a += count_a * count_a;
+        magnitude_b += count_b * count_b;
     }
 
     if magnitude_a != 0 && magnitude_b != 0 {

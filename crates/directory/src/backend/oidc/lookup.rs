@@ -19,7 +19,7 @@ use reqwest::{
 };
 use serde_json::Value;
 use trc::AuthEvent;
-use utils::HttpLimitResponse;
+use utils::{DomainPart, HttpLimitResponse};
 
 const CLIENT_CLAIMS: [&str; 4] = ["azp", "client_id", "cid", "appid"];
 const ACCESS_TOKEN_CLAIMS: [&str; 5] = ["scope", "scp", "client_id", "cid", "appid"];
@@ -394,13 +394,16 @@ impl OpenIdDirectory {
                 .and_then(|groups_claim| claims.get(groups_claim))
                 .and_then(extract_string_list)
                 .map(|groups| {
-                    groups
+                    let mut groups = groups
                         .into_iter()
-                        .map(|group| match &self.config.username_domain {
-                            Some(domain) if !group.contains('@') => format!("{group}@{domain}"),
-                            _ => group,
+                        .map(|group| {
+                            self.claim_address(&group)
+                                .unwrap_or_else(|| group.to_lowercase())
                         })
-                        .collect()
+                        .collect::<Vec<_>>();
+                    groups.sort_unstable();
+                    groups.dedup();
+                    groups
                 }),
             description: self
                 .config
@@ -413,24 +416,31 @@ impl OpenIdDirectory {
         }
     }
 
+    fn claim_address(&self, name: &str) -> Option<String> {
+        if name.contains('@') {
+            Some(name.to_lowercase_address(true))
+        } else {
+            self.config
+                .username_domain
+                .as_ref()
+                .map(|domain| format!("{name}@{domain}").to_lowercase_address(true))
+        }
+    }
+
     fn resolve_username(&self, claims: &Value) -> Result<String, OidcError> {
-        if let Some(val) = claims
+        if let Some(address) = claims
             .get(&self.config.claim_username)
             .and_then(|v| v.as_str())
+            .and_then(|val| self.claim_address(val))
         {
-            if val.contains('@') {
-                return Ok(val.to_string());
-            }
-            if let Some(domain) = &self.config.username_domain {
-                return Ok(format!("{val}@{domain}"));
-            }
+            return Ok(address);
         }
 
         if self.config.claim_username != "email"
             && let Some(val) = claims.get("email").and_then(|v| v.as_str())
             && val.contains('@')
         {
-            return Ok(val.to_string());
+            return Ok(val.to_lowercase_address(true));
         }
 
         Err(OidcError::AuthorizationFailed(

@@ -31,12 +31,12 @@ pub const MAX_PASSWORD_LEN: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FetchOptions<'a> {
-    pub schema: Option<SmallVec<[Tag; 16]>>,
+    pub schema: Option<SmallVec<Tag, 16>>,
     pub range: Option<ItemRange>,
     pub user_name: Option<Cow<'a, str>>,
     pub password: Option<Cow<'a, str>>,
-    pub body_preferences: SmallVec<[BodyPreference; 2]>,
-    pub body_part_preferences: SmallVec<[BodyPreference; 1]>,
+    pub body_preferences: SmallVec<BodyPreference, 2>,
+    pub body_part_preferences: SmallVec<BodyPreference, 1>,
     pub mime_support: Option<u8>,
     pub rights_management_support: Option<bool>,
 }

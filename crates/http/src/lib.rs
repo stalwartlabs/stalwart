@@ -5,15 +5,20 @@
  */
 
 #![warn(clippy::large_futures)]
+#![recursion_limit = "256"]
 
 pub mod api;
 mod assets;
 pub mod auth;
 pub mod branding;
+pub mod calendar_feed;
 pub mod form;
 mod legacy_rsvp;
 pub mod request;
+#[cfg(feature = "enterprise")]
+mod run_to_end;
 mod stream;
+pub mod web_key;
 
 use common::{Core, Inner};
 use std::sync::Arc;

@@ -4,16 +4,22 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::PropFindItem;
-use crate::common::dead::{ContainerRequest, DeadContainers};
-use common::{DavResourcePath, Server, auth::AccessToken, storage::dav::DISPLAY_NAME_PROPERTY};
+use super::{PropFindItem, QueryCollections};
+use crate::{
+    common::dead::{ContainerRequest, DeadContainers},
+    request::DavRequest,
+};
+use common::{DavResourcePath, auth::AccessToken, storage::dav::DISPLAY_NAME_PROPERTY};
 use dav_proto::schema::{
     property::{DavProperty, WebDavProperty},
     request::DavPropertyValue,
 };
-use groupware::calendar::privacy::EventPrivacy;
+use groupware::calendar::privacy::CachedEventPrivacy;
 use store::write::metadata::MetadataBuf;
-use types::{collection::Collection, metadata::MetadataKinds};
+use types::{
+    collection::Collection,
+    metadata::{DavValueView, MetadataKinds, XmlName},
+};
 
 #[cfg(all(test, stalwart_tests))]
 #[rustfmt::skip]
@@ -33,6 +39,21 @@ pub(crate) struct DeadDemand {
     pub display_name: bool,
 }
 
+pub(crate) trait DeadProperties {
+    fn dead_properties(
+        &self,
+        collection: Collection,
+    ) -> impl Iterator<Item = (XmlName<'_>, DavValueView<'_>)>;
+
+    fn dead_property_values(
+        &self,
+        collection: Collection,
+    ) -> impl Iterator<Item = DavPropertyValue>;
+
+    fn dead_property_names(&self, collection: Collection)
+    -> impl Iterator<Item = DavPropertyValue>;
+}
+
 impl DeadPresence {
     pub fn from_resource(resource: &DavResourcePath<'_>) -> Self {
         let resource = resource.resource;
@@ -49,8 +70,8 @@ impl DeadPresence {
                 properties: resource.metadata_kinds().intersects(MetadataKinds::DAV),
                 display_name: false,
                 is_private: resource
-                    .event_flags()
-                    .is_some_and(|flags| !EventPrivacy::from_flags(flags).is_public()),
+                    .event_privacy()
+                    .is_some_and(|privacy| !privacy.is_public()),
             },
         }
     }
@@ -93,50 +114,56 @@ impl DeadDemand {
 
     pub async fn load(
         &self,
-        server: &Server,
-        access_token: &AccessToken,
+        request: &DavRequest<'_>,
         items: &[PropFindItem],
-        collection_of: impl Fn(&PropFindItem) -> Collection,
+        collections: QueryCollections,
     ) -> trc::Result<DeadContainers> {
         if self.is_empty() {
             return Ok(DeadContainers::default());
         }
-        let mut request = ContainerRequest::default();
+        let mut wanted = ContainerRequest::default();
         for item in items {
-            if self.wants(item) && !item.dead.is_hidden_from(access_token, item.account_id) {
-                request.insert(item.account_id, collection_of(item), item.document_id);
+            if self.wants(item)
+                && !item
+                    .dead
+                    .is_hidden_from(request.access_token, item.account_id)
+            {
+                wanted.insert(item.account_id, collections.of(item), item.document_id);
             }
         }
-        if request.is_empty() {
+        if wanted.is_empty() {
             Ok(DeadContainers::default())
         } else {
-            request.load(server).await
+            wanted.load(request.server).await
         }
     }
 }
 
-pub(crate) fn dead_properties(
-    container: &MetadataBuf,
-    collection: Collection,
-) -> impl Iterator<Item = DavPropertyValue> + '_ {
-    let skip_display_name = collection == Collection::FileNode;
-    container
-        .view()
-        .dav()
-        .filter(move |(name, _)| !(skip_display_name && *name == DISPLAY_NAME_PROPERTY))
-        .map(|(name, value)| {
+impl DeadProperties for MetadataBuf {
+    fn dead_properties(
+        &self,
+        collection: Collection,
+    ) -> impl Iterator<Item = (XmlName<'_>, DavValueView<'_>)> {
+        let skip_display_name = collection == Collection::FileNode;
+        self.view()
+            .dav()
+            .filter(move |(name, _)| !(skip_display_name && *name == DISPLAY_NAME_PROPERTY))
+    }
+
+    fn dead_property_values(
+        &self,
+        collection: Collection,
+    ) -> impl Iterator<Item = DavPropertyValue> {
+        self.dead_properties(collection).map(|(name, value)| {
             DavPropertyValue::new(DavProperty::Dead(name.into_owned()), value.to_encoded())
         })
-}
+    }
 
-pub(crate) fn dead_property_names(
-    container: &MetadataBuf,
-    collection: Collection,
-) -> impl Iterator<Item = DavPropertyValue> + '_ {
-    let skip_display_name = collection == Collection::FileNode;
-    container
-        .view()
-        .dav()
-        .filter(move |(name, _)| !(skip_display_name && *name == DISPLAY_NAME_PROPERTY))
-        .map(|(name, _)| DavPropertyValue::empty(DavProperty::Dead(name.into_owned())))
+    fn dead_property_names(
+        &self,
+        collection: Collection,
+    ) -> impl Iterator<Item = DavPropertyValue> {
+        self.dead_properties(collection)
+            .map(|(name, _)| DavPropertyValue::empty(DavProperty::Dead(name.into_owned())))
+    }
 }

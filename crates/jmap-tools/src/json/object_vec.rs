@@ -89,8 +89,9 @@ impl<'ctx, P: Property, E: Element> ObjectAsVec<'ctx, P, E> {
             .map(|(_, v)| v)
     }
 
+    /// Returns the position of the first entry with the key, searching linearly.
     #[inline]
-    pub(crate) fn position(&self, key: &Key<'_, P>) -> Option<usize> {
+    pub fn position(&self, key: &Key<'_, P>) -> Option<usize> {
         let mut keys = self.0.iter().map(|(k, _)| k);
         match key {
             Key::Property(property) => keys.position(|k| match k {
@@ -290,28 +291,6 @@ impl<'ctx, P: Property, E: Element> ObjectAsVec<'ctx, P, E> {
         I: IntoIterator<Item = (Key<'ctx, P>, Value<'ctx, P, E>)>,
     {
         self.0.extend(iter);
-    }
-
-    /// Inserts a key-value pair into the object and returns the mutable reference of the inserted
-    /// value.
-    ///
-    /// ## Note
-    /// The key must not exist in the object. If the key already exists, the object will contain
-    /// multiple keys afterwards.
-    ///
-    /// ## Performance
-    /// This operation is amortized constant time, worst case linear time in the size of the Vec
-    /// because it potentially requires a reallocation to grow the Vec.
-    #[inline]
-    pub fn insert_unchecked_and_get_mut(
-        &mut self,
-        key: impl Into<Key<'ctx, P>>,
-        value: impl Into<Value<'ctx, P, E>>,
-    ) -> &mut Value<'ctx, P, E> {
-        let key = key.into();
-        self.0.push((key, value.into()));
-        let idx = self.0.len() - 1;
-        &mut self.0[idx].1
     }
 }
 

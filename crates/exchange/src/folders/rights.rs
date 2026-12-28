@@ -15,6 +15,7 @@ pub const CONTAINER_VISIBLE: &[Acl] = &[Acl::Read, Acl::ReadItems];
 pub(crate) const FOLDER_CONTACT: i32 = 0x0200;
 const FREE_BUSY: i32 =
     FolderRights::FREE_BUSY_SIMPLE.bits() | FolderRights::FREE_BUSY_DETAILED.bits();
+const DELETE_RIGHTS: i32 = FolderRights::DELETE_OWNED.bits() | FolderRights::DELETE_ANY.bits();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FolderRights(i32);
@@ -221,9 +222,18 @@ impl AclTarget {
         .chain(ITEM_RULES)
     }
 
+    pub(crate) fn shown_rights(self, grants: Bitmap<Acl>, free_busy: bool) -> i32 {
+        let rights = member_rights(grants, self.visible(), free_busy);
+        if self == AclTarget::Calendar && grants.contains(Acl::ModifyItemsOwn) {
+            rights | FolderRights::DELETE_OWNED.bits()
+        } else {
+            rights
+        }
+    }
+
     pub(crate) fn apply(self, grants: Bitmap<Acl>, rights: i32, free_busy: bool) -> Bitmap<Acl> {
         let free_busy = free_busy && self == AclTarget::Calendar;
-        let old = member_rights(grants, self.visible(), free_busy);
+        let old = self.shown_rights(grants, free_busy);
         let new = if free_busy {
             rights
         } else {
@@ -236,10 +246,17 @@ impl AclTarget {
                 grants.remove_many(rule.clear.iter().copied());
             }
         }
-        let missing = new & !member_rights(grants, self.visible(), free_busy);
+        let missing = new & !self.shown_rights(grants, free_busy);
         for rule in self.rules() {
             if missing & rule.flag.bits() != 0 {
                 grants.insert_many(rule.set.iter().copied());
+            }
+        }
+        if self == AclTarget::Calendar && new & FolderRights::EDIT_ANY.bits() != 0 {
+            if new & DELETE_RIGHTS == 0 {
+                grants.remove(Acl::ModifyItemsOwn);
+            } else if missing & FolderRights::DELETE_OWNED.bits() != 0 {
+                grants.insert(Acl::ModifyItemsOwn);
             }
         }
         grants
@@ -324,14 +341,13 @@ impl DelegateRole {
     }
 
     pub(crate) fn from_grants(grants: Bitmap<Acl>, target: AclTarget) -> GrantedRole {
-        let visible = target.visible();
-        let rights = member_rights(grants, visible, false);
+        let rights = target.shown_rights(grants, false);
         if rights & !FolderRights::FOLDER_VISIBLE.bits() == 0 {
             return GrantedRole::Role(DelegateRole::None);
         }
         Self::ALL
             .into_iter()
-            .find(|role| member_rights(role.grants(target), visible, false) == rights)
+            .find(|role| target.shown_rights(role.grants(target), false) == rights)
             .map_or(GrantedRole::Custom, GrantedRole::Role)
     }
 }

@@ -4,18 +4,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-//! Stable numeric identifiers for IANA time zone names.
-//!
-//! [`Tz::as_id`](super::Tz::as_id) and [`Tz::from_id`](super::Tz::from_id)
-//! expose these identifiers as a compact storage format, so the table is
-//! committed verbatim rather than derived at build time: entries are never
-//! reordered or removed, only appended. It was generated from the time zone
-//! database bundled with `jiff`.
-//!
-//! A name maps to an identifier through a perfect hash and an identifier maps
-//! back to a name by indexing, so neither direction searches.
-
-/// Identifier of the `UTC` entry.
 pub(super) const UTC_ID: u16 = 593;
 
 static TZ_NAMES: [&str; 599] = [
@@ -620,7 +608,6 @@ static TZ_NAMES: [&str; 599] = [
     "posixrules",
 ];
 
-/// Returns the identifier assigned to an IANA time zone name.
 pub(super) fn name_to_id(name: &str) -> Option<u16> {
     hashify::map!(name.as_bytes(), u16,
         "Africa/Abidjan" => 0,
@@ -1226,12 +1213,10 @@ pub(super) fn name_to_id(name: &str) -> Option<u16> {
     .copied()
 }
 
-/// Returns the IANA time zone name assigned to an identifier.
 pub(super) fn id_to_name(id: u16) -> Option<&'static str> {
     TZ_NAMES.get(usize::from(id)).copied()
 }
 
-/// Returns the number of entries in the table.
 pub(super) const fn len() -> usize {
     TZ_NAMES.len()
 }

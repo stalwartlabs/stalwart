@@ -25,6 +25,7 @@ use common::{GroupwareResources, MessageStoreCache, cache::exchange::ExchangeAcc
 use email::cache::email::{MailboxCounters, MessageCacheAccess};
 use exchange_proto::{
     common::{FileTime, UtcSeconds},
+    ids::entryid::EntryId,
     mapi::{
         ErrorCode,
         prop::{MvType, OwnedPropValue, PropTag, PropValue, tags},
@@ -42,7 +43,10 @@ const FOLDER_SEARCH: i32 = 2;
 const FOLDER_FLAG_IPM: i32 = 0x1;
 const FOLDER_FLAG_SEARCH: i32 = 0x2;
 const FOLDER_FLAG_NORMAL: i32 = 0x4;
-const IPM_ARCHIVE_ENTRY_ID: PropTag = PropTag(0x36FF_0102);
+pub(super) const IPM_ARCHIVE_ENTRY_ID: PropTag = PropTag(0x35FF_0102);
+pub(super) const SORT_POSITION: PropTag = PropTag(0x3020_0102);
+pub(super) const SORT_PARENT_ID: PropTag = PropTag(0x3021_0102);
+pub(super) const FOLDER_ORDER_TAGS: [PropTag; 2] = [SORT_POSITION, SORT_PARENT_ID];
 const FOLDER_ENTRY_ID_CAPACITY: usize = 46;
 pub(super) const REN_FOLDERS: [SpecialFolder; 5] = [
     SpecialFolder::Conflicts,
@@ -52,8 +56,7 @@ pub(super) const REN_FOLDERS: [SpecialFolder; 5] = [
     SpecialFolder::JunkEmail,
 ];
 
-const SPECIAL_ENTRY_IDS: [(PropTag, SpecialFolder); 7] = [
-    (IPM_ARCHIVE_ENTRY_ID, SpecialFolder::Archive),
+const SPECIAL_ENTRY_IDS: [(PropTag, SpecialFolder); 6] = [
     (tags::IPM_APPOINTMENT_ENTRY_ID, SpecialFolder::Calendar),
     (tags::IPM_CONTACT_ENTRY_ID, SpecialFolder::Contacts),
     (tags::IPM_JOURNAL_ENTRY_ID, SpecialFolder::Journal),
@@ -221,10 +224,14 @@ impl RopContext<'_, '_> {
             PropDemand::Tags(wanted) => wanted.iter().any(|tag| !bag.contains(*tag)),
         };
         if wants_row {
-            self.push_folder_row(mailbox_id, node, &mut bag).await?;
+            self.push_folder_row(mailbox_id, node, PropDemand::All, &mut bag)
+                .await?;
         }
         if wants(demand, tags::ADDITIONAL_REN_ENTRY_IDS) {
             push_inbox_ren_entry_ids(&mut bag, &tree, entry, &guids, &mailbox.exchange, &rights);
+        }
+        if wants(demand, IPM_ARCHIVE_ENTRY_ID) {
+            push_archive_entry_id(&mut bag, &tree, entry, &guids, &mailbox.exchange);
         }
         if !bag.contains(tags::ATTRIBUTE_HIDDEN) {
             bag.push_bool(tags::ATTRIBUTE_HIDDEN, false);
@@ -456,6 +463,49 @@ pub fn change_time(change_id: u64) -> FileTime {
 
 fn wants(demand: PropDemand<'_>, tag: PropTag) -> bool {
     matches!(demand, PropDemand::Names) || demand.wants_value(tag)
+}
+
+pub(super) fn archive_folder(
+    entry_id: &[u8],
+    tree: &FolderTree,
+    guids: &StoreGuids,
+    exchange: &ExchangeAccountCache,
+) -> Option<FolderNode> {
+    let EntryId::Folder(folder) = EntryId::decode(entry_id).ok()? else {
+        return None;
+    };
+    guids
+        .local_gid(folder.gid)
+        .filter(|_| folder.provider == guids.mailbox)?
+        .to_folder(exchange)
+        .filter(|node| tree.get(*node).is_some())
+}
+
+pub(super) fn push_archive_entry_id(
+    bag: &mut PropBag,
+    tree: &FolderTree,
+    entry: &FolderEntry,
+    guids: &StoreGuids,
+    exchange: &ExchangeAccountCache,
+) {
+    if !matches!(
+        entry.special,
+        Some(SpecialFolder::Root | SpecialFolder::Inbox)
+    ) {
+        return;
+    }
+    if let Some(PropOut::Value(PropValue::Binary(chosen))) = bag.get(IPM_ARCHIVE_ENTRY_ID) {
+        if archive_folder(chosen, tree, guids, exchange).is_some() {
+            return;
+        }
+        bag.remove(IPM_ARCHIVE_ENTRY_ID);
+    }
+    if let Some(archive) = tree.special(SpecialFolder::Archive) {
+        bag.push_entry_id(
+            IPM_ARCHIVE_ENTRY_ID,
+            &guids.folder_entry_id(MapiId::from_folder(exchange, archive.node)),
+        );
+    }
 }
 
 pub(super) fn push_inbox_ren_entry_ids(

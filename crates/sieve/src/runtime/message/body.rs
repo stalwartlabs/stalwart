@@ -7,9 +7,12 @@
 use super::edits::{BodyEdit, BodyKind};
 use crate::Context;
 use mail_parser::{MessagePart, PartId, PartKind, html_to_text, text_to_html};
+use simdutf8::basic::from_utf8;
 use std::borrow::Cow;
 
 pub(crate) const TEXT_FORMS: usize = 6;
+
+const MAX_KEPT_CONTAINER_COPIES: usize = 4;
 
 pub(crate) type BodyCache<'x> = Vec<[Option<&'x str>; TEXT_FORMS]>;
 
@@ -34,19 +37,61 @@ impl<'x> Context<'x> {
     }
 
     pub(crate) fn part_text(&self, part: MessagePart<'x>, form: TextForm) -> Option<&'x str> {
-        let index = part.id() as usize;
-        if let Some(text) = self
-            .body_cache
-            .borrow()
-            .get(index)
-            .and_then(|forms| forms.get(form as usize).copied().flatten())
-        {
+        if let Some(text) = self.cached_text(part, form) {
             return Some(text);
         }
         let text = match self.edits.body(part.id()) {
             Some(body) => self.edited_text(*body, form)?,
             None => self.decode_text(part, form)?,
         };
+        self.cache_text(part, form, text);
+        Some(text)
+    }
+
+    pub(crate) fn raw_text(&self, part: MessagePart<'x>) -> Option<Cow<'x, str>> {
+        if self.edits.body(part.id()).is_some()
+            || !matches!(part.kind(), PartKind::Multipart | PartKind::Message(_))
+        {
+            return self.part_text(part, TextForm::Raw).map(Cow::Borrowed);
+        }
+        if let Some(text) = self.cached_text(part, TextForm::Raw) {
+            return Some(Cow::Borrowed(text));
+        }
+        let text = match utf8_text(part.raw_body()) {
+            Cow::Borrowed(text) => text,
+            Cow::Owned(text) => {
+                let kept = self.kept_container_bytes.get().saturating_add(text.len());
+                if kept > MAX_KEPT_CONTAINER_COPIES * self.message.raw().len() {
+                    return Some(Cow::Owned(text));
+                }
+                self.kept_container_bytes.set(kept);
+                self.arena.keep_text(text)
+            }
+        };
+        self.cache_text(part, TextForm::Raw, text);
+        Some(Cow::Borrowed(text))
+    }
+
+    pub(crate) fn kept_raw_text(&self, part: MessagePart<'x>) -> Option<&'x str> {
+        match self.raw_text(part)? {
+            Cow::Borrowed(text) => Some(text),
+            Cow::Owned(text) => {
+                let text = self.keep_charged(text);
+                self.cache_text(part, TextForm::Raw, text);
+                Some(text)
+            }
+        }
+    }
+
+    fn cached_text(&self, part: MessagePart<'x>, form: TextForm) -> Option<&'x str> {
+        self.body_cache
+            .borrow()
+            .get(part.id() as usize)
+            .and_then(|forms| forms.get(form as usize).copied().flatten())
+    }
+
+    fn cache_text(&self, part: MessagePart<'x>, form: TextForm, text: &'x str) {
+        let index = part.id() as usize;
         let mut cache = self.body_cache.borrow_mut();
         if cache.len() <= index {
             cache.resize(
@@ -60,7 +105,6 @@ impl<'x> Context<'x> {
         {
             *slot = Some(text);
         }
-        Some(text)
     }
 
     fn decode_text(&self, part: MessagePart<'x>, form: TextForm) -> Option<&'x str> {
@@ -114,7 +158,7 @@ impl<'x> Context<'x> {
 
     fn keep_bytes(&self, bytes: Cow<'x, [u8]>) -> &'x str {
         match bytes {
-            Cow::Borrowed(bytes) => self.keep_text(String::from_utf8_lossy(bytes)),
+            Cow::Borrowed(bytes) => self.keep_text(utf8_text(bytes)),
             Cow::Owned(bytes) => self.arena.keep_text(
                 String::from_utf8(bytes)
                     .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
@@ -132,6 +176,10 @@ impl<'x> Context<'x> {
     pub(crate) fn reset_body_cache(&mut self) {
         self.body_cache.get_mut().clear();
     }
+}
+
+pub(crate) fn utf8_text(bytes: &[u8]) -> Cow<'_, str> {
+    from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
 }
 
 impl From<BodyKind> for PartKind<'_> {

@@ -167,7 +167,7 @@ pub const MAX_INLINE_VALUE: usize = 0x8000;
 pub struct PropBag {
     text: String,
     binary: Vec<u8>,
-    values: SmallVec<[(PropTag, BagValue); 24]>,
+    values: SmallVec<(PropTag, BagValue), 24>,
 }
 
 impl PropBag {
@@ -333,13 +333,13 @@ impl PropBag {
         self.values.iter().map(|(tag, _)| *tag)
     }
 
-    pub fn sorted_tags(&self) -> SmallVec<[PropTag; 32]> {
-        let mut tags: SmallVec<[PropTag; 32]> = self.tags().collect();
+    pub fn sorted_tags(&self) -> SmallVec<PropTag, 32> {
+        let mut tags: SmallVec<PropTag, 32> = self.tags().collect();
         tags.sort_unstable();
         tags
     }
 
-    pub fn all(&self) -> SmallVec<[(PropTag, PropOut<'_>); 24]> {
+    pub fn all(&self) -> SmallVec<(PropTag, PropOut<'_>), 24> {
         self.values
             .iter()
             .map(|(tag, value)| (*tag, self.out(value)))
@@ -417,15 +417,14 @@ impl RopContext<'_, '_> {
                     self.push_versions(&message, &mut bag).await?;
                 }
                 if let Some(node) = MapiId::from_counter(message.folder).and_then(MapiId::to_node) {
-                    let associated = message.id().is_some_and(|id| id.space == IdSpace::Fai);
-                    let rights = if self.request.access_token.is_account_id(message.mailbox_id) {
-                        FolderRights::OWNER
+                    let access = if demand.wants_value(tags::ACCESS)
+                        || demand.wants_value(tags::ACCESS_LEVEL)
+                    {
+                        self.message_access(&message, node).await?
                     } else {
-                        self.folder_rights(message.mailbox_id, node).await?
+                        0
                     };
-                    rights
-                        .restrict_items(self.request.access_token, node)
-                        .push_message_props(node, associated, &mut bag);
+                    FolderRights::push_message_access(access, &mut bag);
                 }
                 Ok(bag)
             }
@@ -440,26 +439,14 @@ impl RopContext<'_, '_> {
                         .is_some_and(|staged| staged.unsaved.contains(&attachment.number)),
                     None => false,
                 };
-                let access_token = self.request.access_token;
-                let owner = access_token.is_account_id(message.mailbox_id);
-                let writable = if created {
+                let writable = if created || !demand.wants_value(tags::ACCESS_LEVEL) {
                     false
                 } else if let Some(node) =
                     MapiId::from_counter(message.folder).and_then(MapiId::to_node)
                 {
-                    let associated = message.id().is_some_and(|id| id.space == IdSpace::Fai);
-                    let rights = if owner {
-                        FolderRights::OWNER
-                    } else {
-                        self.folder_rights(message.mailbox_id, node).await?
-                    };
-                    rights
-                        .restrict_items(access_token, node)
-                        .message_access(node, associated)
-                        & FolderRights::ACCESS_MODIFY
-                        != 0
+                    self.message_access(message, node).await? & FolderRights::ACCESS_MODIFY != 0
                 } else {
-                    owner
+                    self.request.access_token.is_account_id(message.mailbox_id)
                 };
                 bag.push_i32(tags::ACCESS_LEVEL, i32::from(writable));
                 Ok(bag)
@@ -480,7 +467,7 @@ impl RopContext<'_, '_> {
         index: u8,
         request: &GetPropertiesSpecific<'_>,
     ) -> RopResult {
-        let columns: SmallVec<[PropTag; 32]> = request.property_tags.iter().collect();
+        let columns: SmallVec<PropTag, 32> = request.property_tags.iter().collect();
         let source = self
             .property_source(rop, PropDemand::Tags(&columns))
             .await?;

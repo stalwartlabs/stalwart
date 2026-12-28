@@ -13,11 +13,8 @@ use exchange_proto::convert::ical::{
     response_component, set_comment, set_participation,
 };
 use groupware::{
-    calendar::write::{EventWriteError, EventWriter, ItipMode},
-    scheduling::{
-        ItipError, ItipMessage,
-        counter::{TimeProposal, itip_counter},
-    },
+    calendar::event::writer::{EventWriteError, EventWriter, ItipMode},
+    scheduling::{ItipError, ItipMessage, counter::TimeProposal},
 };
 use jiff::civil::Date;
 use std::borrow::Cow;
@@ -124,13 +121,14 @@ pub async fn respond_to_meeting(
     response: MeetingResponse<'_>,
 ) -> trc::Result<Result<MeetingOutcome, MeetingError>> {
     if !allows_write(
-        writer.access_token,
+        writer.ctx.access_token,
         DataType::CalendarEvent,
         WriteOp::Update,
     ) {
         return Ok(Err(MeetingError::Write(EventWriteError::Forbidden)));
     }
     let Some(path) = writer
+        .ctx
         .resources
         .format_resource_path_by_parent(response.document_id, response.calendar_id)
     else {
@@ -194,7 +192,7 @@ fn answer(
     .map(|id| carried_occurrence(&ical, id));
     let changed = match set_participation(
         &mut ical,
-        writer.account_info.addresses(),
+        writer.ctx.account_info.addresses(),
         instance,
         response.reply.status(),
     ) {
@@ -237,11 +235,11 @@ async fn respond_once(
         Ok(answer) => answer,
         Err(err) => return Ok(Err(err)),
     };
-    let addresses = writer.account_info.addresses();
+    let addresses = writer.ctx.account_info.addresses();
     let removes_series = reply == MeetingReply::Decline
         && instance.is_none()
         && allows_write(
-            writer.access_token,
+            writer.ctx.access_token,
             DataType::CalendarEvent,
             WriteOp::Destroy,
         );
@@ -265,7 +263,7 @@ async fn respond_once(
             }
         };
         if changed && (!removes_series || itip.sends()) {
-            if ical_size(writer.server, &ical).is_none() {
+            if ical_size(writer.ctx.server, &ical).is_none() {
                 return Ok(Err(MeetingError::TooLarge));
             }
             if let Err(err) = edit.commit(ical, itip).await {
@@ -330,16 +328,11 @@ fn build_counter(
             ParticipationError::NoInstance,
         )));
     };
-    let counter = match itip_counter(
-        ical,
-        writer.account_info.addresses(),
-        component_id,
-        proposal,
-    ) {
+    let counter = match proposal.counter(ical, writer.ctx.account_info.addresses(), component_id) {
         Ok(counter) => counter,
         Err(err) => return Ok(Err(MeetingError::Counter(err))),
     };
-    if ical_size(writer.server, ical).is_none() {
+    if ical_size(writer.ctx.server, ical).is_none() {
         return Ok(Err(MeetingError::TooLarge));
     }
     Ok(Ok(counter))

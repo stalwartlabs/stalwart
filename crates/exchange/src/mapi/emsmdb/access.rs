@@ -9,11 +9,12 @@ pub use crate::folders::access::{DelegateRights, ItemWrite, LogonAccess, ViewRig
 use super::{
     execute::{RopContext, RopError},
     props::PropBag,
-    state::{Handle, ServerObject, StreamOwner},
+    state::{Handle, MessageObject, ServerObject, StreamOwner},
 };
 use crate::{
-    folders::{FolderNode, rights::FolderRights},
-    mapi::ids::MapiId,
+    folders::{FolderNode, event_rights::ShareeEventRights, rights::FolderRights},
+    mapi::ids::{IdSpace, MapiId},
+    store::{FolderKind, FolderRef},
 };
 use common::GroupwareResources;
 use exchange_proto::mapi::{
@@ -23,13 +24,9 @@ use exchange_proto::mapi::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::{
-        ArchivedCalendarEvent, CalendarEventContent, EVENT_HIDE_ATTENDEES,
-        attendee_view::AttendeeViewTarget, privacy::EventViewer,
-    },
+    calendar::{identity::EventOwnership, privacy::EventViewer},
 };
 use std::sync::Arc;
-use trc::AddContext;
 use types::{collection::SyncCollection, type_state::DataType};
 
 const RESPONSE_FLAG_RESERVED: u8 = 0x01;
@@ -54,8 +51,7 @@ impl FolderRights {
         bag.push_i32(tags::ACCESS, self.access());
     }
 
-    pub fn push_message_props(self, node: FolderNode, associated: bool, bag: &mut PropBag) {
-        let access = self.message_access(node, associated);
+    pub fn push_message_access(access: i32, bag: &mut PropBag) {
         bag.push_i32(tags::ACCESS, access);
         bag.push_i32(
             tags::ACCESS_LEVEL,
@@ -296,6 +292,95 @@ impl RopContext<'_, '_> {
         }
     }
 
+    pub async fn message_access(
+        &mut self,
+        message: &MessageObject,
+        node: FolderNode,
+    ) -> Result<i32, RopError> {
+        let associated = message.id().is_some_and(|id| id.space == IdSpace::Fai);
+        let access_token = self.request.access_token;
+        let rights = if access_token.is_account_id(message.mailbox_id) {
+            FolderRights::OWNER
+        } else {
+            self.folder_rights(message.mailbox_id, node).await?
+        };
+        let access = rights
+            .restrict_items(access_token, node)
+            .message_access(node, associated);
+        let Some(event) = self.event_rights(message).await? else {
+            return Ok(access);
+        };
+        let event = if message.path.is_empty() {
+            event
+        } else {
+            event.for_part()
+        };
+        let ownership = if event.needs_ownership() {
+            self.opened_ownership(message).await?
+        } else {
+            EventOwnership::NotOwner
+        };
+        Ok(event.message_access(access, ownership))
+    }
+
+    pub(super) async fn event_rights(
+        &mut self,
+        message: &MessageObject,
+    ) -> Result<Option<ShareeEventRights>, RopError> {
+        if self.event_viewer(message.mailbox_id).is_owner() {
+            return Ok(None);
+        }
+        let (
+            Some(id),
+            Some(FolderNode::Stored(FolderRef {
+                kind: FolderKind::Calendar,
+                id: calendar_id,
+            })),
+        ) = (
+            message.id(),
+            MapiId::from_counter(message.folder).and_then(MapiId::to_node),
+        )
+        else {
+            return Ok(None);
+        };
+        let Some(event) = self
+            .mailbox(message.mailbox_id)
+            .await?
+            .stored_item(message.folder, id)
+            .filter(|stored| stored.space == IdSpace::Event)
+        else {
+            return Ok(None);
+        };
+        let access_token = self.request.access_token;
+        Ok(self
+            .container_resources(message.mailbox_id, DataType::CalendarEvent)
+            .await?
+            .map(|events| ShareeEventRights::of(&events, access_token, calendar_id, event.id)))
+    }
+
+    async fn opened_ownership(
+        &mut self,
+        message: &MessageObject,
+    ) -> Result<EventOwnership, RopError> {
+        let stored = MessageObject {
+            path: Vec::new(),
+            staged: None,
+            ..message.without_columns()
+        };
+        let known = self.loaded_for(&stored).and_then(|loaded| loaded.ownership);
+        if let Some(ownership) = known {
+            return Ok(ownership);
+        }
+        let previous = self.loaded.take();
+        let opened = self.message_root(&stored).await;
+        let ownership = self.loaded_for(&stored).and_then(|loaded| loaded.ownership);
+        self.loaded = previous;
+        match opened {
+            Ok(_) | Err(RopError::Code(_)) => Ok(ownership.unwrap_or(EventOwnership::NotOwner)),
+            Err(err) => Err(err),
+        }
+    }
+
     pub async fn view_rights(&mut self, mailbox_id: u32) -> trc::Result<ViewRights> {
         match self.logon_access(mailbox_id) {
             Some(LogonAccess::Owner) => Ok(ViewRights::Owner),
@@ -324,33 +409,6 @@ impl RopContext<'_, '_> {
                 Ok(ViewRights::Delegate(rights))
             }
         }
-    }
-
-    pub(super) async fn hide_attendees(
-        &mut self,
-        mailbox_id: u32,
-        event: Option<&ArchivedCalendarEvent>,
-        mut content: CalendarEventContent,
-    ) -> trc::Result<CalendarEventContent> {
-        let Some(event) = event.filter(|event| event.flags.to_native() & EVENT_HIDE_ATTENDEES != 0)
-        else {
-            return Ok(content);
-        };
-        self.attendee_views
-            .apply(
-                self.request.server,
-                self.request.access_token,
-                AttendeeViewTarget {
-                    resources: None,
-                    account_id: mailbox_id,
-                    flags: event.flags.to_native(),
-                    calendar_ids: event.names.iter().map(|name| name.parent_id.to_native()),
-                },
-                &mut content.data.event,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        Ok(content)
     }
 
     pub(super) async fn container_resources(

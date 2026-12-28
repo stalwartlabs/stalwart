@@ -19,8 +19,11 @@ use crate::{
         ical::{
             event_counter_proposal,
             meeting::requests_response,
+            patch::timestamp,
+            props::{OWNER_CRITICAL_CHANGE, SEQUENCE},
             series::{Series, sequence},
         },
+        model::PropBag,
     },
     eas::{
         commands::appdata::{
@@ -29,6 +32,7 @@ use crate::{
         tokens::ProtocolVersion,
         types::EasDateTime,
     },
+    mapi::prop::OwnedPropValue,
 };
 
 const SECONDS_PER_MINUTE: u32 = 60;
@@ -68,6 +72,26 @@ pub enum MeetingHistory {
 pub struct MeetingRevision {
     pub sequence: i32,
     pub stamp: i64,
+}
+
+impl MeetingRevision {
+    pub fn of(props: &PropBag) -> Self {
+        MeetingRevision {
+            sequence: match props.get_any(SEQUENCE.prop()) {
+                Some(OwnedPropValue::I32(sequence)) => (*sequence).max(0),
+                _ => 0,
+            },
+            stamp: match props.get_any(OWNER_CRITICAL_CHANGE.prop()) {
+                Some(OwnedPropValue::Time(stamp)) => timestamp(*stamp).as_second(),
+                _ => 0,
+            },
+        }
+    }
+
+    pub fn is_older_than(self, other: Self) -> bool {
+        self.sequence < other.sequence
+            || (self.sequence == other.sequence && self.stamp != 0 && self.stamp < other.stamp)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

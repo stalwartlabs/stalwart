@@ -18852,6 +18852,14 @@ impl ObjectImpl for Calendar {
                 errors.push(ValidationError::min_value(Property::MaxPolls, 1));
             }
         }
+        if let Some(value) = &self.max_calendar_links {
+            if *value < 1 {
+                errors.push(ValidationError::min_value(Property::MaxCalendarLinks, 1));
+            }
+        }
+        if let Some(value) = &self.publish_rate_limit {
+            value.validate(errors);
+        }
         errors.len() == neb
     }
 
@@ -18891,7 +18899,19 @@ impl Pickle for Calendar {
         if self.max_polls.is_some() {
             bitmap |= 1 << 9;
         }
-        let block = crate::pickle::begin_block(out, 17, 10, bitmap);
+        if self.publish_enable {
+            bitmap |= 1 << 10;
+        }
+        if self.max_calendar_links.is_some() {
+            bitmap |= 1 << 11;
+        }
+        if self.publish_history.is_some() {
+            bitmap |= 1 << 12;
+        }
+        if self.publish_rate_limit.is_some() {
+            bitmap |= 1 << 13;
+        }
+        let block = crate::pickle::begin_block(out, 21, 14, bitmap);
         if let Some(value) = &self.default_display_name {
             value.pickle(out);
         }
@@ -18924,6 +18944,15 @@ impl Pickle for Calendar {
             value.pickle(out);
         }
         if let Some(value) = &self.max_polls {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.max_calendar_links {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.publish_history {
+            value.pickle(out);
+        }
+        if let Some(value) = &self.publish_rate_limit {
             value.pickle(out);
         }
         crate::pickle::end_block(out, block);
@@ -19054,6 +19083,37 @@ impl Pickle for Calendar {
         } else {
             Some(100u64)
         };
+        let field17: bool = if block.has(17) { block.flag(10) } else { true };
+        let field18: Option<u64> = if block.has(18) {
+            if block.flag(11) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(50u64)
+        };
+        let field19: Option<Duration> = if block.has(19) {
+            if block.flag(12) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Duration::from_millis(31536000000))
+        };
+        let field20: Option<Rate> = if block.has(20) {
+            if block.flag(13) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Some(Rate {
+                count: 60u64,
+                period: Duration::from_millis(60000),
+            })
+        };
         stream.close_block(block);
         Some(Self {
             default_display_name: field0,
@@ -19073,6 +19133,10 @@ impl Pickle for Calendar {
             share_free_busy: field14,
             max_booking_pages: field15,
             max_polls: field16,
+            publish_enable: field17,
+            max_calendar_links: field18,
+            publish_history: field19,
+            publish_rate_limit: field20,
         })
     }
 }
@@ -19100,6 +19164,13 @@ impl Default for Calendar {
             share_free_busy: true,
             max_booking_pages: Some(25u64),
             max_polls: Some(100u64),
+            publish_enable: true,
+            max_calendar_links: Some(50u64),
+            publish_history: Some(Duration::from_millis(31536000000)),
+            publish_rate_limit: Some(Rate {
+                count: 60u64,
+                period: Duration::from_millis(60000),
+            }),
         }
     }
 }
@@ -19110,7 +19181,7 @@ impl IntoValue for Calendar {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(19);
+        let mut map = jmap_tools::Map::with_capacity(23);
         map.insert_unchecked(
             Property::DefaultDisplayName,
             self.default_display_name.into_value_with(opts),
@@ -19173,6 +19244,22 @@ impl IntoValue for Calendar {
             self.max_booking_pages.into_value_with(opts),
         );
         map.insert_unchecked(Property::MaxPolls, self.max_polls.into_value_with(opts));
+        map.insert_unchecked(
+            Property::PublishEnable,
+            self.publish_enable.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::MaxCalendarLinks,
+            self.max_calendar_links.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PublishHistory,
+            self.publish_history.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::PublishRateLimit,
+            self.publish_rate_limit.into_value_with(opts),
+        );
         JmapValue::Object(map)
     }
 }
@@ -19219,6 +19306,10 @@ impl RegistryJsonPropertyPatch for Calendar {
             Some(Property::ShareFreeBusy) => self.share_free_busy.patch(pointer, value),
             Some(Property::MaxBookingPages) => self.max_booking_pages.patch(pointer, value),
             Some(Property::MaxPolls) => self.max_polls.patch(pointer, value),
+            Some(Property::PublishEnable) => self.publish_enable.patch(pointer, value),
+            Some(Property::MaxCalendarLinks) => self.max_calendar_links.patch(pointer, value),
+            Some(Property::PublishHistory) => self.publish_history.patch(pointer, value),
+            Some(Property::PublishRateLimit) => self.publish_rate_limit.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -19368,10 +19459,241 @@ impl RegistryJsonPropertyPatch for CalendarAlarm {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(property @ Property::Template) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::Template) => {
+                pointer.removed_property("Property was removed. Replaced by the branding settings")
             }
             // SPDX-SnippetEnd
+            Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
+                property: Property::Type,
+                value,
+            }),
+            _ => Err(PatchError::new(pointer, "Invalid property")),
+        }
+    }
+}
+
+impl ObjectImpl for CalendarLink {
+    const FLAGS: u64 = OBJ_FILTER_ACCOUNT;
+    const VERSION: u8 = 0;
+    const OBJECT: ObjectType = ObjectType::CalendarLink;
+
+    fn validate(&self, errors: &mut Vec<ValidationError>) -> bool {
+        let neb = errors.len();
+        let value = &self.account_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::required(Property::AccountId));
+        }
+        let value = &self.calendar_id;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CalendarId, value));
+        }
+        if let Some(value) = &self.label {
+            if value.is_empty() {
+                errors.push(ValidationError::required(Property::Label));
+            }
+            if value.len() > 128 {
+                errors.push(ValidationError::max_length(Property::Label, 128));
+            }
+        }
+        if let Some(value) = &self.expires_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::ExpiresAt, value));
+            }
+        }
+        let value = &self.secret;
+        if value.is_empty() {
+            errors.push(ValidationError::required(Property::Secret));
+        }
+        let value = &self.created_at;
+        if !value.is_valid() {
+            errors.push(ValidationError::invalid(Property::CreatedAt, value));
+        }
+        if let Some(value) = &self.last_used_at {
+            if !value.is_valid() {
+                errors.push(ValidationError::invalid(Property::LastUsedAt, value));
+            }
+        }
+        errors.len() == neb
+    }
+
+    fn index<'x>(&'x self, i: &mut IndexBuilder<'x>) {
+        i.foreign_key(ObjectType::Account, self.account_id.into(), None);
+        i.search(Property::AccountId, &self.account_id);
+    }
+}
+
+impl Pickle for CalendarLink {
+    fn pickle(&self, out: &mut Vec<u8>) {
+        let mut bitmap = 0u64;
+        if self.label.is_some() {
+            bitmap |= 1 << 0;
+        }
+        if self.enable {
+            bitmap |= 1 << 1;
+        }
+        if self.expires_at.is_some() {
+            bitmap |= 1 << 2;
+        }
+        if self.last_used_at.is_some() {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 9, 4, bitmap);
+        self.account_id.pickle(out);
+        self.calendar_id.pickle(out);
+        if let Some(value) = &self.label {
+            value.pickle(out);
+        }
+        self.detail.pickle(out);
+        if let Some(value) = &self.expires_at {
+            value.pickle(out);
+        }
+        self.secret.pickle(out);
+        self.created_at.pickle(out);
+        if let Some(value) = &self.last_used_at {
+            value.pickle(out);
+        }
+        crate::pickle::end_block(out, block);
+    }
+
+    fn unpickle(stream: &mut crate::pickle::PickledStream<'_>) -> Option<Self> {
+        if stream.version() > Self::VERSION {
+            return None;
+        }
+        let block = stream.open_block()?;
+        let field0: Id = if block.has(0) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field1: Id = if block.has(1) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field2: Option<String> = if block.has(2) {
+            if block.flag(0) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field3: CalendarLinkDetail = if block.has(3) {
+            Pickle::unpickle(stream)?
+        } else {
+            CalendarLinkDetail::Busy
+        };
+        let field4: bool = if block.has(4) { block.flag(1) } else { true };
+        let field5: Option<UTCDateTime> = if block.has(5) {
+            if block.flag(2) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        let field6: String = if block.has(6) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field7: UTCDateTime = if block.has(7) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
+        let field8: Option<UTCDateTime> = if block.has(8) {
+            if block.flag(3) {
+                Some(Pickle::unpickle(stream)?)
+            } else {
+                None
+            }
+        } else {
+            Default::default()
+        };
+        stream.close_block(block);
+        Some(Self {
+            account_id: field0,
+            calendar_id: field1,
+            label: field2,
+            detail: field3,
+            enable: field4,
+            expires_at: field5,
+            secret: field6,
+            created_at: field7,
+            last_used_at: field8,
+        })
+    }
+}
+
+impl Default for CalendarLink {
+    fn default() -> Self {
+        Self {
+            account_id: Default::default(),
+            calendar_id: Default::default(),
+            label: Default::default(),
+            detail: CalendarLinkDetail::Busy,
+            enable: true,
+            expires_at: Default::default(),
+            secret: Default::default(),
+            created_at: Default::default(),
+            last_used_at: Default::default(),
+        }
+    }
+}
+
+impl IntoValue for CalendarLink {
+    fn into_value(self) -> JmapValue<'static> {
+        self.into_value_with(ValueOptions::default())
+    }
+
+    fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
+        let mut map = jmap_tools::Map::with_capacity(11);
+        map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
+        map.insert_unchecked(Property::CalendarId, self.calendar_id.into_value_with(opts));
+        map.insert_unchecked(Property::Label, self.label.into_value_with(opts));
+        map.insert_unchecked(Property::Detail, self.detail.into_value_with(opts));
+        map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
+        map.insert_unchecked(Property::ExpiresAt, self.expires_at.into_value_with(opts));
+        map.insert_unchecked(Property::Secret, self.secret.into_value_with(opts));
+        map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
+        map.insert_unchecked(
+            Property::LastUsedAt,
+            self.last_used_at.into_value_with(opts),
+        );
+        JmapValue::Object(map)
+    }
+}
+
+impl RegistryJsonPropertyPatch for CalendarLink {
+    fn patch_property<'x>(
+        &mut self,
+        mut pointer: JsonPointerPatch<'_>,
+        value: JmapValue<'x>,
+    ) -> PatchResult<'x> {
+        match pointer.next_property() {
+            Some(Property::AccountId) => self
+                .account_id
+                .patch(pointer.assert_read_only()?.assert_can_set_account()?, value),
+            Some(Property::CalendarId) => {
+                self.calendar_id.patch(pointer.assert_read_only()?, value)
+            }
+            Some(Property::Label) => self.label.patch(
+                pointer.with_validators(&[StringValidator::Trim, StringValidator::SingleLine]),
+                value,
+            ),
+            Some(Property::Detail) => self.detail.patch(pointer, value),
+            Some(Property::Enable) => self.enable.patch(pointer, value),
+            Some(Property::ExpiresAt) => self.expires_at.patch(pointer, value),
+            Some(property @ Property::Regenerate) => {
+                Ok(MaybeUnpatched::Unpatched { property, value })
+            }
+            Some(Property::Secret) => pointer.assert_server_set(),
+            Some(Property::Url) => pointer.assert_server_set(),
+            Some(Property::CreatedAt) => pointer.assert_server_set(),
+            Some(Property::LastUsedAt) => pointer.assert_server_set(),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -20146,8 +20468,8 @@ impl RegistryJsonPropertyPatch for CalendarScheduling {
             Some(Property::Enable) => self.enable.patch(pointer, value),
             Some(Property::HttpRsvpEnable) => self.http_rsvp_enable.patch(pointer, value),
             Some(Property::HttpRsvpLinkExpiry) => self.http_rsvp_link_expiry.patch(pointer, value),
-            Some(property @ Property::HttpRsvpUrl) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::HttpRsvpUrl) => {
+                pointer.removed_property("Property was removed. Replaced by the public page URL")
             }
             Some(Property::AutoAddInvitations) => self.auto_add_invitations.patch(pointer, value),
             Some(Property::MaxItipSize) => self.max_itip_size.patch(pointer, value),
@@ -20156,12 +20478,12 @@ impl RegistryJsonPropertyPatch for CalendarScheduling {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(property @ Property::EmailTemplate) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::EmailTemplate) => {
+                pointer.removed_property("Property was removed. Replaced by the branding settings")
             }
             #[cfg(feature = "enterprise")]
-            Some(property @ Property::HttpRsvpTemplate) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::HttpRsvpTemplate) => {
+                pointer.removed_property("Property was removed. Replaced by the branding settings")
             }
             // SPDX-SnippetEnd
             Some(Property::BookingEnable) => self.booking_enable.patch(pointer, value),
@@ -27966,6 +28288,7 @@ impl Pickle for DnsManagementProperties {
                 DnsRecordType::AutoConfig,
                 DnsRecordType::AutoConfigLegacy,
                 DnsRecordType::AutoDiscover,
+                DnsRecordType::OpenPgpKey,
             ])
         };
         let field3: bool = if block.has(3) { block.flag(1) } else { true };
@@ -27996,6 +28319,7 @@ impl Default for DnsManagementProperties {
                 DnsRecordType::AutoConfig,
                 DnsRecordType::AutoConfigLegacy,
                 DnsRecordType::AutoDiscover,
+                DnsRecordType::OpenPgpKey,
             ]),
             allow_subdomain_signing: true,
         }
@@ -39925,15 +40249,15 @@ impl RegistryJsonPropertyPatch for DnsServerNetcup {
         value: JmapValue<'x>,
     ) -> PatchResult<'x> {
         match pointer.next_property() {
-            Some(property @ Property::CustomerNumber) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
-            Some(property @ Property::ApiKeyId) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
-            Some(property @ Property::Password) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
+            Some(Property::CustomerNumber) => pointer.removed_property(
+                "Property was removed. Replaced by apiKey of the netcup REST API",
+            ),
+            Some(Property::ApiKeyId) => pointer.removed_property(
+                "Property was removed. Replaced by apiKey of the netcup REST API",
+            ),
+            Some(Property::Password) => pointer.removed_property(
+                "Property was removed. Replaced by apiKey of the netcup REST API",
+            ),
             Some(Property::ApiKey) => self.api_key.patch(pointer, value),
             Some(Property::Description) => self
                 .description
@@ -44819,7 +45143,10 @@ impl Pickle for Domain {
         if self.public_hostname.is_some() {
             bitmap |= 1 << 9;
         }
-        let block = crate::pickle::begin_block(out, 18, 10, bitmap);
+        if self.web_key_directory {
+            bitmap |= 1 << 10;
+        }
+        let block = crate::pickle::begin_block(out, 19, 11, bitmap);
         self.name.pickle(out);
         self.aliases.pickle(out);
         self.created_at.pickle(out);
@@ -44977,6 +45304,7 @@ impl Pickle for Domain {
         } else {
             Default::default()
         };
+        let field18: bool = if block.has(18) { block.flag(10) } else { false };
         stream.close_block(block);
         Some(Self {
             name: field0,
@@ -45007,6 +45335,7 @@ impl Pickle for Domain {
             // SPDX-SnippetEnd
             branding: field16,
             public_hostname: field17,
+            web_key_directory: field18,
         })
     }
 }
@@ -45041,6 +45370,7 @@ impl Default for Domain {
             #[cfg(feature = "enterprise")]
             allow_scim_provisioning: false,
             // SPDX-SnippetEnd
+            web_key_directory: false,
             branding: Brand {
                 ..Default::default()
             },
@@ -45054,7 +45384,7 @@ impl IntoValue for Domain {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(19);
+        let mut map = jmap_tools::Map::with_capacity(20);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::Aliases, self.aliases.into_value_with(opts));
         map.insert_unchecked(Property::Enable, self.enable.into_value_with(opts));
@@ -45118,6 +45448,10 @@ impl IntoValue for Domain {
             self.allow_scim_provisioning.into_value_with(opts),
         );
         // SPDX-SnippetEnd
+        map.insert_unchecked(
+            Property::WebKeyDirectory,
+            self.web_key_directory.into_value_with(opts),
+        );
         map.insert_unchecked(Property::Branding, self.branding.into_value_with(opts));
         JmapValue::Object(map)
     }
@@ -45143,7 +45477,8 @@ impl RegistryJsonPropertyPatch for Domain {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
+            Some(Property::Logo) => pointer
+                .removed_property("Property was removed. Replaced by the domain branding logo"),
             // SPDX-SnippetEnd
             Some(Property::CertificateManagement) => {
                 self.certificate_management.patch(pointer, value)
@@ -45181,6 +45516,7 @@ impl RegistryJsonPropertyPatch for Domain {
                 self.allow_scim_provisioning.patch(pointer, value)
             }
             // SPDX-SnippetEnd
+            Some(Property::WebKeyDirectory) => self.web_key_directory.patch(pointer, value),
             Some(Property::Branding) => self.branding.patch(pointer, value),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -45972,12 +46308,12 @@ impl RegistryJsonPropertyPatch for Email {
             Some(Property::MaxMailboxNameLength) => {
                 self.max_mailbox_name_length.patch(pointer, value)
             }
-            Some(property @ Property::EncryptOnAppend) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
-            Some(property @ Property::EncryptAtRest) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
+            Some(Property::EncryptOnAppend) => pointer.removed_property(
+                "Property was removed. Replaced by encryptOnAppend of each account",
+            ),
+            Some(Property::EncryptAtRest) => pointer.removed_property(
+                "Property was removed. Replaced by atRestEnable in the Encryption settings",
+            ),
             Some(Property::CompressionAlgorithm) => {
                 self.compression_algorithm.patch(pointer, value)
             }
@@ -46930,7 +47266,8 @@ impl RegistryJsonPropertyPatch for Enterprise {
         match pointer.next_property() {
             Some(Property::ApiKey) => self.api_key.patch(pointer, value),
             Some(Property::LicenseKey) => self.license_key.patch(pointer, value),
-            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
+            Some(Property::Logo) => pointer
+                .removed_property("Property was removed. Replaced by the server branding logo"),
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
                 value,
@@ -48988,8 +49325,8 @@ impl RegistryJsonPropertyPatch for FoundationDbStore {
             Some(Property::Cluster) => self.cluster.patch(pointer, value),
             Some(Property::Tls) => self.tls.patch(pointer, value),
             Some(Property::Protocol) => self.protocol.patch(pointer, value),
-            Some(property @ Property::ClusterFile) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::ClusterFile) => {
+                pointer.removed_property("Property was removed. Replaced by cluster")
             }
             Some(Property::DatacenterId) => self
                 .datacenter_id
@@ -65207,11 +65544,11 @@ impl RegistryJsonPropertyPatch for MtaRouteRelay {
             Some(Property::Host) => self
                 .host
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
-            Some(property @ Property::AuthSecret) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::AuthSecret) => {
+                pointer.removed_property("Property was removed. Replaced by auth")
             }
-            Some(property @ Property::AuthUsername) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::AuthUsername) => {
+                pointer.removed_property("Property was removed. Replaced by auth")
             }
             Some(Property::Auth) => self.auth.patch(pointer, value),
             Some(Property::Port) => self.port.patch(pointer, value),
@@ -68217,7 +68554,7 @@ impl Pickle for NetworkListener {
         if self.max_connections.is_some() {
             bitmap |= 1 << 12;
         }
-        let block = crate::pickle::begin_block(out, 20, 13, bitmap);
+        let block = crate::pickle::begin_block(out, 21, 13, bitmap);
         self.name.pickle(out);
         self.bind.pickle(out);
         self.protocol.pickle(out);
@@ -68246,6 +68583,7 @@ impl Pickle for NetworkListener {
             value.pickle(out);
         }
         self.tls_client_auth.pickle(out);
+        self.tls_disable_groups.pickle(out);
         crate::pickle::end_block(out, block);
     }
 
@@ -68358,6 +68696,11 @@ impl Pickle for NetworkListener {
         } else {
             TlsClientAuth::Disabled
         };
+        let field20: Map<TlsKeyExchangeGroup> = if block.has(20) {
+            Pickle::unpickle(stream)?
+        } else {
+            Default::default()
+        };
         stream.close_block(block);
         Some(Self {
             name: field0,
@@ -68380,6 +68723,7 @@ impl Pickle for NetworkListener {
             tls_timeout: field17,
             max_connections: field18,
             tls_client_auth: field19,
+            tls_disable_groups: field20,
         })
     }
 }
@@ -68401,6 +68745,7 @@ impl Default for NetworkListener {
             socket_ttl: Default::default(),
             use_tls: true,
             tls_disable_cipher_suites: Default::default(),
+            tls_disable_groups: Default::default(),
             tls_disable_protocols: Default::default(),
             tls_ignore_client_order: true,
             implicit_tls: false,
@@ -68417,7 +68762,7 @@ impl IntoValue for NetworkListener {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(22);
+        let mut map = jmap_tools::Map::with_capacity(23);
         map.insert_unchecked(Property::Name, self.name.into_value_with(opts));
         map.insert_unchecked(Property::Bind, self.bind.into_value_with(opts));
         map.insert_unchecked(Property::Protocol, self.protocol.into_value_with(opts));
@@ -68458,6 +68803,10 @@ impl IntoValue for NetworkListener {
         map.insert_unchecked(
             Property::TlsDisableCipherSuites,
             self.tls_disable_cipher_suites.into_value_with(opts),
+        );
+        map.insert_unchecked(
+            Property::TlsDisableGroups,
+            self.tls_disable_groups.into_value_with(opts),
         );
         map.insert_unchecked(
             Property::TlsDisableProtocols,
@@ -68515,6 +68864,7 @@ impl RegistryJsonPropertyPatch for NetworkListener {
             Some(Property::TlsDisableCipherSuites) => {
                 self.tls_disable_cipher_suites.patch(pointer, value)
             }
+            Some(Property::TlsDisableGroups) => self.tls_disable_groups.patch(pointer, value),
             Some(Property::TlsDisableProtocols) => self.tls_disable_protocols.patch(pointer, value),
             Some(Property::TlsIgnoreClientOrder) => {
                 self.tls_ignore_client_order.patch(pointer, value)
@@ -68895,8 +69245,8 @@ impl RegistryJsonPropertyPatch for OAuthClient {
                 self.post_logout_redirect_uris.patch(pointer, value)
             }
             Some(Property::Logo) => self.logo.patch(pointer, value),
-            Some(property @ Property::FirstParty) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
+            Some(Property::FirstParty) => {
+                pointer.removed_property("Property was removed. Replaced by scopes")
             }
             Some(Property::Scopes) => self.scopes.patch(pointer, value),
             Some(Property::GrantTypes) => self.grant_types.patch(pointer, value),
@@ -69579,9 +69929,9 @@ impl RegistryJsonPropertyPatch for OidcDirectory {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            Some(property @ Property::TrustedProvider) => {
-                Ok(MaybeUnpatched::Unpatched { property, value })
-            }
+            Some(Property::TrustedProvider) => pointer.removed_property(
+                "Property was removed. Replaced by the tenantTrustedDestinations system setting",
+            ),
             // SPDX-SnippetEnd
             Some(Property::Type) => Ok(MaybeUnpatched::Unpatched {
                 property: Property::Type,
@@ -74406,7 +74756,10 @@ impl Pickle for PublicKey {
         if self.authenticated_encryption {
             bitmap |= 1 << 2;
         }
-        let block = crate::pickle::begin_block(out, 8, 3, bitmap);
+        if self.publish {
+            bitmap |= 1 << 3;
+        }
+        let block = crate::pickle::begin_block(out, 9, 4, bitmap);
         self.account_id.pickle(out);
         self.key.pickle(out);
         self.description.pickle(out);
@@ -74459,6 +74812,7 @@ impl Pickle for PublicKey {
         };
         let field6: bool = if block.has(6) { block.flag(1) } else { false };
         let field7: bool = if block.has(7) { block.flag(2) } else { false };
+        let field8: bool = if block.has(8) { block.flag(3) } else { false };
         stream.close_block(block);
         Some(Self {
             account_id: field0,
@@ -74469,6 +74823,7 @@ impl Pickle for PublicKey {
             email_addresses: field5,
             strict_key_wrap_encoding: field6,
             authenticated_encryption: field7,
+            publish: field8,
         })
     }
 }
@@ -74481,6 +74836,7 @@ impl Default for PublicKey {
             description: Default::default(),
             strict_key_wrap_encoding: false,
             authenticated_encryption: false,
+            publish: false,
             created_at: Default::default(),
             expires_at: Default::default(),
             email_addresses: Default::default(),
@@ -74494,7 +74850,7 @@ impl IntoValue for PublicKey {
     }
 
     fn into_value_with(self, opts: ValueOptions) -> JmapValue<'static> {
-        let mut map = jmap_tools::Map::with_capacity(10);
+        let mut map = jmap_tools::Map::with_capacity(11);
         map.insert_unchecked(Property::AccountId, self.account_id.into_value_with(opts));
         map.insert_unchecked(Property::Key, self.key.into_value_with(opts));
         map.insert_unchecked(
@@ -74509,6 +74865,7 @@ impl IntoValue for PublicKey {
             Property::AuthenticatedEncryption,
             self.authenticated_encryption.into_value_with(opts),
         );
+        map.insert_unchecked(Property::Publish, self.publish.into_value_with(opts));
         map.insert_unchecked(Property::CreatedAt, self.created_at.into_value_with(opts));
         map.insert_unchecked(Property::ExpiresAt, self.expires_at.into_value_with(opts));
         map.insert_unchecked(
@@ -74539,6 +74896,7 @@ impl RegistryJsonPropertyPatch for PublicKey {
             Some(Property::AuthenticatedEncryption) => {
                 self.authenticated_encryption.patch(pointer, value)
             }
+            Some(Property::Publish) => self.publish.patch(pointer, value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
             Some(Property::ExpiresAt) => pointer.assert_server_set(),
             Some(Property::EmailAddresses) => pointer.assert_server_set(),
@@ -77062,7 +77420,7 @@ impl ReportSettings {
         ExpressionContext {
             expr: &self.outbound_report_submitter,
             default: Some(Expression {
-                else_: "system('hostname')".to_string(),
+                else_: "system('report_domain')".to_string(),
                 ..Default::default()
             }),
             property: Property::OutboundReportSubmitter,
@@ -77120,7 +77478,7 @@ impl Pickle for ReportSettings {
             Pickle::unpickle(stream)?
         } else {
             Expression {
-                else_: "system('hostname')".to_string(),
+                else_: "system('report_domain')".to_string(),
                 ..Default::default()
             }
         };
@@ -77153,7 +77511,7 @@ impl Default for ReportSettings {
             inbound_report_forwarding: true,
             outbound_report_domain: Default::default(),
             outbound_report_submitter: Expression {
-                else_: "system('hostname')".to_string(),
+                else_: "system('report_domain')".to_string(),
                 ..Default::default()
             },
             max_inbound_report_size: 26214400u64,
@@ -95390,7 +95748,8 @@ impl RegistryJsonPropertyPatch for Tenant {
                 .name
                 .patch(pointer.with_validators(&[StringValidator::Trim]), value),
             Some(Property::CreatedAt) => pointer.assert_server_set(),
-            Some(property @ Property::Logo) => Ok(MaybeUnpatched::Unpatched { property, value }),
+            Some(Property::Logo) => pointer
+                .removed_property("Property was removed. Replaced by the tenant branding logo"),
             Some(Property::Roles) => self.roles.patch(pointer, value),
             Some(Property::Permissions) => self.permissions.patch(pointer, value),
             Some(Property::Branding) => self.branding.patch(pointer, value),

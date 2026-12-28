@@ -38,7 +38,7 @@ Key features:
   - JMAP: 
     * [JMAP for Mail](https://datatracker.ietf.org/doc/html/rfc8621) server.
     * [JMAP for Sieve Scripts](https://www.rfc-editor.org/rfc/rfc9661.html).
-    * [JMAP Object Metadata](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-metadata-04) for e-mails, mailboxes, calendars, contacts, files and Sieve scripts.
+    * [JMAP Object Metadata](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-metadata-06) (without Binary values) for e-mails, mailboxes, calendars, contacts, files and Sieve scripts.
     * [WebSocket](https://datatracker.ietf.org/doc/html/rfc8887), [Blob Management](https://www.rfc-editor.org/rfc/rfc9404.html) and [Quotas](https://www.rfc-editor.org/rfc/rfc9425.html) extensions.
   - IMAP:
     * [IMAP4rev2](https://datatracker.ietf.org/doc/html/rfc9051) and [IMAP4rev1](https://datatracker.ietf.org/doc/html/rfc3501) server.
@@ -62,7 +62,7 @@ Key features:
 - **Collaboration** server:
   - Calendaring and scheduling:
     - [CalDAV](https://datatracker.ietf.org/doc/html/rfc4791) and [CalDAV Scheduling](https://datatracker.ietf.org/doc/html/rfc6638) support.
-    - [JMAP for Calendars](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-calendars-32) support.
+    - [JMAP for Calendars](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-calendars-36) support.
     - Booking pages for one-on-one, collective, round-robin, group and resource meetings, with schedules, approval, reminders and self-service rescheduling.
     - Meeting polls to find a time that works for everyone, then invite the participants to the chosen time.
     - Video meetings with Zoom, BigBlueButton, Jitsi, MiroTalk and OpenVidu rooms created automatically for bookings and polls.
@@ -71,7 +71,7 @@ Key features:
     - [JMAP for Contacts](https://datatracker.ietf.org/doc/html/rfc9610) support.
   - File storage:
     - [WebDAV](https://datatracker.ietf.org/doc/html/rfc4918) support.
-    - [JMAP for File Storage](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-filenode-17) support.
+    - [JMAP for File Storage](https://datatracker.ietf.org/doc/html/draft-ietf-jmap-filenode-23) support.
   - Sharing with fine-grained access controls:
     - [WebDAV ACL](https://datatracker.ietf.org/doc/html/rfc3744) support.
     - [JMAP Sharing](https://datatracker.ietf.org/doc/html/rfc9670) support.

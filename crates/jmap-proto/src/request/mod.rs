@@ -6,12 +6,14 @@
 
 pub mod capability;
 pub mod deserialize;
+mod macros;
+pub mod memory;
 pub mod method;
 pub mod parser;
 pub mod reference;
 pub mod websocket;
 
-use self::method::MethodName;
+use self::method::{MethodFunction, MethodName, MethodObject};
 use crate::{
     method::{
         availability::GetAvailabilityRequest,
@@ -31,22 +33,43 @@ use crate::{
         validate::ValidateSieveScriptRequest,
     },
     object::{
-        AnyId, addressbook::AddressBook, blob::Blob, calendar::Calendar,
-        calendar_event::CalendarEvent, calendar_event_notification::CalendarEventNotification,
-        contact::ContactCard, email::Email, email_submission::EmailSubmission, file_node::FileNode,
-        identity::Identity, mailbox::Mailbox, participant_identity::ParticipantIdentity,
-        principal::Principal, push_subscription::PushSubscription, quota::Quota,
-        registry::Registry, share_notification::ShareNotification, sieve::Sieve, thread::Thread,
+        AnyId,
+        addressbook::AddressBook,
+        blob::Blob,
+        calendar::Calendar,
+        calendar_event::CalendarEvent,
+        calendar_event_notification::CalendarEventNotification,
+        contact::ContactCard,
+        email::{Email, EmailProperty, EmailValue},
+        email_submission::EmailSubmission,
+        file_node::FileNode,
+        identity::Identity,
+        mailbox::Mailbox,
+        participant_identity::ParticipantIdentity,
+        principal::Principal,
+        push_subscription::PushSubscription,
+        quota::Quota,
+        registry::Registry,
+        share_notification::ShareNotification,
+        sieve::Sieve,
+        thread::Thread,
         vacation_response::VacationResponse,
     },
-    request::{capability::CapabilityIds, reference::MaybeIdReference},
+    references::resolve::ResolveReference,
+    request::{
+        capability::CapabilityIds,
+        macros::request_methods,
+        reference::{MaybeIdReference, MaybeResultReference},
+    },
+    response::Response,
 };
 use ahash::AHashMap;
 use compact_str::CompactString;
 use jmap_tools::{Null, Value};
+use serde::{Deserialize, Deserializer};
 use std::{fmt::Debug, str::FromStr};
 use types::id::Id;
-use utils::map::vec_map::VecMap;
+use utils::{map::vec_map::VecMap, text::CowStr};
 
 pub const INVALID_ACCOUNT_ID: u64 = u64::MAX - 1;
 
@@ -75,6 +98,36 @@ pub struct Call<T> {
     pub method: T,
 }
 
+impl<'x> Call<RequestMethod<'x>> {
+    pub fn implicit_set(object: MethodObject, method: SetRequestMethod<'x>) -> Self {
+        Call {
+            id: String::new(),
+            name: MethodName::new(object, MethodFunction::Set),
+            method: RequestMethod::Set(method),
+        }
+    }
+
+    pub fn implicit_email_set(
+        account_id: Id,
+        update: VecMap<MaybeInvalid<Id>, Value<'x, EmailProperty, EmailValue>>,
+        destroy: Vec<MaybeInvalid<Id>>,
+    ) -> Option<Self> {
+        (!update.is_empty() || !destroy.is_empty()).then(|| {
+            Call::implicit_set(
+                MethodObject::Email,
+                SetRequestMethod::Email(Box::new(SetRequest {
+                    account_id,
+                    update: Some(update).filter(|update| !update.is_empty()),
+                    destroy: Some(destroy)
+                        .filter(|destroy| !destroy.is_empty())
+                        .map(MaybeResultReference::Value),
+                    ..Default::default()
+                })),
+            )
+        })
+    }
+}
+
 #[derive(Debug)]
 pub enum RequestMethod<'x> {
     Get(GetRequestMethod),
@@ -96,97 +149,166 @@ pub enum RequestMethod<'x> {
     Error(trc::Error),
 }
 
-#[derive(Debug)]
-pub enum GetRequestMethod {
-    Email(Box<GetRequest<Email>>),
-    Mailbox(Box<GetRequest<Mailbox>>),
-    Thread(Box<GetRequest<Thread>>),
-    Identity(Box<GetRequest<Identity>>),
-    EmailSubmission(Box<GetRequest<EmailSubmission>>),
-    PushSubscription(Box<GetRequest<PushSubscription>>),
-    Sieve(Box<GetRequest<Sieve>>),
-    VacationResponse(Box<GetRequest<VacationResponse>>),
-    Principal(Box<GetRequest<Principal>>),
-    PrincipalAvailability(Box<GetAvailabilityRequest>),
-    Quota(Box<GetRequest<Quota>>),
-    Blob(Box<GetRequest<Blob>>),
-    AddressBook(Box<GetRequest<AddressBook>>),
-    ContactCard(Box<GetRequest<ContactCard>>),
-    FileNode(Box<GetRequest<FileNode>>),
-    Calendar(Box<GetRequest<Calendar>>),
-    CalendarEvent(Box<GetRequest<CalendarEvent>>),
-    CalendarEventNotification(Box<GetRequest<CalendarEventNotification>>),
-    ParticipantIdentity(Box<GetRequest<ParticipantIdentity>>),
-    ShareNotification(Box<GetRequest<ShareNotification>>),
-    Registry(Box<GetRequest<Registry>>),
+request_methods! {
+    enum GetRequestMethod in Get {
+        Email(GetRequest<Email>) = Email,
+        Mailbox(GetRequest<Mailbox>) = Mailbox,
+        Thread(GetRequest<Thread>) = Thread,
+        Identity(GetRequest<Identity>) = Identity,
+        EmailSubmission(GetRequest<EmailSubmission>) = EmailSubmission,
+        PushSubscription(GetRequest<PushSubscription>) = PushSubscription,
+        Sieve(GetRequest<Sieve>) = SieveScript,
+        VacationResponse(GetRequest<VacationResponse>) = VacationResponse,
+        Principal(GetRequest<Principal>) = Principal,
+        PrincipalAvailability(GetAvailabilityRequest),
+        Quota(GetRequest<Quota>) = Quota,
+        Blob(GetRequest<Blob>) = Blob,
+        AddressBook(GetRequest<AddressBook>) = AddressBook,
+        ContactCard(GetRequest<ContactCard>) = ContactCard,
+        FileNode(GetRequest<FileNode>) = FileNode,
+        Calendar(GetRequest<Calendar>) = Calendar,
+        CalendarEvent(GetRequest<CalendarEvent>) = CalendarEvent,
+        CalendarEventNotification(GetRequest<CalendarEventNotification>) = CalendarEventNotification,
+        ParticipantIdentity(GetRequest<ParticipantIdentity>) = ParticipantIdentity,
+        ShareNotification(GetRequest<ShareNotification>) = ShareNotification,
+        Registry(GetRequest<Registry>) = Registry(_),
+    }
 }
 
-#[derive(Debug)]
-pub enum SetRequestMethod<'x> {
-    Email(Box<SetRequest<'x, Email>>),
-    Mailbox(Box<SetRequest<'x, Mailbox>>),
-    Identity(Box<SetRequest<'x, Identity>>),
-    EmailSubmission(Box<SetRequest<'x, EmailSubmission>>),
-    PushSubscription(Box<SetRequest<'x, PushSubscription>>),
-    Sieve(Box<SetRequest<'x, Sieve>>),
-    VacationResponse(Box<SetRequest<'x, VacationResponse>>),
-    AddressBook(Box<SetRequest<'x, AddressBook>>),
-    ContactCard(Box<SetRequest<'x, ContactCard>>),
-    FileNode(Box<SetRequest<'x, FileNode>>),
-    ShareNotification(Box<SetRequest<'x, ShareNotification>>),
-    Calendar(Box<SetRequest<'x, Calendar>>),
-    CalendarEvent(Box<SetRequest<'x, CalendarEvent>>),
-    CalendarEventNotification(Box<SetRequest<'x, CalendarEventNotification>>),
-    ParticipantIdentity(Box<SetRequest<'x, ParticipantIdentity>>),
-    Registry(Box<SetRequest<'x, Registry>>),
+request_methods! {
+    enum SetRequestMethod<'x> in Set {
+        Email(SetRequest<'x, Email>) = Email,
+        Mailbox(SetRequest<'x, Mailbox>) = Mailbox,
+        Identity(SetRequest<'x, Identity>) = Identity,
+        EmailSubmission(SetRequest<'x, EmailSubmission>) = EmailSubmission,
+        PushSubscription(SetRequest<'x, PushSubscription>) = PushSubscription,
+        Sieve(SetRequest<'x, Sieve>) = SieveScript,
+        VacationResponse(SetRequest<'x, VacationResponse>) = VacationResponse,
+        AddressBook(SetRequest<'x, AddressBook>) = AddressBook,
+        ContactCard(SetRequest<'x, ContactCard>) = ContactCard,
+        FileNode(SetRequest<'x, FileNode>) = FileNode,
+        ShareNotification(SetRequest<'x, ShareNotification>) = ShareNotification,
+        Calendar(SetRequest<'x, Calendar>) = Calendar,
+        CalendarEvent(SetRequest<'x, CalendarEvent>) = CalendarEvent,
+        CalendarEventNotification(SetRequest<'x, CalendarEventNotification>) = CalendarEventNotification,
+        ParticipantIdentity(SetRequest<'x, ParticipantIdentity>) = ParticipantIdentity,
+        Registry(SetRequest<'x, Registry>) = Registry(_),
+    }
 }
 
-#[derive(Debug)]
-pub enum CopyRequestMethod<'x> {
-    Email(Box<CopyRequest<'x, Email>>),
-    ContactCard(Box<CopyRequest<'x, ContactCard>>),
-    CalendarEvent(Box<CopyRequest<'x, CalendarEvent>>),
-    FileNode(Box<CopyRequest<'x, FileNode>>),
-    Blob(Box<CopyBlobRequest>),
+request_methods! {
+    enum CopyRequestMethod<'x> in Copy {
+        Email(CopyRequest<'x, Email>) = Email,
+        ContactCard(CopyRequest<'x, ContactCard>) = ContactCard,
+        CalendarEvent(CopyRequest<'x, CalendarEvent>) = CalendarEvent,
+        FileNode(CopyRequest<'x, FileNode>) = FileNode,
+        Blob(CopyBlobRequest) = Blob,
+    }
 }
 
-#[derive(Debug)]
-pub enum QueryRequestMethod {
-    Email(Box<QueryRequest<Email>>),
-    Mailbox(Box<QueryRequest<Mailbox>>),
-    EmailSubmission(Box<QueryRequest<EmailSubmission>>),
-    Sieve(Box<QueryRequest<Sieve>>),
-    Principal(Box<QueryRequest<Principal>>),
-    Quota(Box<QueryRequest<Quota>>),
-    AddressBook(Box<QueryRequest<AddressBook>>),
-    ContactCard(Box<QueryRequest<ContactCard>>),
-    FileNode(Box<QueryRequest<FileNode>>),
-    Calendar(Box<QueryRequest<Calendar>>),
-    CalendarEvent(Box<QueryRequest<CalendarEvent>>),
-    CalendarEventNotification(Box<QueryRequest<CalendarEventNotification>>),
-    ShareNotification(Box<QueryRequest<ShareNotification>>),
-    Registry(Box<QueryRequest<Registry>>),
+request_methods! {
+    enum QueryRequestMethod in Query {
+        Email(QueryRequest<Email>) = Email,
+        Mailbox(QueryRequest<Mailbox>) = Mailbox,
+        EmailSubmission(QueryRequest<EmailSubmission>) = EmailSubmission,
+        Sieve(QueryRequest<Sieve>) = SieveScript,
+        Principal(QueryRequest<Principal>) = Principal,
+        Quota(QueryRequest<Quota>) = Quota,
+        AddressBook(QueryRequest<AddressBook>) = AddressBook,
+        ContactCard(QueryRequest<ContactCard>) = ContactCard,
+        FileNode(QueryRequest<FileNode>) = FileNode,
+        Calendar(QueryRequest<Calendar>) = Calendar,
+        CalendarEvent(QueryRequest<CalendarEvent>) = CalendarEvent,
+        CalendarEventNotification(QueryRequest<CalendarEventNotification>) = CalendarEventNotification,
+        ShareNotification(QueryRequest<ShareNotification>) = ShareNotification,
+        Registry(QueryRequest<Registry>) = Registry(_),
+    }
 }
 
-#[derive(Debug)]
-pub enum QueryChangesRequestMethod {
-    Email(Box<QueryChangesRequest<Email>>),
-    Mailbox(Box<QueryChangesRequest<Mailbox>>),
-    EmailSubmission(Box<QueryChangesRequest<EmailSubmission>>),
-    Principal(Box<QueryChangesRequest<Principal>>),
-    Quota(Box<QueryChangesRequest<Quota>>),
-    ContactCard(Box<QueryChangesRequest<ContactCard>>),
-    FileNode(Box<QueryChangesRequest<FileNode>>),
-    CalendarEvent(Box<QueryChangesRequest<CalendarEvent>>),
-    CalendarEventNotification(Box<QueryChangesRequest<CalendarEventNotification>>),
-    ShareNotification(Box<QueryChangesRequest<ShareNotification>>),
+request_methods! {
+    enum QueryChangesRequestMethod in QueryChanges {
+        Email(QueryChangesRequest<Email>) = Email,
+        Mailbox(QueryChangesRequest<Mailbox>) = Mailbox,
+        EmailSubmission(QueryChangesRequest<EmailSubmission>) = EmailSubmission,
+        Principal(QueryChangesRequest<Principal>) = Principal,
+        Quota(QueryChangesRequest<Quota>) = Quota,
+        ContactCard(QueryChangesRequest<ContactCard>) = ContactCard,
+        FileNode(QueryChangesRequest<FileNode>) = FileNode,
+        CalendarEvent(QueryChangesRequest<CalendarEvent>) = CalendarEvent,
+        CalendarEventNotification(QueryChangesRequest<CalendarEventNotification>) = CalendarEventNotification,
+        ShareNotification(QueryChangesRequest<ShareNotification>) = ShareNotification,
+    }
 }
 
-#[derive(Debug)]
-pub enum ParseRequestMethod {
-    Email(Box<ParseRequest<Email>>),
-    ContactCard(Box<ParseRequest<ContactCard>>),
-    CalendarEvent(Box<ParseRequest<CalendarEvent>>),
+request_methods! {
+    enum ParseRequestMethod in Parse {
+        Email(ParseRequest<Email>) = Email,
+        ContactCard(ParseRequest<ContactCard>) = ContactCard,
+        CalendarEvent(ParseRequest<CalendarEvent>) = CalendarEvent,
+    }
+}
+
+impl Request<'_> {
+    pub fn has_writes(&self) -> bool {
+        self.method_calls.iter().any(|call| call.method.is_write())
+    }
+}
+
+impl RequestMethod<'_> {
+    pub fn is_write(&self) -> bool {
+        match self {
+            RequestMethod::Set(_)
+            | RequestMethod::Copy(_)
+            | RequestMethod::ImportEmail(_)
+            | RequestMethod::MdnSend(_)
+            | RequestMethod::UploadBlob(_) => true,
+            RequestMethod::Get(_)
+            | RequestMethod::Changes(_)
+            | RequestMethod::Parse(_)
+            | RequestMethod::MdnParse(_)
+            | RequestMethod::Query(_)
+            | RequestMethod::QueryChanges(_)
+            | RequestMethod::SearchSnippet(_)
+            | RequestMethod::ValidateScript(_)
+            | RequestMethod::PasskeyRegistrationOptions(_)
+            | RequestMethod::LookupBlob(_)
+            | RequestMethod::Echo(_)
+            | RequestMethod::Error(_) => false,
+        }
+    }
+
+    pub fn account_id_mut(&mut self) -> Option<&mut Id> {
+        Some(match self {
+            RequestMethod::Get(request) => request.account_id_mut(),
+            RequestMethod::Set(request) => request.account_id_mut(),
+            RequestMethod::Changes(request) => &mut request.account_id,
+            RequestMethod::Copy(request) => request.account_id_mut(),
+            RequestMethod::ImportEmail(request) => &mut request.account_id,
+            RequestMethod::Parse(request) => request.account_id_mut(),
+            RequestMethod::MdnSend(request) => &mut request.account_id,
+            RequestMethod::MdnParse(request) => &mut request.account_id,
+            RequestMethod::Query(request) => request.account_id_mut(),
+            RequestMethod::QueryChanges(request) => request.account_id_mut(),
+            RequestMethod::SearchSnippet(request) => &mut request.account_id,
+            RequestMethod::ValidateScript(request) => &mut request.account_id,
+            RequestMethod::PasskeyRegistrationOptions(request) => &mut request.account_id,
+            RequestMethod::LookupBlob(request) => &mut request.account_id,
+            RequestMethod::UploadBlob(request) => &mut request.account_id,
+            RequestMethod::Echo(_) | RequestMethod::Error(_) => return None,
+        })
+    }
+}
+
+impl CopyRequestMethod<'_> {
+    pub fn from_account_id_mut(&mut self) -> &mut Id {
+        match self {
+            CopyRequestMethod::Email(request) => &mut request.from_account_id,
+            CopyRequestMethod::ContactCard(request) => &mut request.from_account_id,
+            CopyRequestMethod::CalendarEvent(request) => &mut request.from_account_id,
+            CopyRequestMethod::FileNode(request) => &mut request.from_account_id,
+            CopyRequestMethod::Blob(request) => &mut request.from_account_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,12 +322,12 @@ impl<'de, V: FromStr> serde::Deserialize<'de> for MaybeInvalid<V> {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = <&str>::deserialize(deserializer)?;
+        let CowStr(value) = CowStr::deserialize(deserializer)?;
 
-        if let Ok(id) = V::from_str(value) {
+        if let Ok(id) = V::from_str(&value) {
             Ok(MaybeInvalid::Value(id))
         } else {
-            Ok(MaybeInvalid::Invalid(value.to_string()))
+            Ok(MaybeInvalid::Invalid(value.into_owned()))
         }
     }
 }

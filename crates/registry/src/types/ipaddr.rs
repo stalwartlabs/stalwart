@@ -12,6 +12,7 @@ use crate::{
     types::error::PatchError,
 };
 use std::{fmt::Display, net::Ipv4Addr, str::FromStr};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -60,7 +61,7 @@ impl<'de> serde::Deserialize<'de> for IpAddr {
     where
         D: serde::Deserializer<'de>,
     {
-        IpAddr::from_str(<&str>::deserialize(deserializer)?)
+        IpAddr::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid IpAddr"))
     }
 }

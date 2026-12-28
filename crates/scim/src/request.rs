@@ -36,6 +36,24 @@ pub trait ScimRequestHandler: Sync + Send {
     ) -> impl Future<Output = HttpResponse> + Send;
 }
 
+pub trait ScimRequest {
+    fn is_scim_write(&self) -> bool;
+}
+
+impl ScimRequest for HttpRequest {
+    fn is_scim_write(&self) -> bool {
+        match *self.method() {
+            Method::PUT | Method::PATCH | Method::DELETE => true,
+            Method::POST => !self
+                .uri()
+                .path()
+                .trim_end_matches('/')
+                .ends_with(SEARCH_ENDPOINT),
+            _ => false,
+        }
+    }
+}
+
 impl ScimRequestHandler for Server {
     async fn handle_scim_request(
         &self,

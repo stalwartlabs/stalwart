@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::state::max_state;
 use jmap_proto::{method::changes::ChangesResponse, object::NullObject, types::state::State};
 use store::{
     ahash::{AHashMap, AHashSet},
@@ -162,23 +161,79 @@ impl PageChange for ViewerChange {
     }
 }
 
-fn change_id(change: Change, is_container: bool) -> Option<u64> {
-    if is_container {
-        change.container_id()
-    } else {
-        change.item_id()
+pub(crate) trait ChangeKind {
+    fn id_of_kind(&self, is_container: bool) -> Option<u64>;
+
+    fn is_of_kind(&self, is_container: bool) -> bool {
+        self.id_of_kind(is_container).is_some()
     }
 }
 
-fn is_kind(change: &Change, is_container: bool) -> bool {
-    if is_container {
-        change.is_container_change()
-    } else {
-        change.is_item_change()
+impl ChangeKind for Change {
+    fn id_of_kind(&self, is_container: bool) -> Option<u64> {
+        if is_container {
+            self.container_id()
+        } else {
+            self.item_id()
+        }
     }
 }
 
 impl LogRead {
+    pub(crate) fn merge_relisted_folders(&mut self) {
+        let Some(shared) = self
+            .shared
+            .as_mut()
+            .filter(|shared| shared.container_change_id.is_some())
+        else {
+            return;
+        };
+        shared.item_change_id = shared.item_change_id.max(shared.container_change_id);
+        let mut relisted = shared
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::UpdateContainer(id) => Some(*id),
+                _ => None,
+            })
+            .collect::<AHashSet<_>>();
+        for change in &mut shared.changes {
+            if let Some(id) = change.item_id()
+                && relisted.remove(&id)
+                && change.is_metadata_only()
+            {
+                *change = Change::UpdateItem(id);
+            }
+        }
+        shared.changes.retain_mut(|change| {
+            change.container_id().is_none_or(|id| {
+                *change = Change::UpdateItem(id);
+                relisted.contains(&id)
+            })
+        });
+    }
+
+    pub(crate) fn private_query(
+        query: Query,
+        shared: Option<&Changes>,
+        known_change_id: u64,
+    ) -> Option<Query> {
+        let bound = shared
+            .map_or(0, |changes| changes.to_change_id)
+            .max(known_change_id);
+        match query {
+            Query::All => Some(Query::RangeInclusive(0, bound)),
+            Query::Since(change_id) => change_id
+                .checked_add(1)
+                .filter(|from| *from <= bound)
+                .map(|from| Query::RangeInclusive(from, bound)),
+            Query::SinceInclusive(change_id) => {
+                (change_id <= bound).then_some(Query::RangeInclusive(change_id, bound))
+            }
+            Query::RangeInclusive(..) | Query::Range(..) => Some(query),
+        }
+    }
+
     pub(crate) fn is_truncated(&self) -> bool {
         [self.shared.as_ref(), self.private.as_ref()]
             .into_iter()
@@ -194,6 +249,12 @@ impl LogRead {
         logs.peek().is_none() || logs.any(|changes| changes.from_change_id != 0)
     }
 
+    pub(crate) fn shared_change_id(&self) -> u64 {
+        self.shared
+            .as_ref()
+            .map_or(0, |changes| changes.to_change_id)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         [self.shared.as_ref(), self.private.as_ref()]
             .into_iter()
@@ -207,6 +268,13 @@ impl LogRead {
                 .into_iter()
                 .flatten()
         };
+        let last_of_kind = |changes: &Changes| {
+            if is_container {
+                changes.container_change_id
+            } else {
+                changes.item_change_id
+            }
+        };
         LogBounds {
             first_change_id: logs()
                 .map(|changes| changes.from_change_id)
@@ -214,15 +282,13 @@ impl LogRead {
                 .min()
                 .unwrap_or_default(),
             last_change_id: logs()
-                .map(|changes| {
-                    kind_change_id(changes, is_container).unwrap_or(changes.to_change_id)
-                })
+                .map(|changes| last_of_kind(changes).unwrap_or(changes.to_change_id))
                 .max()
                 .unwrap_or_default(),
             private_change_id: self
                 .private
                 .as_ref()
-                .and_then(|changes| kind_change_id(changes, is_container))
+                .and_then(last_of_kind)
                 .unwrap_or_default(),
         }
     }
@@ -235,18 +301,18 @@ impl LogRead {
             .unwrap_or_default();
         let mut total = shared
             .iter()
-            .filter(|change| is_kind(change, is_container))
+            .filter(|change| change.is_of_kind(is_container))
             .count();
         if let Some(private) = &self.private {
             let shared_ids = shared
                 .iter()
-                .filter_map(|change| change_id(*change, is_container))
+                .filter_map(|change| change.id_of_kind(is_container))
                 .collect::<AHashSet<_>>();
             total += private
                 .changes
                 .iter()
-                .filter(|change| is_kind(change, is_container) && change.is_metadata_only())
-                .filter_map(|change| change_id(*change, is_container))
+                .filter(|change| change.is_metadata_only())
+                .filter_map(|change| change.id_of_kind(is_container))
                 .filter(|id| !shared_ids.contains(id))
                 .count();
         }
@@ -260,7 +326,7 @@ impl LogRead {
             .unwrap_or_default();
         match self.private {
             Some(private) => {
-                ViewerChanges::Merged(merge_private(shared, private.changes, is_container))
+                ViewerChanges::Merged(ViewerChange::merge(shared, private.changes, is_container))
             }
             None => ViewerChanges::Shared(shared),
         }
@@ -282,129 +348,104 @@ impl LogBounds {
                 State::new_exact(self.last_change_id.max(viewer_change_id))
             }
             (None, State::Initial, Coverage::Range) => State::new_exact(self.last_change_id),
-            (None, current, _) => max_state(current, self.private_change_id),
+            (None, current, _) => current.at_least(self.private_change_id),
         }
     }
 }
 
-pub(crate) fn private_query(
-    query: Query,
-    shared: Option<&Changes>,
-    known_change_id: u64,
-) -> Option<Query> {
-    let bound = shared
-        .map_or(0, |changes| changes.to_change_id)
-        .max(known_change_id);
-    match query {
-        Query::All => Some(Query::RangeInclusive(0, bound)),
-        Query::Since(change_id) => change_id
-            .checked_add(1)
-            .filter(|from| *from <= bound)
-            .map(|from| Query::RangeInclusive(from, bound)),
-        Query::SinceInclusive(change_id) => {
-            (change_id <= bound).then_some(Query::RangeInclusive(change_id, bound))
-        }
-        Query::RangeInclusive(..) | Query::Range(..) => Some(query),
-    }
-}
+impl ViewerChange {
+    pub(crate) fn merge(
+        shared: Vec<Change>,
+        private: Vec<Change>,
+        is_container: bool,
+    ) -> Vec<Self> {
+        let mut merged = shared
+            .into_iter()
+            .filter(|change| change.is_of_kind(is_container))
+            .map(ViewerChange::Shared)
+            .collect::<Vec<_>>();
+        let positions = merged
+            .iter()
+            .enumerate()
+            .filter_map(|(position, change)| {
+                Some((change.change().id_of_kind(is_container)?, position))
+            })
+            .collect::<AHashMap<_, _>>();
 
-fn kind_change_id(changes: &Changes, is_container: bool) -> Option<u64> {
-    if is_container {
-        changes.container_change_id
-    } else {
-        changes.item_change_id
-    }
-}
-
-pub(crate) fn merge_private(
-    shared: Vec<Change>,
-    private: Vec<Change>,
-    is_container: bool,
-) -> Vec<ViewerChange> {
-    let mut merged = shared
-        .into_iter()
-        .filter(|change| is_kind(change, is_container))
-        .map(ViewerChange::Shared)
-        .collect::<Vec<_>>();
-    let positions = merged
-        .iter()
-        .enumerate()
-        .filter_map(|(position, change)| {
-            Some((change_id(change.change(), is_container)?, position))
-        })
-        .collect::<AHashMap<_, _>>();
-
-    for change in private
-        .into_iter()
-        .filter(|change| is_kind(change, is_container) && change.is_metadata_only())
-    {
-        let Some(id) = change_id(change, is_container) else {
-            continue;
-        };
-        match positions
-            .get(&id)
-            .and_then(|position| merged.get_mut(*position))
+        for change in private
+            .into_iter()
+            .filter(|change| change.is_of_kind(is_container) && change.is_metadata_only())
         {
-            Some(entry) => {
-                if let ViewerChange::Shared(shared) = *entry
-                    && matches!(
-                        shared,
-                        Change::UpdateItemMetadata(_) | Change::UpdateContainerPartial(..)
-                    )
-                {
-                    *entry = ViewerChange::SharedAndPrivate(shared);
+            let Some(id) = change.id_of_kind(is_container) else {
+                continue;
+            };
+            match positions
+                .get(&id)
+                .and_then(|position| merged.get_mut(*position))
+            {
+                Some(entry) => {
+                    if let ViewerChange::Shared(shared) = *entry
+                        && matches!(
+                            shared,
+                            Change::UpdateItemMetadata(_) | Change::UpdateContainerPartial(..)
+                        )
+                    {
+                        *entry = ViewerChange::SharedAndPrivate(shared);
+                    }
+                }
+                None => merged.push(ViewerChange::Private(change)),
+            }
+        }
+
+        merged
+    }
+}
+
+impl Page {
+    pub(crate) fn fill<C: PageChange>(
+        changes: impl Iterator<Item = C>,
+        items_sent: usize,
+        max_changes: usize,
+        metadata: MetadataChanges,
+        partial: PartialProperties,
+        response: &mut ChangesResponse<NullObject>,
+    ) -> Self {
+        let mut changes = changes
+            .filter(|change| metadata == MetadataChanges::Reported || !change.is_metadata_only())
+            .skip(items_sent)
+            .peekable();
+        let mask = match metadata {
+            MetadataChanges::Unsupported | MetadataChanges::Ignored => UpdatedProperties::COUNTS,
+            MetadataChanges::Reported => UpdatedProperties(u8::MAX),
+        };
+        let mut updated_properties = Some(UpdatedProperties::default());
+
+        for change in (&mut changes).take(max_changes) {
+            match change.change() {
+                Change::InsertContainer(id) | Change::InsertItem(id) => {
+                    response.created.push(id.into());
+                }
+                Change::DeleteContainer(id) | Change::DeleteItem(id) => {
+                    response.destroyed.push(id.into());
+                }
+                Change::UpdateContainer(id)
+                | Change::UpdateItem(id)
+                | Change::UpdateItemMetadata(id)
+                | Change::UpdateContainerPartial(id, _) => {
+                    response.updated.push(id.into());
+                    updated_properties = updated_properties.and_then(|properties| {
+                        change
+                            .properties(partial)
+                            .map(|changed| properties.union(changed.intersection(mask)))
+                    });
                 }
             }
-            None => merged.push(ViewerChange::Private(change)),
         }
-    }
 
-    merged
-}
-
-pub(crate) fn fill_page<C: PageChange>(
-    changes: impl Iterator<Item = C>,
-    items_sent: usize,
-    max_changes: usize,
-    metadata: MetadataChanges,
-    partial: PartialProperties,
-    response: &mut ChangesResponse<NullObject>,
-) -> Page {
-    let mut changes = changes
-        .filter(|change| metadata == MetadataChanges::Reported || !change.is_metadata_only())
-        .skip(items_sent)
-        .peekable();
-    let mask = match metadata {
-        MetadataChanges::Unsupported | MetadataChanges::Ignored => UpdatedProperties::COUNTS,
-        MetadataChanges::Reported => UpdatedProperties(u8::MAX),
-    };
-    let mut updated_properties = Some(UpdatedProperties::default());
-
-    for change in (&mut changes).take(max_changes) {
-        match change.change() {
-            Change::InsertContainer(id) | Change::InsertItem(id) => {
-                response.created.push(id.into());
-            }
-            Change::DeleteContainer(id) | Change::DeleteItem(id) => {
-                response.destroyed.push(id.into());
-            }
-            Change::UpdateContainer(id)
-            | Change::UpdateItem(id)
-            | Change::UpdateItemMetadata(id)
-            | Change::UpdateContainerPartial(id, _) => {
-                response.updated.push(id.into());
-                updated_properties = updated_properties.and_then(|properties| {
-                    change
-                        .properties(partial)
-                        .map(|changed| properties.union(changed.intersection(mask)))
-                });
-            }
+        Page {
+            has_more: changes.peek().is_some(),
+            updated_properties: updated_properties
+                .filter(|properties| !response.updated.is_empty() && !properties.is_empty()),
         }
-    }
-
-    Page {
-        has_more: changes.peek().is_some(),
-        updated_properties: updated_properties
-            .filter(|properties| !response.updated.is_empty() && !properties.is_empty()),
     }
 }

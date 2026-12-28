@@ -99,7 +99,7 @@ impl BlobOpts {
                 buf.reserve_exact(trailer_len);
                 let (prefix, body) = buf.split_at_mut(U32_LEN);
                 if let Ok(len) = u32::try_from(data.len())
-                    && let Ok(compressed_len) = lz4_flex::compress_into(data, body)
+                    && let Ok(compressed_len) = lz4_flex::block::compress_into(data, body)
                     && compressed_len + U32_LEN < data.len()
                 {
                     prefix.copy_from_slice(&len.to_le_bytes());
@@ -176,7 +176,7 @@ impl BlobKeyring {
         }
 
         match compression {
-            COMPRESSION_LZ4 => lz4_flex::decompress_size_prepended(&data)
+            COMPRESSION_LZ4 => lz4_flex::block::decompress_size_prepended(&data)
                 .map_err(|err| BlobKeyring::decompress_error(storage_key, err)),
             COMPRESSION_ZSTD => {
                 let mut out = Vec::new();

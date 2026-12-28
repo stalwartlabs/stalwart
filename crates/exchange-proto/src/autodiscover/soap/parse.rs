@@ -142,7 +142,7 @@ impl<'a> SoapParser<'a, '_> {
         &mut self,
         op: SoapOperation,
     ) -> Result<(SoapAdRequest<'a>, Option<ExchangeVersion>), SoapParseError> {
-        let mut targets: Option<SmallVec<[Cow<'a, str>; 1]>> = None;
+        let mut targets: Option<SmallVec<Cow<'a, str>, 1>> = None;
         let mut settings: Option<Vec<RequestedSetting<'a>>> = None;
         let mut domain = None;
         let mut version = None;
@@ -207,7 +207,7 @@ impl<'a> SoapParser<'a, '_> {
     fn parse_users(
         &mut self,
         op: SoapOperation,
-    ) -> Result<SmallVec<[Cow<'a, str>; 1]>, SoapParseError> {
+    ) -> Result<SmallVec<Cow<'a, str>, 1>, SoapParseError> {
         let mut users = SmallVec::new();
         while let Some(local) = self.next_ad_child()? {
             if local != "User" {
@@ -234,7 +234,7 @@ impl<'a> SoapParser<'a, '_> {
         &mut self,
         op: SoapOperation,
         item: &str,
-    ) -> Result<SmallVec<[Cow<'a, str>; 1]>, SoapParseError> {
+    ) -> Result<SmallVec<Cow<'a, str>, 1>, SoapParseError> {
         let mut items = SmallVec::new();
         while let Some(local) = self.next_ad_child()? {
             if local != item {

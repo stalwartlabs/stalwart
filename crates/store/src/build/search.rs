@@ -39,7 +39,7 @@ impl SearchStore {
             structs::SearchStore::Meilisearch(meilisearch_store) => {
                 MeiliSearchStore::open(meilisearch_store).await
             }
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             structs::SearchStore::FoundationDb(foundation_db_store) => {
                 crate::backend::foundationdb::FdbStore::open_shared(
                     foundation_db_store,

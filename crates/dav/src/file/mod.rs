@@ -10,26 +10,28 @@ use crate::{
         quoted_etag,
         uri::{OwnedUri, UriResource},
     },
+    request::DavRequest,
 };
 use common::{
     DavResourcePath, GroupwareResources,
     auth::AccessToken,
-    storage::dav::{DavFileNameError, FILE_KIND_SYMLINK, dav_file_name},
+    storage::dav::{DavFileNameError, FILE_KIND_SYMLINK, MAX_FILE_NODE_DEPTH, dav_file_name},
 };
 use dav_proto::schema::property::{DavProperty, WebDavProperty};
-use groupware::file::ArchivedFileNode;
-use hyper::StatusCode;
-use store::{roaring::RoaringBitmap, write::BatchBuilder};
-use types::{
-    acl::Acl,
-    collection::{Collection, SyncCollection},
+use groupware::file::{
+    ArchivedFileNode,
+    write::{FileReject, FileTree, FileTreeOptions},
 };
+use hyper::StatusCode;
+use registry::{schema::enums::StorageQuota, types::EnumImpl};
+use types::acl::Acl;
 
 pub mod copy_move;
 pub mod delete;
 pub mod get;
 pub mod mkcol;
 pub mod proppatch;
+mod transfer;
 pub mod update;
 
 pub(crate) static FILE_CONTAINER_PROPS: [DavProperty; 19] = [
@@ -82,7 +84,6 @@ pub(crate) trait FromDavResource {
 
 pub(crate) struct FileItemId {
     pub document_id: u32,
-    pub parent_id: Option<u32>,
     pub is_container: bool,
 }
 
@@ -92,15 +93,11 @@ pub(crate) trait DavFileResource {
         resource: &OwnedUri<'_>,
     ) -> crate::Result<UriResource<u32, T>>;
 
-    fn map_parent<'x>(&self, resource: &'x str) -> Option<(Option<DavResourcePath<'_>>, &'x str)>;
-
     fn map_directory_parent(&self, resource: &str) -> crate::Result<Option<DavResourcePath<'_>>>;
-
-    fn log_descendant_updates(&self, batch: &mut BatchBuilder, account_id: u32, path: &str);
 
     fn hide_undiscoverable(
         &self,
-        discoverable: &RoaringBitmap,
+        tree: &FileTree<'_>,
         path: &str,
         hidden_target: StatusCode,
         hidden_parent: StatusCode,
@@ -113,6 +110,32 @@ pub(crate) trait DavFileResource {
         hidden_target: StatusCode,
         hidden_parent: StatusCode,
     ) -> crate::Result<()>;
+
+    fn hide_unless(
+        &self,
+        path: &str,
+        hidden_target: StatusCode,
+        hidden_parent: StatusCode,
+        is_discoverable: impl Fn(u32) -> bool,
+    ) -> crate::Result<()>;
+
+    fn stored_parent_id(
+        &self,
+        access_token: &AccessToken,
+        is_member: bool,
+        parent_id: Option<u32>,
+        acl: Acl,
+    ) -> crate::Result<u32>;
+
+    fn subtree_height(&self, root: DavResourcePath<'_>, depth: usize) -> usize;
+}
+
+pub(crate) trait FileETag {
+    fn file_etag(&self) -> String;
+}
+
+pub(crate) trait FileResourcePath {
+    fn is_symlink(&self) -> bool;
 }
 
 impl DavFileResource for GroupwareResources {
@@ -123,23 +146,13 @@ impl DavFileResource for GroupwareResources {
         resource
             .resource
             .and_then(|r| self.by_path(r))
-            .filter(|r| !is_symlink(r))
+            .filter(|r| !r.is_symlink())
             .map(|r| UriResource {
                 collection: resource.collection,
                 account_id: resource.account_id,
                 resource: T::from_dav_resource(r),
             })
             .ok_or(DavError::Code(StatusCode::NOT_FOUND))
-    }
-
-    fn map_parent<'x>(&self, resource: &'x str) -> Option<(Option<DavResourcePath<'_>>, &'x str)> {
-        let (parent, child) = if let Some((parent, child)) = resource.rsplit_once('/') {
-            (Some(self.by_path(parent)?), child)
-        } else {
-            (None, resource)
-        };
-
-        Some((parent, child))
     }
 
     fn map_directory_parent(&self, resource: &str) -> crate::Result<Option<DavResourcePath<'_>>> {
@@ -149,34 +162,18 @@ impl DavFileResource for GroupwareResources {
             .ok_or(DavError::Code(StatusCode::CONFLICT))
     }
 
-    fn log_descendant_updates(&self, batch: &mut BatchBuilder, account_id: u32, path: &str) {
-        let mut descendants = self
-            .subtree(path)
-            .filter(|descendant| descendant.path() != path)
-            .peekable();
-        if descendants.peek().is_none() {
-            return;
-        }
-        batch
-            .with_account_id(account_id)
-            .with_collection(Collection::FileNode);
-        for descendant in descendants {
-            batch
-                .with_document(descendant.document_id())
-                .log_item_update(SyncCollection::FileNode, None);
-        }
-        batch.commit_point();
-    }
-
     fn hide_undiscoverable(
         &self,
-        discoverable: &RoaringBitmap,
+        tree: &FileTree<'_>,
         path: &str,
         hidden_target: StatusCode,
         hidden_parent: StatusCode,
     ) -> crate::Result<()> {
-        hide_unless(self, path, hidden_target, hidden_parent, |document_id| {
-            discoverable.contains(document_id)
+        if tree.is_owner() {
+            return Ok(());
+        }
+        self.hide_unless(path, hidden_target, hidden_parent, |document_id| {
+            tree.is_visible(document_id)
         })
     }
 
@@ -187,33 +184,137 @@ impl DavFileResource for GroupwareResources {
         hidden_target: StatusCode,
         hidden_parent: StatusCode,
     ) -> crate::Result<()> {
-        hide_unless(self, path, hidden_target, hidden_parent, |document_id| {
+        self.hide_unless(path, hidden_target, hidden_parent, |document_id| {
             self.file_discoverable(access_token, document_id)
+        })
+    }
+
+    fn hide_unless(
+        &self,
+        path: &str,
+        hidden_target: StatusCode,
+        hidden_parent: StatusCode,
+        is_discoverable: impl Fn(u32) -> bool,
+    ) -> crate::Result<()> {
+        let mut current = Some(path);
+        let mut status = hidden_target;
+        while let Some(path) = current {
+            if let Some(resource) = self.by_path(path) {
+                return if is_discoverable(resource.document_id()) {
+                    Ok(())
+                } else {
+                    Err(DavError::Code(status))
+                };
+            }
+            status = hidden_parent;
+            current = path.rsplit_once('/').map(|(parent, _)| parent);
+        }
+        Ok(())
+    }
+
+    fn stored_parent_id(
+        &self,
+        access_token: &AccessToken,
+        is_member: bool,
+        parent_id: Option<u32>,
+        acl: Acl,
+    ) -> crate::Result<u32> {
+        match parent_id {
+            Some(parent_id)
+                if is_member || self.file_acl(access_token, parent_id).contains(acl) =>
+            {
+                Ok(parent_id + 1)
+            }
+            None if is_member => Ok(0),
+            _ => Err(DavError::Code(StatusCode::FORBIDDEN)),
+        }
+    }
+
+    fn subtree_height(&self, root: DavResourcePath<'_>, depth: usize) -> usize {
+        if depth == 0 {
+            return 0;
+        }
+        let base = root.path().split('/').count();
+        self.subtree_of(root.document_id(), root.path())
+            .map(|resource| resource.path().split('/').count().saturating_sub(base))
+            .max()
+            .unwrap_or_default()
+            .min(depth)
+    }
+}
+
+impl DavRequest<'_> {
+    pub(super) fn new_file_name(&self, path: &str) -> crate::Result<String> {
+        let name = file_name_from_uri(self.headers.uri)?;
+        if path.split('/').count() > MAX_FILE_NODE_DEPTH {
+            return Err(DavError::Code(StatusCode::FORBIDDEN));
+        }
+        Ok(name)
+    }
+
+    pub(crate) async fn file_tree<'x>(
+        &'x self,
+        account_id: u32,
+        resources: &'x GroupwareResources,
+    ) -> trc::Result<FileTree<'x>> {
+        Ok(FileTree::new(
+            self.server,
+            self.access_token,
+            account_id,
+            self.changed_by(account_id).await?,
+            resources,
+            FileTreeOptions {
+                remove_children: true,
+                replace_over_limit: true,
+                ..Default::default()
+            },
+        ))
+    }
+}
+
+impl From<FileReject> for DavError {
+    fn from(reject: FileReject) -> Self {
+        let over_quota = |object: StorageQuota| {
+            DavError::Internal(
+                trc::LimitEvent::Quota
+                    .into_err()
+                    .ctx(trc::Key::ObjectType, object.as_str()),
+            )
+        };
+        DavError::Code(match reject {
+            FileReject::DiskQuota(event) => return DavError::Internal(event.into_err()),
+            FileReject::TooManyFiles => return over_quota(StorageQuota::MaxFiles),
+            FileReject::TooManyFolders => return over_quota(StorageQuota::MaxFolders),
+            FileReject::NotFound => StatusCode::NOT_FOUND,
+            FileReject::NotPermitted
+            | FileReject::MoveNotAllowed
+            | FileReject::RootNotAllowed
+            | FileReject::HasRole
+            | FileReject::TooDeep
+            | FileReject::CopyHasSameNames => StatusCode::FORBIDDEN,
+            FileReject::InvalidName(_) => StatusCode::BAD_REQUEST,
+            FileReject::Destroyed
+            | FileReject::ParentNotFound
+            | FileReject::ParentDestroyed
+            | FileReject::ParentCycle
+            | FileReject::ReplacesSource
+            | FileReject::Exists(_)
+            | FileReject::ReplacesModified(_)
+            | FileReject::HasChildren => StatusCode::CONFLICT,
         })
     }
 }
 
-fn hide_unless(
-    resources: &GroupwareResources,
-    path: &str,
-    hidden_target: StatusCode,
-    hidden_parent: StatusCode,
-    is_discoverable: impl Fn(u32) -> bool,
-) -> crate::Result<()> {
-    let mut current = Some(path);
-    let mut status = hidden_target;
-    while let Some(path) = current {
-        if let Some(resource) = resources.by_path(path) {
-            return if is_discoverable(resource.document_id()) {
-                Ok(())
-            } else {
-                Err(DavError::Code(status))
-            };
-        }
-        status = hidden_parent;
-        current = path.rsplit_once('/').map(|(parent, _)| parent);
+impl FileResourcePath for DavResourcePath<'_> {
+    fn is_symlink(&self) -> bool {
+        self.resource.file_kind() == Some(FILE_KIND_SYMLINK)
     }
-    Ok(())
+}
+
+impl FileETag for ArchivedFileNode {
+    fn file_etag(&self) -> String {
+        quoted_etag(self.etag.to_native().into())
+    }
 }
 
 pub(crate) fn file_name_from_uri(uri: &str) -> crate::Result<String> {
@@ -231,32 +332,6 @@ pub(crate) fn file_name_from_uri(uri: &str) -> crate::Result<String> {
     })
 }
 
-pub(crate) fn file_etag(node: &ArchivedFileNode) -> String {
-    quoted_etag(node.etag.to_native().into())
-}
-
-pub(crate) fn is_symlink(resource: &DavResourcePath<'_>) -> bool {
-    resource.resource.file_kind() == Some(FILE_KIND_SYMLINK)
-}
-
-pub(crate) fn validate_file_parent_acl(
-    resources: &GroupwareResources,
-    access_token: &AccessToken,
-    is_member: bool,
-    parent_id: Option<u32>,
-    acl: Acl,
-) -> crate::Result<u32> {
-    match parent_id {
-        Some(parent_id)
-            if is_member || resources.file_acl(access_token, parent_id).contains(acl) =>
-        {
-            Ok(parent_id + 1)
-        }
-        None if is_member => Ok(0),
-        _ => Err(DavError::Code(StatusCode::FORBIDDEN)),
-    }
-}
-
 impl FromDavResource for u32 {
     fn from_dav_resource(item: DavResourcePath) -> Self {
         item.document_id()
@@ -267,7 +342,6 @@ impl FromDavResource for FileItemId {
     fn from_dav_resource(item: DavResourcePath) -> Self {
         FileItemId {
             document_id: item.document_id(),
-            parent_id: item.parent_id(),
             is_container: item.is_container(),
         }
     }

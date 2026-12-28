@@ -8,9 +8,9 @@ use super::{
     early_reply::NewMeeting,
     event_files::{FilesError, StagedFiles},
     load::{MAX_DECODED, convert_error, convert_options},
-    meeting_copy::{Replaced, replaced_attendee_item},
+    meeting_copy::{Replaced, kept_occurrences, replaced_attendee_item},
     object_row::is_category,
-    save::{SaveMode, SaveTarget, Saved},
+    save::{MarkSource, SaveMode, SaveTarget, Saved},
 };
 use crate::{
     access::{WriteOp, allows_write},
@@ -38,12 +38,13 @@ use exchange_proto::{
     convert::{
         BlobLimits,
         blob::TaskRecur,
-        context::ConvertOptions,
+        context::{ConvertOptions, NoDirectory},
         ical::{
             AttachError, KeptLimits, MeetingAnswers, drop_unscheduled_event_draft,
-            has_unmapped_task_recurrence, is_meeting_attendee, is_received_copy, meeting_uid,
-            patch_event_from_message, patch_task_from_message, recipients_changed,
-            set_attendees_from_recipients,
+            eas::MeetingRevision, event_to_message, has_unmapped_task_recurrence,
+            is_meeting_attendee, is_received_copy, keep_own_changes, keep_stored_marks,
+            meeting_uid, patch_event_from_message, patch_task_from_message, recipients_changed,
+            set_attendees_from_recipients, stored_marks,
         },
         mime::{BodySource, source_html, source_text},
         model::{AttachData, MessageContent, PropBag as ContentBag},
@@ -61,14 +62,21 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{
-        EventCreate, EventWrite, EventWriteError, EventWriter, ItipMode, UidChange,
-        assert_unique_uid,
+    calendar::{
+        event::{
+            validate::EventUids,
+            writer::{
+                AttendeeLimit, CreateOptions, EventCreate, EventWrite, EventWriteError,
+                EventWriter, ItipMode, ReplacedEvent, UidChange,
+            },
+        },
+        privacy::EventViewer,
     },
     contact::{
         ContactCardContent,
-        write::{CardCreate, CardWriteError, CardWriter},
+        writer::{CardCreate, CardWriteError, CardWriter},
     },
+    write::WriteContext,
 };
 use jiff::Timestamp;
 use std::borrow::Cow;
@@ -166,10 +174,10 @@ impl CalendarItem {
         }
     }
 
-    fn skeleton(self, uid: &str) -> ICalendar {
+    fn skeleton(self, uid: &str, stamp: Timestamp) -> ICalendar {
         match self {
-            CalendarItem::Event => new_event(uid, Timestamp::now()),
-            CalendarItem::Task => new_todo(uid, Timestamp::now()),
+            CalendarItem::Event => new_event(uid, stamp),
+            CalendarItem::Task => new_todo(uid, stamp),
         }
     }
 
@@ -586,43 +594,90 @@ impl RopContext<'_, '_> {
             .account_info(account_id)
             .await
             .caused_by(trc::location!())?;
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server,
             access_token: self.request.access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         let organizer = account_info.addresses().first().map_or("", String::as_str);
         let files =
             StagedFiles::of(&content, server.core.groupware.max_ical_size).map_err(files_error)?;
         let Some(base) = target.base else {
             let occurrence_files = files.check_occurrences(&content, None);
             let uid = uid.unwrap_or_else(|| item.uid(&content.props));
-            let mut ical = item.skeleton(&uid);
-            item.patch(&mut ical, &content.props, &opts, zone)?;
-            let changes = created_body_changes(&content.props)?;
-            if !changes.is_empty() {
-                item.patch(&mut ical, &changes, &opts, zone)?;
+            let revision = MeetingRevision::of(&content.props);
+            let held = target
+                .collector
+                .filter(|_| item == CalendarItem::Event)
+                .and_then(|collector| self.kept_series(collector))
+                .and_then(|series| series.meeting(&uid))
+                .cloned();
+            let stored = held
+                .as_ref()
+                .map(|held| event_to_message(held, None, &NoDirectory, &opts))
+                .transpose()
+                .map_err(convert_error)?;
+            let mut restored = false;
+            let mut answers = MeetingAnswers::of(&content, &content.props);
+            if let Some(held) = &held {
+                let counted = answers.counted(held, &content, account_info.addresses());
+                restored = counted != answers;
+                answers = counted;
             }
-            files.apply(&mut ical).map_err(attach_error)?;
-            if item == CalendarItem::Event {
-                let resolver =
-                    DirectoryResolver::for_content(server, self.request.access_token, &content)
+            let mut held_occurrences = None;
+            let mut ical = match (held, &stored) {
+                (Some(mut held), Some(stored))
+                    if revision.is_older_than(MeetingRevision::of(&stored.props)) =>
+                {
+                    let mut changes = content.props.clone();
+                    keep_own_changes(&mut changes);
+                    keep_stored_marks(&mut changes, &content.props, &stored.props);
+                    item.patch(&mut held, &changes, &opts, zone)?;
+                    restored = true;
+                    held
+                }
+                (held, stored) => {
+                    held_occurrences = held.and_then(|held| kept_occurrences(&writer, &held));
+                    let stamp = Timestamp::from_second(revision.stamp)
+                        .ok()
+                        .filter(|_| revision.stamp != 0 && is_meeting_attendee(&content.props))
+                        .unwrap_or_else(Timestamp::now);
+                    let mut ical = item.skeleton(&uid, stamp);
+                    item.patch(&mut ical, &content.props, &opts, zone)?;
+                    let changes = created_body_changes(&content.props)?;
+                    if !changes.is_empty() {
+                        item.patch(&mut ical, &changes, &opts, zone)?;
+                    }
+                    files.apply(&mut ical).map_err(attach_error)?;
+                    if item == CalendarItem::Event {
+                        let resolver = DirectoryResolver::for_content(
+                            server,
+                            self.request.access_token,
+                            &content,
+                        )
                         .await?;
-                set_attendees_from_recipients(&mut ical, &content, organizer, &resolver)
-                    .map_err(convert_error)?;
-            }
+                        set_attendees_from_recipients(&mut ical, &content, organizer, &resolver)
+                            .map_err(convert_error)?;
+                    }
+                    if let Some(stored) = stored {
+                        let marks = stored_marks(&stored.props);
+                        restored |= !marks.is_empty();
+                        item.patch(&mut ical, &marks, &opts, zone)?;
+                    }
+                    ical
+                }
+            };
             let new = writer
                 .prepare_create(calendar, &ical)
                 .await
                 .map_err(event_error)?;
-            let replaced = match assert_unique_uid(
-                &resources,
-                self.request.access_token,
-                account_id,
+            let replaced = match resources.assert_unique_event_uid(
                 calendar,
-                Some(&uid),
+                &uid,
+                EventViewer::of(self.request.access_token, account_id),
+                None,
             ) {
                 Ok(()) => None,
                 Err(EventWriteError::UidConflict { .. })
@@ -644,19 +699,18 @@ impl RopContext<'_, '_> {
                 )),
                 Err(err) => return Err(event_error(err)),
             };
-            let mut restored = false;
             if item == CalendarItem::Event {
                 let limits = &server.core.groupware;
-                let mut answers = MeetingAnswers::of(&content, &content.props);
-                let kept = match (&replaced, target.collector) {
-                    (Some((replaced, _)), _) => replaced.occurrences.as_ref(),
-                    (None, Some(collector)) => self
+                let kept = match (&replaced, &held_occurrences, target.collector) {
+                    (Some((replaced, _)), _, _) => replaced.occurrences.as_ref(),
+                    (None, Some(held), _) => Some(held),
+                    (None, None, Some(collector)) => self
                         .kept_series(collector)
                         .and_then(|series| series.get(&uid)),
-                    (None, None) => None,
+                    (None, None, None) => None,
                 };
                 if let Some(kept) = kept {
-                    restored = kept.restore(
+                    restored |= kept.restore(
                         &mut ical,
                         &mut answers,
                         account_info.addresses(),
@@ -686,15 +740,21 @@ impl RopContext<'_, '_> {
                 size: Some(size),
                 itip: ItipMode::Suppress,
             };
-            let written = match replaced {
-                None => writer.create(new, input).await,
-                Some((Replaced { deletion, .. }, path)) => {
-                    writer
-                        .create_replacing(new, input, deletion, Some(path))
-                        .await
-                }
-            }
-            .map_err(event_error)?;
+            let written = writer
+                .create_with(
+                    new,
+                    input,
+                    CreateOptions {
+                        replaced: replaced.map(|(Replaced { deletion, .. }, path)| ReplacedEvent {
+                            deletion,
+                            path: Some(path),
+                        }),
+                        attendee_limit: AttendeeLimit::Ignored,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(event_error)?;
             if let Some(series) = target
                 .collector
                 .and_then(|collector| self.kept_series(collector))
@@ -740,13 +800,26 @@ impl RopContext<'_, '_> {
         if let Some(html) = html_change(&content.props, |key| changes.get_any(key).is_some())? {
             changes.set(PropKey::tag(tags::HTML.id()), html);
         }
+        let answers = (item == CalendarItem::Event).then(|| MeetingAnswers::of(&content, &changes));
+        let attendee = is_meeting_attendee(&stored.props);
+        let unseen = item == CalendarItem::Event && target.unseen && attendee;
+        let older = unseen
+            && MeetingRevision::of(&content.props)
+                .is_older_than(MeetingRevision::of(&stored.props));
+        if older {
+            keep_own_changes(&mut changes);
+        }
+        let restored = (item == CalendarItem::Event
+            && (unseen || target.marks == MarkSource::Stored)
+            && keep_stored_marks(&mut changes, &content.props, &stored.props))
+            || older;
         let adopted_uid = (item == CalendarItem::Event)
             .then(|| meeting_uid(&changes))
             .flatten()
             .filter(|uid| meeting_uid(&stored.props).as_ref() != Some(uid))
             .map(Cow::into_owned);
         let resolver = match (item, &edited.touched) {
-            (CalendarItem::Event, Touched::Recipients(_) | Touched::Structure) => Some(
+            (CalendarItem::Event, Touched::Recipients(_) | Touched::Structure) if !older => Some(
                 DirectoryResolver::for_content(server, self.request.access_token, &content).await?,
             ),
             _ => None,
@@ -754,20 +827,22 @@ impl RopContext<'_, '_> {
         let attendees = resolver.as_ref().filter(|resolver| {
             recipients_changed(&content.recipients, &stored.recipients, *resolver)
         });
-        if !is_meeting_attendee(&stored.props) {
+        if !attendee {
             files
                 .check_occurrences(&content, Some(&stored))
                 .map_err(files_error)?;
         }
-        let files_changed = files.changed_from(&stored);
-        let answers = (item == CalendarItem::Event).then(|| MeetingAnswers::of(&content, &changes));
+        let files_changed = !older && files.changed_from(&stored);
         let answered = answers
             .as_ref()
             .is_some_and(|answers| answers.adds_to(&stored));
         drop(stored);
         if changes.is_empty() && attendees.is_none() && !files_changed && !answered {
             let change = self.loaded_for(message).and_then(|loaded| loaded.change);
-            return Ok(Written::unchanged(base, current, change));
+            return Ok(Written {
+                restored,
+                ..Written::unchanged(base, current, change)
+            });
         }
         for _ in 0..MAX_SAVE_ATTEMPTS {
             let edit = EventEdit::open(&writer, calendar, base.id)
@@ -789,6 +864,10 @@ impl RopContext<'_, '_> {
             if item == CalendarItem::Task && has_unmapped_task_recurrence(&ical) {
                 return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
             }
+            let counted = answers
+                .as_ref()
+                .filter(|_| unseen)
+                .map(|answers| answers.counted(&ical, &content, account_info.addresses()));
             item.patch(&mut ical, &changes, &opts, zone)?;
             if files_changed {
                 files.apply(&mut ical).map_err(attach_error)?;
@@ -800,7 +879,7 @@ impl RopContext<'_, '_> {
                 set_attendees_from_recipients(&mut ical, &content, organizer, resolver)
                     .map_err(convert_error)?;
             }
-            if let Some(answers) = &answers {
+            if let Some(answers) = counted.as_ref().or(answers.as_ref()) {
                 answers.record(
                     &mut ical,
                     account_info.addresses(),
@@ -820,11 +899,16 @@ impl RopContext<'_, '_> {
                         id: base,
                         origin: etag_origin(&written.etag),
                         change: written.change_id,
-                        restored: false,
+                        restored,
                         unchanged: false,
                     });
                 }
-                Ok(EventWrite::Unchanged) => return Ok(Written::unchanged(base, etag, change)),
+                Ok(EventWrite::Unchanged) => {
+                    return Ok(Written {
+                        restored,
+                        ..Written::unchanged(base, etag, change)
+                    });
+                }
                 Err(EventWriteError::UidChanged(_)) => {
                     return Err(RopError::Code(ErrorCode::NOT_SUPPORTED));
                 }

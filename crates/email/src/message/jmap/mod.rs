@@ -157,7 +157,7 @@ impl<'a, 'p> EmailRender<'a, 'p> {
     pub fn value(&self, property: &EmailProperty) -> Option<JmapValue<'a>> {
         let envelope = self.root.envelope();
         Some(match property {
-            EmailProperty::BlobId => Value::Element(EmailValue::BlobId(self.blob_id.clone())),
+            EmailProperty::BlobId => Value::Element(self.blob_id.clone().into()),
             EmailProperty::Preview => Value::Str(Cow::Borrowed(
                 self.meta.stored_preview().unwrap_or_default(),
             )),

@@ -11,11 +11,11 @@ use crate::{
         availability::{BusyLevel, ComponentBusy, PrincipalRole},
         expand::MAX_UTC_OFFSET,
         identity::CalendarAddresses,
-        itip::ItipIngestError,
     },
+    is_same_mailbox,
     scheduling::{
-        ItipError, ItipMessage, busy_status::adopt_intended_status, event_update::itip_update,
-        recipient::RecipientPolicy,
+        ItipError, ItipMessage, busy_status::CdoStatus, ingest::ItipIngestError,
+        recipient::RecipientPolicy, sender::ItipSender,
     },
 };
 use calcard::{
@@ -42,6 +42,8 @@ use types::{
     field::CalendarEventField,
 };
 
+pub const BOOKING_UID_PREFIX: &str = "stalwart-booking-";
+pub const SESSION_UID_PREFIX: &str = "stalwart-booking-g";
 const BOOKING_LOCK_EXPIRY_SECS: u64 = 30;
 const BOOKING_LOCK_ATTEMPTS: u32 = 20;
 const BOOKING_LOCK_RETRY_MS: RangeInclusive<u64> = 100..=500;
@@ -174,13 +176,13 @@ impl ResourceBookingHandler for Server {
             Err(decline) => Some(decline),
         };
 
-        apply_booking_decision(ical, account_info.addresses(), decision);
-        match itip_update(
-            ical,
-            &data.event,
+        ical.apply_booking_decision(account_info.addresses(), decision);
+        match ItipSender::new(
             account_info.addresses(),
             RecipientPolicy::new(&self.core.groupware, 0),
-        ) {
+        )
+        .update(ical, &data.event)
+        {
             Ok(messages) => Ok(messages.into_iter().next().map(|mut reply| {
                 if let Some(decline) = decision {
                     decline.set_request_status(&mut reply.message);
@@ -476,51 +478,51 @@ impl BookingDecline {
     }
 }
 
-pub fn apply_booking_decision(
-    ical: &mut ICalendar,
-    addresses: &[String],
-    decision: Option<BookingDecline>,
-) {
-    let part_stat = if decision.is_some() {
-        ICalendarParticipationStatus::Declined
-    } else {
-        ICalendarParticipationStatus::Accepted
-    };
-    for component in ical
-        .components
-        .iter_mut()
-        .filter(|component| component.component_type.is_scheduling_object())
-    {
-        component
-            .entries
-            .retain(|entry| entry.name != ICalendarProperty::Transp);
-        if decision.is_some() {
-            component.entries.push(ICalendarEntry {
-                name: ICalendarProperty::Transp,
-                params: vec![],
-                values: [ICalendarValue::Transparency(
-                    ICalendarTransparency::Transparent,
-                )]
-                .into(),
-            });
-        } else {
-            adopt_intended_status(&mut component.entries);
-        }
+trait BookedCalendar {
+    fn apply_booking_decision(&mut self, addresses: &[String], decision: Option<BookingDecline>);
+}
 
-        for entry in component.entries.iter_mut().filter(|entry| {
-            entry.name == ICalendarProperty::Attendee
-                && entry.calendar_address().is_some_and(|address| {
-                    addresses
-                        .iter()
-                        .any(|own| own.eq_ignore_ascii_case(address))
-                })
-        }) {
-            entry
-                .params
-                .retain(|param| param.name != ICalendarParameterName::Partstat);
-            entry
-                .params
-                .push(ICalendarParameter::partstat(part_stat.clone()));
+impl BookedCalendar for ICalendar {
+    fn apply_booking_decision(&mut self, addresses: &[String], decision: Option<BookingDecline>) {
+        let part_stat = if decision.is_some() {
+            ICalendarParticipationStatus::Declined
+        } else {
+            ICalendarParticipationStatus::Accepted
+        };
+        for component in self
+            .components
+            .iter_mut()
+            .filter(|component| component.component_type.is_scheduling_object())
+        {
+            component
+                .entries
+                .retain(|entry| entry.name != ICalendarProperty::Transp);
+            if decision.is_some() {
+                component.entries.push(ICalendarEntry {
+                    name: ICalendarProperty::Transp,
+                    params: vec![],
+                    values: [ICalendarValue::Transparency(
+                        ICalendarTransparency::Transparent,
+                    )]
+                    .into(),
+                });
+            } else {
+                CdoStatus::adopt_intended(&mut component.entries);
+            }
+
+            for entry in component.entries.iter_mut().filter(|entry| {
+                entry.name == ICalendarProperty::Attendee
+                    && entry.calendar_address().is_some_and(|address| {
+                        addresses.iter().any(|own| is_same_mailbox(address, own))
+                    })
+            }) {
+                entry
+                    .params
+                    .retain(|param| param.name != ICalendarParameterName::Partstat);
+                entry
+                    .params
+                    .push(ICalendarParameter::partstat(part_stat.clone()));
+            }
         }
     }
 }

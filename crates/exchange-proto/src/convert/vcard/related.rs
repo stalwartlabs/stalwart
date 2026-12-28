@@ -10,7 +10,7 @@ use calcard::vcard::{
     VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
     VCardType, VCardValue, VCardValueType, VCardVersion,
 };
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
     patch::uri_scheme,
@@ -150,7 +150,7 @@ impl Dialect {
     }
 
     fn entry(&mut self, relation: Relation, name: String) -> (VCardEntry, Option<VCardEntry>) {
-        let values = smallvec![VCardValue::Text(name)];
+        let values = SmallVec::from([VCardValue::Text(name)]);
         match self {
             Dialect::Rfc => (
                 VCardEntry {
@@ -172,7 +172,7 @@ impl Dialect {
                     group: Some(group.clone()),
                     name: VCardProperty::Other(LABEL_PROPERTY.into()),
                     params: Vec::new(),
-                    values: smallvec![VCardValue::Text(relation.label().into())],
+                    values: SmallVec::from([VCardValue::Text(relation.label().into())]),
                 };
                 (
                     VCardEntry {
@@ -353,8 +353,8 @@ pub(super) fn remove_relation(
 }
 
 pub(super) fn rewrite_children(card: &mut VCard, names: Vec<String>, removed: &mut Vec<usize>) {
-    let mut slots: SmallVec<[usize; 4]> = SmallVec::new();
-    let mut sources: SmallVec<[Source; 4]> = smallvec![Source::New; names.len()];
+    let mut slots: SmallVec<usize, 4> = SmallVec::new();
+    let mut sources: SmallVec<Source, 4> = smallvec::from_elem(Source::New, names.len());
     {
         let entries = &card.entries;
         let labels = Labels::new(entries);
@@ -369,9 +369,9 @@ pub(super) fn rewrite_children(card: &mut VCard, names: Vec<String>, removed: &m
                 _ => {}
             }
         }
-        let mut used: SmallVec<[bool; 4]> = smallvec![false; slots.len()];
+        let mut used: SmallVec<bool, 4> = smallvec::from_elem(false, slots.len());
         if !slots.is_empty() && !names.is_empty() {
-            let values: SmallVec<[Option<&str>; 4]> = slots
+            let values: SmallVec<Option<&str>, 4> = slots
                 .iter()
                 .map(|index| {
                     entries
@@ -412,7 +412,7 @@ pub(super) fn rewrite_children(card: &mut VCard, names: Vec<String>, removed: &m
         Dialect::Rfc
     };
     let entries = &mut card.entries;
-    let mut pool: SmallVec<[Option<VCardEntry>; 4]> = slots
+    let mut pool: SmallVec<Option<VCardEntry>, 4> = slots
         .iter()
         .map(|index| {
             entries
@@ -441,7 +441,7 @@ pub(super) fn rewrite_children(card: &mut VCard, names: Vec<String>, removed: &m
         };
         let (entry, label) = match reused {
             Some(mut entry) => {
-                entry.values = smallvec![VCardValue::Text(name)];
+                entry.values = SmallVec::from([VCardValue::Text(name)]);
                 mark_text(&mut entry);
                 (entry, None)
             }
@@ -465,7 +465,7 @@ fn reuse_by_name(
     if !sources.iter().any(|source| matches!(source, Source::New)) {
         return;
     }
-    let mut order: SmallVec<[(&str, usize); 4]> = values
+    let mut order: SmallVec<(&str, usize), 4> = values
         .iter()
         .zip(used.iter())
         .enumerate()
@@ -477,7 +477,7 @@ fn reuse_by_name(
         return;
     }
     order.sort_unstable_by(|(a, first), (b, second)| cmp(a, b).then(first.cmp(second)));
-    let mut consumed: SmallVec<[usize; 4]> = smallvec![0; order.len()];
+    let mut consumed: SmallVec<usize, 4> = smallvec::from_elem(0, order.len());
     for (name, source) in names.iter().zip(sources.iter_mut()) {
         if !matches!(source, Source::New) {
             continue;

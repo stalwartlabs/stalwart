@@ -132,7 +132,7 @@ impl SpamFilterContext<'_> {
             let mut has_link_to_img = false;
             let mut has_large_img = false;
             let mut last_href: Option<Href> = None;
-            let mut html_img_words = 0;
+            let mut html_img_words = 0u64;
             let mut in_head: i32 = 0;
             let mut in_body: i32 = 0;
 
@@ -197,8 +197,8 @@ impl SpamFilterContext<'_> {
                             }
                         }
                         IMG if is_body_part => {
-                            let mut img_width = 800;
-                            let mut img_height = 600;
+                            let mut img_width = 800u64;
+                            let mut img_height = 600u64;
                             let mut has_dimension = false;
 
                             for (attr, value) in attributes {
@@ -230,7 +230,7 @@ impl SpamFilterContext<'_> {
                                     };
                                     if let Some(pct) = value.strip_suffix('%') {
                                         if let Ok(pct) = pct.trim().parse::<u64>() {
-                                            *dimension = (*dimension * pct) / 100;
+                                            *dimension = dimension.saturating_mul(pct) / 100;
                                         }
                                     } else if let Ok(value) = value.parse::<u64>() {
                                         *dimension = value;
@@ -238,7 +238,7 @@ impl SpamFilterContext<'_> {
                                     }
                                 }
                             }
-                            let dimensions = img_width + img_height;
+                            let dimensions = img_width.saturating_add(img_height);
 
                             if last_href.is_some() {
                                 if dimensions >= 210 {
@@ -258,7 +258,7 @@ impl SpamFilterContext<'_> {
 
                             if dimensions > 100 {
                                 // We assume that a single picture 100x200 contains approx 3 words of text
-                                html_img_words += dimensions / 100;
+                                html_img_words = html_img_words.saturating_add(dimensions / 100);
                             }
                         }
                         META => {

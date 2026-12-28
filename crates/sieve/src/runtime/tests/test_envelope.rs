@@ -17,7 +17,7 @@ use crate::{
 use mail_parser::DateTime;
 use smallvec::SmallVec;
 
-type EnvelopeList = SmallVec<[Envelope; 4]>;
+type EnvelopeList = SmallVec<Envelope, 4>;
 
 impl<'x> Context<'x> {
     pub(crate) fn test_envelope<H: Handler<'x>>(
@@ -26,7 +26,6 @@ impl<'x> Context<'x> {
         test: &ops::TestEnvelope,
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
-        let key_list = self.eval_keys(script, test.key_list)?;
         let envelope_list: EnvelopeList = script
             .recs(test.envelope_list)?
             .map(|rec| Envelope::from_code(rec.b))
@@ -37,20 +36,13 @@ impl<'x> Context<'x> {
 
         let result = match &match_type {
             MatchType::Is | MatchType::Contains | MatchType::Value(_) => {
+                let key_list = self.key_list(script, test.key_list)?;
                 self.find_envelopes(&envelope_list, address_part, test.zone, |value| {
-                    key_list.iter().any(|key| match &match_type {
-                        MatchType::Is => comparator.is(&value, &key.value),
-                        MatchType::Contains => {
-                            comparator.contains(value, key.value.to_string().as_ref())
-                        }
-                        MatchType::Value(rel_match) => {
-                            comparator.relational(rel_match, &value, &key.value)
-                        }
-                        _ => false,
-                    })
+                    key_list.any_compares(&comparator, &match_type, value)
                 })
             }
             MatchType::Matches(capture_positions) | MatchType::Regex(capture_positions) => {
+                let key_list = self.eval_keys(script, test.key_list)?;
                 let mut captured_values = Vec::new();
                 let is_matches = matches!(&match_type, MatchType::Matches(_));
                 let to_lower = comparator.is_casemap();
@@ -90,12 +82,11 @@ impl<'x> Context<'x> {
                 if let Some(err) = error {
                     return Err(err);
                 }
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
                 result
             }
             MatchType::Count(rel_match) => {
+                let key_list = self.eval_keys(script, test.key_list)?;
                 let mut count: i64 = 0;
                 self.find_envelopes(&envelope_list, address_part, test.zone, |value| {
                     if !value.is_empty() {
@@ -109,6 +100,7 @@ impl<'x> Context<'x> {
                     .any(|key| rel_match.cmp(&Number::from(count), &key.value.to_number()))
             }
             MatchType::List => {
+                let key_list = self.eval_keys(script, test.key_list)?;
                 let mut values: Vec<&str> = Vec::new();
                 self.find_envelopes(&envelope_list, address_part, test.zone, |value| {
                     if !value.is_empty() && !values.contains(&value) {
@@ -118,7 +110,7 @@ impl<'x> Context<'x> {
                 });
 
                 if !values.is_empty() {
-                    let lists: SmallVec<[&str; 4]> = key_list
+                    let lists: SmallVec<&str, 4> = key_list
                         .iter()
                         .map(|key| self.intern_cow(key.value.clone().into_string()))
                         .collect();

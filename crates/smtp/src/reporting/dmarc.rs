@@ -13,7 +13,7 @@ use crate::{
             ReportItem, ReportScheduler, ReportWindow, read_dmarc_records, report_size_limit,
         },
         index::InternalReportIndex,
-        send::MtaReportSend,
+        send::{MtaReportSend, ReportType},
     },
 };
 use common::{
@@ -297,7 +297,7 @@ impl<T: SessionStream> Session<T> {
                                 rcpts.into_iter(),
                                 report,
                                 &config.sign,
-                                true,
+                                ReportType::Failure,
                                 self.data.session_id,
                             )
                             .await;
@@ -603,7 +603,7 @@ impl DmarcMessage {
                 self.rcpts.iter(),
                 self.message,
                 &server.core.smtp.report.dmarc_aggregate.sign,
-                false,
+                ReportType::DmarcAggregate,
                 span_id,
             )
             .await;

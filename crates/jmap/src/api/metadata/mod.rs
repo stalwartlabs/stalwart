@@ -13,7 +13,6 @@ mod patch;
 mod preload;
 mod prepared;
 mod query;
-mod reject;
 mod validate;
 mod violation;
 mod write;
@@ -25,14 +24,13 @@ mod writer;
 mod tests;
 
 pub use common::storage::metadata::MetadataContainers;
-pub use filter::{ResourceScope, filter_containers, flagged_documents};
+pub use filter::{MatchContainers, ResourceScope};
 pub use get::{MetadataDocuments, MetadataGet, MetadataValues};
 pub use object::ObjectMetadata;
-pub use patch::{MetadataPatches, is_empty_update};
-pub use preload::{MetadataPreload, PreloadedContainers};
+pub use patch::MetadataPatches;
+pub use preload::{MetadataCharge, MetadataPreload, PreloadedContainers};
 pub use prepared::PreparedMetadata;
 pub use query::{MetadataQuery, PrivateCandidates};
-pub use reject::reject_uncommitted;
 pub use validate::{MetadataAccess, ValidatedPatches};
 pub use write::MetadataUpdate;
 pub use writer::{MetadataTarget, MetadataWriter, NewMetadata};
@@ -40,18 +38,11 @@ pub use writer::{MetadataTarget, MetadataWriter, NewMetadata};
 use common::{
     auth::AccessToken, config::metadata::MetadataConfig, storage::metadata::MetadataViewer,
 };
-use jmap_proto::{
-    method::get::GetRequest,
-    object::{
-        JmapObject,
-        metadata::{MetadataProperty, MetadataRoot, MetadataSelection},
-    },
-    request::capability::{Capability, CapabilityIds},
-};
+use jmap_proto::object::metadata::MetadataRoot;
 use registry::schema::enums::Permission;
 use types::{
     collection::Collection,
-    metadata::{MetadataLimits, MetadataScope, Namespace},
+    metadata::{MetadataLimits, Namespace},
     type_state::DataType,
 };
 
@@ -135,43 +126,9 @@ impl MetadataSupport {
     pub fn is_supported(&self, namespace: &Namespace<'_>, root: MetadataRoot) -> bool {
         match namespace {
             Namespace::Registered(namespace) => {
-                namespace.is_writable()
-                    && namespace.supports(self.object.data_type(), metadata_scope(root))
+                namespace.is_writable() && namespace.supports(self.object.data_type(), root.into())
             }
             Namespace::Vendor(_) => self.vendor_namespaces,
         }
-    }
-}
-
-fn uses_metadata(using: CapabilityIds) -> bool {
-    using.contains(Capability::Metadata)
-}
-
-pub fn select_properties<T>(
-    request: &mut GetRequest<T>,
-    defaults: &[T::Property],
-    using: CapabilityIds,
-) -> trc::Result<(Vec<T::Property>, MetadataSelection)>
-where
-    T: JmapObject,
-    T::Property: MetadataProperty,
-{
-    if request.properties.is_none() {
-        let selection = if uses_metadata(using) {
-            MetadataSelection::all()
-        } else {
-            MetadataSelection::default()
-        };
-        Ok((request.unwrap_properties(defaults), selection))
-    } else {
-        let mut properties = request.unwrap_properties(defaults);
-        MetadataSelection::extract(&mut properties).map(|selection| (properties, selection))
-    }
-}
-
-fn metadata_scope(root: MetadataRoot) -> MetadataScope {
-    match root {
-        MetadataRoot::Shared => MetadataScope::Shared,
-        MetadataRoot::Private => MetadataScope::Private,
     }
 }

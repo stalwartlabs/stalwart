@@ -1444,6 +1444,45 @@ calendar.maybe:
   he-IL: אולי
   fa-IR: شاید
 
+calendar.busy:
+  en-US: Busy
+  es-ES: Ocupado
+  fr-FR: Occupé
+  de-DE: Belegt
+  it-IT: Occupato
+  pt-PT: Ocupado
+  nl-NL: Bezet
+  da-DK: Optaget
+  ca-ES: Ocupat
+  el-GR: Απασχολημένος
+  sv-SE: Upptagen
+  pl-PL: Zajęty
+  pt-BR: Ocupado
+  ru-RU: Занято
+  uk-UA: Зайнято
+  bg-BG: Зает
+  cs-CZ: Obsazeno
+  sk-SK: Obsadené
+  sl-SI: Zaseden
+  hr-HR: Zauzeto
+  lt-LT: Užimta
+  hu-HU: Foglalt
+  ro-RO: Ocupat
+  fi-FI: Varattu
+  nb-NO: Opptatt
+  tr-TR: Meşgul
+  zh-CN: 忙碌
+  zh-TW: 忙碌
+  ja-JP: 予定あり
+  ko-KR: 바쁨
+  th-TH: ไม่ว่าง
+  vi-VN: Bận
+  id-ID: Sibuk
+  hi-IN: व्यस्त
+  ar-SA: مشغول
+  he-IL: תפוס
+  fa-IR: مشغول
+
 calendar.imip_footer_1:
   en-US: You're receiving this e-mail as you're listed as a participant for this event.
   es-ES: Recibes este correo electrónico porque estás registrado como participante de este evento.

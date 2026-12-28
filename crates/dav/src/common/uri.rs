@@ -4,18 +4,18 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::{DavError, DavResourceName};
+use crate::{DavError, DavResourceName, request::DavRequest};
 use common::{
-    DavResourcePath, Server,
-    auth::AccessToken,
+    DavResourcePath, GroupwareResources,
+    auth::ChangedBy,
     storage::dav::{DavFileNameError, canonical_calcard_uri, canonical_dav_resource_uri},
 };
 use groupware::cache::GroupwareCache;
 use http_proto::request::decode_path_element;
 use hyper::StatusCode;
-use std::{borrow::Cow, fmt::Display};
+use std::{borrow::Cow, fmt::Display, sync::Arc};
 use trc::AddContext;
-use types::collection::Collection;
+use types::collection::{Collection, SyncCollection};
 
 #[derive(Debug)]
 pub(crate) struct UriResource<A, R> {
@@ -46,6 +46,16 @@ pub(crate) enum SyncToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SyncCursor(u128);
 
+impl SyncToken {
+    pub fn is_page(&self) -> bool {
+        !matches!(self, SyncToken::State(_))
+    }
+
+    pub fn to_urn(self) -> String {
+        Urn::Sync(self).to_string()
+    }
+}
+
 impl SyncCursor {
     const PARENT_BITS: u32 = 33;
     const DOCUMENT_BITS: u32 = 32;
@@ -75,62 +85,52 @@ impl SyncCursor {
 
 pub(crate) type UnresolvedUri<'x> = UriResource<Option<u32>, Option<&'x str>>;
 pub(crate) type OwnedUri<'x> = UriResource<u32, Option<&'x str>>;
-pub(crate) type DocumentUri = UriResource<u32, u32>;
 
-pub(crate) trait DavUriResource: Sync + Send {
-    fn parse_uri<'x>(
-        &self,
-        uri: &'x str,
-        error_status: StatusCode,
-    ) -> impl Future<Output = crate::Result<UnresolvedUri<'x>>> + Send;
+impl<'r> DavRequest<'r> {
+    pub(crate) async fn request_uri(&self) -> crate::Result<OwnedUri<'r>> {
+        self.validate_uri(self.headers.uri).await?.into_owned_uri()
+    }
 
-    fn validate_uri_with_status<'x>(
-        &self,
-        access_token: &AccessToken,
-        uri: &'x str,
-        error_status: StatusCode,
-    ) -> impl Future<Output = crate::Result<UnresolvedUri<'x>>> + Send;
-
-    fn validate_uri<'x>(
-        &self,
-        access_token: &AccessToken,
-        uri: &'x str,
-    ) -> impl Future<Output = crate::Result<UnresolvedUri<'x>>> + Send;
-
-    fn map_uri_resource(
-        &self,
-        access_token: &AccessToken,
-        uri: OwnedUri<'_>,
-    ) -> impl Future<Output = trc::Result<Option<DocumentUri>>> + Send;
-}
-
-impl DavUriResource for Server {
-    async fn validate_uri<'x>(
-        &self,
-        access_token: &AccessToken,
-        uri: &'x str,
-    ) -> crate::Result<UnresolvedUri<'x>> {
-        self.validate_uri_with_status(access_token, uri, StatusCode::NOT_FOUND)
+    pub(crate) async fn changed_by(&self, account_id: u32) -> trc::Result<ChangedBy> {
+        self.server
+            .charged_to(self.access_token.changed_by(), account_id)
             .await
     }
 
-    async fn validate_uri_with_status<'x>(
+    pub(crate) async fn groupware_resources(
         &self,
-        access_token: &AccessToken,
+        account_id: u32,
+        collection: SyncCollection,
+    ) -> trc::Result<Arc<GroupwareResources>> {
+        self.server
+            .fetch_groupware_resources(self.access_token.account_id(), account_id, collection)
+            .await
+            .caused_by(trc::location!())
+    }
+
+    pub(crate) async fn validate_uri<'x>(&self, uri: &'x str) -> crate::Result<UnresolvedUri<'x>> {
+        self.validate_uri_with_status(uri, StatusCode::NOT_FOUND)
+            .await
+    }
+
+    pub(crate) async fn validate_uri_with_status<'x>(
+        &self,
         uri: &'x str,
         error_status: StatusCode,
     ) -> crate::Result<UnresolvedUri<'x>> {
         let resource = self.parse_uri(uri, error_status).await?;
         if let Some(account_id) = resource.account_id
             && resource.collection != Collection::Principal
-            && !access_token.has_access(account_id, resource.collection)
+            && !self
+                .access_token
+                .has_access(account_id, resource.collection)
         {
             return Err(DavError::Code(StatusCode::FORBIDDEN));
         }
         Ok(resource)
     }
 
-    async fn parse_uri<'x>(
+    pub(crate) async fn parse_uri<'x>(
         &self,
         uri: &'x str,
         error_status: StatusCode,
@@ -153,58 +153,24 @@ impl DavUriResource for Server {
             resource: None,
         };
         if let Some(account) = uri_parts.next() {
-            // Parse account id
             let account_id = if let Some(account_id) = account.strip_prefix('_') {
                 account_id
                     .parse::<u32>()
                     .map_err(|_| DavError::Code(error_status))?
             } else {
                 let account = decode_path_element(account);
-                self.account_id_from_email(&account, false)
+                self.server
+                    .account_id_from_email(&account, false)
                     .await
                     .caused_by(trc::location!())?
                     .ok_or(DavError::Code(error_status))?
             };
 
-            // Obtain remaining path
             resource.account_id = Some(account_id);
             resource.resource = uri_parts.next();
         }
 
         Ok(resource)
-    }
-
-    async fn map_uri_resource(
-        &self,
-        access_token: &AccessToken,
-        uri: OwnedUri<'_>,
-    ) -> trc::Result<Option<DocumentUri>> {
-        if let Some(resource) = uri.resource {
-            if let Some(resource) = self
-                .fetch_groupware_resources(
-                    access_token.account_id(),
-                    uri.account_id,
-                    uri.collection.into(),
-                )
-                .await
-                .caused_by(trc::location!())?
-                .by_path(resource)
-            {
-                Ok(Some(DocumentUri {
-                    collection: if resource.is_container() {
-                        uri.collection
-                    } else {
-                        uri.collection.child_collection().unwrap_or(uri.collection)
-                    },
-                    account_id: uri.account_id,
-                    resource: resource.document_id(),
-                }))
-            } else {
-                Ok(None)
-            }
-        } else {
-            Ok(None)
-        }
     }
 }
 

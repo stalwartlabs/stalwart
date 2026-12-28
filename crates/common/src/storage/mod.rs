@@ -33,6 +33,7 @@ pub mod document;
 pub mod encryption;
 pub mod index;
 pub mod metadata;
+pub mod parent_ref;
 pub mod quota;
 pub mod search;
 pub mod state;
@@ -90,11 +91,6 @@ impl Server {
         &self.core.storage.metrics
     }
     // SPDX-SnippetEnd
-
-    #[inline(always)]
-    pub fn get_directory(&self, id: &u32) -> Option<&Arc<Directory>> {
-        self.core.storage.directories.get(id)
-    }
 
     #[inline(always)]
     pub fn get_default_directory(&self) -> Option<&Arc<Directory>> {

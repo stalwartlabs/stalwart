@@ -5,7 +5,11 @@
  */
 
 use crate::changes::state::StateManager;
-use common::{Server, auth::AccountCache, sharing::notification::ShareNotification};
+use common::{
+    Server,
+    auth::{AccountCache, RECOVERY_ADMIN_ID},
+    sharing::notification::ShareNotification,
+};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse},
     object::{
@@ -19,7 +23,7 @@ use jmap_proto::{
     types::{date::UTCDate, state::State},
 };
 use jmap_tools::{Key, Map, Value};
-use std::{sync::Arc, time::Duration};
+use std::{collections::hash_map::Entry, sync::Arc, time::Duration};
 use store::{
     Deserialize, IterateParams, LogKey, U64_LEN,
     ahash::{AHashMap, AHashSet},
@@ -62,7 +66,7 @@ impl ShareNotificationGet for Server {
         let mut min_id = u64::MAX;
         let mut max_id = 0u64;
 
-        let mut account_cache: AHashMap<u32, Arc<AccountCache>> = AHashMap::new();
+        let mut account_cache: AHashMap<u32, Option<Arc<AccountCache>>> = AHashMap::new();
 
         let (ids, not_found) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let has_ids = ids.is_some();
@@ -152,24 +156,22 @@ impl ShareNotificationGet for Server {
         }
 
         for (change_id, notification) in notifications {
-            let changed_by_account =
-                if let Some(account) = account_cache.get(&notification.changed_by) {
-                    account.clone()
-                } else {
-                    let account = if let Ok(account) = self.account(notification.changed_by).await {
-                        account
+            let changed_by = match account_cache.entry(notification.changed_by) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let account = if notification.changed_by == RECOVERY_ADMIN_ID {
+                        self.account(RECOVERY_ADMIN_ID).await.map(Some)
                     } else {
-                        continue;
-                    };
+                        self.try_account(notification.changed_by).await
+                    }
+                    .caused_by(trc::location!())?;
+                    entry.insert(account)
+                }
+            };
 
-                    account_cache.insert(notification.changed_by, account.clone());
-                    account
-                };
-
-            response.list.push(build_share_notification(
+            response.list.push(notification.into_jmap(
                 change_id,
-                notification,
-                &changed_by_account,
+                changed_by.as_deref(),
                 &properties,
             ));
         }
@@ -186,108 +188,120 @@ impl ShareNotificationGet for Server {
     }
 }
 
-fn build_share_notification(
-    id: u64,
-    mut notification: ShareNotification,
-    changed_by: &AccountCache,
-    properties: &[ShareNotificationProperty],
-) -> Value<'static, ShareNotificationProperty, ShareNotificationValue> {
-    let mut result = Map::with_capacity(properties.len());
-    for property in properties {
-        let value = match property {
-            ShareNotificationProperty::Id => Value::Element(ShareNotificationValue::Id(id.into())),
-            ShareNotificationProperty::Created => Value::Element(ShareNotificationValue::Date(
-                UTCDate::from_timestamp(SnowflakeIdGenerator::to_timestamp(id) as i64),
-            )),
-            ShareNotificationProperty::ChangedBy => Value::Object(Map::from(vec![
-                (
-                    Key::Property(ShareNotificationProperty::ChangedByPrincipalId),
-                    Value::Element(ShareNotificationValue::Id(notification.changed_by.into())),
-                ),
-                (
-                    Key::Property(ShareNotificationProperty::ChangedByName),
-                    Value::Str(
-                        changed_by
-                            .description()
-                            .unwrap_or(changed_by.name())
-                            .to_string()
-                            .into(),
-                    ),
-                ),
-                (
-                    Key::Property(ShareNotificationProperty::ChangedByEmail),
-                    Value::Str(changed_by.name().to_string().into()),
-                ),
-            ])),
-            ShareNotificationProperty::ObjectType => DataType::try_from(notification.object_type)
-                .ok()
-                .map(|typ| Value::Element(ShareNotificationValue::ObjectType(typ)))
-                .unwrap_or(Value::Null),
-            ShareNotificationProperty::ObjectAccountId => Value::Element(
-                ShareNotificationValue::Id(notification.object_account_id.into()),
-            ),
-            ShareNotificationProperty::ObjectId => {
-                Value::Element(ShareNotificationValue::Id(notification.object_id.into()))
-            }
-            ShareNotificationProperty::OldRights => {
-                map_rights(notification.object_type, notification.old_rights)
-            }
-            ShareNotificationProperty::NewRights => {
-                map_rights(notification.object_type, notification.new_rights)
-            }
-            ShareNotificationProperty::Name => {
-                Value::Str(std::mem::take(&mut notification.name).into())
-            }
-            _ => Value::Null,
-        };
+type NotificationValue = Value<'static, ShareNotificationProperty, ShareNotificationValue>;
 
-        result.insert_unchecked(property.clone(), value);
-    }
-
-    Value::Object(result)
+trait ShareNotificationObject {
+    fn into_jmap(
+        self,
+        id: u64,
+        changed_by: Option<&AccountCache>,
+        properties: &[ShareNotificationProperty],
+    ) -> NotificationValue;
 }
 
-fn map_rights(
-    object_type: Collection,
-    rights: Bitmap<Acl>,
-) -> Value<'static, ShareNotificationProperty, ShareNotificationValue> {
-    let mut obj = Map::with_capacity(3);
+impl ShareNotificationObject for ShareNotification {
+    fn into_jmap(
+        mut self,
+        id: u64,
+        changed_by: Option<&AccountCache>,
+        properties: &[ShareNotificationProperty],
+    ) -> NotificationValue {
+        let mut result = Map::with_capacity(properties.len());
+        for property in properties {
+            let value = match property {
+                ShareNotificationProperty::Id => {
+                    Value::Element(ShareNotificationValue::Id(id.into()))
+                }
+                ShareNotificationProperty::Created => Value::Element(ShareNotificationValue::Date(
+                    UTCDate::from_timestamp(SnowflakeIdGenerator::to_timestamp(id) as i64),
+                )),
+                ShareNotificationProperty::ChangedBy => Value::Object(Map::from(vec![
+                    (
+                        Key::Property(ShareNotificationProperty::ChangedByPrincipalId),
+                        changed_by.map_or(Value::Null, |_| {
+                            Value::Element(ShareNotificationValue::Id(self.changed_by.into()))
+                        }),
+                    ),
+                    (
+                        Key::Property(ShareNotificationProperty::ChangedByName),
+                        Value::Str(
+                            changed_by
+                                .map(|account| account.description().unwrap_or(account.name()))
+                                .unwrap_or_default()
+                                .to_string()
+                                .into(),
+                        ),
+                    ),
+                    (
+                        Key::Property(ShareNotificationProperty::ChangedByEmail),
+                        changed_by.map_or(Value::Null, |account| {
+                            Value::Str(account.name().to_string().into())
+                        }),
+                    ),
+                ])),
+                ShareNotificationProperty::ObjectType => DataType::try_from(self.object_type)
+                    .ok()
+                    .map(|typ| Value::Element(ShareNotificationValue::ObjectType(typ)))
+                    .unwrap_or(Value::Null),
+                ShareNotificationProperty::ObjectAccountId => {
+                    Value::Element(ShareNotificationValue::Id(self.object_account_id.into()))
+                }
+                ShareNotificationProperty::ObjectId => {
+                    Value::Element(ShareNotificationValue::Id(self.object_id.into()))
+                }
+                ShareNotificationProperty::OldRights => {
+                    self.object_type.rights_value(&self.old_rights)
+                }
+                ShareNotificationProperty::NewRights => {
+                    self.object_type.rights_value(&self.new_rights)
+                }
+                ShareNotificationProperty::Name => {
+                    Value::Str(std::mem::take(&mut self.name).into())
+                }
+                _ => Value::Null,
+            };
 
-    match object_type {
-        Collection::Calendar | Collection::CalendarEvent => {
-            for right in CalendarRight::all_rights() {
-                obj.insert_unchecked(
-                    Key::Borrowed(right.as_str()),
-                    Value::Bool(right.is_granted(&rights)),
-                );
-            }
+            result.insert_unchecked(property.clone(), value);
         }
-        Collection::AddressBook | Collection::ContactCard => {
-            for right in AddressBookRight::all_rights() {
-                obj.insert_unchecked(
-                    Key::Borrowed(right.as_str()),
-                    Value::Bool(right.is_granted(&rights)),
-                );
-            }
-        }
-        Collection::FileNode => {
-            for right in FileNodeRight::all_rights() {
-                obj.insert_unchecked(
-                    Key::Borrowed(right.as_str()),
-                    Value::Bool(right.is_granted(&rights)),
-                );
-            }
-        }
-        Collection::Mailbox | Collection::Email => {
-            for right in MailboxRight::all_rights() {
-                obj.insert_unchecked(
-                    Key::Borrowed(right.as_str()),
-                    Value::Bool(right.is_granted(&rights)),
-                );
-            }
-        }
-        _ => {}
+
+        Value::Object(result)
     }
+}
 
-    Value::Object(obj)
+trait CollectionRights {
+    fn rights_value(self, rights: &Bitmap<Acl>) -> NotificationValue;
+}
+
+impl CollectionRights for Collection {
+    fn rights_value(self, rights: &Bitmap<Acl>) -> NotificationValue {
+        match self {
+            Collection::Calendar | Collection::CalendarEvent => {
+                rights.granted(CalendarRight::as_str)
+            }
+            Collection::AddressBook | Collection::ContactCard => {
+                rights.granted(AddressBookRight::as_str)
+            }
+            Collection::FileNode => rights.granted(FileNodeRight::as_str),
+            Collection::Mailbox | Collection::Email => rights.granted(MailboxRight::as_str),
+            _ => Value::Object(Map::with_capacity(0)),
+        }
+    }
+}
+
+trait GrantedRights {
+    fn granted<R: JmapRight>(&self, name: impl Fn(&R) -> &'static str) -> NotificationValue;
+}
+
+impl GrantedRights for Bitmap<Acl> {
+    fn granted<R: JmapRight>(&self, name: impl Fn(&R) -> &'static str) -> NotificationValue {
+        let rights = R::all_rights();
+        let mut object = Map::with_capacity(rights.len());
+        for right in rights {
+            object.insert_unchecked(
+                Key::Borrowed(name(right)),
+                Value::Bool(right.is_granted(self)),
+            );
+        }
+        Value::Object(object)
+    }
 }

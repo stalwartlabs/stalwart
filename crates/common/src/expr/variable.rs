@@ -239,6 +239,13 @@ impl<'x> Variable<'x> {
         }
     }
 
+    pub fn any_item(self, matches: impl Fn(Variable<'_>) -> bool) -> bool {
+        match self {
+            Variable::Array(items) => items.iter().any(|item| matches(*item)),
+            item => matches(item),
+        }
+    }
+
     pub fn index(self, index: usize) -> Variable<'x> {
         match self {
             Variable::Array(l) => l.get(index).copied().unwrap_or_default(),

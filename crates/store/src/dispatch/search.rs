@@ -24,6 +24,26 @@ const DENSE_QUERY_FIXED_ROWS: f64 = 12_000.0;
 #[cfg(feature = "postgres")]
 const DENSE_QUERY_ROWS_PER_DOCUMENT: f64 = 0.011;
 
+macro_rules! dispatch_search {
+    ($target:expr, $store:ident => $call:expr, Store($internal:pat) => $internal_call:expr) => {
+        match $target {
+            #[cfg(feature = "postgres")]
+            SearchStore::PostgreSQL($store) => $call,
+            #[cfg(feature = "mysql")]
+            SearchStore::MySQL($store) => $call,
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
+            SearchStore::SQLReadReplica($store) => $call,
+            // SPDX-SnippetEnd
+            SearchStore::ElasticSearch($store) => $call,
+            SearchStore::MeiliSearch($store) => $call,
+            SearchStore::Store($internal) => $internal_call,
+        }
+    };
+}
+
 impl SearchStore {
     pub async fn query_account(&self, mut query: SearchQuery) -> trc::Result<Vec<u32>> {
         let comparators = std::mem::take(&mut query.comparators);
@@ -229,15 +249,9 @@ impl SearchStore {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            SearchStore::SQLReadReplica(store) => match store.primary_store() {
-                #[cfg(feature = "postgres")]
-                Store::PostgreSQL(store) => {
-                    store.filter_candidates(index, filters, candidates).await
-                }
-                #[cfg(feature = "mysql")]
-                Store::MySQL(store) => store.filter_candidates(index, filters, candidates).await,
-                _ => Err(trc::StoreEvent::NotSupported.into_err()),
-            },
+            SearchStore::SQLReadReplica(store) => {
+                store.filter_candidates(index, filters, candidates).await
+            }
             // SPDX-SnippetEnd
             _ => Err(trc::StoreEvent::NotSupported.into_err()),
         }
@@ -271,63 +285,33 @@ impl SearchStore {
         #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_search_query();
 
-        match self {
-            #[cfg(feature = "postgres")]
-            SearchStore::PostgreSQL(store) => store.query(query.index, &query.filters).await,
-            #[cfg(feature = "mysql")]
-            SearchStore::MySQL(store) => store.query(query.index, &query.filters).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            SearchStore::SQLReadReplica(store) => store.query(query.index, &query.filters).await,
-            // SPDX-SnippetEnd
-            SearchStore::Store(store) => store.query_global(query).await,
-            SearchStore::ElasticSearch(store) => store.query(query.index, &query.filters).await,
-            SearchStore::MeiliSearch(store) => store.query(query.index, &query.filters).await,
-        }
+        dispatch_search!(
+            self,
+            store => store.query(query.index, &query.filters).await,
+            Store(store) => store.query_global(query).await
+        )
     }
 
     pub async fn index(&self, documents: Vec<IndexDocument>) -> trc::Result<()> {
         #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_search_index();
 
-        match self {
-            #[cfg(feature = "postgres")]
-            SearchStore::PostgreSQL(store) => store.index(documents).await,
-            #[cfg(feature = "mysql")]
-            SearchStore::MySQL(store) => store.index(documents).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            SearchStore::SQLReadReplica(store) => store.index(documents).await,
-            // SPDX-SnippetEnd
-            SearchStore::ElasticSearch(store) => store.index(documents).await,
-            SearchStore::MeiliSearch(store) => store.index(documents).await,
-            SearchStore::Store(_) => unreachable!(),
-        }
+        dispatch_search!(
+            self,
+            store => store.index(documents).await,
+            Store(_) => unreachable!()
+        )
     }
 
     pub async fn unindex(&self, query: SearchQuery) -> trc::Result<u64> {
         #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_search_unindex();
 
-        match self {
-            #[cfg(feature = "postgres")]
-            SearchStore::PostgreSQL(store) => store.unindex(query).await,
-            #[cfg(feature = "mysql")]
-            SearchStore::MySQL(store) => store.unindex(query).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            SearchStore::SQLReadReplica(store) => store.unindex(query).await,
-            // SPDX-SnippetEnd
-            SearchStore::ElasticSearch(store) => store.unindex(query).await,
-            SearchStore::MeiliSearch(store) => store.unindex(query).await,
-            SearchStore::Store(_) => unreachable!(),
-        }
+        dispatch_search!(
+            self,
+            store => store.unindex(query).await,
+            Store(_) => unreachable!()
+        )
     }
 
     pub fn internal_fts(&self) -> Option<&Store> {
@@ -388,13 +372,7 @@ impl SearchStore {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            SearchStore::SQLReadReplica(store) => match store.primary_store() {
-                #[cfg(feature = "postgres")]
-                Store::PostgreSQL(primary) => primary.create_search_tables().await,
-                #[cfg(feature = "mysql")]
-                Store::MySQL(primary) => primary.create_search_tables().await,
-                _ => Ok(()),
-            },
+            SearchStore::SQLReadReplica(store) => store.create_search_tables().await,
             // SPDX-SnippetEnd
             SearchStore::Store(_) => Ok(()),
             SearchStore::ElasticSearch(store) => store.create_indexes().await,

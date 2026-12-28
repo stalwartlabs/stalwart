@@ -167,6 +167,15 @@ where
         }
     }
 
+    pub fn with_new_etag(mut self) -> Self {
+        let (GroupwareWrite::Full { meta, .. } | GroupwareWrite::MetaOnly(meta)) =
+            &mut self.changes;
+        let etags = (u64::from(self.current.meta().inner.etag()) << u32::BITS)
+            | u64::from(meta.etag_value());
+        meta.set_etag(content_hash(&etags.to_be_bytes()));
+        self
+    }
+
     pub fn etag(&self) -> String {
         format!("\"{}\"", self.changes.meta().etag_value())
     }

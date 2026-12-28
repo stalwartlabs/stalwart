@@ -55,6 +55,7 @@ impl Listener {
         // Spawn listeners
         for listener in self.listeners {
             let local_addr = listener.addr;
+            let is_wildcard = local_addr.ip().is_unspecified();
 
             // Obtain TCP options
             let opts = SocketOpts {
@@ -129,6 +130,13 @@ impl Listener {
                                 Ok((stream, remote_addr)) => {
                                     accept_backoff = ACCEPT_BACKOFF;
 
+                                    let local_addr = if is_wildcard {
+                                        stream.local_addr().map_or(local_addr, |addr| {
+                                            SocketAddr::new(addr.ip().to_canonical(), addr.port())
+                                        })
+                                    } else {
+                                        local_addr
+                                    };
                                     let server = inner.build_server();
                                     let enable_acme = (is_https && server.has_acme_tls_providers()).then(|| server.clone());
 

@@ -43,6 +43,7 @@ impl ShareNotificationQuery for Server {
         let mut to_change_id = u64::MAX;
         let mut collection = None;
         let mut object_type = None;
+        let mut matches_none = false;
 
         for cond in std::mem::take(&mut request.filter) {
             match cond {
@@ -61,6 +62,7 @@ impl ShareNotificationQuery for Server {
                     }
                     ShareNotificationFilter::ObjectType(typ) => {
                         collection = Collection::try_from(typ).ok();
+                        matches_none |= collection.is_none();
                     }
                     ShareNotificationFilter::ObjectAccountId(id) => {
                         object_type = Some(id.document_id());
@@ -91,7 +93,7 @@ impl ShareNotificationQuery for Server {
             }
         }
 
-        if from_change_id >= to_change_id {
+        if matches_none || from_change_id >= to_change_id {
             return QueryResponseBuilder::new(
                 0,
                 self.core.jmap.query_max_results,

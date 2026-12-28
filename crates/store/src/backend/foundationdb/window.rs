@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{MAX_VALUE_SIZE, assembly::ChunkedValueCollector};
+use super::{
+    MAX_VALUE_SIZE,
+    assembly::ChunkedValueCollector,
+    read::{ChunkedValue, Source, complete_value},
+};
 use fdb::{Bytes, KeyValue, RangeCursor, RangeOptions, RangePage, Snapshot, Transaction};
 use futures::{StreamExt, future::Either, stream::FuturesOrdered};
 use std::{
@@ -113,7 +117,8 @@ pub(super) async fn read_keys<'k>(
     trx: &mut Transaction<'_>,
     load: &WindowLoad,
     keys: impl IntoIterator<Item = (usize, &'k [u8])>,
-    mut cb: impl FnMut(usize, &[u8]),
+    whole_value_key: impl Fn(usize) -> Option<&'k [u8]>,
+    mut cb: impl FnMut(usize, ChunkedValue),
 ) -> fdb::Result<()> {
     let _slot = load.enter();
     let mut keys = keys.into_iter();
@@ -127,15 +132,29 @@ pub(super) async fn read_keys<'k>(
         {
             #[cfg(stalwart_tests)]
             super::probe::point_read(key);
+            #[cfg(stalwart_tests)]
+            let injected = super::probe::injected_read_failure(key);
             let read = trx.get(key);
-            window.push_back(async move { (index, read.await) });
+            window.push_back(async move {
+                let value = read.await;
+                #[cfg(stalwart_tests)]
+                let value = injected.and(value);
+                (index, value)
+            });
         }
-        let Some((index, value)) = window.next().await else {
+        let Some((index, head)) = window.next().await else {
             return Ok(());
         };
-        if let Some(value) = value? {
-            largest = largest.max(value.len());
-            cb(index, &value);
+        if let Some(head) = head? {
+            largest = largest.max(head.len());
+            let value = if head.len() >= MAX_VALUE_SIZE
+                && let Some(key) = whole_value_key(index)
+            {
+                complete_value(key, &mut Source::Transaction(trx), head).await?
+            } else {
+                ChunkedValue::Single(head)
+            };
+            cb(index, value);
         }
         width = (BATCH_BYTES / largest.max(1)).clamp(1, load.width());
     }

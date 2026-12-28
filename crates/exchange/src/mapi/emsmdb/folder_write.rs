@@ -436,9 +436,9 @@ impl RopContext<'_, '_> {
         let named = AccountNamedProps::new(&exchange);
         let stores_row = PropTarget::of(folder.node).is_some();
         let code_page = self.code_page();
-        let mut problems = SmallVec::<[PropertyProblem; 8]>::new();
-        let mut edited = SmallVec::<[(usize, PropTag); 8]>::new();
-        let mut edits = SmallVec::<[RowEdit; 8]>::new();
+        let mut problems = SmallVec::<PropertyProblem, 8>::new();
+        let mut edited = SmallVec::<(usize, PropTag), 8>::new();
+        let mut edits = SmallVec::<RowEdit, 8>::new();
         let mut rename = None;
         let mut reclass = None;
         let mut text = String::new();
@@ -565,9 +565,9 @@ impl RopContext<'_, '_> {
         self.check_folder_type(folder.node)?;
         let exchange = self.mailbox(folder.mailbox_id).await?.exchange;
         let named = AccountNamedProps::new(&exchange);
-        let mut problems = SmallVec::<[PropertyProblem; 8]>::new();
-        let mut edited = SmallVec::<[(usize, PropTag); 8]>::new();
-        let mut edits = SmallVec::<[RowEdit; 8]>::new();
+        let mut problems = SmallVec::<PropertyProblem, 8>::new();
+        let mut edited = SmallVec::<(usize, PropTag), 8>::new();
+        let mut edits = SmallVec::<RowEdit, 8>::new();
         for (position, tag) in request.property_tags.iter().enumerate() {
             if is_computed(tag) || is_folder_computed(tag) {
                 problems.push(PropertyProblem {
@@ -630,7 +630,7 @@ fn is_virtual(node: FolderNode) -> bool {
 }
 
 fn push_write_problem(
-    problems: &mut SmallVec<[PropertyProblem; 8]>,
+    problems: &mut SmallVec<PropertyProblem, 8>,
     position: usize,
     tag: PropTag,
     result: Result<FolderWritten, FolderWriteError>,

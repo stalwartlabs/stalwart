@@ -6,7 +6,7 @@
 
 use super::{ImapContext, metadata::ListMetadataTarget};
 use crate::{
-    core::{AccountView, MailboxRefresh, Session, SessionData},
+    core::{AccountView, INBOX_NAME, MailboxRefresh, Session, SessionData, strip_mixed_case_inbox},
     spawn_op,
 };
 use ahash::AHashSet;
@@ -200,6 +200,13 @@ impl<T: SessionStream> SessionData<T> {
                 *item = format_compact!("{}{}", reference_name, item);
             })
         }
+        let inbox_patterns = patterns
+            .iter()
+            .filter_map(|pattern| strip_mixed_case_inbox(pattern))
+            .filter(|rest| rest.is_empty() || rest.starts_with(['/', '*', '%']))
+            .map(|rest| format_compact!("{INBOX_NAME}{rest}"))
+            .collect::<Vec<_>>();
+        patterns.extend(inbox_patterns);
 
         let metadata_access = match include_metadata {
             Some(entries) => {

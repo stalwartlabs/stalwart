@@ -7,8 +7,11 @@
 use common::Server;
 use registry::schema::prelude::ObjectType;
 
+pub(crate) mod error;
 pub mod get;
 pub mod mapping;
+pub(crate) mod patch;
+pub(crate) mod prepare;
 pub mod query;
 pub mod set;
 

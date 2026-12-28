@@ -13,7 +13,7 @@ use crate::{
         Number,
         grammar::{AddressPart, Comparator, MatchType},
     },
-    runtime::{RuntimeError, handler::Handler, tests::test_header::InvalidHeaderNames},
+    runtime::{RuntimeError, handler::Handler},
 };
 use ahash::AHashSet;
 use mail_parser::{
@@ -29,34 +29,23 @@ impl<'x> Context<'x> {
         test: &ops::TestAddress,
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
-        let key_list = self.eval_keys(script, test.key_list)?;
-        let header_list = self
-            .parse_header_names(script, test.header_list, InvalidHeaderNames::Skip)?
-            .unwrap_or_default();
         let address_part = AddressPart::from_code(test.address_part);
         let comparator = Comparator::from_code(test.comparator);
         let match_type = test.match_type.match_type();
 
         let result = match &match_type {
             MatchType::Is | MatchType::Contains | MatchType::Value(_) => {
+                let key_list = self.key_list(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
                 let mut meter = self.scan_meter(key_list.len());
                 let result = self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
                     |header, _| {
                         self.find_addresses(header, &address_part, |value| {
-                            key_list.iter().any(|key| match &match_type {
-                                MatchType::Is => comparator.is(&value, &key.value),
-                                MatchType::Contains => {
-                                    comparator.contains(value, key.value.to_string().as_ref())
-                                }
-                                MatchType::Value(rel_match) => {
-                                    comparator.relational(rel_match, &value, &key.value)
-                                }
-                                _ => false,
-                            })
+                            key_list.any_compares(&comparator, &match_type, value)
                         })
                     },
                 );
@@ -64,13 +53,15 @@ impl<'x> Context<'x> {
                 result
             }
             MatchType::Matches(capture_positions) | MatchType::Regex(capture_positions) => {
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
                 let mut meter = self.scan_meter(key_list.len());
                 let mut captured_values = Vec::new();
                 let is_matches = matches!(&match_type, MatchType::Matches(_));
                 let to_lower = comparator.is_casemap();
                 let mut error = None;
                 let result = self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -112,16 +103,16 @@ impl<'x> Context<'x> {
                 if let Some(err) = error {
                     return Err(err);
                 }
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
                 result
             }
             MatchType::Count(rel_match) => {
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
                 let mut count: i64 = 0;
                 let mut meter = self.scan_meter(1);
                 self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -141,11 +132,13 @@ impl<'x> Context<'x> {
                     .any(|key| rel_match.cmp(&Number::from(count), &key.value.to_number()))
             }
             MatchType::List => {
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
                 let mut values: Vec<&str> = Vec::new();
                 let mut seen: AHashSet<&str> = AHashSet::new();
                 let mut meter = self.scan_meter(1);
                 self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -163,7 +156,7 @@ impl<'x> Context<'x> {
                 self.settle_scan(meter)?;
 
                 if !values.is_empty() {
-                    let lists: SmallVec<[&str; 4]> = key_list
+                    let lists: SmallVec<&str, 4> = key_list
                         .iter()
                         .map(|key| self.intern_cow(key.value.clone().into_string()))
                         .collect();

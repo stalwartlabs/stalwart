@@ -377,7 +377,7 @@ impl RopContext<'_, '_> {
                 },
             )
         };
-        let columns: SmallVec<[PropTag; 32]> =
+        let columns: SmallVec<PropTag, 32> =
             table.columns.iter().map(|tag| PropTag(*tag)).collect();
         let options = table_row_options(table.unicode, self.code_page());
         let page = range.start as usize..range.end as usize;
@@ -670,7 +670,7 @@ impl RopContext<'_, '_> {
         let row = rows
             .get(position)
             .ok_or(RopError::Code(ErrorCode::NOT_FOUND))?;
-        let columns: SmallVec<[PropTag; 32]> =
+        let columns: SmallVec<PropTag, 32> =
             table.columns.iter().map(|tag| PropTag(*tag)).collect();
         let options = table_row_options(table.unicode, self.code_page());
         let mut writer = self.writer.row_writer(

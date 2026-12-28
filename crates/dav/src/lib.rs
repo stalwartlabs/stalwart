@@ -80,6 +80,12 @@ struct DavErrorCondition {
     pub details: Option<String>,
 }
 
+impl DavError {
+    pub(crate) fn forbidden(condition: impl Into<Condition>) -> Self {
+        DavErrorCondition::new(StatusCode::FORBIDDEN, condition).into()
+    }
+}
+
 impl From<DavErrorCondition> for DavError {
     fn from(value: DavErrorCondition) -> Self {
         DavError::Condition(value)
@@ -137,6 +143,10 @@ impl DavMethod {
         }
     }
 
+    pub(crate) fn is_half_done(self, err: &trc::Error) -> bool {
+        matches!(self, DavMethod::MOVE) && err.is_partial_write()
+    }
+
     #[inline]
     pub fn is_write(self) -> bool {
         matches!(
@@ -167,6 +177,7 @@ impl DavMethod {
                 | DavMethod::REPORT
                 | DavMethod::LOCK
                 | DavMethod::ACL
+                | DavMethod::MKCOL
                 | DavMethod::MKCALENDAR
         )
     }

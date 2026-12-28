@@ -58,7 +58,7 @@ pub const RECIPIENT_COLUMNS: [PropTag; COLUMNS.len()] = {
 
 pub struct RecipientColumnWriter<'a> {
     columns: &'a [PropTag],
-    fallbacks: SmallVec<[Option<Fallback>; 32]>,
+    fallbacks: SmallVec<Option<Fallback>, 32>,
 }
 
 impl<'a> RecipientColumnWriter<'a> {

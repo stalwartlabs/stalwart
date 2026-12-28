@@ -15,7 +15,6 @@ use crate::queue::spool::{DSN_RETRY, QueueOutcome, QueueParams};
 use crate::queue::{MessageWrapper, UnexpectedResponse, eval_strategy};
 use common::{Server, config::smtp::auth::DkimSigners, expr::Bump};
 use compact_str::{CompactString, ToCompactString};
-use email::message::delivery::ORCPT_ADDR_TYPE;
 use encodify::{Fold, rfc2047};
 use mail_auth::AuthenticatedMessage;
 use mail_auth::dkim2::ChainBinding;
@@ -339,17 +338,9 @@ impl PropagateDsn for Server {
             .await
             .unwrap_or_else(|| String::from("MAILER-DAEMON@localhost"));
         let from_addr = aligned_from(from_addr, signing.aligned_domain());
-        let reporting_mta = self
-            .eval_if(
-                &self.core.smtp.report.submitter,
-                resolver,
-                &mut arena,
-                span_id,
-            )
-            .await
-            .unwrap_or_else(|| String::from("localhost"));
+        let reporting_mta = self.core.network.server_name.as_str();
 
-        let status = rewrite_delivery_status(delivery_status, &reporting_mta, arrival_rcpts)?;
+        let status = rewrite_delivery_status(delivery_status, reporting_mta, arrival_rcpts)?;
         let txt = format!(
             "This is the mail system at host {reporting_mta}.\r\n\r\n\
              A message you sent was forwarded by this system and could not be\r\n\
@@ -745,20 +736,12 @@ impl MessageWrapper {
             .await
             .unwrap_or_else(|| String::from("MAILER-DAEMON@localhost"));
         let from_addr = aligned_from(from_addr, aligned_domain);
-        let reporting_mta = server
-            .eval_if(
-                &server.core.smtp.report.submitter,
-                &self.message,
-                &mut arena,
-                self.span_id,
-            )
-            .await
-            .unwrap_or_else(|| String::from("localhost"));
+        let reporting_mta = server.core.network.server_name.as_str();
 
         // Prepare DSN
         let mut dsn_header = String::with_capacity(dsn.len() + 128);
         self.message
-            .write_dsn_headers(&mut dsn_header, &reporting_mta);
+            .write_dsn_headers(&mut dsn_header, reporting_mta);
         let dsn = dsn_header + dsn.as_str();
 
         // Build message
@@ -995,12 +978,8 @@ impl Message {
 
 impl Recipient {
     fn write_dsn(&self, dsn: &mut String) {
-        if let Some(orcpt) = self
-            .orcpt
-            .as_deref()
-            .filter(|orcpt| XText(orcpt).is_printable())
-        {
-            let _ = write!(dsn, "Original-Recipient: {ORCPT_ADDR_TYPE}{orcpt}\r\n");
+        if let Some(orcpt) = self.original_recipient() {
+            let _ = write!(dsn, "Original-Recipient: {}\r\n", DsnAddress(orcpt));
         }
         let _ = write!(
             dsn,
@@ -1065,7 +1044,9 @@ impl Status<HostResponse<Box<str>>, ErrorDetails> {
                 response.response.write_dsn_status(dsn);
             }
             Status::TemporaryFailure(err) | Status::PermanentFailure(err) => match &err.details {
-                Error::UnexpectedResponse(response) => {
+                Error::UnexpectedResponse(response)
+                    if matches!(response.response.code, 400..=599) =>
+                {
                     response.response.write_dsn_status(dsn);
                 }
                 Error::EncryptionError(_) => {
@@ -1123,7 +1104,7 @@ impl Status<HostResponse<Box<str>>, ErrorDetails> {
 
 impl WriteDsn for Response<Box<str>> {
     fn write_dsn_status(&self, dsn: &mut String) {
-        if self.esc[0] > 0 {
+        if self.code / 100 == u16::from(self.esc[0]) {
             let _ = write!(dsn, "{}.{}.{}", self.esc[0], self.esc[1], self.esc[2]);
         } else {
             let _ = write!(
@@ -1424,3 +1405,8 @@ fn header_block_len(buf: &[u8]) -> usize {
     }
     last_lf
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/smtp/src/queue/dsn/tests.rs"]
+mod tests;

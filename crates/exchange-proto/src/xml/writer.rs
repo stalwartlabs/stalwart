@@ -23,6 +23,15 @@ struct DefaultNamespaces {
     open: Vec<u8>,
 }
 
+impl DefaultNamespaces {
+    fn new(map: NamespaceMap) -> Self {
+        DefaultNamespaces {
+            map,
+            open: Vec::with_capacity(DEFAULT_NS_DEPTH),
+        }
+    }
+}
+
 pub trait XmlWrite {
     fn write(&self, w: &mut XmlWriter<'_>);
 }
@@ -44,11 +53,12 @@ impl<'o> XmlWriter<'o> {
         }
     }
 
+    pub fn set_default_namespaces(&mut self, map: NamespaceMap) {
+        self.defaults = Some(DefaultNamespaces::new(map));
+    }
+
     pub fn with_default_namespaces(&mut self, map: NamespaceMap, write: impl FnOnce(&mut Self)) {
-        let previous = self.defaults.replace(DefaultNamespaces {
-            map,
-            open: Vec::with_capacity(DEFAULT_NS_DEPTH),
-        });
+        let previous = self.defaults.replace(DefaultNamespaces::new(map));
         write(self);
         self.defaults = previous;
     }

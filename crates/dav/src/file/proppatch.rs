@@ -8,79 +8,45 @@ use crate::{
     DavError, DavMethod, PropStatBuilder,
     common::{
         ExtractETag,
-        dead::{DeadPatch, DeadTarget, DisplayName},
-        lock::{LockRequestHandler, ResourceState},
+        dead::{DeadTarget, DisplayName},
+        precondition::ResourceState,
         propfind::requested_href,
-        uri::DavUriResource,
+        proppatch::{ClearProperty, PropertyPatch},
     },
-    file::{DavFileResource, FileItemId, file_etag},
+    file::{DavFileResource, FileETag, FileItemId},
+    request::DavRequest,
 };
-use common::{Server, auth::AccessToken};
-use dav_proto::{
-    RequestHeaders, Return,
-    schema::{
-        property::{DavProperty, DavValue, ResourceType, WebDavProperty},
-        request::{DavPropertyValue, PropertyUpdate, PropertyUpdateOp},
-        response::{BaseCondition, MultiStatus, Response},
-    },
+use dav_proto::schema::{
+    property::{DavProperty, DavValue, ResourceType, WebDavProperty},
+    request::{DavPropertyValue, PropertyUpdate, PropertyUpdateOp},
+    response::BaseCondition,
 };
-use groupware::{cache::GroupwareCache, file::FileNode};
+use groupware::file::{FileNode, storage::ModifiedTime};
 use http_proto::HttpResponse;
 use hyper::StatusCode;
-use store::write::BatchBuilder;
-use store::{
-    ValueKey,
-    write::{Archive, ArchiveBytes},
-};
 use trc::AddContext;
 use types::{
     acl::Acl,
     collection::{Collection, SyncCollection},
 };
 
-pub(crate) trait FilePropPatchRequestHandler: Sync + Send {
-    fn handle_file_proppatch_request(
+impl DavRequest<'_> {
+    pub(crate) async fn handle_file_proppatch_request(
         &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
         request: PropertyUpdate,
-    ) -> impl Future<Output = crate::Result<HttpResponse>> + Send;
-
-    fn apply_file_properties(
-        &self,
-        file: &mut FileNode,
-        properties: impl IntoIterator<Item = DavPropertyValue>,
-        items: &mut PropStatBuilder,
-    );
-}
-
-impl FilePropPatchRequestHandler for Server {
-    async fn handle_file_proppatch_request(
-        &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
-        mut request: PropertyUpdate,
     ) -> crate::Result<HttpResponse> {
-        // Validate URI
-        let resource_ = self
-            .validate_uri(access_token, headers.uri)
-            .await?
-            .into_owned_uri()?;
-        let uri = headers.raw_uri;
+        let resource_ = self.request_uri().await?;
+        let uri = self.headers.raw_uri;
         let account_id = resource_.account_id;
         let files = self
-            .fetch_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::FileNode,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        if !access_token.is_member(account_id)
-            && let Some(path) = resource_.resource
-        {
+            .groupware_resources(account_id, SyncCollection::FileNode)
+            .await?;
+        let path = resource_
+            .resource
+            .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
+        if !self.access_token.is_member(account_id) {
             files.hide_undiscoverable_for(
-                access_token,
+                self.access_token,
                 path,
                 StatusCode::NOT_FOUND,
                 StatusCode::NOT_FOUND,
@@ -91,28 +57,28 @@ impl FilePropPatchRequestHandler for Server {
         let href = requested_href(uri, resource.resource.is_container);
 
         if !request.has_changes() {
-            return Ok(HttpResponse::new(StatusCode::NO_CONTENT));
+            return if self.access_token.is_member(account_id)
+                || files
+                    .file_acl(self.access_token, document_id)
+                    .contains(Acl::Modify)
+            {
+                Ok(HttpResponse::new(StatusCode::NO_CONTENT))
+            } else {
+                Err(DavError::Code(StatusCode::FORBIDDEN))
+            };
         }
 
-        // Fetch node
-        let node_ = self
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                account_id,
-                Collection::FileNode,
-                document_id,
-            ))
+        let node_ = FileNode::read(self.server, account_id, document_id)
             .await
             .caused_by(trc::location!())?
             .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
         let node = node_
             .to_unarchived::<FileNode>()
             .caused_by(trc::location!())?;
-        let current_etag = file_etag(node.inner);
+        let current_etag = node.inner.file_etag();
 
-        // Validate ACL
-        if !access_token.is_member(account_id) {
-            let acl = files.file_acl(access_token, document_id);
+        if !self.access_token.is_member(account_id) {
+            let acl = files.file_acl(self.access_token, document_id);
             let (mut content, mut properties) = (false, false);
             for property in request.ops.iter().map(PropertyUpdateOp::property) {
                 if matches!(
@@ -131,114 +97,63 @@ impl FilePropPatchRequestHandler for Server {
             }
         }
 
-        // Validate headers
         self.validate_headers(
-            access_token,
-            headers,
-            vec![ResourceState {
-                account_id,
-                collection: resource.collection,
-                document_id: document_id.into(),
-                etag: current_etag.clone().into(),
-                path: resource_.resource.unwrap(),
-                ..Default::default()
-            }],
-            Default::default(),
             DavMethod::PROPPATCH,
+            &mut [
+                ResourceState::existing(account_id, resource.collection, document_id, path)
+                    .with_etag(&current_etag),
+            ],
         )
         .await?;
 
-        // Apply live properties
-        let dead = DeadPatch::take(&mut request.ops, DisplayName::Stored);
-        let has_live_changes = !request.ops.is_empty();
+        let mut patch = PropertyPatch::new(account_id, document_id, request, DisplayName::Stored);
+        let has_live_changes = patch.has_live_changes();
         let mut new_node = node.deserialize::<FileNode>().caused_by(trc::location!())?;
-        let mut items = PropStatBuilder::default();
-        for op in request.ops {
-            match op {
-                PropertyUpdateOp::Set(value) => {
-                    self.apply_file_properties(&mut new_node, [value], &mut items)
-                }
-                PropertyUpdateOp::Remove(property) => {
-                    remove_file_properties(&mut new_node, [property], &mut items)
-                }
-            }
-        }
+        patch.apply_live(&mut new_node, account_id, |node, value, items| {
+            self.apply_file_properties(node, [value], items)
+        });
 
-        // Apply dead properties
-        let mut dead_write = dead
-            .apply(
-                self,
+        let dead_write = patch
+            .apply_dead(
+                self.server,
                 DeadTarget::item(
                     account_id,
                     Collection::FileNode,
                     document_id,
                     node.inner.metadata_kinds(),
                 ),
-                &mut items,
             )
-            .await
-            .caused_by(trc::location!())?;
-
-        let is_success = !items.has_errors();
-        let etag = if is_success {
-            let mut batch = BatchBuilder::new();
-            if let Some(write) = dead_write
-                .as_mut()
-                .and_then(|dead_write| dead_write.write.take())
-            {
-                write
-                    .build(document_id.into(), &mut batch)
-                    .caused_by(trc::location!())?;
-            }
+            .await?;
+        if !patch.has_errors() {
             if has_live_changes {
                 if let Some(dead_write) = &dead_write {
                     new_node.set_presence(dead_write.file_presence);
                 }
                 new_node
                     .update(
-                        access_token.changed_by(),
+                        self.changed_by(account_id).await?,
                         node,
                         account_id,
                         document_id,
-                        false,
-                        &mut batch,
+                        ModifiedTime::Keep,
+                        &mut patch.batch,
                     )
                     .caused_by(trc::location!())?;
-            } else if let Some(dead_write) = &dead_write {
-                FileNode::rewrite_presence(
-                    &node,
-                    dead_write.file_presence,
-                    account_id,
-                    document_id,
-                    &mut batch,
-                )
-                .caused_by(trc::location!())?;
+            } else if let Some(dead_write) = &dead_write
+                && !patch.batch.is_empty()
+            {
+                new_node.stamp_metadata(dead_write.file_presence);
+                new_node
+                    .write_stamped_metadata(&node, account_id, document_id, &mut patch.batch)
+                    .caused_by(trc::location!())?;
             }
-            let etag = batch.etag().unwrap_or(current_etag);
-            if !batch.is_empty() {
-                self.commit_batch(batch).await.caused_by(trc::location!())?;
-            }
-            etag
-        } else {
-            items.fail_dependencies();
-            current_etag
-        };
-
-        if headers.ret != Return::Minimal || !is_success {
-            let namespaces = items.namespaces();
-            Ok(HttpResponse::new(StatusCode::MULTI_STATUS)
-                .with_xml_body(
-                    MultiStatus::new(vec![Response::new_propstat(href, items.build())])
-                        .with_namespaces(namespaces)
-                        .to_string(),
-                )
-                .with_etag(etag))
-        } else {
-            Ok(HttpResponse::new(StatusCode::NO_CONTENT).with_etag(etag))
         }
+        let etag = patch.batch.etag().unwrap_or(current_etag);
+        self.commit_property_patch(patch, Collection::FileNode, href, etag)
+            .await
     }
 
-    fn apply_file_properties(
+    pub(crate) fn apply_file_properties(
         &self,
         file: &mut FileNode,
         properties: impl IntoIterator<Item = DavPropertyValue>,
@@ -253,7 +168,7 @@ impl FilePropPatchRequestHandler for Server {
                 (DavProperty::WebDav(WebDavProperty::GetContentType), DavValue::String(name))
                     if file.file().is_some() =>
                 {
-                    if name.len() <= self.core.groupware.live_property_size {
+                    if name.len() <= self.server.core.groupware.live_property_size {
                         if let Some(file) = file.file_mut() {
                             file.media_type = Some(name);
                         }
@@ -295,26 +210,19 @@ impl FilePropPatchRequestHandler for Server {
     }
 }
 
-fn remove_file_properties(
-    node: &mut FileNode,
-    properties: impl IntoIterator<Item = DavProperty>,
-    items: &mut PropStatBuilder,
-) {
-    for property in properties {
-        match &property {
-            DavProperty::WebDav(WebDavProperty::GetContentType) if node.file().is_some() => {
-                if let Some(file) = node.file_mut() {
-                    file.media_type = None;
-                }
-                items.insert_ok(property);
-            }
-            _ => {
-                items.insert_error_with_description(
+impl ClearProperty for FileNode {
+    fn clear_property(&mut self, _: u32, property: &DavProperty) -> bool {
+        match self.file_mut() {
+            Some(file)
+                if matches!(
                     property,
-                    StatusCode::CONFLICT,
-                    "Property cannot be deleted",
-                );
+                    DavProperty::WebDav(WebDavProperty::GetContentType)
+                ) =>
+            {
+                file.media_type = None;
+                true
             }
+            _ => false,
         }
     }
 }

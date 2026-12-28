@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{
-    Error, RawElement, Token, UnexpectedToken, XmlValueParser,
-    value::{extension_namespace, known_namespace},
-};
-use crate::schema::{Attribute, AttributeValue, Element, NamedElement};
+use super::{Error, RawElement, Token, UnexpectedToken, XmlValueParser};
+use crate::schema::{Attribute, AttributeValue, Element, NamedElement, Namespace, request::Hrefs};
 use quick_xml::{
     NsReader, XmlVersion,
     events::{BytesRef, Event, attributes::AttrError},
@@ -16,10 +13,36 @@ use quick_xml::{
 };
 use std::{borrow::Cow, mem};
 
+const INHERITED_BYTES_BASE: usize = 64 * 1024;
+const INHERITED_BYTES_PER_INPUT_BYTE: usize = 16;
+
 pub struct Tokenizer<'x> {
     pub(super) xml: NsReader<&'x [u8]>,
     pub(super) last_is_end: bool,
+    pub(super) inherited: InheritedBudget,
     content: bool,
+}
+
+pub(super) struct InheritedBudget {
+    remaining: usize,
+}
+
+impl InheritedBudget {
+    fn new(input_len: usize) -> Self {
+        InheritedBudget {
+            remaining: input_len
+                .saturating_mul(INHERITED_BYTES_PER_INPUT_BYTE)
+                .saturating_add(INHERITED_BYTES_BASE),
+        }
+    }
+
+    pub(super) fn consume(&mut self, len: usize) -> super::Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(len)
+            .ok_or(Error::InheritedTooLarge)?;
+        Ok(())
+    }
 }
 
 impl<'x> Tokenizer<'x> {
@@ -29,6 +52,7 @@ impl<'x> Tokenizer<'x> {
         Self {
             xml,
             last_is_end: false,
+            inherited: InheritedBudget::new(input.len()),
             content: false,
         }
     }
@@ -40,8 +64,7 @@ impl<'x> Tokenizer<'x> {
                 return Ok(Token::ElementEnd);
             }
 
-            let (resolve_result, event) = self.xml.read_resolved_event()?;
-            let tag = match event {
+            let tag = match self.xml.read_event()? {
                 Event::Start(tag) => tag,
                 Event::Empty(tag) => {
                     self.last_is_end = true;
@@ -73,14 +96,19 @@ impl<'x> Tokenizer<'x> {
                 }
             };
 
-            // Parse element
-            let name = tag.name();
-            match resolve_result {
+            let (local_name, prefix) = tag.name().decompose();
+            match self.xml.resolver().resolve_prefix(prefix, true) {
                 ResolveResult::Bound(raw_ns) if !raw_ns.0.is_empty() => {
-                    let element =
-                        Element::try_parse(name.local_name().into_inner().as_bytes()).copied();
+                    let element = Element::try_parse(local_name.into_inner().as_bytes()).copied();
                     let raw = RawElement::new(tag);
-                    return Ok(match (known_namespace(raw_ns.0), element) {
+                    let namespace = match Namespace::try_parse_uri(raw_ns.0.as_bytes()) {
+                        Some(namespace) => Some(namespace),
+                        None => {
+                            self.inherited.consume(raw_ns.0.len())?;
+                            Namespace::try_parse_escaped_uri(raw_ns.0)
+                        }
+                    };
+                    return Ok(match (namespace, element) {
                         (Some((ns, uri)), Some(element)) => Token::ElementStart {
                             name: NamedElement { ns: *ns, element },
                             raw: raw.with_namespace_static(uri),
@@ -88,10 +116,12 @@ impl<'x> Tokenizer<'x> {
                         (Some((_, uri)), None) => {
                             Token::UnknownElement(raw.with_namespace_static(uri))
                         }
-                        (None, _) => Token::UnknownElement(match extension_namespace(raw_ns.0) {
-                            Some(uri) => raw.with_namespace_static(uri),
-                            None => raw.with_namespace(raw_ns),
-                        }),
+                        (None, _) => {
+                            Token::UnknownElement(match Namespace::extension_uri(raw_ns.0) {
+                                Some(uri) => raw.with_namespace_static(uri),
+                                None => raw.with_namespace(raw_ns),
+                            })
+                        }
                     });
                 }
                 ResolveResult::Unknown(p) => {
@@ -196,12 +226,21 @@ impl<'x> Tokenizer<'x> {
         if mem::take(&mut self.last_is_end) {
             return Ok(None);
         }
-        self.with_content(Tokenizer::collect_string_content)
+        let mut value = String::new();
+        self.with_content(|stream| stream.append_string_content(&mut value))
+            .map(|has_content| has_content.then_some(value))
     }
 
-    fn collect_string_content(&mut self) -> super::Result<Option<String>> {
+    pub fn append_href(&mut self, hrefs: &mut Hrefs) -> super::Result<()> {
+        if !mem::take(&mut self.last_is_end) {
+            hrefs
+                .try_push(|text| self.with_content(|stream| stream.append_string_content(text)))?;
+        }
+        Ok(())
+    }
+
+    fn append_string_content(&mut self, value: &mut String) -> super::Result<bool> {
         let mut depth = 1u32;
-        let mut value = String::new();
         let mut has_content = false;
 
         loop {
@@ -215,22 +254,22 @@ impl<'x> Tokenizer<'x> {
                 }
                 Token::Content(Event::Text(text)) => {
                     has_content |= text.bytes().any(|ch| !ch.is_ascii_whitespace());
-                    append_text(&mut value, text.xml_content(XmlVersion::Implicit1_0));
+                    append_text(value, text.xml_content(XmlVersion::Implicit1_0));
                 }
                 Token::Content(Event::CData(bytes)) => {
                     has_content = true;
-                    append_text(&mut value, bytes.into_inner());
+                    append_text(value, bytes.into_inner());
                 }
                 Token::Content(Event::GeneralRef(entity)) => {
                     has_content = true;
-                    append_text(&mut value, general_ref_text(entity));
+                    append_text(value, general_ref_text(entity));
                 }
                 Token::Eof => return Err(Token::Eof.into_unexpected()),
                 Token::Content(_) | Token::Text(_) | Token::Bytes(_) => {}
             }
         }
 
-        Ok(has_content.then_some(value))
+        Ok(has_content)
     }
 
     pub fn parse_value<T: XmlValueParser>(&mut self) -> super::Result<Option<Result<T, String>>> {
@@ -311,14 +350,19 @@ pub(super) fn append_text(value: &mut String, piece: Cow<'_, str>) {
     }
 }
 
-fn general_ref_text(entity: BytesRef<'_>) -> Cow<'_, str> {
-    if let Some(text) = hashify::map!(entity.as_bytes(), &'static str,
+pub(super) fn predefined_entity(name: &str) -> Option<&'static str> {
+    hashify::map!(name.as_bytes(), &'static str,
         "lt" => "<",
         "gt" => ">",
         "amp" => "&",
         "apos" => "'",
         "quot" => "\""
-    ) {
+    )
+    .copied()
+}
+
+fn general_ref_text(entity: BytesRef<'_>) -> Cow<'_, str> {
+    if let Some(text) = predefined_entity(&entity) {
         return Cow::Borrowed(text);
     }
     if let Ok(Some(ch)) = entity.resolve_char_ref() {

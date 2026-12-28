@@ -12,7 +12,10 @@ use std::{
     str::FromStr,
     time::SystemTime,
 };
-use utils::codec::leb128::{Leb128, Leb128Iterator};
+use utils::{
+    codec::leb128::{Leb128, Leb128Iterator},
+    text::CowStr,
+};
 
 use crate::blob_hash::{BLOB_HASH_LEN, BlobHash};
 
@@ -431,7 +434,7 @@ impl<'de> serde::Deserialize<'de> for BlobId {
     where
         D: serde::Deserializer<'de>,
     {
-        BlobId::from_str(<&str>::deserialize(deserializer)?)
+        BlobId::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid BlobId"))
     }
 }

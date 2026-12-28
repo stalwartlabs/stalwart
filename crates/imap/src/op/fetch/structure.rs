@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{section::MessageSections, source::DecodedSources};
+use super::{
+    section::{HeaderFields, MessageSections},
+    source::DecodedSources,
+};
 use email::message::metadata::{
     AddressHeader, AddressItem, Addresses, ArchivedMessageMetadata, ContentTypeView, EnvelopeView,
-    HeaderMatcher, MAX_NESTING, Mailbox, MessageView, Occurrence, PartKind, PartView, RawMessage,
+    MAX_NESTING, Mailbox, MessageView, Occurrence, PartKind, PartView, RawMessage,
 };
 use imap_proto::protocol::{
     fetch::{BodyContents, Section},
@@ -52,13 +55,7 @@ impl<T> Binary<T> {
 pub trait ImapMetadata {
     fn write_envelope(&self, buf: &mut Vec<u8>, is_utf8: bool);
     fn write_structure(&self, buf: &mut Vec<u8>, is_extended: bool, is_utf8: bool);
-    fn write_header_fields(
-        &self,
-        buf: &mut Vec<u8>,
-        headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
-    );
+    fn write_header_fields(&self, buf: &mut Vec<u8>, headers: &[u8], fields: &HeaderFields);
     fn header<'x>(&self, raw: RawMessage<'x>) -> Option<ChainedBytes<'x>>;
     fn body_section<'x>(
         &self,
@@ -66,7 +63,7 @@ pub trait ImapMetadata {
         sources: &'x mut DecodedSources,
         sections: &[Section],
         partial: Option<(u32, u32)>,
-        matcher: Option<&HeaderMatcher>,
+        header_fields: Option<&HeaderFields>,
     ) -> Option<BodyContents<'x>>;
     fn binary<'x>(
         &self,
@@ -87,15 +84,8 @@ impl ImapMetadata for ArchivedMessageMetadata {
         self.root().write_structure(buf, is_extended, is_utf8);
     }
 
-    fn write_header_fields(
-        &self,
-        buf: &mut Vec<u8>,
-        headers: &[u8],
-        section: &Section,
-        matcher: &HeaderMatcher,
-    ) {
-        self.root()
-            .write_header_fields(buf, headers, section, matcher);
+    fn write_header_fields(&self, buf: &mut Vec<u8>, headers: &[u8], fields: &HeaderFields) {
+        self.root().write_header_fields(buf, headers, fields);
     }
 
     fn header<'x>(&self, raw: RawMessage<'x>) -> Option<ChainedBytes<'x>> {
@@ -108,10 +98,10 @@ impl ImapMetadata for ArchivedMessageMetadata {
         sources: &'x mut DecodedSources,
         sections: &[Section],
         partial: Option<(u32, u32)>,
-        matcher: Option<&HeaderMatcher>,
+        header_fields: Option<&HeaderFields>,
     ) -> Option<BodyContents<'x>> {
         self.root()
-            .body_section(raw, sources, sections, partial, matcher)
+            .body_section(raw, sources, sections, partial, header_fields)
     }
 
     fn binary<'x>(

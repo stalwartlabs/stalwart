@@ -8,12 +8,18 @@ use super::{MysqlStore, into_error, is_timeout_error};
 use crate::{
     Deserialize, Fetch, IterateParams, Key, Subspace, ValueKey,
     backend::{
-        ValueColumn,
-        mysql::{ITERATE_CHUNK_SIZE, MIN_ITERATE_CHUNK_SIZE, pooled::PooledConn},
-        range_batch::{Bounds, RangeAttempt, RangeCursor, Timeout},
+        mysql::pooled::PooledConn,
+        sql::{
+            ValueColumn,
+            iterate::IterateScan,
+            point_scan::{PointLimits, PointScan},
+            range_scan::{
+                Bounds, Emitted, RangeAttempt, RangeCallback, RangeScan, RangeStep, Timeout,
+            },
+        },
     },
     dispatch::store::point_keys,
-    write::{AnyKey, ChunkPlan, ValueClass, backoff},
+    write::ValueClass,
 };
 use futures::TryStreamExt;
 use mysql_async::{Conn, IsolationLevel, Row, Transaction, TxOpts, Value, prelude::Queryable};
@@ -21,9 +27,10 @@ use std::fmt::Write;
 
 pub(super) const POINT_BUCKETS: [usize; 4] = [16, 64, 256, MAX_POINT_KEYS];
 pub(super) const MAX_POINT_KEYS: usize = 768;
-const DEGRADED_POINT_KEYS: usize = 256;
-const MIN_POINT_KEYS: usize = 16;
-const MAX_RANGES_PER_STMT: usize = 64;
+const POINT_LIMITS: PointLimits = PointLimits {
+    max: MAX_POINT_KEYS,
+    degraded: 256,
+};
 
 impl MysqlStore {
     pub(crate) async fn get_value<U>(&self, key: impl Key) -> trc::Result<Option<U>>
@@ -71,15 +78,10 @@ impl MysqlStore {
         let subspace = params.begin.subspace();
         let stmts = self.sql.get(subspace);
         let column = ValueColumn::new(params.values, subspace);
-        let mut from = params.begin.serialize(0);
-        let mut to = params.end.serialize(0);
-        let mut last_key = Vec::new();
-        let mut resuming = false;
-        let mut plan = ChunkPlan::new(params.fetch);
-        let mut attempt = 0;
+        let mut scan = IterateScan::new(&params);
 
         loop {
-            let limit = plan.limit(resuming);
+            let limit = scan.next_chunk();
             let (statement, bound) = match limit {
                 Some(limit) if limit > 1 => (
                     stmts.iterate_limit(params.ascending, params.values),
@@ -90,19 +92,19 @@ impl MysqlStore {
                     None,
                 ),
             };
-            let mut skip_resumed = resuming;
-            let mut progressed = false;
-            let mut fetched = 0u64;
             let mut timed_out = None;
 
             let result = match conn.prep(statement).await {
                 Ok(s) => match bound {
                     Some(bound) => {
-                        conn.exec_stream::<Row, _, _>(&s, (from.clone(), to.clone(), bound))
-                            .await
+                        conn.exec_stream::<Row, _, _>(
+                            &s,
+                            (scan.from.clone(), scan.to.clone(), bound),
+                        )
+                        .await
                     }
                     None => {
-                        conn.exec_stream::<Row, _, _>(&s, (from.clone(), to.clone()))
+                        conn.exec_stream::<Row, _, _>(&s, (scan.from.clone(), scan.to.clone()))
                             .await
                     }
                 },
@@ -118,20 +120,15 @@ impl MysqlStore {
                                 .unwrap_or_else(|| Ok(vec![]))
                                 .map_err(into_error)?;
 
-                            fetched += 1;
-                            if skip_resumed {
-                                skip_resumed = false;
-                                if key == last_key {
-                                    continue;
-                                }
+                            if scan.is_repeated(&key) {
+                                continue;
                             }
 
-                            if !cb(&key, value.as_slice())? || !plan.consume_row() {
+                            if !cb(&key, value.as_slice())? || !scan.wants_more() {
                                 return Ok(());
                             }
 
-                            last_key = key;
-                            progressed = true;
+                            scan.delivered_owned(key);
                         }
                         Ok(None) => break,
                         Err(err) if is_timeout_error(&err) => {
@@ -145,31 +142,8 @@ impl MysqlStore {
                 Err(err) => return Err(into_error(err)),
             }
 
-            if progressed {
-                attempt = 0;
-                match timed_out {
-                    None if limit.is_some_and(|limit| fetched >= u64::from(limit)) => plan.grow(),
-                    None => return Ok(()),
-                    Some(_) => (),
-                }
-                if params.ascending {
-                    from.clone_from(&last_key);
-                } else {
-                    to.clone_from(&last_key);
-                }
-                resuming = true;
-            } else {
-                match timed_out {
-                    Some(err)
-                        if !plan
-                            .degrade(ITERATE_CHUNK_SIZE, MIN_ITERATE_CHUNK_SIZE, &mut attempt)
-                            .await =>
-                    {
-                        return Err(into_error(err));
-                    }
-                    Some(_) => (),
-                    None => return Ok(()),
-                }
+            if !scan.has_next_chunk(timed_out.is_some()).await {
+                return timed_out.map_or(Ok(()), |err| Err(into_error(err)));
             }
         }
     }
@@ -189,11 +163,7 @@ impl MysqlStore {
         match point_keys(&ranges) {
             Some(keys) => iterate_points(&mut conn, subspace.name(), &keys, column, &mut cb).await,
             None => {
-                let bounds = ranges
-                    .iter()
-                    .map(|params| (params.begin.serialize(0), params.end.serialize(0)))
-                    .collect::<Vec<_>>();
-                self.iterate_ranges(conn, subspace, bounds, column, &mut cb)
+                self.iterate_ranges(conn, subspace, RangeScan::new(&ranges), column, &mut cb)
                     .await
             }
         }
@@ -236,18 +206,6 @@ impl From<bool> for PointRows {
     }
 }
 
-type RangeCallback<'y> =
-    &'y mut (dyn for<'x> FnMut(&'x [u8], &'x [u8]) -> trc::Result<bool> + Send + Sync);
-
-enum Emitted {
-    Done,
-    Stopped,
-    TimedOut {
-        error: mysql_async::Error,
-        delivered: bool,
-    },
-}
-
 async fn iterate_points(
     conn: &mut PooledConn,
     table: &str,
@@ -255,40 +213,19 @@ async fn iterate_points(
     column: ValueColumn,
     cb: RangeCallback<'_>,
 ) -> trc::Result<()> {
-    let mut pending = keys;
-    let mut last_key = Vec::new();
-    let mut plan = ChunkPlan::new(Fetch::All);
-    let mut attempt = 0;
+    let mut scan = PointScan::new(keys, POINT_LIMITS);
 
     loop {
-        let size = plan
-            .limit(false)
-            .map_or(MAX_POINT_KEYS, |size| size as usize);
-        let before = pending.len();
-        let error = match points_attempt(conn, table, &mut pending, size, column, &mut last_key, cb)
-            .await?
-        {
-            None => return Ok(()),
-            Some(Timeout::Begin(_)) if backoff(&mut attempt).await => continue,
-            Some(Timeout::Begin(error)) => return Err(into_error(error)),
-            Some(Timeout::Statement(error)) => error,
-        };
-        pending = keys_after(pending, &last_key);
-        if pending.is_empty() {
+        let before = scan.pending.len();
+        let Some(timeout) = points_attempt(conn, table, &mut scan, column, cb).await? else {
             return Ok(());
-        } else if pending.len() < before {
-            attempt = 0;
-        } else if !plan
-            .degrade(
-                DEGRADED_POINT_KEYS
-                    .min(pending.len() / 2)
-                    .max(MIN_POINT_KEYS),
-                MIN_POINT_KEYS,
-                &mut attempt,
-            )
+        };
+        if !scan
+            .is_retryable(before, timeout)
             .await
+            .map_err(into_error)?
         {
-            return Err(into_error(error));
+            return Ok(());
         }
     }
 }
@@ -296,16 +233,25 @@ async fn iterate_points(
 async fn points_attempt(
     conn: &mut PooledConn,
     table: &str,
-    pending: &mut &[Vec<u8>],
-    size: usize,
+    scan: &mut PointScan<'_>,
     column: ValueColumn,
-    last_key: &mut Vec<u8>,
     cb: RangeCallback<'_>,
 ) -> trc::Result<Option<Timeout<mysql_async::Error>>> {
-    if pending.len() <= size {
+    let size = scan.keys_per_statement();
+    if scan.pending.len() <= size {
         let (query, params) =
-            point_statement(table, PointRows::from(column.is_selected()), pending);
-        return match emit(&mut **conn, &query, params, column, false, last_key, cb).await? {
+            point_statement(table, PointRows::from(column.is_selected()), scan.pending);
+        return match emit(
+            &mut **conn,
+            &query,
+            params,
+            column,
+            false,
+            &mut scan.last_key,
+            cb,
+        )
+        .await?
+        {
             Emitted::Done | Emitted::Stopped => Ok(None),
             Emitted::TimedOut { error, .. } => Ok(Some(Timeout::Statement(error))),
         };
@@ -313,12 +259,22 @@ async fn points_attempt(
 
     let error = match begin_read(conn).await? {
         Ok(mut trx) => {
-            while !pending.is_empty() {
-                let (chunk, rest) = pending.split_at(pending.len().min(size));
+            while !scan.pending.is_empty() {
+                let (chunk, rest) = scan.pending.split_at(scan.pending.len().min(size));
                 let (query, params) =
                     point_statement(table, PointRows::from(column.is_selected()), chunk);
-                match emit(&mut trx, &query, params, column, false, last_key, cb).await? {
-                    Emitted::Done => *pending = rest,
+                match emit(
+                    &mut trx,
+                    &query,
+                    params,
+                    column,
+                    false,
+                    &mut scan.last_key,
+                    cb,
+                )
+                .await?
+                {
+                    Emitted::Done => scan.pending = rest,
                     Emitted::Stopped => return Ok(None),
                     Emitted::TimedOut { error, .. } => {
                         trx.rollback().await.map_err(into_error)?;
@@ -368,44 +324,20 @@ impl MysqlStore {
         &self,
         mut conn: PooledConn,
         subspace: Subspace,
-        mut bounds: Vec<Bounds>,
+        mut scan: RangeScan,
         column: ValueColumn,
         cb: RangeCallback<'_>,
     ) -> trc::Result<()> {
         let table = subspace.name();
-        let mut cursor = RangeCursor::default();
-        let mut per_statement = MAX_RANGES_PER_STMT;
-        let mut attempt = 0;
 
         loop {
-            match ranges_attempt(
-                &mut conn,
-                table,
-                &mut bounds,
-                &mut cursor,
-                per_statement,
-                column,
-                cb,
-            )
-            .await?
-            {
-                RangeAttempt::Finished => return Ok(()),
-                RangeAttempt::BeginTimedOut(error) => {
-                    if !backoff(&mut attempt).await {
-                        return Err(error);
-                    }
-                }
-                RangeAttempt::TimedOut { delivered: true } => attempt = 0,
-                RangeAttempt::TimedOut { delivered: false } => {
-                    match cursor.halve(per_statement, bounds.len()) {
-                        Some(size) => per_statement = size,
-                        None => {
-                            drop(conn);
-                            return self
-                                .iterate_each(subspace, &bounds, &cursor, column, cb)
-                                .await;
-                        }
-                    }
+            let attempt = ranges_attempt(&mut conn, table, &mut scan, column, cb).await?;
+            match scan.next_step(attempt).await? {
+                RangeStep::Finished => return Ok(()),
+                RangeStep::Retry => {}
+                RangeStep::IterateEach => {
+                    drop(conn);
+                    return self.iterate_each(subspace, &scan, column, cb).await;
                 }
             }
         }
@@ -414,24 +346,12 @@ impl MysqlStore {
     async fn iterate_each(
         &self,
         subspace: Subspace,
-        bounds: &[Bounds],
-        cursor: &RangeCursor,
+        scan: &RangeScan,
         column: ValueColumn,
         cb: RangeCallback<'_>,
     ) -> trc::Result<()> {
         let mut stopped = false;
-        for (begin, end) in cursor.remaining(bounds) {
-            let params = IterateParams::new(
-                AnyKey {
-                    subspace,
-                    key: begin,
-                },
-                AnyKey {
-                    subspace,
-                    key: end.to_vec(),
-                },
-            )
-            .set_values(column.is_selected());
+        for params in scan.remaining(subspace, column) {
             self.iterate(params, |key, value| {
                 let more = cb(key, value)?;
                 stopped = !more;
@@ -476,67 +396,53 @@ fn range_params(bounds: &[Bounds]) -> Vec<Value> {
 async fn ranges_attempt(
     conn: &mut PooledConn,
     table: &str,
-    bounds: &mut [Bounds],
-    cursor: &mut RangeCursor,
-    size: usize,
+    scan: &mut RangeScan,
     column: ValueColumn,
     cb: RangeCallback<'_>,
 ) -> trc::Result<RangeAttempt> {
-    let total = bounds.len();
-    if cursor.start >= total {
+    if scan.is_finished() {
         return Ok(RangeAttempt::Finished);
-    } else if total - cursor.start <= size {
-        let chunk = bounds.get(cursor.start..).unwrap_or_default();
+    } else if scan.is_single_statement() {
+        let chunk = scan.chunk();
         return Ok(
             match emit(
                 &mut **conn,
                 &range_query(table, column.is_selected(), chunk.len()),
                 range_params(chunk),
                 column,
-                cursor.resumed,
-                &mut cursor.last_key,
+                scan.cursor.resumed,
+                &mut scan.cursor.last_key,
                 cb,
             )
             .await?
             {
                 Emitted::Done | Emitted::Stopped => RangeAttempt::Finished,
-                Emitted::TimedOut { delivered, .. } => {
-                    if delivered {
-                        cursor.advance(bounds, total);
-                    }
-                    RangeAttempt::TimedOut { delivered }
-                }
+                Emitted::TimedOut { delivered, .. } => scan.chunk_timed_out(delivered),
             },
         );
     }
 
     let error = match begin_read(conn).await? {
         Ok(mut trx) => {
-            while cursor.start < total {
-                let end = (cursor.start + size).min(total);
-                let chunk = bounds.get(cursor.start..end).unwrap_or_default();
+            while !scan.is_finished() {
+                let chunk = scan.chunk();
                 match emit(
                     &mut trx,
                     &range_query(table, column.is_selected(), chunk.len()),
                     range_params(chunk),
                     column,
-                    cursor.resumed,
-                    &mut cursor.last_key,
+                    scan.cursor.resumed,
+                    &mut scan.cursor.last_key,
                     cb,
                 )
                 .await?
                 {
-                    Emitted::Done => {
-                        cursor.start = end;
-                        cursor.resumed = false;
-                    }
+                    Emitted::Done => scan.chunk_done(),
                     Emitted::Stopped => return Ok(RangeAttempt::Finished),
                     Emitted::TimedOut { delivered, .. } => {
-                        if delivered {
-                            cursor.advance(bounds, end);
-                        }
+                        let timed_out = scan.chunk_timed_out(delivered);
                         trx.rollback().await.map_err(into_error)?;
-                        return Ok(RangeAttempt::TimedOut { delivered });
+                        return Ok(timed_out);
                     }
                 }
             }
@@ -593,7 +499,7 @@ async fn emit<Q: Queryable>(
     resumed: bool,
     last_key: &mut Vec<u8>,
     cb: RangeCallback<'_>,
-) -> trc::Result<Emitted> {
+) -> trc::Result<Emitted<mysql_async::Error>> {
     let s = match q.prep(query).await {
         Ok(s) => s,
         Err(error) if is_timeout_error(&error) => {
@@ -679,9 +585,4 @@ impl RowValue {
             RowValue::Counter(bytes) => bytes,
         }
     }
-}
-
-fn keys_after<'x>(keys: &'x [Vec<u8>], last_key: &[u8]) -> &'x [Vec<u8>] {
-    keys.split_at(keys.partition_point(|key| key.as_slice() <= last_key))
-        .1
 }

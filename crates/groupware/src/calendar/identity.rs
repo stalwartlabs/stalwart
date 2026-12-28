@@ -7,23 +7,26 @@
 use super::{
     ArchivedParticipantIdentities, ParticipantIdentities, ParticipantIdentity,
     ParticipantIdentityChange, ParticipantIdentityChangeType,
-    participants::ArchivedParticipantEntry,
 };
-use calcard::icalendar::{
-    ArchivedICalendar, ArchivedICalendarComponentType, ArchivedICalendarEntry,
-    ArchivedICalendarProperty, ICalendar, ICalendarComponent, ICalendarComponentType,
-    ICalendarEntry, ICalendarParameterName, ICalendarParameterValue, ICalendarParticipationRole,
-    ICalendarProperty,
+use crate::is_same_mailbox;
+use calcard::{
+    icalendar::{
+        ArchivedICalendar, ArchivedICalendarComponent, ArchivedICalendarComponentType,
+        ArchivedICalendarEntry, ArchivedICalendarProperty, ICalendar, ICalendarComponent,
+        ICalendarComponentType, ICalendarEntry, ICalendarParameter, ICalendarParameterName,
+        ICalendarProperty, object::ObjectKind,
+    },
+    jscalendar::{export::ExportOptions, import::ImportOptions},
 };
 use common::{Server, auth::AccountInfo};
-use jmap_tools::{JsonPointer, JsonPointerItem, Key, Null, Value};
-use std::borrow::Cow;
+use jmap_tools::{JsonPointer, JsonPointerItem, Null, Value};
+use std::{borrow::Cow, iter};
 use store::{
     ValueKey,
     write::{Archive, ArchiveBytes},
 };
 use trc::AddContext;
-use types::{collection::Collection, field::PrincipalField};
+use types::{blob::BlobId, collection::Collection, field::PrincipalField, id::Id};
 
 const MAILTO_SCHEME: &str = "mailto";
 
@@ -40,8 +43,11 @@ impl CalendarAddresses {
     }
 
     pub fn contains(&self, calendar_address: &str) -> bool {
-        let normalized = CalendarAddresses::normalize(calendar_address);
-        self.0.iter().any(|address| address == normalized.as_ref())
+        self.contains_normalized(&CalendarAddresses::normalize(calendar_address))
+    }
+
+    pub(crate) fn contains_normalized(&self, calendar_address: &str) -> bool {
+        self.0.iter().any(|address| address == calendar_address)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -100,24 +106,27 @@ pub enum EventOwnership {
 
 impl CalendarAddresses {
     pub fn event_ownership(&self, ical: &ICalendar) -> EventOwnership {
-        let is_series = |component: &ICalendarComponent| !component.is_recurrence_override();
+        self.ownership_of(ical)
+    }
+
+    pub fn archived_event_ownership(&self, ical: &ArchivedICalendar) -> EventOwnership {
+        self.ownership_of(ical)
+    }
+
+    fn ownership_of<T: OwnedCalendar>(&self, ical: &T) -> EventOwnership {
         let scheduling_components = || {
-            ical.components
-                .iter()
-                .filter(|component| component.component_type.is_scheduling_object())
+            ical.top_components()
+                .filter(|component| component.is_scheduling_component())
         };
-        let has_series = scheduling_components().any(is_series);
+        let has_series =
+            scheduling_components().any(|component| !component.is_occurrence_component());
         let mut ownership = EventOwnership::NoOwner;
-        for component in
-            scheduling_components().filter(|component| is_series(component) == has_series)
+        for component in scheduling_components()
+            .filter(|component| component.is_occurrence_component() != has_series)
         {
-            for entry in component
-                .entries
-                .iter()
-                .filter(|entry| entry.is_owner_entry())
-            {
+            for entry in component.owner_entries() {
                 if entry
-                    .calendar_address()
+                    .owner_address()
                     .is_some_and(|address| self.contains(address))
                 {
                     return EventOwnership::Owner;
@@ -125,31 +134,22 @@ impl CalendarAddresses {
                 ownership = EventOwnership::NotOwner;
             }
             if ownership == EventOwnership::NoOwner {
-                for participant in component
-                    .component_ids
-                    .iter()
-                    .filter_map(|id| ical.components.get(*id as usize))
-                    .filter(|sub| sub.component_type == ICalendarComponentType::Participant)
-                    .filter(|sub| {
-                        sub.entries
-                            .iter()
-                            .any(|entry| entry.sets_owner_role(PARTICIPANT_OWNER_PATH))
-                    })
+                for participant in ical
+                    .participant_components(component)
+                    .filter(|participant| participant.is_owner_participant())
                 {
-                    if participant.entries.iter().any(|entry| {
-                        entry.name == ICalendarProperty::CalendarAddress
-                            && entry
-                                .calendar_address()
-                                .is_some_and(|address| self.contains(address))
-                    }) {
+                    if participant
+                        .address_entries()
+                        .filter_map(OwnerJsprop::owner_address)
+                        .any(|address| self.contains(address))
+                    {
                         return EventOwnership::Owner;
                     }
                     ownership = EventOwnership::NotOwner;
                 }
                 if component
-                    .entries
-                    .iter()
-                    .any(|entry| entry.sets_owner_role(EVENT_OWNER_PATH))
+                    .owner_flags(EVENT_OWNER_PATH)
+                    .any(|is_owner| is_owner)
                 {
                     ownership = EventOwnership::NotOwner;
                 }
@@ -158,74 +158,99 @@ impl CalendarAddresses {
 
         ownership
     }
+}
 
-    pub fn archived_event_ownership(&self, ical: &ArchivedICalendar) -> EventOwnership {
-        let scheduling_components = || {
-            ical.components
+pub trait ICalendarOrigin {
+    fn stated_organizer(&self) -> Option<&str>;
+
+    fn is_origin(&self, addresses: &[String]) -> bool {
+        self.stated_organizer().is_none_or(|organizer| {
+            addresses
                 .iter()
-                .filter(|component| component.component_type.is_scheduling_object())
-        };
-        let has_series =
-            scheduling_components().any(|component| !component.is_recurrence_override());
-        let mut ownership = EventOwnership::NoOwner;
-        for component in scheduling_components()
-            .filter(|component| component.is_recurrence_override() != has_series)
-        {
-            for entry in component.entries.iter().filter(|entry| match entry.name {
-                ArchivedICalendarProperty::Organizer => true,
-                ArchivedICalendarProperty::Attendee => entry.has_owner_role(),
-                _ => false,
-            }) {
-                if entry
-                    .values
-                    .first()
-                    .and_then(|value| value.as_text())
-                    .is_some_and(|address| self.contains(address))
-                {
-                    return EventOwnership::Owner;
-                }
-                ownership = EventOwnership::NotOwner;
-            }
-            if ownership == EventOwnership::NoOwner {
-                for participant in component
-                    .component_ids
-                    .iter()
-                    .filter_map(|id| ical.components.get(id.to_native() as usize))
-                    .filter(|sub| {
-                        matches!(
-                            sub.component_type,
-                            ArchivedICalendarComponentType::Participant
-                        )
-                    })
-                    .filter(|sub| {
-                        sub.entries
-                            .iter()
-                            .any(|entry| entry.sets_owner_role(PARTICIPANT_OWNER_PATH))
-                    })
-                {
-                    if participant.entries.iter().any(|entry| {
-                        matches!(entry.name, ArchivedICalendarProperty::CalendarAddress)
-                            && entry
-                                .values
-                                .first()
-                                .and_then(|value| value.as_text())
-                                .is_some_and(|address| self.contains(address))
-                    }) {
-                        return EventOwnership::Owner;
-                    }
-                    ownership = EventOwnership::NotOwner;
-                }
-                if component
-                    .entries
-                    .iter()
-                    .any(|entry| entry.sets_owner_role(EVENT_OWNER_PATH))
-                {
-                    ownership = EventOwnership::NotOwner;
-                }
-            }
-        }
+                .any(|address| is_same_mailbox(organizer, address))
+        })
+    }
+}
 
-        ownership
+impl ICalendarOrigin for ICalendar {
+    fn stated_organizer(&self) -> Option<&str> {
+        self.main_object(ObjectKind::Scheduling)
+            .and_then(|component| component.property(&ICalendarProperty::Organizer))
+            .and_then(|entry| entry.calendar_address())
+    }
+}
+
+impl ICalendarOrigin for ArchivedICalendar {
+    fn stated_organizer(&self) -> Option<&str> {
+        self.main_object(ObjectKind::Scheduling)
+            .and_then(|component| component.property(&ICalendarProperty::Organizer))
+            .and_then(|entry| entry.calendar_address())
+    }
+}
+
+trait OwnedCalendar {
+    type Component: OwnedComponent;
+
+    fn top_components(&self) -> impl Iterator<Item = &Self::Component>;
+
+    fn participant_components<'x>(
+        &'x self,
+        component: &'x Self::Component,
+    ) -> impl Iterator<Item = &'x Self::Component>;
+}
+
+impl OwnedCalendar for ICalendar {
+    type Component = ICalendarComponent;
+
+    fn top_components(&self) -> impl Iterator<Item = &ICalendarComponent> {
+        self.components.first().into_iter().flat_map(|root| {
+            iter::once(root).chain(
+                root.component_ids
+                    .iter()
+                    .filter_map(|id| self.components.get(*id as usize)),
+            )
+        })
+    }
+
+    fn participant_components<'x>(
+        &'x self,
+        component: &'x ICalendarComponent,
+    ) -> impl Iterator<Item = &'x ICalendarComponent> {
+        component
+            .component_ids
+            .iter()
+            .filter_map(|id| self.components.get(*id as usize))
+            .filter(|child| child.component_type == ICalendarComponentType::Participant)
+    }
+}
+
+impl OwnedCalendar for ArchivedICalendar {
+    type Component = ArchivedICalendarComponent;
+
+    fn top_components(&self) -> impl Iterator<Item = &ArchivedICalendarComponent> {
+        self.components.first().into_iter().flat_map(|root| {
+            iter::once(root).chain(
+                root.component_ids
+                    .iter()
+                    .filter_map(|id| self.components.get(id.to_native() as usize)),
+            )
+        })
+    }
+
+    fn participant_components<'x>(
+        &'x self,
+        component: &'x ArchivedICalendarComponent,
+    ) -> impl Iterator<Item = &'x ArchivedICalendarComponent> {
+        component
+            .component_ids
+            .iter()
+            .filter_map(|id| self.components.get(id.to_native() as usize))
+            .filter(|child| {
+                matches!(
+                    child.component_type,
+                    ArchivedICalendarComponentType::Participant
+                )
+            })
     }
 }
 
@@ -233,26 +258,75 @@ impl EventOwnership {
     pub fn may_write_own(self) -> bool {
         self != EventOwnership::NotOwner
     }
+
+    pub fn has_owner(self) -> bool {
+        self != EventOwnership::NoOwner
+    }
 }
 
-pub(crate) trait OwnerEntry {
-    fn is_owner_entry(&self) -> bool;
+trait OwnedComponent: OwnerParticipant {
+    type Entry: OwnerJsprop;
+
+    fn is_scheduling_component(&self) -> bool;
+
+    fn is_occurrence_component(&self) -> bool;
+
+    fn owner_entries(&self) -> impl Iterator<Item = &Self::Entry>;
+
+    fn address_entries(&self) -> impl Iterator<Item = &Self::Entry>;
 }
 
-impl OwnerEntry for ICalendarEntry {
-    fn is_owner_entry(&self) -> bool {
-        match self.name {
-            ICalendarProperty::Organizer => true,
-            ICalendarProperty::Attendee => {
-                self.parameters(&ICalendarParameterName::Role).any(|role| {
-                    matches!(
-                        role,
-                        ICalendarParameterValue::Role(ICalendarParticipationRole::Owner)
-                    )
-                })
+impl OwnedComponent for ICalendarComponent {
+    type Entry = ICalendarEntry;
+
+    fn is_scheduling_component(&self) -> bool {
+        self.component_type.is_scheduling_object()
+    }
+
+    fn is_occurrence_component(&self) -> bool {
+        self.is_recurrence_override()
+    }
+
+    fn address_entries(&self) -> impl Iterator<Item = &ICalendarEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.name == ICalendarProperty::CalendarAddress)
+    }
+
+    fn owner_entries(&self) -> impl Iterator<Item = &ICalendarEntry> {
+        let has_stated_owner = self.has_stated_owner();
+        self.entries.iter().filter(move |entry| match entry.name {
+            ICalendarProperty::Organizer => entry.organizer_is_participant(has_stated_owner),
+            _ => entry.is_owner(),
+        })
+    }
+}
+
+impl OwnedComponent for ArchivedICalendarComponent {
+    type Entry = ArchivedICalendarEntry;
+
+    fn is_scheduling_component(&self) -> bool {
+        self.component_type.is_scheduling_object()
+    }
+
+    fn is_occurrence_component(&self) -> bool {
+        self.is_recurrence_override()
+    }
+
+    fn address_entries(&self) -> impl Iterator<Item = &ArchivedICalendarEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.name, ArchivedICalendarProperty::CalendarAddress))
+    }
+
+    fn owner_entries(&self) -> impl Iterator<Item = &ArchivedICalendarEntry> {
+        let has_stated_owner = self.has_stated_owner();
+        self.entries.iter().filter(move |entry| match entry.name {
+            ArchivedICalendarProperty::Organizer => {
+                entry.organizer_is_participant(has_stated_owner)
             }
-            _ => false,
-        }
+            _ => entry.is_owner(),
+        })
     }
 }
 
@@ -262,51 +336,150 @@ enum OwnerPathItem {
     AnyKey,
 }
 
-const PARTICIPANT_OWNER_PATH: &[OwnerPathItem] =
-    &[OwnerPathItem::Key("roles"), OwnerPathItem::Key("owner")];
-const EVENT_OWNER_PATH: &[OwnerPathItem] = &[
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerPath<'x>(&'x [OwnerPathItem]);
+
+const PARTICIPANT_OWNER_PATH: OwnerPath<'static> = OwnerPath(&[OwnerPathItem::Key("isOwner")]);
+const EVENT_OWNER_PATH: OwnerPath<'static> = OwnerPath(&[
     OwnerPathItem::Key("participants"),
     OwnerPathItem::AnyKey,
-    OwnerPathItem::Key("roles"),
-    OwnerPathItem::Key("owner"),
-];
+    OwnerPathItem::Key("isOwner"),
+]);
+const PARTICIPANT_OWNER_ROLE_PATH: OwnerPath<'static> =
+    OwnerPath(&[OwnerPathItem::Key("roles"), OwnerPathItem::Key("owner")]);
 
-trait OwnerRoleJsprop {
-    fn sets_owner_role(&self, path: &[OwnerPathItem]) -> bool;
-}
+trait OwnerJsprop {
+    fn jsprop(&self) -> Option<(&str, &str)>;
 
-impl OwnerRoleJsprop for ICalendarEntry {
-    fn sets_owner_role(&self, path: &[OwnerPathItem]) -> bool {
-        self.name == ICalendarProperty::Jsprop
-            && self
-                .parameter(&ICalendarParameterName::Jsptr)
-                .and_then(|pointer| pointer.as_text())
-                .zip(self.values.first().and_then(|value| value.as_text()))
-                .is_some_and(|(pointer, value)| jsprop_sets_owner_role(pointer, value, path))
+    fn owner_address(&self) -> Option<&str>;
+
+    fn owner_flag(&self, path: OwnerPath<'_>) -> Option<bool> {
+        self.jsprop()
+            .and_then(|(pointer, value)| path.value_in(pointer, value))
     }
 }
 
-impl OwnerRoleJsprop for ArchivedICalendarEntry {
-    fn sets_owner_role(&self, path: &[OwnerPathItem]) -> bool {
-        matches!(self.name, ArchivedICalendarProperty::Jsprop)
-            && self
-                .parameters(&ICalendarParameterName::Jsptr)
-                .next()
-                .and_then(|pointer| pointer.as_text())
-                .zip(self.values.first().and_then(|value| value.as_text()))
-                .is_some_and(|(pointer, value)| jsprop_sets_owner_role(pointer, value, path))
+impl OwnerJsprop for ICalendarEntry {
+    fn jsprop(&self) -> Option<(&str, &str)> {
+        if self.name != ICalendarProperty::Jsprop {
+            return None;
+        }
+        self.parameter(&ICalendarParameterName::Jsptr)
+            .and_then(|pointer| pointer.as_text())
+            .zip(self.values.first().and_then(|value| value.as_text()))
+    }
+
+    fn owner_address(&self) -> Option<&str> {
+        self.calendar_address()
     }
 }
 
-pub(crate) trait OwnerRoleEntry {
+impl OwnerJsprop for ArchivedICalendarEntry {
+    fn jsprop(&self) -> Option<(&str, &str)> {
+        if !matches!(self.name, ArchivedICalendarProperty::Jsprop) {
+            return None;
+        }
+        self.parameters(&ICalendarParameterName::Jsptr)
+            .next()
+            .and_then(|pointer| pointer.as_text())
+            .zip(self.values.first().and_then(|value| value.as_text()))
+    }
+
+    fn owner_address(&self) -> Option<&str> {
+        self.values.first().and_then(|value| value.as_text())
+    }
+}
+
+pub(crate) trait OwnerParticipant {
+    fn has_calendar_address(&self) -> bool;
+
+    fn owner_flags(&self, path: OwnerPath<'static>) -> impl Iterator<Item = bool>;
+
+    fn is_owner_participant(&self) -> bool {
+        self.owner_flags(PARTICIPANT_OWNER_PATH)
+            .next()
+            .unwrap_or_else(|| {
+                self.owner_flags(PARTICIPANT_OWNER_ROLE_PATH)
+                    .any(|is_owner| is_owner)
+                    && !self.has_calendar_address()
+            })
+    }
+}
+
+impl OwnerParticipant for ICalendarComponent {
+    fn has_calendar_address(&self) -> bool {
+        self.has_property(&ICalendarProperty::CalendarAddress)
+    }
+
+    fn owner_flags(&self, path: OwnerPath<'static>) -> impl Iterator<Item = bool> {
+        self.entries
+            .iter()
+            .filter_map(move |entry| entry.owner_flag(path))
+    }
+}
+
+impl OwnerParticipant for ArchivedICalendarComponent {
+    fn has_calendar_address(&self) -> bool {
+        self.has_property(&ICalendarProperty::CalendarAddress)
+    }
+
+    fn owner_flags(&self, path: OwnerPath<'static>) -> impl Iterator<Item = bool> {
+        self.entries
+            .iter()
+            .filter_map(move |entry| entry.owner_flag(path))
+    }
+}
+
+pub trait StoredOwnerRoles {
+    fn has_owner_roles(&self) -> bool;
+
+    fn convert_owner_roles(&mut self, max_instances: usize) -> bool;
+}
+
+impl StoredOwnerRoles for ICalendar {
+    fn has_owner_roles(&self) -> bool {
+        self.components.iter().any(|component| {
+            component.entries.iter().any(|entry| {
+                entry.name == ICalendarProperty::Attendee
+                    && entry.params.iter().any(ICalendarParameter::is_owner_role)
+            }) || (component.component_type == ICalendarComponentType::Participant
+                && !component.has_calendar_address()
+                && component
+                    .owner_flags(PARTICIPANT_OWNER_ROLE_PATH)
+                    .any(|is_owner| is_owner))
+        })
+    }
+
+    fn convert_owner_roles(&mut self, max_instances: usize) -> bool {
+        if !self.has_owner_roles() {
+            return false;
+        }
+        let mut ical = self.clone();
+        ical.detach_iana_timezones();
+        let Some(mut converted) = ical
+            .into_jscalendar_with::<Id, BlobId, _>(ImportOptions::new().copy_prod_id(true))
+            .ok()
+            .and_then(|group| {
+                group
+                    .into_icalendar_with(ExportOptions::new().max_expansions(max_instances))
+                    .ok()
+            })
+        else {
+            return false;
+        };
+        converted.add_missing_timezones();
+        *self = converted;
+        true
+    }
+}
+
+pub(crate) trait OwnerEntry {
     fn owner_participant_id(&self) -> Option<&str>;
-
-    fn sets_participant_owner_role(&self) -> bool;
 }
 
-impl OwnerRoleEntry for ICalendarEntry {
+impl OwnerEntry for ICalendarEntry {
     fn owner_participant_id(&self) -> Option<&str> {
-        if !self.sets_owner_role(EVENT_OWNER_PATH) {
+        if self.owner_flag(EVENT_OWNER_PATH) != Some(true) {
             return None;
         }
         self.parameter(&ICalendarParameterName::Jsptr)
@@ -314,55 +487,56 @@ impl OwnerRoleEntry for ICalendarEntry {
             .map(|pointer| pointer.strip_prefix('/').unwrap_or(pointer))
             .and_then(|pointer| pointer.split('/').nth(1))
     }
-
-    fn sets_participant_owner_role(&self) -> bool {
-        self.sets_owner_role(PARTICIPANT_OWNER_PATH)
-    }
 }
 
-fn jsprop_sets_owner_role(pointer: &str, value: &str, path: &[OwnerPathItem]) -> bool {
-    let Some(OwnerPathItem::Key(first)) = path.first() else {
-        return false;
-    };
-    if !pointer
-        .strip_prefix('/')
-        .unwrap_or(pointer)
-        .starts_with(first)
-    {
-        return false;
-    }
-
-    let pointer = JsonPointer::<Null>::parse(pointer);
-    let mut rest = path;
-    for item in pointer.as_slice() {
-        let Some((expected, tail)) = rest.split_first() else {
-            return false;
+impl OwnerPath<'_> {
+    fn value_in(self, pointer: &str, value: &str) -> Option<bool> {
+        let Some(OwnerPathItem::Key(first)) = self.0.first() else {
+            return None;
         };
-        let matches = match (expected, item) {
-            (OwnerPathItem::Key(name), JsonPointerItem::Key(key)) => key == name,
-            (OwnerPathItem::AnyKey, JsonPointerItem::Key(_) | JsonPointerItem::Number(_)) => true,
-            _ => false,
-        };
-        if !matches {
-            return false;
+        if !pointer
+            .strip_prefix('/')
+            .unwrap_or(pointer)
+            .starts_with(first)
+        {
+            return None;
         }
-        rest = tail;
+
+        let pointer = JsonPointer::<Null>::parse(pointer);
+        let mut rest = self.0;
+        for item in pointer.as_slice() {
+            let (expected, tail) = rest.split_first()?;
+            let matches = match (expected, item) {
+                (OwnerPathItem::Key(name), JsonPointerItem::Key(key)) => key == name,
+                (OwnerPathItem::AnyKey, JsonPointerItem::Key(_) | JsonPointerItem::Number(_)) => {
+                    true
+                }
+                _ => false,
+            };
+            if !matches {
+                return None;
+            }
+            rest = tail;
+        }
+
+        Value::<Null, Null>::parse_json(value)
+            .ok()
+            .and_then(|value| OwnerPath(rest).flag_in(&value))
     }
 
-    Value::<Null, Null>::parse_json(value).is_ok_and(|value| value_sets_owner_role(&value, rest))
-}
-
-fn value_sets_owner_role(value: &Value<'_, Null, Null>, path: &[OwnerPathItem]) -> bool {
-    match path.split_first() {
-        None => value.as_bool() == Some(true),
-        Some((OwnerPathItem::Key(name), rest)) => value
-            .as_object_and_get(&Key::Borrowed(name))
-            .is_some_and(|value| value_sets_owner_role(value, rest)),
-        Some((OwnerPathItem::AnyKey, rest)) => value.as_object().is_some_and(|object| {
-            object
-                .values()
-                .any(|value| value_sets_owner_role(value, rest))
-        }),
+    fn flag_in(self, value: &Value<'_, Null, Null>) -> Option<bool> {
+        let Some((item, rest)) = self.0.split_first() else {
+            return value.as_bool();
+        };
+        value
+            .as_object()?
+            .iter()
+            .filter(|(key, _)| match item {
+                OwnerPathItem::Key(name) => *key == name,
+                OwnerPathItem::AnyKey => true,
+            })
+            .filter_map(|(_, value)| OwnerPath(rest).flag_in(value))
+            .max()
     }
 }
 

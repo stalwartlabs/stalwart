@@ -14,7 +14,7 @@ use rocksdb::{
     BlockBasedOptions, Cache, ColumnFamilyDescriptor, DBCompressionType, MultiThreaded,
     OptimisticTransactionDB, Options,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 const MIN_WRITE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
 const MAX_WRITE_BUFFER_SIZE: usize = 64 * 1024 * 1024;

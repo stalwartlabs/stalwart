@@ -42,6 +42,8 @@ use crate::analysis::ai::SpamFilterAnalyzeAi;
 // SPDX-SnippetEnd
 use utils::glob::GlobMap;
 
+const MAX_HEADER_TAG_LEN: usize = 900;
+
 pub trait SpamFilterAnalyzeScore: Sync + Send {
     fn spam_filter_finalize(
         &self,
@@ -72,7 +74,7 @@ pub enum ScoreDecision {
 #[derive(Debug, Clone)]
 pub struct ScoreAccumulator {
     entries: Vec<(CompactString, f32)>,
-    tag_score: f32,
+    tag_score: ScoreSum,
     header_len: usize,
     is_spam_trap: bool,
     rbl_count: u32,
@@ -85,13 +87,29 @@ const HEADER_BASE_LEN: usize = 60;
 const HEADER_TAG_OVERHEAD: usize = 14;
 const EXTRA_ENTRIES: usize = 8;
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ScoreSum(f64);
+
+impl ScoreSum {
+    const STEP: f64 = 1.5 * (1u64 << 24) as f64;
+    const DECIMALS: f64 = 10_000.0;
+
+    fn plus(self, score: f32) -> Self {
+        ScoreSum(self.0 + ((f64::from(score) + Self::STEP) - Self::STEP))
+    }
+
+    fn value(self) -> f32 {
+        ((self.0 * Self::DECIMALS).round_ties_even() / Self::DECIMALS + 0.0) as f32
+    }
+}
+
 impl ScoreAccumulator {
     pub fn new(result: &SpamFilterResult, scores: &GlobMap<SpamFilterAction<f32>>) -> Self {
         let probability = result.classifier_probability();
         let probability_tag = probability.map(|probability| probability.spam_tag());
         let mut acc = ScoreAccumulator {
             entries: Vec::with_capacity(result.tags.len() + EXTRA_ENTRIES),
-            tag_score: 0.0,
+            tag_score: ScoreSum::default(),
             header_len: HEADER_BASE_LEN,
             is_spam_trap: false,
             rbl_count: 0,
@@ -111,14 +129,14 @@ impl ScoreAccumulator {
     }
 
     pub fn add(&mut self, tag: &CompactString, scores: &GlobMap<SpamFilterAction<f32>>) -> bool {
-        if self.decision.is_some() {
+        if self.decision == Some(ScoreDecision::Reject) {
             return false;
         }
         let score = match scores.get(tag) {
             Some(SpamFilterAction::Allow(score)) => *score,
             Some(SpamFilterAction::Discard) => {
                 self.decision = Some(ScoreDecision::Discard);
-                return false;
+                return true;
             }
             Some(SpamFilterAction::Reject) => {
                 self.decision = Some(ScoreDecision::Reject);
@@ -131,7 +149,7 @@ impl ScoreAccumulator {
         } else if score > 1.0 && tag.starts_with("RBL_") {
             self.rbl_count += 1;
         }
-        self.tag_score += score;
+        self.tag_score = self.tag_score.plus(score);
         self.header_len += tag.len() + HEADER_TAG_OVERHEAD;
         if score != 0.0 || !tag.starts_with("X_") {
             self.entries.push((tag.clone(), score));
@@ -144,7 +162,9 @@ impl ScoreAccumulator {
     }
 
     pub fn score(&self) -> f32 {
-        self.tag_score + self.probability_entry.map_or(0.0, |(_, score)| score)
+        self.probability_entry
+            .map_or(self.tag_score, |(_, score)| self.tag_score.plus(score))
+            .value()
     }
 
     pub fn probability(&self) -> Option<f32> {
@@ -292,6 +312,7 @@ pub fn finalize(
         None => {}
     }
 
+    let final_score = acc.score();
     let ScoreAccumulator {
         mut entries,
         tag_score,
@@ -302,21 +323,21 @@ pub fn finalize(
         probability_entry,
         ..
     } = acc;
-    ctx.result.score = tag_score;
+    ctx.result.score = tag_score.value();
 
-    let mut final_score = tag_score;
-    let mut user_results = vec![tag_score; ctx.input.env_rcpt_rewritten_to.len()];
+    let mut user_results = vec![ctx.result.score; ctx.input.env_rcpt_rewritten_to.len()];
     for (user_result, confidence) in user_results
         .iter_mut()
         .zip(ctx.result.classifier_confidence.iter())
     {
         if let Some(confidence) = confidence {
-            *user_result = tag_score + score_of(scores, confidence.spam_tag());
+            *user_result = tag_score
+                .plus(score_of(scores, confidence.spam_tag()))
+                .value();
         }
     }
     if let Some((tag, score)) = probability_entry {
         entries.push((CompactString::const_new(tag), score));
-        final_score += score;
     }
     let avg_confidence = probability.unwrap_or_default();
 
@@ -333,7 +354,7 @@ pub fn finalize(
             if idx > 0 {
                 headers.push_str(",\r\n\t");
             }
-            headers.push_str(&tag);
+            push_tag(&mut headers, &tag);
             headers.push_str(" (");
             push_two_decimals(&mut headers, score);
             headers.push(')');
@@ -380,6 +401,15 @@ pub fn finalize(
             score: final_score,
             is_spam,
         })
+    }
+}
+
+fn push_tag(out: &mut String, tag: &str) {
+    let (tag, _) = tag.split_at(tag.floor_char_boundary(MAX_HEADER_TAG_LEN));
+    if tag.contains(char::is_control) {
+        out.extend(tag.chars().map(|ch| if ch.is_control() { '_' } else { ch }));
+    } else {
+        out.push_str(tag);
     }
 }
 

@@ -71,6 +71,10 @@ impl MetadataKinds {
         MetadataKinds(self.0 | other.0)
     }
 
+    pub const fn without(self, other: MetadataKinds) -> Self {
+        MetadataKinds(self.0 & !other.0)
+    }
+
     pub fn insert(&mut self, other: MetadataKinds) {
         self.0 |= other.0;
     }

@@ -143,11 +143,17 @@ pub fn spam_status(percentage: Option<u8>) -> SpamStatus {
 
 #[derive(Debug, Clone, Default)]
 pub struct DnsBlConfig {
-    pub max_ip_checks: usize,
-    pub max_domain_checks: usize,
-    pub max_email_checks: usize,
-    pub max_url_checks: usize,
+    pub ip: DnsBlScope,
+    pub domain: DnsBlScope,
+    pub email: DnsBlScope,
+    pub url: DnsBlScope,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DnsBlScope {
+    pub max_checks: usize,
     pub servers: Vec<DnsBlServer>,
+    pub is_repeatable: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -507,19 +513,39 @@ impl SpamFilterRule {
 
 impl DnsBlConfig {
     pub async fn parse(bp: &mut Bootstrap) -> Self {
-        let mut servers = vec![];
+        let mut ip = vec![];
+        let mut domain = vec![];
+        let mut email = vec![];
+        let mut url = vec![];
         for server in bp.list_infallible::<SpamDnsblServer>().await {
             if let Some(server) = DnsBlServer::parse(bp, server) {
-                servers.push(server);
+                match server.scope {
+                    Element::Ip => ip.push(server),
+                    Element::Domain => domain.push(server),
+                    Element::Email => email.push(server),
+                    Element::Url => url.push(server),
+                    Element::Header | Element::Body | Element::Any => (),
+                }
             }
         }
 
         let dnsbl = bp.setting_infallible::<SpamDnsblSettings>().await;
         DnsBlConfig {
-            max_ip_checks: dnsbl.ip_limit as usize,
-            max_domain_checks: dnsbl.domain_limit as usize,
-            max_email_checks: dnsbl.email_limit as usize,
-            max_url_checks: dnsbl.url_limit as usize,
+            ip: DnsBlScope::new(ip, dnsbl.ip_limit),
+            domain: DnsBlScope::new(domain, dnsbl.domain_limit),
+            email: DnsBlScope::new(email, dnsbl.email_limit),
+            url: DnsBlScope::new(url, dnsbl.url_limit),
+        }
+    }
+}
+
+impl DnsBlScope {
+    fn new(servers: Vec<DnsBlServer>, max_checks: u64) -> Self {
+        DnsBlScope {
+            max_checks: max_checks as usize,
+            is_repeatable: servers
+                .iter()
+                .all(|server| server.zone.is_repeatable() && server.tags.is_repeatable()),
             servers,
         }
     }

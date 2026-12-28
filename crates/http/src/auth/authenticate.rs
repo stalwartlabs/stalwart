@@ -153,7 +153,7 @@ impl Authenticator for Server {
             self.is_http_anonymous_request_allowed(session.remote_ip)
                 .await?;
 
-            Err(trc::AuthEvent::Failed
+            Err(trc::AuthEvent::CredentialsRequired
                 .into_err()
                 .details("Missing Authorization header.")
                 .caused_by(trc::location!()))

@@ -9,20 +9,20 @@ use crate::json::key::{self, Key, OpaqueKey};
 use crate::json::object_vec::ObjectAsVec;
 use crate::{Element, Property};
 use serde::de::{Deserialize, DeserializeSeed, MapAccess, SeqAccess, Visitor};
-use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::mem;
+use std::{borrow::Cow, fmt};
 
 type Member<'de, P, E> = (Key<'de, P>, Value<'de, P, E>);
 
-struct Scratch<'de, P: Property, E: Element> {
+pub struct Scratch<'de, P: Property, E: Element> {
     members: Vec<Member<'de, P, E>>,
     items: Vec<Value<'de, P, E>>,
     opaque: bool,
 }
 
-impl<P: Property, E: Element> Scratch<'_, P, E> {
-    fn new() -> Self {
+impl<P: Property, E: Element> Default for Scratch<'_, P, E> {
+    fn default() -> Self {
         Scratch {
             members: Vec::new(),
             items: Vec::new(),
@@ -32,6 +32,20 @@ impl<P: Property, E: Element> Scratch<'_, P, E> {
 }
 
 impl<'de, P: Property, E: Element<Property = P>> Scratch<'de, P, E> {
+    pub fn with_capacity(members: usize) -> Self {
+        Scratch {
+            members: Vec::with_capacity(members),
+            ..Default::default()
+        }
+    }
+
+    pub fn value(&mut self) -> impl DeserializeSeed<'de, Value = Value<'de, P, E>> {
+        ValueSeed {
+            parent_key: None,
+            scratch: self,
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn opaque_seq<V>(&mut self, mut visitor: V) -> Result<Value<'de, P, E>, V::Error>
@@ -85,11 +99,7 @@ impl<'de, P: Property, E: Element<Property = P>> Deserialize<'de> for Value<'de,
     where
         D: serde::Deserializer<'de>,
     {
-        ValueSeed {
-            parent_key: None,
-            scratch: &mut Scratch::new(),
-        }
-        .deserialize(deserializer)
+        Scratch::default().value().deserialize(deserializer)
     }
 }
 
@@ -119,7 +129,7 @@ impl<'de, P: Property, E: Element<Property = P>> ValueSeed<'_, '_, 'de, P, E> {
 impl<'de, P: Property, E: Element<Property = P>> Visitor<'de> for ValueSeed<'_, '_, 'de, P, E> {
     type Value = Value<'de, P, E>;
 
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("any valid JSON value")
     }
 

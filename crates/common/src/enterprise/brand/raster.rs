@@ -14,8 +14,8 @@ use memchr::memmem;
 use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg::{
-        Group, ImageHrefResolver, Node, Options, Rect, Tree,
-        filter::Kind,
+        Group, ImageHrefResolver, Node, Options, Rect, Resolvers, Tree,
+        filtra_types::Primitive,
         roxmltree::{self, Document, ParsingOptions},
     },
 };
@@ -86,15 +86,17 @@ pub fn svg_to_png(svg: &[u8]) -> Result<(Vec<u8>, SvgText), RasterError> {
     };
     ExpansionCounter::new(&document).check()?;
 
-    let options = Options {
-        image_href_resolver: ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let resolvers = Resolvers {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
+    };
+    let options = Options {
         max_depth: MAX_SVG_DEPTH,
         ..Options::default()
     };
-    let tree = Tree::from_xmltree(&document, &options).map_err(RasterError::Svg)?;
+    let tree = Tree::from_xmltree(&document, &options, &resolvers).map_err(RasterError::Svg)?;
     drop(document);
 
     let size = tree.size();
@@ -328,26 +330,21 @@ impl RenderBudget {
         let (scale_x, scale_y) = group.abs_transform().get_scale();
         let blur_scale = scale_x.max(scale_y) * self.scale;
         for filter in group.filters() {
-            for primitive in filter.primitives() {
-                let (cost, weight) = match primitive.kind() {
-                    Kind::Morphology(_) | Kind::ConvolveMatrix(_) => {
+            for node in filter.nodes() {
+                let (cost, weight) = match &node.primitive {
+                    Primitive::Morphology(_) | Primitive::ConvolveMatrix(_) => {
                         return Err(RasterError::FilterBudget);
                     }
-                    Kind::Turbulence(turbulence) => {
-                        let octaves = turbulence.num_octaves().max(1);
+                    Primitive::Turbulence(turbulence) => {
+                        let octaves = u32::try_from(turbulence.num_octaves).unwrap_or(1).max(1);
                         (octaves, FILTER_WEIGHT.saturating_mul(u64::from(octaves)))
                     }
-                    Kind::GaussianBlur(blur) => (
+                    Primitive::GaussianBlur(blur) => {
+                        (1, blur_weight(blur.std_dev_x, blur.std_dev_y, blur_scale))
+                    }
+                    Primitive::DropShadow(shadow) => (
                         1,
-                        blur_weight(blur.std_dev_x().get(), blur.std_dev_y().get(), blur_scale),
-                    ),
-                    Kind::DropShadow(shadow) => (
-                        1,
-                        blur_weight(
-                            shadow.std_dev_x().get(),
-                            shadow.std_dev_y().get(),
-                            blur_scale,
-                        ),
+                        blur_weight(shadow.std_dev_x, shadow.std_dev_y, blur_scale),
                     ),
                     _ => (1, FILTER_WEIGHT),
                 };

@@ -48,7 +48,7 @@ impl DirectoryResolver {
         access_token: &AccessToken,
         content: &MessageContent,
     ) -> trc::Result<Self> {
-        let mut principals = SmallVec::<[DirectoryRef; 8]>::new();
+        let mut principals = SmallVec::<DirectoryRef, 8>::new();
         directory_principals(content, &mut principals);
         let mut entries = Vec::with_capacity(principals.len());
         for principal in principals {
@@ -87,7 +87,7 @@ fn resolved(entry: &AbEntry) -> ResolvedAddress<'_> {
     }
 }
 
-pub fn directory_principals(content: &MessageContent, out: &mut SmallVec<[DirectoryRef; 8]>) {
+pub fn directory_principals(content: &MessageContent, out: &mut SmallVec<DirectoryRef, 8>) {
     for bag in once(&content.props).chain(&content.recipients) {
         for (address_type, email, entry_id) in ADDRESS_GROUPS {
             if out.len() >= MAX_RESOLVED {

@@ -20,7 +20,7 @@ pub(super) fn is_alphabetic(code: u32) -> bool {
 }
 
 #[inline(always)]
-pub(super) fn is_alphanumeric(ch: char) -> bool {
+pub(crate) fn is_alphanumeric(ch: char) -> bool {
     bmp_bit(&ALPHANUMERIC_BMP, ch as u32).unwrap_or_else(|| ch.is_alphanumeric())
 }
 

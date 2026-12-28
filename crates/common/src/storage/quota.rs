@@ -53,6 +53,23 @@ impl Server {
         account: &AccountCache,
         item_size: u64,
     ) -> trc::Result<()> {
+        self.has_available_account_quota(account, item_size).await?;
+
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        self.has_available_tenant_quota(account, item_size).await?;
+        // SPDX-SnippetEnd
+
+        Ok(())
+    }
+
+    async fn has_available_account_quota(
+        &self,
+        account: &AccountCache,
+        item_size: u64,
+    ) -> trc::Result<()> {
         if account.quota_disk != 0 {
             let used_quota = self.get_used_quota_account(account.id).await?.max(0) as u64;
 
@@ -64,15 +81,68 @@ impl Server {
             }
         }
 
+        Ok(())
+    }
+
+    pub async fn has_available_transfer_quota(
+        &self,
+        account: &AccountCache,
+        growth: u64,
+        vacated: VacatedQuota,
+    ) -> trc::Result<()> {
+        if growth == 0 {
+            return Ok(());
+        }
+        let remaining = growth.saturating_sub(vacated.size);
+        let account_growth = if vacated.account_id == account.id {
+            remaining
+        } else {
+            growth
+        };
+        if account_growth > 0 {
+            self.has_available_account_quota(account, account_growth)
+                .await?;
+        }
+
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        self.has_available_tenant_quota(account, item_size).await?;
+        {
+            let tenant_growth =
+                if remaining < growth && self.shares_tenant(account, vacated.account_id).await? {
+                    remaining
+                } else {
+                    growth
+                };
+            if tenant_growth > 0 {
+                self.has_available_tenant_quota(account, tenant_growth)
+                    .await?;
+            }
+        }
         // SPDX-SnippetEnd
 
         Ok(())
     }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    pub async fn shares_tenant(
+        &self,
+        account: &AccountCache,
+        other_account_id: u32,
+    ) -> trc::Result<bool> {
+        Ok(account.id_tenant.is_some()
+            && self
+                .account(other_account_id)
+                .await
+                .caused_by(trc::location!())?
+                .id_tenant
+                == account.id_tenant)
+    }
+    // SPDX-SnippetEnd
 
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
@@ -137,6 +207,38 @@ impl Server {
     }
 
     pub async fn disk_quota_budget(&self, account: &AccountCache) -> trc::Result<DiskQuotaBudget> {
+        #[cfg_attr(not(feature = "enterprise"), allow(unused_mut))]
+        let mut budget = self.account_quota_budget(account).await?;
+
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        self.limit_tenant_budget(account, &mut budget).await?;
+        // SPDX-SnippetEnd
+        Ok(budget)
+    }
+
+    #[cfg_attr(not(feature = "enterprise"), allow(unused_variables, unused_mut))]
+    pub async fn move_quota_budget(
+        &self,
+        account: &AccountCache,
+        from_account_id: u32,
+    ) -> trc::Result<DiskQuotaBudget> {
+        let mut budget = self.account_quota_budget(account).await?;
+
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if !self.shares_tenant(account, from_account_id).await? {
+            self.limit_tenant_budget(account, &mut budget).await?;
+        }
+        // SPDX-SnippetEnd
+        Ok(budget)
+    }
+
+    async fn account_quota_budget(&self, account: &AccountCache) -> trc::Result<DiskQuotaBudget> {
         let mut budget = DiskQuotaBudget::unlimited();
         if account.quota_disk != 0 {
             let used_quota = self.get_used_quota_account(account.id).await?.max(0) as u64;
@@ -145,13 +247,6 @@ impl Server {
                 trc::LimitEvent::Quota,
             );
         }
-
-        // SPDX-SnippetBegin
-        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-        // SPDX-License-Identifier: LicenseRef-SEL
-        #[cfg(feature = "enterprise")]
-        self.limit_tenant_budget(account, &mut budget).await?;
-        // SPDX-SnippetEnd
         Ok(budget)
     }
 
@@ -265,6 +360,12 @@ impl ObjectQuotaUsage {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct VacatedQuota {
+    pub account_id: u32,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct DiskQuotaBudget {
     available: Option<i64>,
     binding: trc::LimitEvent,
@@ -291,6 +392,11 @@ impl DiskQuotaBudget {
             self.available = Some(available);
             self.binding = binding;
         }
+    }
+
+    #[inline(always)]
+    pub fn is_limited(&self) -> bool {
+        self.available.is_some()
     }
 
     #[inline(always)]

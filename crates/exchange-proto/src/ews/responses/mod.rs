@@ -45,7 +45,7 @@ pub struct Status<'x> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageXml<'x> {
     BackOff { millis: u64 },
-    Values(SmallVec<[(&'static str, Cow<'x, str>); 2]>),
+    Values(SmallVec<(&'static str, Cow<'x, str>), 2>),
     FieldUris(Vec<Path<'x>>),
 }
 

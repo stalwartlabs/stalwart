@@ -89,6 +89,10 @@ impl VCardEntry {
                 continue;
             };
 
+            if param == VCardParameterName::PropId && self.prop_id().is_some() {
+                continue;
+            }
+
             for value in values {
                 let value = match &param {
                     VCardParameterName::Value => {

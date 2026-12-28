@@ -5,65 +5,42 @@
  */
 
 use crate::{
-    api::attempt::SetAttempt,
-    api::metadata::{
-        MetadataPatches, MetadataPreload, MetadataType, MetadataWriter, NewMetadata, ObjectMetadata,
+    api::{
+        copy::{Copied, CopyContext},
+        metadata::{
+            MetadataPatches, MetadataPreload, MetadataType, MetadataWriter, NewMetadata,
+            ObjectMetadata,
+        },
+        set::{PendingCreates, RejectUncommitted, SetAttempt, SetFailure},
     },
     calendar_event::{
-        CalendarSyntheticId, JSCalendarEntries, UidIndex, detach_iana_timezones,
-        privacy::assert_privacy_access,
-        server_set::{PendingBlobIds, ServerSetValues},
-        set::{CalendarEventSet, CopiedEvent, EventSetContext, EventSource, too_many_events},
+        CalendarSyntheticId, EventValue, UidIndex,
+        error::{EventRejection, WriteFailure},
+        privacy::{UidCreate, UidPrivacyConflicts},
+        server_set::PendingBlobIds,
+        set::{CreatedEvent, EventSet, EventSource, UNCOMMITTED_EVENT},
+        source::SourceEvents,
+        uid::DuplicateCreate,
     },
     changes::state::JmapCacheState,
 };
-use calcard::{icalendar::ICalendar, jscalendar::JSCalendarProperty};
+use calcard::jscalendar::JSCalendarProperty;
 use common::{Server, auth::AccessToken, storage::dav::CachedUid};
-use groupware::{
-    cache::GroupwareCache,
-    calendar::{
-        CalendarEventContent, CalendarEventData, EVENT_HIDE_ATTENDEES, EVENT_SECRET,
-        EventPreferences,
-        alerts::DefaultAlertsResolver,
-        identity::{CalendarAddresses, EventOwnership, ParticipantIdentityAddresses},
-        participants::VisibleParticipants,
-        privacy::{EventPrivacy, EventViewer},
-        rights::EventAcl,
-        storage::NotificationQuota,
-        user::UserDataView,
-    },
-};
+use groupware::{cache::GroupwareCache, write::WriteContext};
 use http_proto::HttpSessionData;
 use jmap_proto::{
-    error::set::SetError,
-    method::{
-        copy::{CopyRequest, CopyResponse, CopySourceId},
-        set::SetRequest,
-    },
+    method::copy::{CopyRequest, CopyResponse, CopySourceId},
     object::calendar_event,
     request::{
-        Call, MaybeInvalid, RequestMethod, SetRequestMethod,
-        capability::CapabilityIds,
-        method::{MethodFunction, MethodName, MethodObject},
-        reference::MaybeResultReference,
+        Call, RequestMethod, SetRequestMethod, capability::CapabilityIds, method::MethodObject,
     },
     types::state::State,
 };
 use jmap_tools::{Key, Value};
 use registry::schema::enums::StorageQuota;
-use std::borrow::Cow;
-use store::{
-    ValueKey,
-    write::{Archive, ArchiveBytes, BatchBuilder, Slot, serialize::rkyv_deserialize},
-};
+use std::{borrow::Cow, sync::Arc};
 use trc::AddContext;
-use types::{
-    acl::Acl,
-    collection::{Collection, SyncCollection},
-    field::CalendarEventField,
-    metadata::MetadataKinds,
-};
-use utils::map::vec_map::VecMap;
+use types::{collection::SyncCollection, id::Id, metadata::MetadataKinds};
 
 pub trait JmapCalendarEventCopy: Sync + Send {
     fn calendar_event_copy<'x>(
@@ -79,10 +56,9 @@ pub trait JmapCalendarEventCopy: Sync + Send {
         &self,
         request: CopyRequest<'x, calendar_event::CalendarEvent>,
         access_token: &AccessToken,
-        next_call: &mut Option<Call<RequestMethod<'x>>>,
         using: CapabilityIds,
         attempt: SetAttempt,
-    ) -> impl Future<Output = trc::Result<CopyResponse<calendar_event::CalendarEvent>>> + Send;
+    ) -> impl Future<Output = trc::Result<Copied<'x, calendar_event::CalendarEvent>>> + Send;
 }
 
 impl JmapCalendarEventCopy for Server {
@@ -94,41 +70,25 @@ impl JmapCalendarEventCopy for Server {
         _session: &HttpSessionData,
         using: CapabilityIds,
     ) -> trc::Result<CopyResponse<calendar_event::CalendarEvent>> {
-        let retry = request.clone();
-        match self
-            .apply_calendar_event_copy(request, access_token, next_call, using, SetAttempt::First)
-            .await
-        {
-            Err(err) if err.is_assertion_failure() => {
-                self.apply_calendar_event_copy(
-                    retry,
-                    access_token,
-                    next_call,
-                    using,
-                    SetAttempt::Retry,
-                )
-                .await
-            }
-            result => result,
-        }
+        let (response, destroy_originals) = SetAttempt::run(true, request, |request, attempt| {
+            self.apply_calendar_event_copy(request, access_token, using, attempt)
+        })
+        .await?;
+        *next_call = destroy_originals;
+        Ok(response)
     }
 
     async fn apply_calendar_event_copy<'x>(
         &self,
-        request: CopyRequest<'x, calendar_event::CalendarEvent>,
+        mut request: CopyRequest<'x, calendar_event::CalendarEvent>,
         access_token: &AccessToken,
-        next_call: &mut Option<Call<RequestMethod<'x>>>,
         using: CapabilityIds,
         attempt: SetAttempt,
-    ) -> trc::Result<CopyResponse<calendar_event::CalendarEvent>> {
+    ) -> trc::Result<Copied<'x, calendar_event::CalendarEvent>> {
         let account_id = request.account_id.document_id();
         let from_account_id = request.from_account_id.document_id();
 
-        if account_id == from_account_id {
-            return Err(trc::JmapEvent::InvalidArguments
-                .into_err()
-                .details("accountId must differ from fromAccountId"));
-        }
+        request.assert_accounts_differ()?;
         let metadata = ObjectMetadata::new(self, access_token, using, MetadataType::CalendarEvent);
         let sampled = metadata.viewer_change_id(self, account_id).await?;
         let cache = if attempt.reads_current() {
@@ -148,15 +108,7 @@ impl JmapCalendarEventCopy for Server {
         }
         .caused_by(trc::location!())?;
         let old_state = sampled.assert_state(cache.get_state(false), &request.if_in_state)?;
-        let mut response = CopyResponse {
-            from_account_id: request.from_account_id,
-            account_id: request.account_id,
-            new_state: old_state.clone(),
-            old_state,
-            created: VecMap::with_capacity(request.create.len()),
-            not_created: VecMap::new(),
-            destroyed: None,
-        };
+        let mut copy = CopyContext::new(&mut request, old_state);
 
         let from_sampled = metadata.viewer_change_id(self, from_account_id).await?;
         let from_cache = self
@@ -168,38 +120,20 @@ impl JmapCalendarEventCopy for Server {
             .await
             .caused_by(trc::location!())?;
         from_sampled.assert_state(from_cache.get_state(false), &request.if_from_in_state)?;
-        let is_from_owner = access_token.is_member(from_account_id);
-        let from_personal_id = access_token.personal_id(from_account_id, Collection::Calendar);
-        let shared_from_event_ids = (!is_from_owner).then(|| {
-            let mut shared_ids = from_cache.shared_items(access_token, [Acl::ReadItems], true);
-            shared_ids -= from_cache.event_ids_with_flags(EVENT_SECRET);
-            shared_ids
-        });
-        let is_readable_source = |document_id: u32| match &shared_from_event_ids {
-            Some(ids) => ids.contains(document_id),
-            None => from_cache.has_item_id(&document_id),
-        };
-
         let is_shared = access_token.is_shared(account_id);
-        let can_add_calendars =
-            is_shared.then(|| cache.shared_containers(access_token, [Acl::AddItems], true));
-        let on_success_delete = request.on_success_destroy_original.unwrap_or(false);
-        let mut destroy_ids = Vec::new();
-        let mut created_slots: Vec<(String, Slot, ServerSetValues)> = Vec::new();
+        let mut created_slots = PendingCreates::new();
+        let mut duplicates: Vec<(String, DuplicateCreate)> = Vec::new();
 
-        // Obtain account info
         let account_info = self
             .account_info(account_id)
             .await
             .caused_by(trc::location!())?;
+        let mut source = SourceEvents::new(self, access_token, from_account_id, &from_cache);
         let identities = if is_shared {
-            self.account_identity_addresses(access_token.account_id())
-                .await
-                .caused_by(trc::location!())?
+            source.identities().await?.clone()
         } else {
-            CalendarAddresses::default()
+            Arc::default()
         };
-        let mut viewer_identities = None;
         let viewer = metadata.viewer();
         let mut metadata_writer = MetadataWriter::new(metadata, account_id);
         let mut preload = MetadataPreload::default();
@@ -209,7 +143,7 @@ impl JmapCalendarEventCopy for Server {
             let patches = metadata_writer.extract(MetadataPatches::for_create(), &mut create);
             if let (Ok(source_id), Ok(_)) = (&source_id, &patches)
                 && !source_id.is_synthetic()
-                && is_readable_source(source_id.document_id())
+                && source.is_readable(source_id.document_id())
             {
                 let document_id = source_id.document_id();
                 let kinds = from_cache
@@ -240,251 +174,134 @@ impl JmapCalendarEventCopy for Server {
             }),
         );
 
-        // Obtain quota
+        let privacy_conflicts = UidPrivacyConflicts::new(
+            &cache,
+            creates
+                .iter()
+                .filter_map(|(create_id, source_id, create, _)| {
+                    let (uid, privacy) =
+                        source.uid_and_privacy(source_id.as_ref().ok()?.document_id())?;
+                    UidCreate::with_source(create_id, create, Some(uid), privacy)
+                }),
+            None,
+            &[],
+        );
+
         let account = self.account(account_id).await.caused_by(trc::location!())?;
         let quota = self.object_quota_usage(&account, StorageQuota::MaxCalendarEvents, || {
             cache.resources.count(false)
         });
 
-        // Prepare batch
-        let mut batch = BatchBuilder::new();
-        let mut context = EventSetContext {
-            cache: &cache,
-            access_token,
-            account_id,
-            account_info: &account_info,
-            send_scheduling_messages: false,
-            can_add_calendars: can_add_calendars.as_ref(),
-            identities: &identities,
+        let disk_quota = self
+            .disk_quota_budget(&account)
+            .await
+            .caused_by(trc::location!())?;
+        let mut events = EventSet::new(
+            WriteContext {
+                server: self,
+                access_token,
+                account_id,
+                resources: &cache,
+                account_info: &account_info,
+            },
+            &identities,
             uid_index,
-            will_destroy: Vec::new(),
-            default_alerts: DefaultAlertsResolver::with_resources(account_id, cache.clone()),
-            notification_quota: NotificationQuota::default(),
-            disk_quota: self
-                .disk_quota_budget(&account)
-                .await
-                .caused_by(trc::location!())?,
-            metadata: metadata_writer,
-        };
+            metadata_writer,
+            disk_quota,
+        );
 
-        'create: for (create_id, source_id, create, patches) in creates {
+        for (create_id, source_id, create, patches) in creates {
             if !quota.has_room(created_slots.len()) {
-                response.not_created.append(create_id, too_many_events());
+                copy.reject(create_id, EventRejection::TooManyEvents.into());
+                continue;
+            }
+            if privacy_conflicts.creates.contains(&create_id) {
+                copy.reject(create_id, EventRejection::PrivacyConflict.into());
                 continue;
             }
             let source_id = match source_id {
                 Ok(source_id) => source_id,
                 Err(err) => {
-                    response.not_created.append(create_id, err);
+                    copy.reject(create_id, err);
                     continue;
                 }
             };
-            let patches = match patches {
-                Ok(patches) => patches,
-                Err(err) => {
-                    response.not_created.append(create_id, err);
-                    continue;
-                }
+            let result = match patches {
+                Ok(patches) => events.copy(&mut source, source_id, create, patches).await,
+                Err(err) => Err(err.into()),
             };
-
-            let from_calendar_event_id = source_id.document_id();
-            if !is_readable_source(from_calendar_event_id) {
-                response.not_created.append(
-                    create_id,
-                    SetError::not_found().with_description(format!(
-                        "Item {} not found in account {}.",
-                        source_id, response.from_account_id
-                    )),
-                );
-                continue;
-            }
-            if source_id.is_synthetic() {
-                response.not_created.append(
-                    create_id,
-                    SetError::invalid_properties()
-                        .with_property(JSCalendarProperty::Id)
-                        .with_description(format!(
-                            "Item {source_id} is a synthetic id and cannot be copied."
-                        )),
-                );
-                continue;
-            }
-
-            let source_resource = from_cache.resources.find(from_calendar_event_id, false);
-            let Some((flags, source_resource)) = source_resource
-                .as_ref()
-                .and_then(|resource| resource.event_flags().map(|flags| (flags, resource)))
-            else {
-                response.not_created.append(
-                    create_id,
-                    SetError::not_found().with_description(format!(
-                        "Item {} not found in account {}.",
-                        source_id, response.from_account_id
-                    )),
-                );
-                continue;
-            };
-            if let Err(err) = assert_privacy_access(
-                EventPrivacy::from_flags(flags),
-                EventViewer::new(is_from_owner),
-            ) {
-                response.not_created.append(create_id, err);
-                continue;
-            }
-            let Some(content) = self
-                .store()
-                .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-                    from_account_id,
-                    Collection::CalendarEvent,
-                    from_calendar_event_id,
-                    CalendarEventField::Content,
-                ))
-                .await?
-            else {
-                response.not_created.append(
-                    create_id,
-                    SetError::not_found().with_description(format!(
-                        "Item {} not found in account {}.",
-                        source_id, response.from_account_id
-                    )),
-                );
-                continue;
-            };
-
-            let content = content
-                .unarchive::<CalendarEventContent>()
-                .caused_by(trc::location!())?;
-            let preferences = content.preferences(from_personal_id);
-            let use_default_alerts =
-                preferences.is_some_and(|preferences| preferences.use_default_alerts());
-            let mut event = if is_from_owner {
-                rkyv_deserialize::<_, ICalendar>(&content.data.event)
-            } else {
-                preferences
-                    .map(rkyv_deserialize::<_, EventPreferences>)
-                    .transpose()
-                    .and_then(|preferences| {
-                        rkyv_deserialize::<_, CalendarEventData>(&content.data).map(|mut data| {
-                            data.apply_user_data(preferences.as_ref(), UserDataView::Full);
-                            data.event
-                        })
-                    })
-            }
-            .caused_by(trc::location!())?;
-            detach_iana_timezones(&mut event);
-            let hidden_acl = (!is_from_owner && flags & EVENT_HIDE_ATTENDEES != 0)
-                .then(|| {
-                    EventAcl::for_calendars(
-                        &from_cache,
-                        access_token,
-                        source_resource
-                            .child_names()
-                            .iter()
-                            .map(|calendar| calendar.parent_id),
-                    )
-                })
-                .filter(|acl| !acl.may_write(EventOwnership::NotOwner));
-            let participant_filter = match hidden_acl {
-                Some(acl) => {
-                    if !is_shared && viewer_identities.is_none() {
-                        viewer_identities = Some(
-                            self.account_identity_addresses(access_token.account_id())
-                                .await
-                                .caused_by(trc::location!())?,
-                        );
-                    }
-                    let viewer = viewer_identities.as_ref().unwrap_or(&identities);
-                    (!acl.may_write(viewer.event_ownership(&event))).then_some(viewer)
+            match result {
+                Err(WriteFailure::Duplicate(duplicate)) => {
+                    duplicates.push((create_id, duplicate));
                 }
-                None => None,
-            };
-            let mut event = event.into_jscalendar();
-            if let Some(identities) = participant_filter {
-                for entry in event.entries_mut() {
-                    entry.retain_visible_participants(identities);
+                Ok(Some((slot, values))) => {
+                    created_slots.push(create_id, slot, values);
+                    copy.copied(source_id);
                 }
-            }
-            let source = EventSource::Copy(CopiedEvent {
-                event,
-                flags,
-                use_default_alerts,
-            });
-
-            match self
-                .create_calendar_event(
-                    &mut context,
-                    &mut batch,
-                    source,
-                    create,
-                    Some(NewMetadata::Copy {
-                        patches,
-                        source_id: from_calendar_event_id,
-                    }),
-                )
-                .await?
-            {
-                Ok((slot, server_set)) => {
-                    created_slots.push((create_id, slot, server_set));
-
-                    // Add to destroy list
-                    if on_success_delete {
-                        destroy_ids.push(MaybeInvalid::Value(source_id));
-                    }
-                }
-                Err(err) => {
-                    response.not_created.append(create_id, err);
-                    continue 'create;
-                }
+                Ok(None) => copy.reject_missing_source(create_id, source_id),
+                Err(WriteFailure::Failed(SetFailure::Rejected(err))) => copy.reject(create_id, err),
+                Err(WriteFailure::Failed(SetFailure::Internal(err))) => return Err(err),
             }
         }
 
-        // Write changes
+        let EventSet {
+            mut metadata,
+            batch,
+            ..
+        } = events;
         if !batch.is_empty() {
             let atomic = !batch.has_commit_points();
-            let assigned_ids = match context.metadata.commit(self, batch).await {
-                Ok(assigned_ids) => assigned_ids,
-                Err(err) if attempt.propagates(&err, atomic) => return Err(err),
-                Err(err) if err.is_assertion_failure() => {
-                    for (create_id, _, _) in created_slots {
-                        response.not_created.append(
-                            create_id,
-                            SetError::forbidden().with_description(
-                                "Another process modified this calendar event, please try again.",
-                            ),
-                        );
-                    }
-                    return Ok(response);
-                }
-                Err(err) => return Err(err.caused_by(trc::location!())),
+            let outcome = attempt
+                .outcome(metadata.commit(self, batch).await, atomic)
+                .caused_by(trc::location!())?;
+            let Some(assigned_ids) =
+                created_slots.settle(&mut copy.response, outcome, UNCOMMITTED_EVENT)
+            else {
+                copy.response.reject_uncommitted(
+                    duplicates.into_iter().map(|(id, _)| id),
+                    UNCOMMITTED_EVENT,
+                );
+                return Ok((copy.response, None));
             };
 
-            for (create_id, slot, mut server_set) in created_slots {
-                let document_id = assigned_ids.slot(slot);
-                server_set.resolve_document_id(document_id);
-                response.created_with_properties(create_id, document_id, server_set);
+            for (create_id, duplicate) in duplicates {
+                copy.reject(create_id, duplicate.into_rejection(&assigned_ids).into());
+            }
+            for mut create in created_slots {
+                let document_id = assigned_ids.slot(create.slot);
+                create.values.resolve_document_id(document_id);
+                copy.response
+                    .created_with_properties(create.id, document_id, create.values);
             }
 
-            response.new_state =
+            copy.response.new_state =
                 State::Exact(assigned_ids.last_change_id(account_id, SyncCollection::Calendar));
         }
 
-        // Destroy ids
-        if on_success_delete && !destroy_ids.is_empty() {
-            *next_call = Call {
-                id: String::new(),
-                name: MethodName::new(MethodObject::CalendarEvent, MethodFunction::Set),
-                method: RequestMethod::Set(SetRequestMethod::CalendarEvent(Box::new(SetRequest {
-                    account_id: request.from_account_id,
-                    if_in_state: request.destroy_from_if_in_state,
-                    create: None,
-                    update: None,
-                    destroy: MaybeResultReference::Value(destroy_ids).into(),
-                    arguments: Default::default(),
-                }))),
-            }
-            .into();
-        }
+        Ok(copy.finish(MethodObject::CalendarEvent, SetRequestMethod::CalendarEvent))
+    }
+}
 
-        Ok(response)
+impl EventSet<'_> {
+    async fn copy(
+        &mut self,
+        source: &mut SourceEvents<'_>,
+        source_id: Id,
+        updates: EventValue<'_>,
+        patches: Option<MetadataPatches>,
+    ) -> Result<Option<CreatedEvent>, WriteFailure> {
+        let Some(copied) = source.read(source_id).await? else {
+            return Ok(None);
+        };
+        self.insert(
+            EventSource::Copy(copied),
+            updates,
+            Some(NewMetadata::Copy {
+                patches,
+                source_id: source_id.document_id(),
+            }),
+        )
+        .await
+        .map(Some)
     }
 }

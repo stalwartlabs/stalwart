@@ -68,7 +68,10 @@ pub(super) async fn set_acl(
     let Some(archive) = read_container(server, account_id, kind, document_id).await? else {
         return Ok(Err(FolderWriteError::NotFound.into()));
     };
-    let changed_by = access_token.changed_by();
+    let changed_by = server
+        .charged_to(access_token.changed_by(), account_id)
+        .await
+        .caused_by(trc::location!())?;
     let mut batch = BatchBuilder::new();
     match kind {
         WritableFolder::Mailbox => {

@@ -6,7 +6,10 @@
 
 use super::{MysqlStore, into_error};
 use crate::{
-    backend::mysql::{MysqlSearchField, sql::SqlStatements},
+    backend::{
+        mysql::{MysqlSearchField, sql::SqlStatements},
+        sql::{pool::default_pool_max_connections, search::SqlSearchField},
+    },
     search::{
         CalendarSearchField, ContactSearchField, EmailSearchField, FileSearchField,
         SearchableField, TracingSearchField,
@@ -17,6 +20,7 @@ use ::registry::schema::structs;
 use mysql_async::{
     ClientIdentity, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, prelude::Queryable,
 };
+use std::sync::Arc;
 use utils::tls::TlsServerTrust;
 
 const STMT_CACHE_SIZE: usize = 64;
@@ -75,7 +79,7 @@ impl MysqlStore {
                 .with_constraints(pool_constraints(
                     config.pool_max_connections,
                     config.pool_min_connections,
-                    backend::default_pool_max_connections,
+                    default_pool_max_connections,
                 )?)
                 .with_reset_connection(false),
         );
@@ -203,18 +207,26 @@ async fn check_prepared_statement_budget(conn: &mut Conn) {
 async fn create_search_tables<T: SearchableField + MysqlSearchField + 'static>(
     conn: &mut Conn,
 ) -> trc::Result<()> {
-    let table_name = T::index().mysql_table();
+    let table_name = T::index().sql_table();
     let mut query = format!("CREATE TABLE IF NOT EXISTS {} (", table_name);
 
     // Add primary key columns
     let pkeys = T::primary_keys();
     for pkey in pkeys {
-        query.push_str(&format!("{} {}, ", pkey.column(), pkey.column_type()));
+        query.push_str(&format!(
+            "{} {} NOT NULL, ",
+            pkey.column(),
+            pkey.column_type().as_str()
+        ));
     }
 
     // Add other columns
     for field in T::all_fields() {
-        query.push_str(&format!("{} {}, ", field.column(), field.column_type()));
+        query.push_str(&format!(
+            "{} {}, ",
+            field.column(),
+            field.column_type().as_str()
+        ));
     }
 
     // Add primary key constraint

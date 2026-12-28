@@ -6,6 +6,7 @@
 
 use crate::{
     Deserialize, IterateParams, Key, QueryResult, Store, Subspace, U32_LEN, Value, ValueKey,
+    dispatch::macros::dispatch,
     write::{
         AnyKey, AssignedIds, Batch, BatchBuilder, ValueClass,
         key::{CounterKind, KeySerializer},
@@ -16,64 +17,19 @@ use std::time::Instant;
 use trc::{AddContext, StoreEvent};
 
 impl Store {
-    #[cfg(not(stalwart_tests))]
     pub async fn get_value<U>(&self, key: impl Key) -> trc::Result<Option<U>>
     where
         U: Deserialize + 'static,
     {
-        match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.get_value(key).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.get_value(key).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.get_value(key).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.get_value(key).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.get_value(key).await,
-            Self::Ephemeral(store) => store.get_value(key).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.get_value(key).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!())
-    }
-
-    #[cfg(stalwart_tests)]
-    pub async fn get_value<U>(&self, key: impl Key) -> trc::Result<Option<U>>
-    where
-        U: Deserialize + 'static,
-    {
+        #[cfg(stalwart_tests)]
         let key = crate::dispatch::StoreOps::count_get_value(key);
+        #[cfg(stalwart_tests)]
         crate::dispatch::ops::wait(crate::dispatch::Latency::GetValue).await;
 
-        let result = match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.get_value(key).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.get_value(key).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.get_value(key).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.get_value(key).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.get_value(key).await,
-            Self::Ephemeral(store) => store.get_value(key).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.get_value(key).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!());
+        let result =
+            dispatch!(self, store => store.get_value(key).await).caused_by(trc::location!());
 
+        #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_get_value_hit(&result);
 
         result
@@ -84,7 +40,7 @@ impl Store {
         U: Deserialize + 'static,
     {
         match self {
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             Self::FoundationDb(store) => {
                 #[cfg(stalwart_tests)]
                 let key = {
@@ -114,27 +70,7 @@ impl Store {
             crate::dispatch::ops::wait(crate::dispatch::Latency::GetValue).await;
         }
 
-        match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.key_exists(key).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.key_exists(key).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.key_exists(key).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.key_exists(key).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.key_exists(key).await,
-            Self::Ephemeral(store) => store.key_exists(key).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.key_exists(key).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!())
+        dispatch!(self, store => store.key_exists(key).await).caused_by(trc::location!())
     }
 
     pub async fn iterate<T: Key>(
@@ -157,27 +93,8 @@ impl Store {
         let skips = crate::dispatch::rocksdb_skips::SkipProbe::begin(self, params.begin.subspace());
 
         let start_time = Instant::now();
-        let result = match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.iterate(params, cb).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.iterate(params, cb).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.iterate(params, cb).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.iterate(params, cb).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.iterate(params, cb).await,
-            Self::Ephemeral(store) => store.iterate(params, cb).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.iterate(params, cb).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!());
+        let result =
+            dispatch!(self, store => store.iterate(params, cb).await).caused_by(trc::location!());
 
         #[cfg(stalwart_tests)]
         if let Some(skips) = skips {
@@ -228,27 +145,8 @@ impl Store {
         #[cfg(stalwart_tests)]
         crate::dispatch::ops::wait(crate::dispatch::Latency::Iterate).await;
 
-        let result = match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.iterate_many(ranges, cb).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.iterate_many(ranges, cb).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.iterate_many(ranges, cb).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.iterate_many(ranges, cb).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.iterate_many(ranges, cb).await,
-            Self::Ephemeral(store) => store.iterate_many(ranges, cb).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.iterate_many(ranges, cb).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!());
+        let result = dispatch!(self, store => store.iterate_many(ranges, cb).await)
+            .caused_by(trc::location!());
 
         #[cfg(stalwart_tests)]
         rows.finish().await;
@@ -274,27 +172,7 @@ impl Store {
             key
         };
 
-        match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.get_counter(key).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.get_counter(key).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.get_counter(key).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.get_counter(key).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.get_counter(key).await,
-            Self::Ephemeral(store) => store.get_counter(key).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.get_counter(key).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!())
+        dispatch!(self, store => store.get_counter(key).await).caused_by(trc::location!())
     }
 
     #[allow(unreachable_patterns)]
@@ -331,9 +209,11 @@ impl Store {
         let mut assigned_ids = AssignedIds::default();
         let mut commit_points = builder.commit_points();
 
-        for commit_point in commit_points.iter() {
+        for (stored_commits, commit_point) in commit_points.iter().enumerate() {
             let batch = builder.build_one(commit_point);
-            self.write(batch, &mut assigned_ids).await?;
+            self.write(batch, &mut assigned_ids)
+                .await
+                .map_err(|err| err.after_commits(stored_commits))?;
         }
 
         Ok(assigned_ids)
@@ -356,26 +236,7 @@ impl Store {
         let start_time = Instant::now();
         let ops = batch.ops.len();
 
-        let result = match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.write(batch, assigned_ids).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.write(batch, assigned_ids).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.write(batch, assigned_ids).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.write(batch, assigned_ids).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.write(batch, assigned_ids).await,
-            Self::Ephemeral(store) => store.write(batch, assigned_ids).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.write(batch, assigned_ids).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        };
+        let result = dispatch!(self, store => store.write(batch, assigned_ids).await);
 
         #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_commit_result(&result);
@@ -390,54 +251,14 @@ impl Store {
     }
 
     pub async fn purge_store(&self) -> trc::Result<()> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.purge_store().await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.purge_store().await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.purge_store().await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.purge_store().await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.purge_store().await,
-            Self::Ephemeral(store) => store.purge_store().await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.purge_store().await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!())
+        dispatch!(self, store => store.purge_store().await).caused_by(trc::location!())
     }
 
     pub async fn delete_range(&self, from: impl Key, to: impl Key) -> trc::Result<()> {
         #[cfg(stalwart_tests)]
         crate::dispatch::StoreOps::count_delete_range();
 
-        match self {
-            #[cfg(feature = "sqlite")]
-            Self::SQLite(store) => store.delete_range(from, to).await,
-            #[cfg(feature = "foundation")]
-            Self::FoundationDb(store) => store.delete_range(from, to).await,
-            #[cfg(feature = "postgres")]
-            Self::PostgreSQL(store) => store.delete_range(from, to).await,
-            #[cfg(feature = "mysql")]
-            Self::MySQL(store) => store.delete_range(from, to).await,
-            #[cfg(feature = "rocks")]
-            Self::RocksDb(store) => store.delete_range(from, to).await,
-            Self::Ephemeral(store) => store.delete_range(from, to).await,
-            // SPDX-SnippetBegin
-            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-            // SPDX-License-Identifier: LicenseRef-SEL
-            #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-            Self::SQLReadReplica(store) => store.delete_range(from, to).await,
-            // SPDX-SnippetEnd
-            Self::None => Err(trc::StoreEvent::NotConfigured.into()),
-        }
-        .caused_by(trc::location!())
+        dispatch!(self, store => store.delete_range(from, to).await).caused_by(trc::location!())
     }
 
     pub async fn danger_destroy_account(&self, account_id: u32) -> trc::Result<()> {
@@ -522,7 +343,7 @@ impl Store {
     }
 
     pub fn invalidate_read_snapshot(&self) {
-        #[cfg(feature = "foundation")]
+        #[cfg(feature = "foundationdb")]
         if let Self::FoundationDb(store) = self {
             store.invalidate_read_snapshot();
         }
@@ -530,18 +351,18 @@ impl Store {
 
     pub fn read_snapshot_version(&self) -> Option<u64> {
         match self {
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             Self::FoundationDb(store) => store.read_snapshot_version(),
             _ => None,
         }
     }
 
     pub fn advance_read_snapshot(&self, version: u64) {
-        #[cfg(feature = "foundation")]
+        #[cfg(feature = "foundationdb")]
         if let Self::FoundationDb(store) = self {
             store.advance_read_snapshot(version);
         }
-        #[cfg(not(feature = "foundation"))]
+        #[cfg(not(feature = "foundationdb"))]
         let _ = version;
     }
 }

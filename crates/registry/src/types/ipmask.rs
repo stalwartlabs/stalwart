@@ -16,6 +16,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     str::FromStr,
 };
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum IpAddrOrMask {
@@ -209,7 +210,7 @@ impl<'de> serde::Deserialize<'de> for IpAddrOrMask {
     where
         D: serde::Deserializer<'de>,
     {
-        IpAddrOrMask::from_str(<&str>::deserialize(deserializer)?)
+        IpAddrOrMask::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid IpAddrOrMask"))
     }
 }

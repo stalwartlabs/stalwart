@@ -37,7 +37,7 @@ const PARKED_TTL_SLACK: Duration = Duration::from_secs(60);
 pub struct ChangeWait {
     receiver: ExchangeReceiver,
     notifications: Vec<PushNotification>,
-    accounts: SmallVec<[u32; 2]>,
+    accounts: SmallVec<u32, 2>,
     types: Bitmap<DataType>,
     deadline: Instant,
     superseded: Option<oneshot::Receiver<()>>,
@@ -52,7 +52,7 @@ struct ParkedPing {
 #[derive(Default)]
 pub struct OwnSyncs {
     running: u32,
-    folders: SmallVec<[(u32, FolderRef); 4]>,
+    folders: SmallVec<(u32, FolderRef), 4>,
 }
 
 pub struct OwnSyncGuard {
@@ -60,7 +60,7 @@ pub struct OwnSyncGuard {
 }
 
 pub enum Settled {
-    Written(SmallVec<[(u32, FolderRef); 4]>),
+    Written(SmallVec<(u32, FolderRef), 4>),
     Unwritten,
     Expired,
 }
@@ -78,7 +78,7 @@ impl ChangeWait {
         ChangeWait {
             receiver: server.subscribe_exchange(&ctx.access_token, types),
             notifications: Vec::new(),
-            accounts: SmallVec::from_elem(ctx.account_id, 1),
+            accounts: SmallVec::from([ctx.account_id]),
             types,
             deadline: Instant::now() + Duration::from_secs(u64::from(heartbeat)),
             superseded: None,

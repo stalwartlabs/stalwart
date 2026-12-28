@@ -34,6 +34,7 @@ use crate::{
         ConvertError,
         ical::{
             MeetingRole, RecurrenceId,
+            answers::has_other_organizer,
             carrier::{Carrier, RenderedPattern},
             event_meeting_role,
             patch::{
@@ -444,6 +445,9 @@ impl<'x> Plan<'x> {
         changed |= apply_exceptions(ical, change, self.exceptions, &self.inherit)?;
         if changed {
             let index = target.index(ical)?;
+            let invited = Series::new(ical)
+                .and_then(|series| series.component(series.main))
+                .is_some_and(|main| has_other_organizer(main, change.owner));
             let component = ical
                 .components
                 .get_mut(index)
@@ -452,7 +456,9 @@ impl<'x> Plan<'x> {
                 change.now.as_second(),
             ));
             set_value(component, ICalendarProperty::LastModified, stamp.clone());
-            set_value(component, ICalendarProperty::Dtstamp, stamp);
+            if !invited {
+                set_value(component, ICalendarProperty::Dtstamp, stamp);
+            }
             derive_descriptions(ical);
         }
         Ok(changed)
@@ -774,13 +780,14 @@ impl Revision {
         }
         if self.kind.is_some() {
             entry.params.retain(|param| {
-                !matches!(
-                    param.value,
-                    ICalendarParameterValue::Role(_)
-                        | ICalendarParameterValue::Cutype(
-                            ICalendarUserTypes::Resource | ICalendarUserTypes::Room
-                        )
-                )
+                param.is_owner_role()
+                    || !matches!(
+                        param.value,
+                        ICalendarParameterValue::Role(_)
+                            | ICalendarParameterValue::Cutype(
+                                ICalendarUserTypes::Resource | ICalendarUserTypes::Room
+                            )
+                    )
             });
             entry.params.push(attendee_type_parameter(self.kind));
         }
@@ -795,7 +802,7 @@ fn set_attendees(
     let (main, overrides) = {
         let series = Series::new(ical).ok_or(ConvertError::Unsupported)?;
         let main = target.index_in(&series)?;
-        let overrides: SmallVec<[usize; 4]> = series
+        let overrides: SmallVec<usize, 4> = series
             .overrides()
             .map(|(index, _, _)| index)
             .filter(|index| matches!(target, Target::Main) && *index != main)
@@ -846,7 +853,7 @@ fn set_attendees(
                 }
             }
         }
-        let missing: SmallVec<[ICalendarEntry; 4]> = edit
+        let missing: SmallVec<ICalendarEntry, 4> = edit
             .added
             .iter()
             .filter(|added| {
@@ -1058,7 +1065,7 @@ fn apply_exceptions(
             _ => {}
         }
     }
-    let excluded: SmallVec<[RecurrenceId; 4]> = edits
+    let excluded: SmallVec<RecurrenceId, 4> = edits
         .iter()
         .filter(|(_, edit)| matches!(edit, ExceptionEdit::Exclude))
         .map(|(id, _)| *id)
@@ -1195,7 +1202,7 @@ fn follow_master(
     {
         return Ok(());
     }
-    let followers: SmallVec<[(RecurrenceId, bool, bool, bool); 4]> = {
+    let followers: SmallVec<(RecurrenceId, bool, bool, bool), 4> = {
         let series = Series::new(ical).ok_or(ConvertError::Unsupported)?;
         let main = series
             .component(series.main)
@@ -1251,11 +1258,11 @@ fn exclude_instances(ical: &mut ICalendar, ids: &[RecurrenceId]) -> Result<(), C
             .ok_or(ConvertError::Unsupported)?;
         let all_day = time_form(start) == Some(TimeForm::Date);
         let form = TimeTarget::of_start(&series, start);
-        let entries: SmallVec<[ICalendarEntry; 4]> = ids
+        let entries: SmallVec<ICalendarEntry, 4> = ids
             .iter()
             .map(|id| form.entry(ICalendarProperty::Exdate, id.0, all_day))
             .collect();
-        let overridden: SmallVec<[usize; 4]> = series
+        let overridden: SmallVec<usize, 4> = series
             .overrides()
             .filter(|(_, _, id)| ids.binary_search(id).is_ok())
             .map(|(index, _, _)| index)
@@ -1484,7 +1491,7 @@ fn set_categories(
     categories: impl IntoIterator<Item = String>,
 ) {
     remove_all(component, &ICalendarProperty::Categories);
-    let values: SmallVec<[ICalendarValue; 1]> =
+    let values: SmallVec<ICalendarValue, 1> =
         categories.into_iter().map(ICalendarValue::Text).collect();
     if !values.is_empty() {
         component.entries.push(ICalendarEntry {

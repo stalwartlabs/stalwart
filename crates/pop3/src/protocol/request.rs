@@ -251,7 +251,8 @@ impl Command<Vec<u8>, Vec<u8>> {
             Command::Capa => Ok(Command::Capa),
             Command::Stls => Ok(Command::Stls),
             Command::Utf8 => Ok(Command::Utf8),
-            Command::Auth { mechanism, params } if num_args >= 1 => {
+            Command::Auth { .. } if num_args == 0 => Ok(Command::AuthDiscovery),
+            Command::Auth { mechanism, params } => {
                 let mechanism = Mechanism::parse(&mechanism)?;
                 let params = params
                     .into_iter()

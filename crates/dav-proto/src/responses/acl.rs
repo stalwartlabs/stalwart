@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    responses::XmlEscape,
+    responses::{WriteXml, XmlEscape},
     schema::{
         Namespace, Namespaces,
         property::{DavProperty, Privilege},
@@ -15,21 +15,19 @@ use crate::{
         },
     },
 };
-use std::fmt::Display;
 
-impl Display for SupportedPrivilege {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:supported-privilege>{}", self.privilege)?;
+impl WriteXml for SupportedPrivilege {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:supported-privilege>");
+        self.privilege.write_xml(out);
         if self.abstract_ {
-            write!(f, "<D:abstract/>")?;
+            out.push_str("<D:abstract/>");
         }
-        write!(f, "<D:description>")?;
-        self.description.write_escaped_to(f)?;
-        write!(
-            f,
-            "</D:description>{}</D:supported-privilege>",
-            self.supported_privilege
-        )
+        out.push_str("<D:description>");
+        self.description.write_escaped_to(out);
+        out.push_str("</D:description>");
+        self.supported_privilege.write_xml(out);
+        out.push_str("</D:supported-privilege>");
     }
 }
 
@@ -52,281 +50,184 @@ impl SupportedPrivilege {
         self.supported_privilege.0.push(supported_privilege);
         self
     }
-
-    pub fn with_opt_supported_privilege(
-        mut self,
-        supported_privilege: Option<SupportedPrivilege>,
-    ) -> Self {
-        if let Some(supported_privilege) = supported_privilege {
-            self.supported_privilege.0.push(supported_privilege);
-        }
-        self
-    }
-
-    pub fn all_privileges(is_calendar: bool) -> SupportedPrivilege {
-        SupportedPrivilege::new(Privilege::All, "Any operation")
-            .with_abstract()
-            .with_supported_privilege(
-                SupportedPrivilege::new(Privilege::Read, "Read objects").with_supported_privilege(
-                    SupportedPrivilege::new(
-                        Privilege::ReadCurrentUserPrivilegeSet,
-                        "Read current user privileges",
-                    ),
-                ),
-            )
-            .with_supported_privilege(
-                SupportedPrivilege::new(Privilege::Write, "Write objects")
-                    .with_supported_privilege(SupportedPrivilege::new(
-                        Privilege::WriteProperties,
-                        "Write properties",
-                    ))
-                    .with_supported_privilege(SupportedPrivilege::new(
-                        Privilege::WriteContent,
-                        "Write object contents",
-                    ))
-                    .with_supported_privilege(SupportedPrivilege::new(
-                        Privilege::Bind,
-                        "Add resources to a collection",
-                    ))
-                    .with_supported_privilege(SupportedPrivilege::new(
-                        Privilege::Unbind,
-                        "Remove resources from a collection",
-                    ))
-                    .with_supported_privilege(SupportedPrivilege::new(
-                        Privilege::Unlock,
-                        "Unlock resources",
-                    )),
-            )
-            .with_supported_privilege(SupportedPrivilege::new(Privilege::ReadAcl, "Read ACL"))
-            .with_supported_privilege(SupportedPrivilege::new(Privilege::WriteAcl, "Write ACL"))
-            .with_opt_supported_privilege((is_calendar).then(|| {
-                SupportedPrivilege::new(Privilege::ReadFreeBusy, "Read free/busy information")
-            }))
-    }
-
-    pub fn all_scheduling_privileges(is_inbox: bool) -> SupportedPrivilege {
-        let privilege = SupportedPrivilege::new(Privilege::All, "Any operation")
-            .with_abstract()
-            .with_supported_privilege(
-                SupportedPrivilege::new(Privilege::Read, "Read objects").with_supported_privilege(
-                    SupportedPrivilege::new(
-                        Privilege::ReadCurrentUserPrivilegeSet,
-                        "Read current user privileges",
-                    ),
-                ),
-            );
-
-        if is_inbox {
-            privilege.with_supported_privilege(
-                SupportedPrivilege::new(
-                    Privilege::ScheduleDeliver,
-                    "Deliver calendar scheduling messages",
-                )
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleDeliverInvite,
-                    "Deliver calendar scheduling invites",
-                ))
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleDeliverReply,
-                    "Deliver calendar scheduling replies",
-                ))
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleQueryFreeBusy,
-                    "Query free/busy information",
-                )),
-            )
-        } else {
-            privilege.with_supported_privilege(
-                SupportedPrivilege::new(
-                    Privilege::ScheduleSend,
-                    "Send calendar scheduling messages",
-                )
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleSendInvite,
-                    "Send calendar scheduling invites",
-                ))
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleSendReply,
-                    "Send calendar scheduling replies",
-                ))
-                .with_supported_privilege(SupportedPrivilege::new(
-                    Privilege::ScheduleSendFreeBusy,
-                    "Send free/busy information",
-                )),
-            )
-        }
-    }
 }
 
-impl Display for Ace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:ace>")?;
+impl WriteXml for Ace {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:ace>");
         if self.invert {
-            write!(f, "<D:invert>")?;
+            out.push_str("<D:invert>");
         }
-        self.principal.fmt(f)?;
+        self.principal.write_xml(out);
         if self.invert {
-            write!(f, "</D:invert>")?;
+            out.push_str("</D:invert>");
         }
-        self.grant_deny.fmt(f)?;
+        self.grant_deny.write_xml(out);
         if self.protected {
-            write!(f, "<D:protected/>")?;
+            out.push_str("<D:protected/>");
         }
         if let Some(inherited) = &self.inherited {
-            write!(f, "<D:inherited>")?;
-            inherited.fmt(f)?;
-            write!(f, "</D:inherited>")?;
+            out.push_str("<D:inherited>");
+            inherited.write_xml(out);
+            out.push_str("</D:inherited>");
         }
-        write!(f, "</D:ace>")
+        out.push_str("</D:ace>");
     }
 }
 
-impl Display for Principal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:principal>")?;
+impl WriteXml for Principal {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:principal>");
         match self {
-            Principal::Href(href) => href.fmt(f),
-            Principal::Response(response) => response.fmt(f),
-            Principal::All => "<D:all/>".fmt(f),
-            Principal::Authenticated => "<D:authenticated/>".fmt(f),
-            Principal::Unauthenticated => "<D:unauthenticated/>".fmt(f),
+            Principal::Href(href) => href.write_xml(out),
+            Principal::Response(response) => response.write_xml(out),
+            Principal::All => out.push_str("<D:all/>"),
+            Principal::Authenticated => out.push_str("<D:authenticated/>"),
+            Principal::Unauthenticated => out.push_str("<D:unauthenticated/>"),
             Principal::Property(property) => {
-                write!(f, "<D:property>{}</D:property>", property)
+                out.push_str("<D:property>");
+                property.write_xml(out);
+                out.push_str("</D:property>");
             }
-            Principal::Self_ => "<D:self/>".fmt(f),
-        }?;
-        write!(f, "</D:principal>")
+            Principal::Self_ => out.push_str("<D:self/>"),
+        }
+        out.push_str("</D:principal>");
     }
 }
 
-impl Display for GrantDeny {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for GrantDeny {
+    fn write_xml(&self, out: &mut String) {
         match self {
             GrantDeny::Grant(privileges) => {
-                write!(f, "<D:grant>")?;
-                privileges.fmt(f)?;
-                write!(f, "</D:grant>")
+                out.push_str("<D:grant>");
+                privileges.write_xml(out);
+                out.push_str("</D:grant>")
             }
             GrantDeny::Deny(privileges) => {
-                write!(f, "<D:deny>")?;
-                privileges.fmt(f)?;
-                write!(f, "</D:deny>")
+                out.push_str("<D:deny>");
+                privileges.write_xml(out);
+                out.push_str("</D:deny>")
             }
         }
     }
 }
 
-impl Display for AclRestrictions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for AclRestrictions {
+    fn write_xml(&self, out: &mut String) {
         if self.grant_only {
-            write!(f, "<D:grant-only/>")?;
+            out.push_str("<D:grant-only/>");
         }
         if self.no_invert {
-            write!(f, "<D:no-invert/>")?;
+            out.push_str("<D:no-invert/>");
         }
         if self.deny_before_grant {
-            write!(f, "<D:deny-before-grant/>")?;
+            out.push_str("<D:deny-before-grant/>");
         }
         if let Some(required_principal) = &self.required_principal {
-            required_principal.fmt(f)?;
+            required_principal.write_xml(out);
         }
-        Ok(())
     }
 }
 
-impl Display for RequiredPrincipal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:required-principal>")?;
+impl WriteXml for RequiredPrincipal {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:required-principal>");
         match self {
-            RequiredPrincipal::All => "<D:all/>".fmt(f)?,
-            RequiredPrincipal::Authenticated => "<D:authenticated/>".fmt(f)?,
-            RequiredPrincipal::Unauthenticated => "<D:unauthenticated/>".fmt(f)?,
-            RequiredPrincipal::Self_ => "<D:self/>".fmt(f)?,
-            RequiredPrincipal::Href(hrefs) => hrefs.fmt(f)?,
+            RequiredPrincipal::All => out.push_str("<D:all/>"),
+            RequiredPrincipal::Authenticated => out.push_str("<D:authenticated/>"),
+            RequiredPrincipal::Unauthenticated => out.push_str("<D:unauthenticated/>"),
+            RequiredPrincipal::Self_ => out.push_str("<D:self/>"),
+            RequiredPrincipal::Href(hrefs) => hrefs.write_xml(out),
             RequiredPrincipal::Property(properties) => {
                 for property in properties {
-                    write!(f, "<D:property>{}</D:property>", property)?;
+                    out.push_str("<D:property>");
+                    property.write_xml(out);
+                    out.push_str("</D:property>");
                 }
             }
         }
-        write!(f, "</D:required-principal>")
+        out.push_str("</D:required-principal>");
     }
 }
 
-impl Display for Privilege {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for Privilege {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            Privilege::Read => "<D:privilege><D:read/></D:privilege>".fmt(f),
-            Privilege::Write => "<D:privilege><D:write/></D:privilege>".fmt(f),
-            Privilege::WriteProperties => "<D:privilege><D:write-properties/></D:privilege>".fmt(f),
-            Privilege::WriteContent => "<D:privilege><D:write-content/></D:privilege>".fmt(f),
-            Privilege::Unlock => "<D:privilege><D:unlock/></D:privilege>".fmt(f),
-            Privilege::ReadAcl => "<D:privilege><D:read-acl/></D:privilege>".fmt(f),
-            Privilege::ReadCurrentUserPrivilegeSet => {
-                "<D:privilege><D:read-current-user-privilege-set/></D:privilege>".fmt(f)
+            Privilege::Read => out.push_str("<D:privilege><D:read/></D:privilege>"),
+            Privilege::Write => out.push_str("<D:privilege><D:write/></D:privilege>"),
+            Privilege::WriteProperties => {
+                out.push_str("<D:privilege><D:write-properties/></D:privilege>")
             }
-            Privilege::WriteAcl => "<D:privilege><D:write-acl/></D:privilege>".fmt(f),
-            Privilege::Bind => "<D:privilege><D:bind/></D:privilege>".fmt(f),
-            Privilege::Unbind => "<D:privilege><D:unbind/></D:privilege>".fmt(f),
-            Privilege::All => "<D:privilege><D:all/></D:privilege>".fmt(f),
-            Privilege::ReadFreeBusy => "<D:privilege><A:read-free-busy/></D:privilege>".fmt(f),
-            Privilege::ScheduleDeliver => "<D:privilege><A:schedule-deliver/></D:privilege>".fmt(f),
+            Privilege::WriteContent => {
+                out.push_str("<D:privilege><D:write-content/></D:privilege>")
+            }
+            Privilege::Unlock => out.push_str("<D:privilege><D:unlock/></D:privilege>"),
+            Privilege::ReadAcl => out.push_str("<D:privilege><D:read-acl/></D:privilege>"),
+            Privilege::ReadCurrentUserPrivilegeSet => {
+                out.push_str("<D:privilege><D:read-current-user-privilege-set/></D:privilege>")
+            }
+            Privilege::WriteAcl => out.push_str("<D:privilege><D:write-acl/></D:privilege>"),
+            Privilege::Bind => out.push_str("<D:privilege><D:bind/></D:privilege>"),
+            Privilege::Unbind => out.push_str("<D:privilege><D:unbind/></D:privilege>"),
+            Privilege::All => out.push_str("<D:privilege><D:all/></D:privilege>"),
+            Privilege::ReadFreeBusy => {
+                out.push_str("<D:privilege><A:read-free-busy/></D:privilege>")
+            }
+            Privilege::ScheduleDeliver => {
+                out.push_str("<D:privilege><A:schedule-deliver/></D:privilege>")
+            }
             Privilege::ScheduleDeliverInvite => {
-                "<D:privilege><A:schedule-deliver-invite/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-deliver-invite/></D:privilege>")
             }
             Privilege::ScheduleDeliverReply => {
-                "<D:privilege><A:schedule-deliver-reply/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-deliver-reply/></D:privilege>")
             }
             Privilege::ScheduleQueryFreeBusy => {
-                "<D:privilege><A:schedule-query-freebusy/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-query-freebusy/></D:privilege>")
             }
-            Privilege::ScheduleSend => "<D:privilege><A:schedule-send/></D:privilege>".fmt(f),
+            Privilege::ScheduleSend => {
+                out.push_str("<D:privilege><A:schedule-send/></D:privilege>")
+            }
             Privilege::ScheduleSendInvite => {
-                "<D:privilege><A:schedule-send-invite/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-send-invite/></D:privilege>")
             }
             Privilege::ScheduleSendReply => {
-                "<D:privilege><A:schedule-send-reply/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-send-reply/></D:privilege>")
             }
             Privilege::ScheduleSendFreeBusy => {
-                "<D:privilege><A:schedule-send-freebusy/></D:privilege>".fmt(f)
+                out.push_str("<D:privilege><A:schedule-send-freebusy/></D:privilege>")
             }
         }
     }
 }
 
-impl Display for Resource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "<D:resource>{}{}</D:resource>",
-            self.href, self.privilege
-        )
+impl WriteXml for Resource {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:resource>");
+        self.href.write_xml(out);
+        self.privilege.write_xml(out);
+        out.push_str("</D:resource>");
     }
 }
 
-impl Display for PrincipalSearchPropertySet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
-        write!(
-            f,
-            "<D:principal-search-property-set {}>{}</D:principal-search-property-set>",
-            self.namespaces, self.properties
-        )
+impl WriteXml for PrincipalSearchPropertySet {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:principal-search-property-set ");
+        self.namespaces.write_xml(out);
+        out.push('>');
+        self.properties.write_xml(out);
+        out.push_str("</D:principal-search-property-set>");
     }
 }
 
-impl Display for PrincipalSearchProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "<D:principal-search-property><D:prop>{}</D:prop>",
-            self.name
-        )?;
-        write!(
-            f,
-            "<D:description>{}</D:description></D:principal-search-property>",
-            self.description
-        )
+impl WriteXml for PrincipalSearchProperty {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:principal-search-property><D:prop>");
+        self.name.write_xml(out);
+        out.push_str("</D:prop>");
+        out.push_str("<D:description>");
+        self.description.write_escaped_to(out);
+        out.push_str("</D:description></D:principal-search-property>");
     }
 }
 
@@ -340,6 +241,10 @@ impl Resource {
 }
 
 impl PrincipalSearchPropertySet {
+    pub fn to_xml(&self) -> String {
+        self.to_document()
+    }
+
     pub fn new(properties: Vec<PrincipalSearchProperty>) -> Self {
         PrincipalSearchPropertySet {
             namespaces: Namespaces::default(),

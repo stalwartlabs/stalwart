@@ -11,7 +11,7 @@ use rkyv::{
     vec::{ArchivedVec, VecResolver},
     with::{ArchiveWith, DeserializeWith, SerializeWith},
 };
-use smallvec::{Array, SmallVec};
+use smallvec::SmallVec;
 
 pub struct Unboxed;
 
@@ -43,41 +43,39 @@ where
 
 pub struct InlineVec;
 
-impl<A> ArchiveWith<SmallVec<A>> for InlineVec
-where
-    A: Array,
-    A::Item: Archive,
-{
-    type Archived = ArchivedVec<Archived<A::Item>>;
+impl<T: Archive, const N: usize> ArchiveWith<SmallVec<T, N>> for InlineVec {
+    type Archived = ArchivedVec<Archived<T>>;
     type Resolver = VecResolver;
 
-    fn resolve_with(field: &SmallVec<A>, resolver: Self::Resolver, out: Place<Self::Archived>) {
+    fn resolve_with(field: &SmallVec<T, N>, resolver: Self::Resolver, out: Place<Self::Archived>) {
         ArchivedVec::resolve_from_slice(field.as_slice(), resolver, out);
     }
 }
 
-impl<A, S> SerializeWith<SmallVec<A>, S> for InlineVec
+impl<T, S, const N: usize> SerializeWith<SmallVec<T, N>, S> for InlineVec
 where
-    A: Array,
-    A::Item: Serialize<S>,
+    T: Serialize<S>,
     S: Fallible + Allocator + Writer + ?Sized,
 {
-    fn serialize_with(field: &SmallVec<A>, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+    fn serialize_with(
+        field: &SmallVec<T, N>,
+        serializer: &mut S,
+    ) -> Result<Self::Resolver, S::Error> {
         ArchivedVec::serialize_from_slice(field.as_slice(), serializer)
     }
 }
 
-impl<A, D> DeserializeWith<ArchivedVec<Archived<A::Item>>, SmallVec<A>, D> for InlineVec
+impl<T, D, const N: usize> DeserializeWith<ArchivedVec<Archived<T>>, SmallVec<T, N>, D>
+    for InlineVec
 where
-    A: Array,
-    A::Item: Archive,
-    Archived<A::Item>: Deserialize<A::Item, D>,
+    T: Archive,
+    Archived<T>: Deserialize<T, D>,
     D: Fallible + ?Sized,
 {
     fn deserialize_with(
-        field: &ArchivedVec<Archived<A::Item>>,
+        field: &ArchivedVec<Archived<T>>,
         deserializer: &mut D,
-    ) -> Result<SmallVec<A>, D::Error> {
+    ) -> Result<SmallVec<T, N>, D::Error> {
         let mut items = SmallVec::with_capacity(field.len());
         for item in field.iter() {
             items.push(item.deserialize(deserializer)?);

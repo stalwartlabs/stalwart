@@ -36,8 +36,8 @@ pub(super) const KINDS: [(FolderKind, SyncCollection, DataType); GROUPWARE_KINDS
 const MEMBERS_WEIGHT: u64 = 64;
 const WINDOW_ENTRIES: usize = 5 * MAX_EVENTS_PER_BATCH;
 
-type Folders = SmallVec<[u32; 4]>;
-type Events = SmallVec<[ScanEvent; 4]>;
+type Folders = SmallVec<u32, 4>;
+type Events = SmallVec<ScanEvent, 4>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Logged {

@@ -78,7 +78,7 @@ struct ReadPass<'a> {
     requests: &'a mut ReceiptRequests,
     edits: MailEdits,
     failed: Option<ErrorCode>,
-    receipts: SmallVec<[(u32, ReceiptMode); 4]>,
+    receipts: SmallVec<(u32, ReceiptMode), 4>,
 }
 
 const SUPPRESS_RECEIPT: u8 = 0x01;
@@ -234,7 +234,7 @@ impl RopContext<'_, '_> {
             Some(_) => return Err(RopError::Code(ErrorCode::NOT_SUPPORTED)),
             None => return Err(RopError::Code(ErrorCode::NULL_OBJECT)),
         };
-        let mut ids: SmallVec<[u32; 16]> = SmallVec::new();
+        let mut ids: SmallVec<u32, 16> = SmallVec::new();
         let mut partial = false;
         let view = self.mailbox(mailbox_id).await?;
         for eid in request.message_ids.iter() {

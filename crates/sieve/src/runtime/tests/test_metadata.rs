@@ -76,9 +76,7 @@ impl<'x> Context<'x> {
                 }
             }
 
-            if !captured_values.is_empty() {
-                self.set_match_variables(captured_values);
-            }
+            self.set_match_variables(&match_type, result, captured_values);
         }
 
         Ok(TestResult::Bool(result ^ test.is_not))

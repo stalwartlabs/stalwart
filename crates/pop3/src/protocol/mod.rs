@@ -56,6 +56,7 @@ pub enum Command<T, M> {
         mechanism: M,
         params: Vec<T>,
     },
+    AuthDiscovery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

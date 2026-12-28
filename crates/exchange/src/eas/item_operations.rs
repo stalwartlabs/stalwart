@@ -170,7 +170,7 @@ impl EasItemOperations for Server {
             }
         };
 
-        let mut accounts: SmallVec<[AccountState<'_, '_>; 2]> = SmallVec::new();
+        let mut accounts: SmallVec<AccountState<'_, '_>, 2> = SmallVec::new();
         let mut budget = FetchBudget(MAX_RESPONSE_BYTES);
         let mut prepared = Vec::with_capacity(request.operations.len());
         for operation in &request.operations {
@@ -837,10 +837,10 @@ async fn delete_child_folders(
             .map(|entry| {
                 (
                     entry.node,
-                    stored_subtree(folders, entry.node).collect::<SmallVec<[FolderRef; 4]>>(),
+                    stored_subtree(folders, entry.node).collect::<SmallVec<FolderRef, 4>>(),
                 )
             })
-            .collect::<SmallVec<[(FolderNode, SmallVec<[FolderRef; 4]>); 4]>>()
+            .collect::<SmallVec<(FolderNode, SmallVec<FolderRef, 4>), 4>>()
     };
     let mut complete = true;
     for (child, subtree) in &children {
@@ -1037,10 +1037,10 @@ fn operation_owner(ctx: &EasContext<'_>, operation: &ItemOperation<'_>) -> Folde
 async fn account_index<'c, 'x>(
     server: &Server,
     ctx: &'c EasContext<'x>,
-    accounts: &mut SmallVec<[AccountState<'c, 'x>; 2]>,
+    accounts: &mut SmallVec<AccountState<'c, 'x>, 2>,
     owner: FolderOwner,
 ) -> trc::Result<usize> {
-    let position = |accounts: &SmallVec<[AccountState<'c, 'x>; 2]>, account_id: u32| {
+    let position = |accounts: &SmallVec<AccountState<'c, 'x>, 2>, account_id: u32| {
         accounts
             .iter()
             .position(|account| account.ctx.account_id == account_id)

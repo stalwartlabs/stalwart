@@ -27,6 +27,7 @@ const PARAM: u8 = 1 << 4;
 const PARAM_CARET: u8 = 1 << 5;
 const JSCOMP: u8 = 1 << 6;
 const QUOTE: u8 = 1 << 7;
+const NAME: u8 = JSCOMP;
 
 const fn byte_class(ch: u8) -> u8 {
     let mut class = 0;
@@ -115,6 +116,45 @@ const fn candidate_lanes<const MASK: u8>(word: u64) -> u64 {
 }
 
 #[inline(always)]
+const fn lanes_other_than(word: u64, byte: u8) -> u64 {
+    (word ^ (LANE_ONES * byte as u64)).wrapping_add(!LANE_HIGHS)
+}
+
+#[inline(always)]
+const fn plain_name_lanes(word: u64) -> u64 {
+    word.wrapping_add(LANE_ONES * (0x80 - b'-') as u64)
+        & lanes_other_than(word & !LANE_ONES, b':')
+        & lanes_other_than(word, b'=')
+        & lanes_other_than(word, b'\\')
+        & !word
+}
+
+#[inline(never)]
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let last = match (
+        bytes.first_chunk::<4>(),
+        bytes.last_chunk::<4>(),
+        bytes.last_chunk::<8>(),
+    ) {
+        (_, _, Some(last)) => u64::from_le_bytes(*last),
+        (Some(first), Some(last), None) => {
+            u64::from(u32::from_le_bytes(*first)) << 32 | u64::from(u32::from_le_bytes(*last))
+        }
+        _ => return false,
+    };
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .fold(plain_name_lanes(last), |lanes, word| {
+            lanes & plain_name_lanes(u64::from_le_bytes(*word))
+        })
+        & LANE_HIGHS
+        == LANE_HIGHS
+}
+
+#[inline(always)]
 fn find_class<const MASK: u8>(bytes: &[u8]) -> Option<usize> {
     let (words, tail) = bytes.as_chunks::<8>();
     let mut offset = 0;
@@ -146,10 +186,212 @@ fn split_at_class<const MASK: u8>(text: &str) -> Option<(&str, u8, &str)> {
     Some((run, special, rest.get(1..)?))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TextEscapes {
+    Plain,
+    Semicolon,
+    Comma,
+    Separators,
+}
+
+impl TextEscapes {
+    #[inline]
+    pub(crate) fn split_at_first(self, text: &str) -> Option<(&str, u8, &str)> {
+        match self {
+            TextEscapes::Separators => {
+                split_at_class::<{ TEXT | TEXT_SEMICOLON | TEXT_COMMA }>(text)
+            }
+            TextEscapes::Semicolon => split_at_class::<{ TEXT | TEXT_SEMICOLON }>(text),
+            TextEscapes::Comma => split_at_class::<{ TEXT | TEXT_COMMA }>(text),
+            TextEscapes::Plain => split_at_class::<TEXT>(text),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ParamEscapes {
+    Backslash,
+    Caret,
+}
+
 pub(crate) trait LineWriter: Write + AsciiPush {
     fn write_atomic(&mut self, text: &str) -> fmt::Result;
 
     fn write_base64(&mut self, data: &[u8]) -> fmt::Result;
+
+    fn write_text(&mut self, value: &str, escapes: TextEscapes) -> fmt::Result {
+        match escapes {
+            TextEscapes::Separators => {
+                self.write_text_class::<{ TEXT | TEXT_SEMICOLON | TEXT_COMMA }>(value)
+            }
+            TextEscapes::Semicolon => self.write_text_class::<{ TEXT | TEXT_SEMICOLON }>(value),
+            TextEscapes::Comma => self.write_text_class::<{ TEXT | TEXT_COMMA }>(value),
+            TextEscapes::Plain => self.write_text_class::<TEXT>(value),
+        }
+    }
+
+    fn write_text_class<const MASK: u8>(&mut self, value: &str) -> fmt::Result {
+        let mut rest = value;
+        while let Some((run, special, tail)) = split_at_class::<MASK>(rest) {
+            if !run.is_empty() {
+                self.write_str(run)?;
+            }
+            self.write_atomic(match special {
+                b'\r' => "\\r",
+                b'\n' => "\\n",
+                b'\\' => "\\\\",
+                b';' => "\\;",
+                _ => "\\,",
+            })?;
+            rest = tail;
+        }
+
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.write_str(rest)
+        }
+    }
+
+    fn write_undotted_name(&mut self, name: &str) -> fmt::Result {
+        if is_plain_name(name) && !name.as_bytes().contains(&b'.') {
+            self.write_atomic(name)
+        } else {
+            self.write_escaped_undotted_name(name)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_escaped_name(&mut self, name: &str) -> fmt::Result {
+        if name.starts_with([' ', '\t']) {
+            self.write_atomic("\\")?;
+        }
+        self.write_name_class::<NAME>(name)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_escaped_undotted_name(&mut self, name: &str) -> fmt::Result {
+        let mut parts = name.split('.');
+        self.write_escaped_name(parts.next().unwrap_or_default())?;
+        for part in parts {
+            self.write_atomic("\\.")?;
+            self.write_name_class::<NAME>(part)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_name_class<const MASK: u8>(&mut self, name: &str) -> fmt::Result {
+        let mut rest = name;
+        while let Some((run, special, tail)) = split_at_class::<MASK>(rest) {
+            if !run.is_empty() {
+                self.write_atomic(run)?;
+            }
+            self.write_atomic(match special {
+                b'\r' => "\\r",
+                b'\n' => "\\n",
+                b'\\' => "\\\\",
+                b',' => "\\,",
+                b':' => "\\:",
+                b'=' => "\\=",
+                b';' => "\\;",
+                _ => "\\\"",
+            })?;
+            rest = tail;
+        }
+
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.write_atomic(rest)
+        }
+    }
+
+    fn write_uri(&mut self, value: &str) -> fmt::Result {
+        let mut rest = value;
+        while let Some((run, special, tail)) = split_at_class::<URI>(rest) {
+            if !run.is_empty() {
+                self.write_str(run)?;
+            }
+            self.write_atomic(if special == b'\r' { "\\r" } else { "\\n" })?;
+            rest = tail;
+        }
+
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.write_str(rest)
+        }
+    }
+
+    fn write_param_value(&mut self, value: &str, escapes: ParamEscapes) -> fmt::Result {
+        if value.needs_quotes() {
+            self.write_quoted_param_value(value, escapes)
+        } else {
+            self.write_param_text(value, escapes)
+        }
+    }
+
+    fn write_quoted_param_value(&mut self, value: &str, escapes: ParamEscapes) -> fmt::Result {
+        self.write_atomic("\"")?;
+        self.write_param_text(value, escapes)?;
+        self.write_atomic("\"")
+    }
+
+    fn write_param_text(&mut self, value: &str, escapes: ParamEscapes) -> fmt::Result {
+        match escapes {
+            ParamEscapes::Caret => self.write_param_text_class::<{ PARAM | PARAM_CARET }>(value),
+            ParamEscapes::Backslash => self.write_param_text_class::<PARAM>(value),
+        }
+    }
+
+    fn write_param_text_class<const MASK: u8>(&mut self, value: &str) -> fmt::Result {
+        let caret_escape = MASK & PARAM_CARET != 0;
+        let mut rest = value;
+        while let Some((run, special, tail)) = split_at_class::<MASK>(rest) {
+            if !run.is_empty() {
+                self.write_str(run)?;
+            }
+            let escaped = match special {
+                b'\r' if tail.starts_with('\n') => None,
+                b'\n' | b'\r' if caret_escape => Some("^n"),
+                b'\n' | b'\r' => Some("\\n"),
+                b'^' => Some("^^"),
+                b'"' if caret_escape => Some("^'"),
+                b'"' => Some("\\\""),
+                b'\\' => Some("\\\\"),
+                _ => None,
+            };
+            if let Some(escaped) = escaped {
+                self.write_atomic(escaped)?;
+            }
+            rest = tail;
+        }
+
+        if rest.is_empty() {
+            Ok(())
+        } else {
+            self.write_str(rest)
+        }
+    }
+
+    fn write_jscomps<'x, J: 'x>(&mut self, values: &'x [J]) -> fmt::Result
+    where
+        &'x J: Into<JscompRef<'x>>,
+        Self: Sized,
+    {
+        for (pos, item) in values.iter().enumerate() {
+            if pos > 0 {
+                self.write_atomic(";")?;
+            }
+            item.into().write_to(self)?;
+        }
+
+        Ok(())
+    }
 }
 
 pub(crate) struct FoldingWriter<'x, W: Write + AsciiPush + ?Sized> {
@@ -170,6 +412,14 @@ impl<'x, W: Write + AsciiPush + ?Sized> FoldingWriter<'x, W> {
     pub(crate) fn write_boundary(&mut self, keyword: &str, name: &str) -> fmt::Result {
         self.write_atomic(keyword)?;
         self.write_atomic(name)?;
+        self.end_line()
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn write_escaped_boundary(&mut self, keyword: &str, name: &str) -> fmt::Result {
+        self.write_atomic(keyword)?;
+        self.write_name_class::<TEXT>(name)?;
         self.end_line()
     }
 
@@ -337,60 +587,6 @@ impl VisitedComponents {
     }
 }
 
-pub(crate) fn write_text(
-    out: &mut impl LineWriter,
-    value: &str,
-    escape_semicolon: bool,
-    escape_comma: bool,
-) -> fmt::Result {
-    match (escape_semicolon, escape_comma) {
-        (true, true) => write_text_class::<{ TEXT | TEXT_SEMICOLON | TEXT_COMMA }>(out, value),
-        (true, false) => write_text_class::<{ TEXT | TEXT_SEMICOLON }>(out, value),
-        (false, true) => write_text_class::<{ TEXT | TEXT_COMMA }>(out, value),
-        (false, false) => write_text_class::<TEXT>(out, value),
-    }
-}
-
-fn write_text_class<const MASK: u8>(out: &mut impl LineWriter, value: &str) -> fmt::Result {
-    let mut rest = value;
-    while let Some((run, special, tail)) = split_at_class::<MASK>(rest) {
-        if !run.is_empty() {
-            out.write_str(run)?;
-        }
-        out.write_atomic(match special {
-            b'\r' => "\\r",
-            b'\n' => "\\n",
-            b'\\' => "\\\\",
-            b';' => "\\;",
-            _ => "\\,",
-        })?;
-        rest = tail;
-    }
-
-    if rest.is_empty() {
-        Ok(())
-    } else {
-        out.write_str(rest)
-    }
-}
-
-pub(crate) fn write_uri(out: &mut impl LineWriter, value: &str) -> fmt::Result {
-    let mut rest = value;
-    while let Some((run, special, tail)) = split_at_class::<URI>(rest) {
-        if !run.is_empty() {
-            out.write_str(run)?;
-        }
-        out.write_atomic(if special == b'\r' { "\\r" } else { "\\n" })?;
-        rest = tail;
-    }
-
-    if rest.is_empty() {
-        Ok(())
-    } else {
-        out.write_str(rest)
-    }
-}
-
 pub(crate) trait NeedsQuotes {
     fn needs_quotes(&self) -> bool;
 }
@@ -398,70 +594,6 @@ pub(crate) trait NeedsQuotes {
 impl<T: AsRef<[u8]>> NeedsQuotes for T {
     fn needs_quotes(&self) -> bool {
         find_class::<QUOTE>(self.as_ref()).is_some()
-    }
-}
-
-pub(crate) fn write_param_value(
-    out: &mut impl LineWriter,
-    value: &str,
-    caret_escape: bool,
-) -> fmt::Result {
-    if value.needs_quotes() {
-        write_quoted_param_value(out, value, caret_escape)
-    } else {
-        write_param_text(out, value, caret_escape)
-    }
-}
-
-pub(crate) fn write_quoted_param_value(
-    out: &mut impl LineWriter,
-    value: &str,
-    caret_escape: bool,
-) -> fmt::Result {
-    out.write_atomic("\"")?;
-    write_param_text(out, value, caret_escape)?;
-    out.write_atomic("\"")
-}
-
-pub(crate) fn write_param_text(
-    out: &mut impl LineWriter,
-    value: &str,
-    caret_escape: bool,
-) -> fmt::Result {
-    if caret_escape {
-        write_param_text_class::<{ PARAM | PARAM_CARET }>(out, value)
-    } else {
-        write_param_text_class::<PARAM>(out, value)
-    }
-}
-
-fn write_param_text_class<const MASK: u8>(out: &mut impl LineWriter, value: &str) -> fmt::Result {
-    let caret_escape = MASK & PARAM_CARET != 0;
-    let mut rest = value;
-    while let Some((run, special, tail)) = split_at_class::<MASK>(rest) {
-        if !run.is_empty() {
-            out.write_str(run)?;
-        }
-        let escaped = match special {
-            b'\r' if tail.starts_with('\n') => None,
-            b'\n' | b'\r' if caret_escape => Some("^n"),
-            b'\n' | b'\r' => Some("\\n"),
-            b'^' => Some("^^"),
-            b'"' if caret_escape => Some("^'"),
-            b'"' => Some("\\\""),
-            b'\\' => Some("\\\\"),
-            _ => None,
-        };
-        if let Some(escaped) = escaped {
-            out.write_atomic(escaped)?;
-        }
-        rest = tail;
-    }
-
-    if rest.is_empty() {
-        Ok(())
-    } else {
-        out.write_str(rest)
     }
 }
 
@@ -524,20 +656,6 @@ impl JscompRef<'_> {
             }
         }
     }
-}
-
-pub(crate) fn write_jscomps<'x, J: 'x>(out: &mut impl LineWriter, values: &'x [J]) -> fmt::Result
-where
-    &'x J: Into<JscompRef<'x>>,
-{
-    for (pos, item) in values.iter().enumerate() {
-        if pos > 0 {
-            out.write_atomic(";")?;
-        }
-        item.into().write_to(out)?;
-    }
-
-    Ok(())
 }
 
 impl Timestamp {

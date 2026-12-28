@@ -8,7 +8,7 @@ use mail_parser::HeaderName;
 use std::fmt::Display;
 
 use self::{expr::Expression, instruction::CompilerState};
-use crate::regex::{CompiledRegex, RegexError};
+use crate::regex::{RegexCost, RegexError};
 
 use super::{
     CompileError, ErrorType, Glob, RawValue, Regex, Value,
@@ -260,6 +260,16 @@ impl CompilerState<'_> {
                 Err(token_info.expected("relational match"))
             }
         }
+    }
+
+    pub(crate) fn parse_match_type_without_vars(
+        &mut self,
+        word: Word,
+    ) -> Result<MatchType, CompileError> {
+        let num_tests = self.block.match_test_pos.len();
+        let match_type = self.parse_match_type(word)?;
+        self.block.match_test_pos.truncate(num_tests);
+        Ok(match_type)
     }
 
     pub(crate) fn parse_comparator(&mut self) -> Result<Comparator, CompileError> {
@@ -539,17 +549,21 @@ impl CompilerState<'_> {
                             continue;
                         }
                     };
-                    match CompiledRegex::build(&expr, self.compiler.regex_dialect).and_then(
-                        |compiled| {
-                            self.regex_weight =
-                                self.regex_weight.saturating_add(compiled.cost.compile);
-                            if self.regex_weight <= self.compiler.max_regex_weight {
-                                Ok(())
-                            } else {
-                                Err(RegexError::TooComplex)
-                            }
-                        },
-                    ) {
+                    match RegexCost::validate(
+                        &expr,
+                        self.compiler.regex_dialect,
+                        self.regex_build_weight,
+                    )
+                    .and_then(|cost| {
+                        self.regex_weight = self.regex_weight.saturating_add(cost.compile);
+                        self.regex_build_weight =
+                            self.regex_build_weight.saturating_add(cost.build_weight());
+                        if self.regex_weight <= self.compiler.max_regex_weight {
+                            Ok(())
+                        } else {
+                            Err(RegexError::TooComplex)
+                        }
+                    }) {
                         Ok(()) => keys.push(Value::Regex(Regex::new(expr))),
                         Err(err) => {
                             return Err(self

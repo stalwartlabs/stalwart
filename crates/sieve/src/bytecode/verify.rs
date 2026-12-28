@@ -6,9 +6,9 @@
 
 use super::{
     Corrupt, Decoded,
-    cursor::Cursor,
+    cursor::{Cursor, Visitor},
     ops::{self, skip_op},
-    rec::{Range, Rec, tag},
+    rec::{Range, Rec, Str, tag},
 };
 use crate::{
     Sieve,
@@ -17,11 +17,44 @@ use crate::{
 
 const MAX_NESTING: u8 = 8;
 
+struct Verifier<'v, 'a> {
+    sieve: &'v Sieve<'a>,
+    jumps: Vec<u32>,
+}
+
+impl Visitor for Verifier<'_, '_> {
+    fn rec(&mut self, rec: Rec) -> Decoded<()> {
+        verify_rec(self.sieve, rec, &mut std::iter::empty(), 0)
+    }
+
+    fn range(&mut self, range: Range) -> Decoded<()> {
+        verify_range(self.sieve, range, 0)
+    }
+
+    fn str(&mut self, s: Str) -> Decoded<()> {
+        self.sieve.str(s).map(|_| ())
+    }
+
+    fn mask(&mut self, mask: u64) -> Decoded<()> {
+        verify_mask(self.sieve, mask)
+    }
+
+    fn jump(&mut self, target: u32) -> Decoded<()> {
+        self.jumps.push(target);
+        Ok(())
+    }
+}
+
 pub(crate) fn verify(sieve: &Sieve<'_>) -> Decoded<()> {
     let code = sieve.code();
-    let mut cursor = Cursor::tracing(code);
+    let mut cursor = Cursor::visiting(
+        code,
+        Verifier {
+            sieve,
+            jumps: Vec::new(),
+        },
+    );
     let mut boundaries = Boundaries::new(code.len() + 1);
-    let mut jumps = Vec::new();
 
     while !cursor.at_end() {
         boundaries.set(cursor.pos);
@@ -30,25 +63,15 @@ pub(crate) fn verify(sieve: &Sieve<'_>) -> Decoded<()> {
             verify_clear(sieve, &mut Cursor::new(code, cursor.pos))?;
         }
         skip_op(op, &mut cursor)?;
-        let trace = cursor.trace_mut();
-        for mask in trace.masks.drain(..) {
-            verify_mask(sieve, mask)?;
-        }
-        for range in trace.ranges.drain(..) {
-            verify_range(sieve, range, 0)?;
-        }
-        for s in trace.strs.drain(..) {
-            sieve.str(s)?;
-        }
-        for rec in trace.recs.drain(..) {
-            let mut iter = std::iter::empty();
-            verify_rec(sieve, rec, &mut iter, 0)?;
-        }
-        jumps.append(&mut trace.jumps);
     }
     boundaries.set(code.len());
 
-    if jumps.iter().all(|target| boundaries.get(*target as usize)) {
+    if cursor
+        .visitor
+        .jumps
+        .iter()
+        .all(|target| boundaries.get(*target as usize))
+    {
         Ok(())
     } else {
         Err(Corrupt)
@@ -108,6 +131,10 @@ fn verify_range(sieve: &Sieve<'_>, range: Range, depth: u8) -> Decoded<()> {
     }
     let mut iter = sieve.recs(range)?;
     while let Some(rec) = iter.next() {
+        if rec.tag == tag::TEXT {
+            sieve.str(rec.str())?;
+            continue;
+        }
         if rec.tag == tag::JMP_IF {
             let remaining = range.start + range.len - iter.index;
             if rec.d > remaining {
@@ -222,3 +249,8 @@ fn verify_rec(
         _ => Err(Corrupt),
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/sieve/src/bytecode/verify/tests.rs"]
+mod tests;

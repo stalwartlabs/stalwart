@@ -121,13 +121,12 @@ impl SessionHandler for Server {
         session.set_state(access_token.session_state());
         if access_token.oauth_scopes().is_some() {
             for capability in Capability::all_capabilities() {
-                if !access_token.allows_oauth_scopes(capability_scopes(*capability)) {
+                if !access_token.allows_oauth_scopes(capability.oauth_scopes()) {
                     session.capabilities.remove(capability);
                 }
             }
         }
 
-        // Set primary account
         let account = self
             .account(access_token.account_id())
             .await
@@ -150,7 +149,6 @@ impl SessionHandler for Server {
         }
         session.accounts.append(account_id, primary_account);
 
-        // Add secondary accounts
         for &account_id in access_token.secondary_ids() {
             let Some(account) = self
                 .try_account(account_id)
@@ -180,6 +178,14 @@ impl SessionHandler for Server {
 
         Ok(session)
     }
+}
+
+pub trait OAuthCapabilities {
+    fn allowed_capabilities(&self, using: CapabilityIds) -> CapabilityIds;
+}
+
+trait CapabilityScopes {
+    fn oauth_scopes(self) -> OAuthScopes;
 }
 
 trait AccountCapabilities {
@@ -233,47 +239,50 @@ impl AccountCapabilities for AccessToken {
                 };
                 self.has_permission(permission)
             })
-            .filter(|capability| self.allows_oauth_scopes(capability_scopes(**capability)))
+            .filter(|capability| self.allows_oauth_scopes(capability.oauth_scopes()))
             .copied()
     }
 }
 
-pub fn capability_scopes(capability: Capability) -> OAuthScopes {
-    match capability {
-        Capability::Core => OAuthScopes::INTEROPERABLE | OAuthScopes::STALWART,
-        Capability::Blob
-        | Capability::Quota
-        | Capability::Principals
-        | Capability::PrincipalsOwner
-        | Capability::WebSocket
-        | Capability::WebPushVapid
-        | Capability::Metadata => OAuthScopes::INTEROPERABLE,
-        Capability::Mail
-        | Capability::Submission
-        | Capability::VacationResponse
-        | Capability::Sieve
-        | Capability::MailShare
-        | Capability::EmailPush
-        | Capability::Mdn => OAuthScopes::MAIL,
-        Capability::Contacts | Capability::ContactsParse => OAuthScopes::CONTACTS,
-        Capability::Calendars | Capability::CalendarsParse | Capability::PrincipalsAvailability => {
-            OAuthScopes::CALENDARS
+impl CapabilityScopes for Capability {
+    fn oauth_scopes(self) -> OAuthScopes {
+        match self {
+            Capability::Core => OAuthScopes::INTEROPERABLE | OAuthScopes::STALWART,
+            Capability::Blob
+            | Capability::Quota
+            | Capability::Principals
+            | Capability::PrincipalsOwner
+            | Capability::WebSocket
+            | Capability::WebPushVapid
+            | Capability::Metadata => OAuthScopes::INTEROPERABLE,
+            Capability::Mail
+            | Capability::Submission
+            | Capability::VacationResponse
+            | Capability::Sieve
+            | Capability::MailShare
+            | Capability::EmailPush
+            | Capability::Mdn => OAuthScopes::MAIL,
+            Capability::Contacts | Capability::ContactsParse => OAuthScopes::CONTACTS,
+            Capability::Calendars
+            | Capability::CalendarsParse
+            | Capability::PrincipalsAvailability => OAuthScopes::CALENDARS,
+            Capability::FileNode => OAuthScopes::FILES,
+            Capability::Stalwart => OAuthScopes::STALWART,
         }
-        Capability::FileNode => OAuthScopes::FILES,
-        Capability::Stalwart => OAuthScopes::STALWART,
     }
 }
 
-pub fn allowed_capabilities(access_token: &AccessToken, using: CapabilityIds) -> CapabilityIds {
-    if access_token.oauth_scopes().is_none() {
-        return using;
+impl OAuthCapabilities for AccessToken {
+    fn allowed_capabilities(&self, using: CapabilityIds) -> CapabilityIds {
+        if self.oauth_scopes().is_none() {
+            return using;
+        }
+        Capability::all_capabilities()
+            .iter()
+            .copied()
+            .filter(|capability| {
+                using.contains(*capability) && self.allows_oauth_scopes(capability.oauth_scopes())
+            })
+            .collect()
     }
-    Capability::all_capabilities()
-        .iter()
-        .copied()
-        .filter(|capability| {
-            using.contains(*capability)
-                && access_token.allows_oauth_scopes(capability_scopes(*capability))
-        })
-        .collect()
 }

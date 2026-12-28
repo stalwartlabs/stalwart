@@ -21,6 +21,8 @@ const MAX_ADDRESS_LEN: usize = 256;
 pub const POSTMASTER: &str = "postmaster";
 const POSTMASTER_LEN: usize = POSTMASTER.len();
 const MAX_DOMAIN_LEN: usize = 255;
+const MIN_HEXPOINT_LEN: usize = 2;
+const MAX_HEXPOINT_LEN: usize = 6;
 const MAX_FUTURE_RELEASE_INTERVAL: usize = 999_999_999;
 const MAX_EXACT_SIZE_DIGITS: u32 = usize::MAX.ilog10();
 const MAX_EXACT_INTEGER_DIGITS: u32 = i64::MAX.ilog10();
@@ -38,7 +40,8 @@ impl<'a> Request<Cow<'a, str>> {
             RCPT => {
                 if !(parser.stop_char == LF
                     || parser.hashed_value()? != TO
-                    || parser.stop_char != b':' && parser.next_char()? != b':')
+                    || parser.stop_char != b':'
+                        && (parser.stop_char == LF || parser.next_char()? != b':'))
                     && parser.next_char()? == b'<'
                 {
                     if let Some(to) = parser.address()? {
@@ -60,7 +63,8 @@ impl<'a> Request<Cow<'a, str>> {
             MAIL => {
                 if !(parser.stop_char == LF
                     || parser.hashed_value()? != FROM
-                    || parser.stop_char != b':' && parser.next_char()? != b':')
+                    || parser.stop_char != b':'
+                        && (parser.stop_char == LF || parser.next_char()? != b':'))
                     && parser.next_char()? == b'<'
                 {
                     if let Some(from) = parser.address()? {
@@ -86,7 +90,7 @@ impl<'a> Request<Cow<'a, str>> {
                 })
             }
             DATA => {
-                parser.seek_lf()?;
+                parser.expect_end("DATA")?;
                 Ok(Request::Data)
             }
             EHLO => {
@@ -105,36 +109,25 @@ impl<'a> Request<Cow<'a, str>> {
                 if parser.stop_char != LF {
                     let chunk_size = parser.size()?;
                     if chunk_size != usize::MAX && parser.stop_char.is_ascii_whitespace() {
-                        if parser.stop_char != LF {
-                            match parser.hashed_value()? {
-                                LAST => {
-                                    parser.seek_lf()?;
-                                    return Ok(Request::Bdat {
-                                        chunk_size,
-                                        is_last: true,
-                                    });
-                                }
-                                0 => {
-                                    parser.seek_lf()?;
-                                    return Ok(Request::Bdat {
-                                        chunk_size,
-                                        is_last: false,
-                                    });
-                                }
-                                _ => (),
-                            }
+                        let end_marker = if parser.stop_char != LF {
+                            parser.hashed_value()?
                         } else {
-                            return Ok(Request::Bdat {
+                            0
+                        };
+                        return if parser.is_line_end()? && matches!(end_marker, LAST | 0) {
+                            Ok(Request::Bdat {
                                 chunk_size,
-                                is_last: false,
-                            });
-                        }
+                                is_last: end_marker == LAST,
+                            })
+                        } else {
+                            Err(Error::InvalidChunk {
+                                chunk_size: Some(chunk_size),
+                            })
+                        };
                     }
                 }
                 parser.seek_lf()?;
-                Err(Error::SyntaxError {
-                    syntax: "BDAT chunk-size [LAST]",
-                })
+                Err(Error::InvalidChunk { chunk_size: None })
             }
             AUTH => {
                 if parser.stop_char != LF
@@ -185,7 +178,7 @@ impl<'a> Request<Cow<'a, str>> {
                 }
             }
             QUIT => {
-                parser.seek_lf()?;
+                parser.expect_end("QUIT")?;
                 Ok(Request::Quit)
             }
             LHLO => {
@@ -201,7 +194,7 @@ impl<'a> Request<Cow<'a, str>> {
                 })
             }
             RSET => {
-                parser.seek_lf()?;
+                parser.expect_end("RSET")?;
                 Ok(Request::Rset)
             }
             VRFY => {
@@ -228,7 +221,7 @@ impl<'a> Request<Cow<'a, str>> {
                 }
             }
             STARTTLS => {
-                parser.seek_lf()?;
+                parser.expect_end("STARTTLS")?;
                 Ok(Request::StartTls)
             }
             ETRN => {
@@ -616,7 +609,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
     }
 
     #[allow(clippy::while_let_on_iterator)]
-    pub fn xtext(&mut self) -> Result<Cow<'y, str>, Error> {
+    pub fn xtext(&mut self) -> Result<Option<Cow<'y, str>>, Error> {
         let mut value = self.start_zero_copy();
         loop {
             let slice = self.bytes.as_slice();
@@ -633,30 +626,61 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 b'\n' | b' ' => {
                     self.flush_excluding_current(&mut value);
                     self.stop_char = ch;
-                    return Ok(value.data);
+                    return Ok(Some(value.data));
                 }
                 b'+' => {
                     self.flush_excluding_current(&mut value);
+                    let Some(decoded) = self.hex_byte()? else {
+                        return Ok(None);
+                    };
+                    value.data.to_mut().push(char::from(decoded));
+                    self.drop_extra(&mut value);
+                }
+                b'\r' => self.flush_excluding_current(&mut value),
+                _ => {}
+            }
+        }
+    }
 
-                    let mut hex1 = None;
+    fn hex_byte(&mut self) -> Result<Option<u8>, Error> {
+        let mut value = 0;
+        for _ in 0..2 {
+            let ch = self.read_char()?;
+            let Some(digit) = char::from(ch).to_digit(16) else {
+                self.stop_char = ch;
+                return Ok(None);
+            };
+            value = (value << 4) | digit as u8;
+        }
+        Ok(Some(value))
+    }
 
-                    while let Some(&ch) = self.bytes.next() {
-                        if let Some(digit) = char::from(ch).to_digit(16) {
-                            if let Some(hex1) = hex1 {
-                                let data = value.data.to_mut();
-                                data.push(char::from(((hex1 as u8) << 4) | digit as u8));
-                                break;
-                            } else {
-                                hex1 = Some(digit);
-                            }
-                        } else if ch == LF {
-                            self.stop_char = b'\n';
-                            return Ok(value.data);
-                        } else {
-                            break;
-                        }
-                    }
+    #[cold]
+    #[inline(never)]
+    fn utf8_address(&mut self) -> Result<Cow<'y, str>, Error> {
+        let mut value = self.start_zero_copy();
+        loop {
+            let slice = self.bytes.as_slice();
+            let (found, rest) = split_at_index(slice, find_any4(slice, LF, b' ', b'\\', b'\r'));
+            *self.bytes = rest.iter();
 
+            let Some(ch) = found else {
+                return Err(Error::NeedsMoreData {
+                    bytes_left: self.bytes_left,
+                });
+            };
+
+            match ch {
+                b'\n' | b' ' => {
+                    self.flush_excluding_current(&mut value);
+                    self.stop_char = ch;
+                    return Ok(value.data);
+                }
+                b'\\' => {
+                    self.flush_excluding_current(&mut value);
+                    let (decoded, rest) = rest.split_unicode_point().unwrap_or(('\\', rest));
+                    value.data.to_mut().push(decoded);
+                    *self.bytes = rest.iter();
                     self.drop_extra(&mut value);
                 }
                 b'\r' => self.flush_excluding_current(&mut value),
@@ -720,6 +744,32 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
             })
         } else {
             Ok(())
+        }
+    }
+
+    fn is_line_end(&mut self) -> Result<bool, Error> {
+        if self.stop_char == LF {
+            return Ok(true);
+        }
+
+        let mut is_blank = self.stop_char.is_ascii_whitespace();
+        for &ch in &mut self.bytes {
+            if ch == LF {
+                return Ok(is_blank);
+            }
+            is_blank &= ch.is_ascii_whitespace();
+        }
+
+        Err(Error::NeedsMoreData {
+            bytes_left: self.bytes_left,
+        })
+    }
+
+    fn expect_end(&mut self, syntax: &'static str) -> Result<(), Error> {
+        if self.is_line_end()? {
+            Ok(())
+        } else {
+            Err(Error::SyntaxError { syntax })
         }
     }
 
@@ -790,21 +840,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
         for &ch in &mut self.bytes {
             match ch {
                 b'0'..=b'9' => {
-                    value = if value != usize::MAX {
-                        value
-                            .saturating_mul(10)
-                            .saturating_add((ch - b'0') as usize)
-                    } else {
-                        (ch - b'0') as usize
-                    };
+                    value = value
+                        .saturating_mul(10)
+                        .saturating_add((ch - b'0') as usize);
                 }
                 b'\r' => (),
-                b' ' => {
-                    if value != usize::MAX {
-                        self.stop_char = b' ';
-                        return Ok(value);
-                    }
-                }
                 _ => {
                     self.stop_char = ch;
                     return Ok(value);
@@ -851,27 +891,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
     #[inline(never)]
     fn integer_saturating(&mut self, value: i64, digit: u8, multiplier: i64) -> Result<i64, Error> {
         let mut value = value.saturating_mul(10).saturating_add(digit as i64);
-        let mut multiplier = multiplier;
-
         for &ch in &mut self.bytes {
             match ch {
                 b'0'..=b'9' => {
-                    value = if value != i64::MAX {
-                        value.saturating_mul(10).saturating_add((ch - b'0') as i64)
-                    } else {
-                        (ch - b'0') as i64
-                    };
+                    value = value.saturating_mul(10).saturating_add((ch - b'0') as i64);
                 }
-                b' ' => {
-                    if value != i64::MAX {
-                        self.stop_char = b' ';
-                        return Ok(value * multiplier);
-                    }
-                }
-                b'-' if value == i64::MAX => {
-                    multiplier = -1;
-                }
-                b'+' if value == i64::MAX => (),
                 b'\r' => (),
                 _ => {
                     self.stop_char = ch;
@@ -983,6 +1007,7 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
             hold_until: 0,
             mt_priority: 0,
         };
+        let mut has_priority = false;
         while self.stop_char != LF {
             let key = self.hashed_value_long()?;
             match key {
@@ -990,7 +1015,14 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     params.flags |= MAIL_SMTPUTF8;
                 }
                 BODY if self.stop_char == b'=' => {
+                    let is_repeated = params.flags
+                        & (MAIL_BODY_7BIT | MAIL_BODY_8BITMIME | MAIL_BODY_BINARYMIME)
+                        != 0;
                     params.flags |= match self.hashed_value_long()? {
+                        _ if is_repeated => {
+                            self.seek_lf()?;
+                            return Err(Error::InvalidParameter { param: "BODY" });
+                        }
                         EIGHBITMIME if self.stop_char.is_ascii_whitespace() => MAIL_BODY_8BITMIME,
                         BINARYMIME if self.stop_char.is_ascii_whitespace() => MAIL_BODY_BINARYMIME,
                         SEVENBIT if self.stop_char.is_ascii_whitespace() => MAIL_BODY_7BIT,
@@ -1010,8 +1042,9 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     }
                 }
                 BY if self.stop_char == b'=' => {
+                    let is_repeated = params.flags & (MAIL_BY_NOTIFY | MAIL_BY_RETURN) != 0;
                     let time = self.integer()?;
-                    if time != i64::MAX && self.stop_char == b';' {
+                    if !is_repeated && time != i64::MAX && self.stop_char == b';' {
                         params.flags |= match self.hashed_value()? {
                             N if self.stop_char.is_ascii_whitespace() => MAIL_BY_NOTIFY,
                             NT if self.stop_char.is_ascii_whitespace() => {
@@ -1034,7 +1067,11 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 }
                 HOLDUNTIL if self.stop_char == b'=' => {
                     let hold = self.timestamp()?;
-                    if hold != i64::MAX && hold >= 0 && self.stop_char.is_ascii_whitespace() {
+                    if params.hold_until == 0
+                        && hold != i64::MAX
+                        && hold > 0
+                        && self.stop_char.is_ascii_whitespace()
+                    {
                         params.hold_until = hold as u64;
                     } else {
                         self.seek_lf()?;
@@ -1043,7 +1080,8 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 }
                 HOLDFOR if self.stop_char == b'=' => {
                     let hold = self.size()?;
-                    if (1..=MAX_FUTURE_RELEASE_INTERVAL).contains(&hold)
+                    if params.hold_for == 0
+                        && (1..=MAX_FUTURE_RELEASE_INTERVAL).contains(&hold)
                         && self.stop_char.is_ascii_whitespace()
                     {
                         params.hold_for = hold as u64;
@@ -1053,7 +1091,12 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     }
                 }
                 RET if self.stop_char == b'=' => {
+                    let is_repeated = params.flags & (MAIL_RET_FULL | MAIL_RET_HDRS) != 0;
                     params.flags |= match self.hashed_value()? {
+                        _ if is_repeated => {
+                            self.seek_lf()?;
+                            return Err(Error::InvalidParameter { param: "RET" });
+                        }
                         FULL if self.stop_char.is_ascii_whitespace() => MAIL_RET_FULL,
                         HDRS if self.stop_char.is_ascii_whitespace() => MAIL_RET_HDRS,
                         _ => {
@@ -1063,16 +1106,14 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     };
                 }
                 ENVID if self.stop_char == b'=' => {
-                    let env_id = self.xtext()?;
-                    if self.stop_char.is_ascii_whitespace()
-                        && (1..=100).contains(&env_id.len())
-                        && XText(&env_id).is_printable()
-                    {
-                        params.env_id = env_id.into();
-                    } else {
+                    let env_id = self.xtext()?.filter(|env_id| {
+                        (1..=100).contains(&env_id.len()) && XText(env_id).is_printable()
+                    });
+                    if params.env_id.is_some() || env_id.is_none() {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter { param: "ENVID" });
                     }
+                    params.env_id = env_id;
                 }
                 REQUIRETLS if self.stop_char.is_ascii_whitespace() => {
                     params.flags |= MAIL_REQUIRETLS;
@@ -1121,20 +1162,21 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                     }
                 }
                 AUTH_ if self.stop_char == b'=' => {
-                    let mailbox = self.xtext()?;
-                    if (1..=MAX_ADDRESS_LEN).contains(&mailbox.len())
-                        && self.stop_char.is_ascii_whitespace()
-                    {
-                        params.auth = mailbox.into();
-                    } else {
+                    let mailbox = self
+                        .xtext()?
+                        .filter(|mailbox| (1..=MAX_ADDRESS_LEN).contains(&mailbox.len()));
+                    if mailbox.is_none() {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter { param: "AUTH" });
                     }
+                    params.auth = mailbox;
                 }
                 MT_PRIORITY if self.stop_char == b'=' => {
                     let priority = self.integer()?;
-                    if priority != i64::MAX && self.stop_char.is_ascii_whitespace() {
+                    if !has_priority && priority != i64::MAX && self.stop_char.is_ascii_whitespace()
+                    {
                         params.mt_priority = priority;
+                        has_priority = true;
                     } else {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter {
@@ -1201,55 +1243,50 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
         while self.stop_char != LF {
             let key = self.hashed_value_long()?;
             match key {
-                NOTIFY if self.stop_char == b'=' => loop {
-                    match self.hashed_value_long()? {
-                        NEVER
-                            if (params.flags
-                                & (RCPT_NOTIFY_NEVER
-                                    | RCPT_NOTIFY_SUCCESS
-                                    | RCPT_NOTIFY_FAILURE
-                                    | RCPT_NOTIFY_DELAY))
-                                == 0 =>
-                        {
-                            params.flags |= RCPT_NOTIFY_NEVER;
+                NOTIFY if self.stop_char == b'=' => {
+                    let mut notify = 0;
+                    let is_valid = loop {
+                        notify |= match self.hashed_value_long()? {
+                            NEVER => RCPT_NOTIFY_NEVER,
+                            SUCCESS => RCPT_NOTIFY_SUCCESS,
+                            FAILURE => RCPT_NOTIFY_FAILURE,
+                            DELAY => RCPT_NOTIFY_DELAY,
+                            _ => break false,
+                        };
+                        if self.stop_char != b',' {
+                            break self.stop_char.is_ascii_whitespace();
                         }
-                        SUCCESS => {
-                            params.flags |= RCPT_NOTIFY_SUCCESS;
-                        }
-                        FAILURE => {
-                            params.flags |= RCPT_NOTIFY_FAILURE;
-                        }
-                        DELAY => {
-                            params.flags |= RCPT_NOTIFY_DELAY;
-                        }
-                        _ => {
-                            self.seek_lf()?;
-                            return Err(Error::InvalidParameter { param: "NOTIFY" });
-                        }
-                    }
-                    if self.stop_char.is_ascii_whitespace() {
-                        break;
-                    } else if self.stop_char != b',' {
+                    };
+                    let is_repeated = params.flags
+                        & (RCPT_NOTIFY_NEVER
+                            | RCPT_NOTIFY_SUCCESS
+                            | RCPT_NOTIFY_FAILURE
+                            | RCPT_NOTIFY_DELAY)
+                        != 0;
+                    if !is_valid
+                        || is_repeated
+                        || (notify & RCPT_NOTIFY_NEVER != 0 && notify != RCPT_NOTIFY_NEVER)
+                    {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter { param: "NOTIFY" });
                     }
-                },
+                    params.flags |= notify;
+                }
                 ORCPT if self.stop_char == b'=' => {
-                    let v = self.hashed_value()?;
-                    if v != RFC822 || self.stop_char != b';' {
+                    let addr = match self.hashed_value()? {
+                        RFC822 if self.stop_char == b';' => {
+                            self.xtext()?.filter(|addr| XText(addr).is_printable())
+                        }
+                        UTF_8 if self.stop_char == b';' => Some(self.utf8_address()?)
+                            .filter(|addr| !addr.contains(char::is_control)),
+                        _ => None,
+                    }
+                    .filter(|addr| (1..=MAX_ADDRESS_LEN).contains(&addr.len()));
+                    if params.orcpt.is_some() || addr.is_none() {
                         self.seek_lf()?;
                         return Err(Error::InvalidParameter { param: "ORCPT" });
                     }
-                    let addr = self.xtext()?;
-                    if self.stop_char.is_ascii_whitespace()
-                        && (1..=MAX_ADDRESS_LEN).contains(&addr.len())
-                        && XText(&addr).is_printable()
-                    {
-                        params.orcpt = addr.into();
-                    } else {
-                        self.seek_lf()?;
-                        return Err(Error::InvalidParameter { param: "ORCPT" });
-                    }
+                    params.orcpt = addr;
                 }
                 RRVS if self.stop_char == b'=' => {
                     let time = self.timestamp()?;
@@ -1460,6 +1497,26 @@ impl<'x, 'y> Rfc5321Parser<'x, 'y> {
                 }
             }
         }
+    }
+}
+
+trait UnicodeEscape {
+    fn split_unicode_point(&self) -> Option<(char, &Self)>;
+}
+
+impl UnicodeEscape for [u8] {
+    fn split_unicode_point(&self) -> Option<(char, &Self)> {
+        let hex = self.strip_prefix(b"x{")?;
+        let len = hex
+            .iter()
+            .take(MAX_HEXPOINT_LEN + 1)
+            .position(|&ch| ch == b'}')
+            .filter(|len| *len >= MIN_HEXPOINT_LEN)?;
+        let (digits, rest) = hex.split_at_checked(len)?;
+        let code = digits.iter().try_fold(0, |code, &ch| {
+            char::from(ch).to_digit(16).map(|digit| code << 4 | digit)
+        })?;
+        Some((char::from_u32(code)?, rest.strip_prefix(b"}")?))
     }
 }
 

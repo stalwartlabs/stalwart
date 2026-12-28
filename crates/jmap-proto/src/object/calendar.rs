@@ -6,9 +6,10 @@
 
 use crate::{
     object::{
-        AnyId, JmapObject, JmapObjectId, JmapRight, JmapSharedObject, MaybeReference,
-        metadata::{MetadataFilter, MetadataProperty, MetadataRoot, property_names},
+        AnyId, JmapObject, JmapObjectId, JmapRight, JmapSharedObject,
+        metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
         parse_ref,
+        pointer::PointerProperty,
     },
     request::{deserialize::DeserializeArguments, reference::MaybeIdReference},
     types::date::UTCDate,
@@ -18,9 +19,13 @@ use calcard::{
     icalendar::ICalendarDuration,
     jscalendar::{JSCalendarAlertAction, JSCalendarRelativeTo, JSCalendarType},
 };
-use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, PointerDepth, Property};
+use jmap_tools::{Element, JsonPointer, Key, PointerDepth, Property};
 use serde::{Serialize, Serializer};
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+    str::FromStr,
+};
 use types::{acl::Acl, id::Id, text::Text};
 use utils::map::bitmap::Bitmap;
 
@@ -94,87 +99,53 @@ pub enum IncludeInAvailability {
     None,
 }
 
-impl Property for CalendarProperty {
-    fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        Self::try_parse_nested(key, value, PointerDepth::default())
+property_names!(CalendarProperty {
+    "id" => Id,
+    "name" => Name,
+    "description" => Description,
+    "color" => Color,
+    "sortOrder" => SortOrder,
+    "isSubscribed" => IsSubscribed,
+    "isVisible" => IsVisible,
+    "isDefault" => IsDefault,
+    "includeInAvailability" => IncludeInAvailability,
+    "defaultAlertsWithTime" => DefaultAlertsWithTime,
+    "defaultAlertsWithoutTime" => DefaultAlertsWithoutTime,
+    "timeZone" => TimeZone,
+    "shareWith" => ShareWith,
+    "myRights" => MyRights,
+    "metadata" => Metadata,
+    "privateMetadata" => PrivateMetadata,
+    "when" => When,
+    "trigger" => Trigger,
+    "offset" => Offset,
+    "relativeTo" => RelativeTo,
+    "action" => Action,
+    "@type" => Type,
+    rights CalendarRight {
+        "mayReadFreeBusy" => MayReadFreeBusy,
+        "mayReadItems" => MayReadItems,
+        "mayWriteAll" => MayWriteAll,
+        "mayWriteOwn" => MayWriteOwn,
+        "mayUpdatePrivate" => MayUpdatePrivate,
+        "mayRSVP" => MayRSVP,
+        "mayShare" => MayShare,
+        "mayDelete" => MayDelete,
+        "maySetMetadata" => MaySetMetadata,
     }
+    dynamic {
+        IdValue(id) => Text::Id(*id),
+        Pointer(pointer) => Text::Display(pointer),
+    }
+});
 
-    fn try_parse_nested(
-        key: Option<&Key<'_, Self>>,
-        value: &str,
-        depth: PointerDepth,
-    ) -> Option<Self> {
-        match key {
-            Some(Key::Property(key)) => match key.patch_or_prop() {
-                CalendarProperty::ShareWith => {
-                    Id::from_str(value).ok().map(CalendarProperty::IdValue)
-                }
-                _ => CalendarProperty::parse_nested_name(value),
-            },
-            Some(_) => CalendarProperty::parse_nested_name(value),
-            None => CalendarProperty::parse(value, Some(depth)),
-        }
-    }
+shared_property!(CalendarProperty, CalendarRight);
 
-    fn is_opaque(&self) -> bool {
-        self.metadata_root().is_some()
-    }
-
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
-}
-
-impl CalendarRight {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            CalendarRight::MayReadFreeBusy => "mayReadFreeBusy",
-            CalendarRight::MayReadItems => "mayReadItems",
-            CalendarRight::MayWriteAll => "mayWriteAll",
-            CalendarRight::MayWriteOwn => "mayWriteOwn",
-            CalendarRight::MayUpdatePrivate => "mayUpdatePrivate",
-            CalendarRight::MayRSVP => "mayRSVP",
-            CalendarRight::MayShare => "mayShare",
-            CalendarRight::MayDelete => "mayDelete",
-            CalendarRight::MaySetMetadata => "maySetMetadata",
-        }
-    }
-}
-
-impl IncludeInAvailability {
-    fn parse(value: &str) -> Option<Self> {
-        hashify::map!(value.as_bytes(), IncludeInAvailability,
-            b"all" => IncludeInAvailability::All,
-            b"attending" => IncludeInAvailability::Attending,
-            b"none" => IncludeInAvailability::None,
-        )
-        .copied()
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            IncludeInAvailability::All => "all",
-            IncludeInAvailability::Attending => "attending",
-            IncludeInAvailability::None => "none",
-        }
-    }
-}
+static_names!(IncludeInAvailability {
+    "all" => All,
+    "attending" => Attending,
+    "none" => None,
+});
 
 impl Element for CalendarValue {
     type Property = CalendarProperty;
@@ -182,15 +153,16 @@ impl Element for CalendarValue {
     fn try_parse<P>(key: &Key<'_, Self::Property>, value: &str) -> Option<Self> {
         if let Key::Property(prop) = key {
             match prop.patch_or_prop() {
-                CalendarProperty::Id => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(CalendarValue::Id(v)),
-                    MaybeReference::Reference(v) => Some(CalendarValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
-                CalendarProperty::TimeZone => Tz::from_str(value).ok().map(CalendarValue::Timezone),
+                CalendarProperty::Id => {
+                    parse_ref(value, CalendarValue::Id, CalendarValue::IdReference)
+                }
+                CalendarProperty::TimeZone => Tz::iana(value).map(CalendarValue::Timezone),
                 CalendarProperty::IncludeInAvailability => {
                     IncludeInAvailability::parse(value).map(CalendarValue::IncludeInAvailability)
                 }
+                CalendarProperty::Type => JSCalendarType::from_str(value)
+                    .ok()
+                    .map(CalendarValue::Type),
                 CalendarProperty::Action => JSCalendarAlertAction::from_str(value)
                     .ok()
                     .map(CalendarValue::Action),
@@ -241,121 +213,6 @@ impl Element for CalendarValue {
     }
 }
 
-impl CalendarProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            CalendarProperty::Id => "id",
-            CalendarProperty::Name => "name",
-            CalendarProperty::Description => "description",
-            CalendarProperty::Color => "color",
-            CalendarProperty::SortOrder => "sortOrder",
-            CalendarProperty::IsSubscribed => "isSubscribed",
-            CalendarProperty::IsVisible => "isVisible",
-            CalendarProperty::IsDefault => "isDefault",
-            CalendarProperty::IncludeInAvailability => "includeInAvailability",
-            CalendarProperty::DefaultAlertsWithTime => "defaultAlertsWithTime",
-            CalendarProperty::DefaultAlertsWithoutTime => "defaultAlertsWithoutTime",
-            CalendarProperty::TimeZone => "timeZone",
-            CalendarProperty::ShareWith => "shareWith",
-            CalendarProperty::MyRights => "myRights",
-            CalendarProperty::Metadata => "metadata",
-            CalendarProperty::PrivateMetadata => "privateMetadata",
-            CalendarProperty::When => "when",
-            CalendarProperty::Trigger => "trigger",
-            CalendarProperty::Offset => "offset",
-            CalendarProperty::RelativeTo => "relativeTo",
-            CalendarProperty::Action => "action",
-            CalendarProperty::Type => "@type",
-            CalendarProperty::Rights(calendar_right) => calendar_right.as_str(),
-            CalendarProperty::Pointer(json_pointer) => return Text::Display(json_pointer),
-            CalendarProperty::IdValue(id) => return Text::Id(*id),
-        })
-    }
-
-    fn has_dynamic_text(&self) -> bool {
-        matches!(
-            self,
-            CalendarProperty::Pointer(_) | CalendarProperty::IdValue(_)
-        )
-    }
-
-    property_names!(
-        CalendarProperty,
-        "id" => CalendarProperty::Id,
-        "name" => CalendarProperty::Name,
-        "description" => CalendarProperty::Description,
-        "color" => CalendarProperty::Color,
-        "sortOrder" => CalendarProperty::SortOrder,
-        "isSubscribed" => CalendarProperty::IsSubscribed,
-        "isVisible" => CalendarProperty::IsVisible,
-        "isDefault" => CalendarProperty::IsDefault,
-        "includeInAvailability" => CalendarProperty::IncludeInAvailability,
-        "defaultAlertsWithTime" => CalendarProperty::DefaultAlertsWithTime,
-        "defaultAlertsWithoutTime" => CalendarProperty::DefaultAlertsWithoutTime,
-        "timeZone" => CalendarProperty::TimeZone,
-        "shareWith" => CalendarProperty::ShareWith,
-        "myRights" => CalendarProperty::MyRights,
-        "mayReadFreeBusy" => CalendarProperty::Rights(CalendarRight::MayReadFreeBusy),
-        "mayReadItems" => CalendarProperty::Rights(CalendarRight::MayReadItems),
-        "mayWriteAll" => CalendarProperty::Rights(CalendarRight::MayWriteAll),
-        "mayWriteOwn" => CalendarProperty::Rights(CalendarRight::MayWriteOwn),
-        "mayUpdatePrivate" => CalendarProperty::Rights(CalendarRight::MayUpdatePrivate),
-        "mayRSVP" => CalendarProperty::Rights(CalendarRight::MayRSVP),
-        "mayShare" => CalendarProperty::Rights(CalendarRight::MayShare),
-        "mayDelete" => CalendarProperty::Rights(CalendarRight::MayDelete),
-        "maySetMetadata" => CalendarProperty::Rights(CalendarRight::MaySetMetadata),
-        "@type" => CalendarProperty::Type,
-        "when" => CalendarProperty::When,
-        "trigger" => CalendarProperty::Trigger,
-        "offset" => CalendarProperty::Offset,
-        "relativeTo" => CalendarProperty::RelativeTo,
-        "action" => CalendarProperty::Action,
-    );
-
-    fn parse(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        CalendarProperty::parse_name(value).or_else(|| {
-            patch_depth
-                .filter(|_| value.contains('/'))
-                .and_then(|depth| JsonPointer::parse_nested(value, depth))
-                .map(CalendarProperty::Pointer)
-        })
-    }
-
-    fn patch_or_prop(&self) -> &CalendarProperty {
-        if let CalendarProperty::Pointer(ptr) = self
-            && let Some(JsonPointerItem::Key(Key::Property(prop))) = ptr.last()
-        {
-            prop
-        } else {
-            self
-        }
-    }
-}
-
-impl MetadataProperty for CalendarProperty {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            CalendarProperty::Metadata => Some(MetadataRoot::Shared),
-            CalendarProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
-
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            CalendarProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => CalendarProperty::Metadata,
-            MetadataRoot::Private => CalendarProperty::PrivateMetadata,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct CalendarSetArguments {
     pub on_destroy_remove_events: Option<bool>,
@@ -380,19 +237,6 @@ impl<'de> DeserializeArguments<'de> for CalendarSetArguments {
         );
 
         Ok(())
-    }
-}
-
-impl FromStr for CalendarProperty {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        CalendarProperty::parse(s, None)
-            .or_else(|| {
-                MetadataRoot::from_selector(s)
-                    .map(|_| CalendarProperty::Pointer(JsonPointer::parse(s)))
-            })
-            .ok_or(())
     }
 }
 
@@ -447,6 +291,12 @@ impl JmapObject for Calendar {
     type ParseArguments = ();
 
     const ID_PROPERTY: Self::Property = CalendarProperty::Id;
+
+    fn success_reference(
+        arguments: &mut CalendarSetArguments,
+    ) -> Option<&mut MaybeIdReference<Id>> {
+        arguments.on_success_set_is_default.as_mut()
+    }
 }
 
 impl JmapSharedObject for Calendar {
@@ -455,75 +305,13 @@ impl JmapSharedObject for Calendar {
     const SHARE_WITH_PROPERTY: Self::Property = CalendarProperty::ShareWith;
 }
 
-impl From<Id> for CalendarProperty {
-    fn from(id: Id) -> Self {
-        CalendarProperty::IdValue(id)
-    }
-}
-
-impl TryFrom<CalendarProperty> for Id {
-    type Error = ();
-
-    fn try_from(value: CalendarProperty) -> Result<Self, Self::Error> {
-        if let CalendarProperty::IdValue(id) = value {
-            Ok(id)
-        } else {
-            Err(())
-        }
-    }
-}
-
-impl TryFrom<CalendarProperty> for CalendarRight {
-    type Error = ();
-
-    fn try_from(value: CalendarProperty) -> Result<Self, Self::Error> {
-        if let CalendarProperty::Rights(right) = value {
-            Ok(right)
-        } else {
-            Err(())
-        }
-    }
-}
-
 impl From<Id> for CalendarValue {
     fn from(id: Id) -> Self {
         CalendarValue::Id(id)
     }
 }
 
-impl JmapObjectId for CalendarValue {
-    fn as_id(&self) -> Option<Id> {
-        if let CalendarValue::Id(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let CalendarValue::Id(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        if let CalendarValue::IdReference(r) = self {
-            Some(r)
-        } else {
-            None
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(new_id) = new_id {
-            *self = CalendarValue::Id(new_id);
-            return true;
-        }
-        false
-    }
-}
+jmap_object_ids!(CalendarValue { id Id reference IdReference });
 
 const WRITE_ALL_ITEMS: &[Acl] = &[Acl::AddItems, Acl::ModifyItems, Acl::RemoveItems];
 
@@ -570,58 +358,12 @@ impl JmapRight for CalendarRight {
     }
 
     fn all_rights() -> &'static [Self] {
-        &[
-            CalendarRight::MayReadFreeBusy,
-            CalendarRight::MayReadItems,
-            CalendarRight::MayWriteAll,
-            CalendarRight::MayWriteOwn,
-            CalendarRight::MayUpdatePrivate,
-            CalendarRight::MayRSVP,
-            CalendarRight::MayShare,
-            CalendarRight::MayDelete,
-            CalendarRight::MaySetMetadata,
-        ]
-    }
-}
-
-impl From<CalendarRight> for CalendarProperty {
-    fn from(right: CalendarRight) -> Self {
-        CalendarProperty::Rights(right)
-    }
-}
-
-impl JmapObjectId for CalendarProperty {
-    fn as_id(&self) -> Option<Id> {
-        if let CalendarProperty::IdValue(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let CalendarProperty::IdValue(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(new_id) = new_id {
-            *self = CalendarProperty::IdValue(new_id);
-            return true;
-        }
-        false
+        Self::ALL
     }
 }
 
 impl Display for CalendarProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.to_cow())
     }
 }

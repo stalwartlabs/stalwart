@@ -126,11 +126,6 @@ pub const FILE_SEGMENT: &AsciiSet = &CONTROLS
 
 pub const MAX_DAV_FILE_NAME_LEN: usize = 255;
 pub const FORBIDDEN_FILE_NAME_CHARS: &str = "/<>:\"\\|?*";
-pub const FORBIDDEN_FILE_NODE_NAMES: &[&str] = &[
-    ".", "..", "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
-    "COM7", "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
-    "LPT9",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavFileNameError {
@@ -142,10 +137,6 @@ pub enum DavFileNameError {
 
 pub fn canonical_path_segment(name: &str) -> Cow<'_, str> {
     utf8_percent_encode(name, FILE_SEGMENT).into()
-}
-
-pub fn canonical_uri_path(path: &str) -> Result<Cow<'_, str>, DavFileNameError> {
-    canonicalize_path(path, push_file_segment)
 }
 
 pub fn canonical_dav_resource_uri(uri: &str) -> Result<Cow<'_, str>, DavFileNameError> {

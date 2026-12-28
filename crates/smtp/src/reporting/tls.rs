@@ -12,7 +12,7 @@ use crate::{
             ReportItem, ReportScheduler, ReportWindow, read_tls_policies, report_size_limit,
         },
         index::InternalReportIndex,
-        send::MtaReportSend,
+        send::{MtaReportSend, ReportType},
     },
 };
 use common::{
@@ -310,7 +310,7 @@ impl TlsPayload {
                             envelope.to.iter(),
                             message,
                             &config.sign,
-                            false,
+                            ReportType::TlsAggregate,
                             span_id,
                         )
                         .await;

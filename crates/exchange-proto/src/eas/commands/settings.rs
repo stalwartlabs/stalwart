@@ -63,7 +63,7 @@ pub struct OofSettings<'a> {
     pub state: Option<u8>,
     pub start_time: Option<EasDateTime>,
     pub end_time: Option<EasDateTime>,
-    pub messages: SmallVec<[OofMessage<'a>; 3]>,
+    pub messages: SmallVec<OofMessage<'a>, 3>,
 }
 
 impl<'a> Value<'a> for OofSettings<'a> {

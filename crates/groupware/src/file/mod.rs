@@ -8,6 +8,7 @@ pub mod content;
 pub mod index;
 pub mod storage;
 pub mod symlink;
+pub mod write;
 
 use crate::MetaHasher;
 use common::storage::dav::{FILE_KIND_DIRECTORY, FILE_KIND_FILE, FILE_KIND_SYMLINK, FilePresence};

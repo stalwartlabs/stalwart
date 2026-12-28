@@ -12,7 +12,7 @@ use common::{
     config::mailstore::limits::EmailLimits,
 };
 use compact_str::CompactString;
-use email::message::messagedata::{KeywordDiff, MessageData, merge_keywords};
+use email::message::messagedata::{KeywordDiff, MessageData};
 use exchange_proto::convert::category::{from_keyword, is_category_keyword, to_keyword};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -81,7 +81,7 @@ impl<'x> AccountCategories<'x> {
         spellings: &mut SpellingChanges,
     ) -> CategoryOutcome {
         let start = keywords.len();
-        let mut pending = SmallVec::<[(CompactString, Option<Box<str>>); 8]>::new();
+        let mut pending = SmallVec::<(CompactString, Option<Box<str>>), 8>::new();
         for &name in names.iter().filter(|name| !name.is_empty()) {
             let existing = keywords
                 .iter()
@@ -240,8 +240,8 @@ impl MailEdits {
             .iter()
             .filter(|keyword| is_category_keyword(keyword))
             .map(|keyword| (keyword, from_keyword(keyword)))
-            .collect::<SmallVec<[_; 8]>>();
-        let mut target = SmallVec::<[Category<'_>; 8]>::new();
+            .collect::<SmallVec<_, 8>>();
+        let mut target = SmallVec::<Category<'_>, 8>::new();
         for &name in names.iter().filter(|name| !name.is_empty()) {
             let existing = current
                 .iter()
@@ -292,7 +292,7 @@ impl MailEdits {
                     .spelling_change(&category.keyword, category.name)
                     .map(|spelling| (category.keyword, spelling))
             })
-            .collect::<SmallVec<[_; 8]>>();
+            .collect::<SmallVec<_, 8>>();
         let keywords_changed =
             added != 0 || removed != 0 || !added_extra.is_empty() || !removed_extra.is_empty();
         if !keywords_changed && spellings.is_empty() {
@@ -303,9 +303,8 @@ impl MailEdits {
             self.note_seen(data);
         }
         if keywords_changed {
-            merge_keywords(
-                &mut self.batch,
-                data.thread_id,
+            self.merge(
+                data,
                 KeywordDiff::Patch {
                     added,
                     removed,

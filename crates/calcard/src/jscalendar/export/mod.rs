@@ -9,19 +9,39 @@ use crate::{
     common::{
         blob::{BlobOptions, BlobResolver, BlobResolverFn, NoBlobIds, ResolvedBlobs},
         export::{EmbeddedBudget, ExportError, OutputBudget, RejectedPatch},
-        jsprop::converted::ConvertedLookup,
+        jsprop::{MAX_ID_LENGTH, converted::ConvertedLookup},
         timezone::Tz,
     },
     datecalc::MAX_UNPRODUCTIVE_WORK,
     icalendar::{ICalendar, ICalendarComponentType},
-    jscalendar::{JSCalendarId, JSCalendarProperty, JSCalendarValue},
+    jscalendar::{ComponentUid, JSCalendarId, JSCalendarProperty, JSCalendarValue},
 };
 use jmap_tools::{Key, Map, Value};
 use std::hash::Hash;
 
+mod alerts;
 pub mod convert;
+mod dates;
+mod jcal;
+mod jsprop;
+mod links;
+mod locations;
+mod measure;
+mod overrides;
 pub mod params;
+mod participants;
 pub mod props;
+mod recurrence;
+mod relations;
+mod root;
+mod values;
+
+impl OutputBudget {
+    fn component_uid(&mut self, parent_uid: &str, id: &str) -> Option<String> {
+        (parent_uid.len() <= MAX_ID_LENGTH || self.take(parent_uid.len()))
+            .then(|| parent_uid.component_uid(id))
+    }
+}
 
 struct State<'x, I: JSCalendarId, B: JSCalendarId> {
     entries: Map<'x, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
@@ -157,6 +177,7 @@ impl<I: JSCalendarId, B: JSCalendarId> State<'_, I, B> {
                         _ => None,
                     })
                     .sum(),
+                (Key::Property(JSCalendarProperty::Updated), _) => 2,
                 (
                     Key::Property(
                         JSCalendarProperty::Type

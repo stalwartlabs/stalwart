@@ -10,13 +10,12 @@ use crate::{
         address::EmailAddress,
         generated::{FreeBusyView, SuggestionDayResult},
         timezone::TimeZoneDefinition,
-        value::{EwsValue, M, T},
+        value::{DEFAULT_NAMESPACES, EwsValue, M, T},
     },
-    xml::{NamespaceMap, Ns, XmlWrite, XmlWriter},
+    xml::{XmlWrite, XmlWriter},
 };
 
 const STATUS_ELEMENT: &str = "ResponseMessage";
-const DEFAULT_NAMESPACES: NamespaceMap = &[(M, Ns::Messages.uri()), (T, Ns::Types.uri())];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreeBusyResponse<'x> {

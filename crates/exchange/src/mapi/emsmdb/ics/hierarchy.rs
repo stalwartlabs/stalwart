@@ -4,16 +4,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::stream::folder_cn;
+use super::stream::{folder_cn, folder_space};
 use crate::{
     folders::{
         ContainerClass, FolderCreate, FolderNode, FolderTree, FolderUpdate, FolderWriteError,
-        FolderWrites,
+        FolderWrites, SpecialFolder,
     },
     mapi::{
         emsmdb::{
             execute::{RopContext, RopError, RopResult},
-            folder_write::child_kind,
+            folder::IPM_ARCHIVE_ENTRY_ID,
+            folder_write::{OpenFolder, child_kind},
             store::StoreGuids,
         },
         ids::{IdSpace, MapiId},
@@ -148,12 +149,8 @@ impl RopContext<'_, '_> {
                 given = Some(MapiId::from_folder(&view.exchange, node));
                 let entry = tree.get(node).ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
                 self.check_folder_type(node)?;
-                if let Some(cn) = folder_cn(&tree, entry)
-                    && !self.collector_seen(collector, guids.replica, cn)?
-                {
-                    let mut server = Pcl::new();
-                    server.merge(&cn.xid(guids.replica));
-                    order = header.pcl.compare(&server);
+                if let Some(cn) = folder_cn(&tree, entry) {
+                    order = self.upload_order(collector, guids.replica, cn, &header.pcl)?;
                 }
                 let update = FolderUpdate {
                     name: (entry.special.is_none() && *entry.name != *name)
@@ -186,6 +183,22 @@ impl RopContext<'_, '_> {
                     }
                     self.invalidate_mailbox();
                     result?;
+                }
+                if entry.special == Some(SpecialFolder::Inbox)
+                    && order != PclOrder::OlderOrEqual
+                    && let Some(PropValue::Binary(archive)) = request
+                        .property_values
+                        .iter()
+                        .find_map(|(tag, value)| (tag == IPM_ARCHIVE_ENTRY_ID).then_some(value))
+                    && let Some(own_cn) = folder_space(entry).cn(entry.change_id.max(1))
+                {
+                    let inbox = OpenFolder {
+                        mailbox_id: account_id,
+                        node,
+                    };
+                    let order = self.upload_order(collector, guids.replica, own_cn, &header.pcl)?;
+                    Box::pin(self.store_archive_choice(inbox, (&tree, &guids), archive, order))
+                        .await?;
                 }
                 node
             }
@@ -235,6 +248,13 @@ impl RopContext<'_, '_> {
                 FolderNode::Stored(result?.folder)
             }
         };
+        if order != PclOrder::OlderOrEqual {
+            let folder = OpenFolder {
+                mailbox_id: account_id,
+                node,
+            };
+            Box::pin(self.store_folder_order(folder, &request.property_values)).await?;
+        }
         let tree = self.folder_tree(account_id).await?;
         let cn = tree
             .get(node)

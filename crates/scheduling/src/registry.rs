@@ -18,8 +18,8 @@ use crate::{
         hooks::{INVITE_LIMIT, ResponseCheck},
         voted_status,
     },
+    publish::{FEED_EXTENSION, FEED_PATH},
     resolve::{LINK_ID_LEN, Site, is_link_id},
-    schedule::resolve_tz,
     video::{conference_provider, location_provider},
 };
 use ahash::AHashSet;
@@ -30,7 +30,10 @@ use common::{
         link_token::{LinkToken, PrivateLinkClaim},
     },
 };
-use groupware::calendar::{working_hours::WorkingHoursHandler, write::ItipMode};
+use groupware::calendar::{
+    event::writer::ItipMode,
+    working_hours::{ResolveTz, WorkingHoursHandler},
+};
 use registry::{
     schema::{
         enums::{
@@ -39,8 +42,8 @@ use registry::{
         },
         prelude::{Object, ObjectInner, ObjectType, Property},
         structs::{
-            Booking, BookingPage, BookingProfile, Poll, PollOrganizerChange, PollResponse,
-            SchedulingRights,
+            Booking, BookingPage, BookingProfile, CalendarLink, Poll, PollOrganizerChange,
+            PollResponse, SchedulingRights,
         },
     },
     types::{datetime::UTCDateTime, id::ObjectId, index::composite_u64, map::Map},
@@ -110,6 +113,7 @@ pub fn is_scheduling_object(inner: &ObjectInner) -> bool {
             | ObjectInner::Booking(_)
             | ObjectInner::Poll(_)
             | ObjectInner::PollResponse(_)
+            | ObjectInner::CalendarLink(_)
     )
 }
 
@@ -119,12 +123,17 @@ pub const SCHEDULING_TYPES: &[ObjectType] = &[
     ObjectType::Booking,
     ObjectType::Poll,
     ObjectType::PollResponse,
+    ObjectType::CalendarLink,
 ];
 
 pub fn is_scheduling_type(object_type: ObjectType) -> bool {
     matches!(
         object_type,
-        ObjectType::BookingPage | ObjectType::Booking | ObjectType::Poll | ObjectType::PollResponse
+        ObjectType::BookingPage
+            | ObjectType::Booking
+            | ObjectType::Poll
+            | ObjectType::PollResponse
+            | ObjectType::CalendarLink
     )
 }
 
@@ -1025,6 +1034,15 @@ pub async fn prepare_object(
                 },
             )
         }
+        (ObjectInner::CalendarLink(link), old) => {
+            let old = match old {
+                Some(ObjectInner::CalendarLink(old)) => Some(old.as_ref()),
+                _ => None,
+            };
+            Scheduler(server)
+                .prepare_link(access_token, link, old, now)
+                .await
+        }
         _ => Ok(Ok(())),
     }
 }
@@ -1672,6 +1690,30 @@ impl SiteCache {
             .map(|(base_url, _)| format!("{base_url}/poll/{}#t={token}", poll.link_id)))
     }
 
+    pub async fn link_url(
+        &mut self,
+        server: &Server,
+        id: Id,
+        link: &CalendarLink,
+    ) -> trc::Result<String> {
+        let domain_id = server
+            .try_account(link.account_id.document_id())
+            .await?
+            .and_then(|account| account.domain_id());
+        let site = match domain_id {
+            Some(domain_id) => cached_site(&mut self.sites, server, domain_id).await?,
+            None => None,
+        };
+        let base_url = site.map_or(
+            server.core.groupware.scheduling.public_url.as_str(),
+            |(base_url, _)| base_url.as_str(),
+        );
+        Ok(format!(
+            "{base_url}{FEED_PATH}{id}-{}{FEED_EXTENSION}",
+            link.secret
+        ))
+    }
+
     pub async fn profile_url(
         &mut self,
         server: &Server,
@@ -1731,7 +1773,7 @@ impl ZoneCache {
         poll: &Poll,
     ) -> trc::Result<Option<&'static str>> {
         match poll.time_zone {
-            Some(zone) => Ok(resolve_tz(Some(zone)).iana_name()),
+            Some(zone) => Ok(zone.resolve_tz().iana_name()),
             None => self.account_zone(server, poll.account_id).await,
         }
     }
@@ -1819,13 +1861,12 @@ impl ZoneCache {
         if let Some(zone) = self.accounts.get(&account_id) {
             return Ok(*zone);
         }
-        let zone = resolve_tz(
-            server
-                .account_time_zone(account_id.document_id())
-                .await
-                .caused_by(trc::location!())?,
-        )
-        .iana_name();
+        let zone = server
+            .account_time_zone(account_id.document_id())
+            .await
+            .caused_by(trc::location!())?
+            .resolve_tz()
+            .iana_name();
         self.accounts.append(account_id, zone);
         Ok(zone)
     }

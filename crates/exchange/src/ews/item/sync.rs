@@ -31,7 +31,7 @@ use crate::{
     store::{FolderKind, FolderRef},
 };
 use common::Server;
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     ews::{
         MessageResult, Operation, Status,
@@ -158,8 +158,7 @@ pub(crate) async fn sync_folder_items(
         | SyncSource::TaskList(_)
         | SyncSource::Empty => None,
     };
-    let cache = server.get_cached_messages(account_id).await?;
-    let ids = EmailIds::load(server, ctx).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let window = match (source, &contacts, &tasks, &events) {
         (SyncSource::AddressBook(address_book), Some(contacts), ..) => {
             groupware_window(server, ctx, contacts, address_book, &mut state, request).await?

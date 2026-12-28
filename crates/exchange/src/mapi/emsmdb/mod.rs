@@ -307,8 +307,8 @@ impl EmsmdbRequest<'_> {
         let account_id = self.access_token.account_id();
         let mut types = Bitmap::from_iter(WATCHED_TYPES);
         self.access_token.restrict_data_types(&mut types);
-        let mut cursors: SmallVec<[MailboxCursor; MAX_LOGON_MAILBOXES]> = SmallVec::new();
-        let mut mailboxes: SmallVec<[u32; MAX_LOGON_MAILBOXES]> = SmallVec::new();
+        let mut cursors: SmallVec<MailboxCursor, MAX_LOGON_MAILBOXES> = SmallVec::new();
+        let mut mailboxes: SmallVec<u32, MAX_LOGON_MAILBOXES> = SmallVec::new();
         match load_archive(self.server, key).await? {
             Some(archive) => {
                 let state = archive.unarchive_untrusted::<EmsmdbState>()?;
@@ -389,7 +389,7 @@ pub enum WaitOutcome {
 pub struct NotificationWait {
     server: Server,
     key: SessionKey,
-    mailboxes: SmallVec<[u32; MAX_LOGON_MAILBOXES]>,
+    mailboxes: SmallVec<u32, MAX_LOGON_MAILBOXES>,
     watch: Watch,
     wait: Duration,
 }
@@ -410,7 +410,7 @@ impl NotificationWait {
 
     async fn run(self) -> Vec<u8> {
         let deadline = Instant::now() + self.wait;
-        let mut woken: SmallVec<[u32; MAX_LOGON_MAILBOXES]> = SmallVec::new();
+        let mut woken: SmallVec<u32, MAX_LOGON_MAILBOXES> = SmallVec::new();
         match self.watch {
             Watch::Pending(mailbox_id) => woken.push(mailbox_id),
             Watch::Changes(mut receiver) => {

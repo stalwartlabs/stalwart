@@ -26,7 +26,7 @@ pub enum ReplKey {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IdSet {
-    replicas: SmallVec<[(ReplKey, GlobSet); 1]>,
+    replicas: SmallVec<(ReplKey, GlobSet), 1>,
 }
 
 impl IdSet {
@@ -119,7 +119,7 @@ impl IdSet {
 
     pub fn decode(b: &[u8], form: IdSetForm, limits: &IcsLimits) -> Result<Self, GlobsetError> {
         let mut r = LeReader::new(b);
-        let mut replicas: SmallVec<[(ReplKey, GlobSet); 1]> = SmallVec::new();
+        let mut replicas: SmallVec<(ReplKey, GlobSet), 1> = SmallVec::new();
         let mut budget = usize::try_from(limits.max_ranges).unwrap_or(usize::MAX);
         let mut normalized = true;
         while !r.is_empty() {
@@ -145,7 +145,7 @@ impl IdSet {
         }
         if !normalized {
             replicas.sort_by_key(|(key, _)| *key);
-            let mut merged: SmallVec<[(ReplKey, GlobSet); 1]> = SmallVec::new();
+            let mut merged: SmallVec<(ReplKey, GlobSet), 1> = SmallVec::new();
             let mut dirty = false;
             for (key, globset) in replicas {
                 match merged.last_mut() {

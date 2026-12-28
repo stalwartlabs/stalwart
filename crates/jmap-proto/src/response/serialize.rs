@@ -14,7 +14,7 @@ impl Serialize for Call<ResponseMethod<'_>> {
         S: serde::Serializer,
     {
         let mut seq = serializer.serialize_seq(3.into())?;
-        seq.serialize_element(self.name.as_str().as_ref())?;
+        seq.serialize_element(&self.name)?;
         seq.serialize_element(&self.method)?;
         seq.serialize_element(&self.id)?;
         seq.end()

@@ -10,7 +10,10 @@ use rustls::{
         WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{CryptoProvider, aws_lc_rs::default_provider},
+    crypto::{
+        CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs::default_provider,
+        verify_tls12_signature, verify_tls13_signature,
+    },
     server::{WebPkiClientVerifier, danger::ClientCertVerifier},
 };
 use rustls_pki_types::{
@@ -54,22 +57,34 @@ impl Default for TlsClientMaterial {
 
 impl TlsClientMaterial {
     pub fn client_config(&self, allow_invalid_certs: bool) -> Result<ClientConfig, String> {
+        self.build_client_config(
+            allow_invalid_certs.then(|| Arc::new(DummyVerifier) as Arc<dyn ServerCertVerifier>),
+        )
+    }
+
+    fn build_client_config(
+        &self,
+        verifier: Option<Arc<dyn ServerCertVerifier>>,
+    ) -> Result<ClientConfig, String> {
         let provider = Arc::new(default_provider());
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|err| format!("Failed to build TLS client config: {err}"))?;
-        let builder = match &self.trust {
-            _ if allow_invalid_certs => builder
+        let builder = match (verifier, &self.trust) {
+            (Some(verifier), _) => builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(DummyVerifier)),
-            TlsServerTrust::Platform => builder
+                .with_custom_certificate_verifier(verifier),
+            (None, TlsServerTrust::Platform) => builder
                 .with_platform_verifier()
                 .map_err(|err| format!("Failed to build platform verifier: {err}"))?,
-            TlsServerTrust::Custom {
-                ca_certificates,
-                revocation_lists,
-                verify_hostname,
-            } => {
+            (
+                None,
+                TlsServerTrust::Custom {
+                    ca_certificates,
+                    revocation_lists,
+                    verify_hostname,
+                },
+            ) => {
                 let mut verifier = WebPkiServerVerifier::builder_with_provider(
                     root_store(ca_certificates)?,
                     provider,
@@ -108,6 +123,14 @@ impl TlsClientMaterial {
         self.client_config(allow_invalid_certs)
             .map(Arc::new)
             .map(TlsConnector::from)
+    }
+
+    pub fn dane_connector(&self) -> Result<TlsConnector, String> {
+        self.build_client_config(Some(Arc::new(DaneVerifier(
+            default_provider().signature_verification_algorithms,
+        ))))
+        .map(Arc::new)
+        .map(TlsConnector::from)
     }
 }
 
@@ -223,6 +246,44 @@ impl ServerCertVerifier for AnyHostnameVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.supported_verify_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct DaneVerifier(WebPkiSupportedAlgorithms);
+
+impl ServerCertVerifier for DaneVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls12_signature(message, cert, dss, &self.0)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        verify_tls13_signature(message, cert, dss, &self.0)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_schemes()
     }
 }
 

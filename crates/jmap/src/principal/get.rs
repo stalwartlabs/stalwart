@@ -6,7 +6,7 @@
 
 use crate::{
     api::session::JmapAccount,
-    principal::{PrincipalRef, directory_query},
+    principal::{DirectoryQuery, PrincipalRef},
 };
 use common::{
     Server,
@@ -79,7 +79,9 @@ impl PrincipalGet for Server {
                 let accounts = self
                     .registry()
                     .query::<RoaringBitmap>(
-                        directory_query(ObjectType::Account, access_token).with_limit(limit),
+                        access_token
+                            .directory_query(ObjectType::Account)
+                            .with_limit(limit),
                     )
                     .await
                     .caused_by(trc::location!())?;
@@ -87,7 +89,8 @@ impl PrincipalGet for Server {
                     if self.core.groupware.list_mailing_lists && accounts.len() < limit as u64 {
                         self.registry()
                             .query::<RoaringBitmap>(
-                                directory_query(ObjectType::MailingList, access_token)
+                                access_token
+                                    .directory_query(ObjectType::MailingList)
                                     .with_limit(limit),
                             )
                             .await
@@ -109,8 +112,6 @@ impl PrincipalGet for Server {
                 self.core.jmap.get_max_objects,
             )?,
         };
-        let has_availability_permission =
-            access_token.has_permission(Permission::JmapPrincipalGetAvailability);
         let mut accounts = AccountObjects::default();
         let mut references = PrincipalReferences::new(access_token);
         let mut response = GetResponse {
@@ -149,86 +150,29 @@ impl PrincipalGet for Server {
                 continue;
             };
 
+            let has_access =
+                access_token.is_member(document_id) || access_token.is_shared(document_id);
             let mut result = Map::with_capacity(properties.len());
             for property in &properties {
                 let value = match property {
                     PrincipalProperty::Id => Value::Element(PrincipalValue::Id(id)),
                     PrincipalProperty::Type => {
-                        Value::Element(PrincipalValue::Type(match principal.resource_kind() {
-                            Some(ResourceKind::Room) => PrincipalType::Location,
-                            Some(ResourceKind::Equipment) => PrincipalType::Resource,
-                            None if principal.is_user_account() => PrincipalType::Individual,
-                            None => PrincipalType::Group,
-                        }))
+                        Value::Element(PrincipalValue::Type(principal.principal_type()))
                     }
-                    PrincipalProperty::Name => Value::Str(principal.name().to_string().into()),
+                    PrincipalProperty::Name | PrincipalProperty::Email => {
+                        Value::Str(principal.name().to_string().into())
+                    }
                     PrincipalProperty::Description => principal
                         .description()
                         .map(|v| Value::Str(v.to_string().into()))
                         .unwrap_or(Value::Null),
-                    PrincipalProperty::Email => Value::Str(principal.name().to_string().into()),
-                    PrincipalProperty::Accounts => {
-                        if access_token.is_member(document_id)
-                            || access_token.is_shared(document_id)
-                        {
-                            Value::Object(Map::from(vec![(
-                                Key::Property(PrincipalProperty::IdValue(id)),
-                                accounts.account(self, access_token, id, principal.name())?,
-                            )]))
-                        } else {
-                            Value::Null
-                        }
+                    PrincipalProperty::Accounts if has_access => Value::Object(Map::from(vec![(
+                        Key::Property(PrincipalProperty::IdValue(id)),
+                        accounts.account(self, access_token, id, principal.name())?,
+                    )])),
+                    PrincipalProperty::Capabilities => {
+                        principal.capabilities(id, access_token, has_access)
                     }
-                    PrincipalProperty::Capabilities => Value::Object(Map::from_iter(
-                        [
-                            Capability::Mail,
-                            Capability::Contacts,
-                            Capability::FileNode,
-                            Capability::Principals,
-                        ]
-                        .iter()
-                        .map(|cap| {
-                            (
-                                Key::Property(PrincipalProperty::Capability(*cap)),
-                                Value::Object(Map::new()),
-                            )
-                        })
-                        .chain([(
-                            Key::Property(PrincipalProperty::Capability(Capability::Calendars)),
-                            Value::Object(Map::from(vec![
-                                (
-                                    Key::Borrowed("accountId"),
-                                    if access_token.is_member(document_id)
-                                        || access_token.is_shared(document_id)
-                                    {
-                                        Value::Element(PrincipalValue::Id(id))
-                                    } else {
-                                        Value::Null
-                                    },
-                                ),
-                                (
-                                    Key::Borrowed("mayGetAvailability"),
-                                    Value::Bool(
-                                        has_availability_permission
-                                            && (access_token.may_query_any_account()
-                                                || principal.is_same_tenant(access_token)),
-                                    ),
-                                ),
-                                (
-                                    Key::Borrowed("mayShareWith"),
-                                    Value::Bool(document_id != access_token.account_id()),
-                                ),
-                                (
-                                    Key::Borrowed("calendarAddress"),
-                                    if principal.addresses.is_empty() {
-                                        Value::Null
-                                    } else {
-                                        Value::Str(format!("mailto:{}", principal.name()).into())
-                                    },
-                                ),
-                            ])),
-                        )]),
-                    )),
                     _ => Value::Null,
                 };
 
@@ -306,6 +250,77 @@ impl PrincipalGet for Server {
         });
         // SPDX-SnippetEnd
         account
+    }
+}
+
+trait PrincipalAccount {
+    fn principal_type(&self) -> PrincipalType;
+
+    fn capabilities(&self, id: Id, access_token: &AccessToken, has_access: bool)
+    -> PrincipalObject;
+}
+
+impl PrincipalAccount for AccountCache {
+    fn principal_type(&self) -> PrincipalType {
+        match self.resource_kind() {
+            Some(ResourceKind::Room) => PrincipalType::Location,
+            Some(ResourceKind::Equipment) => PrincipalType::Resource,
+            None if self.is_user_account() => PrincipalType::Individual,
+            None => PrincipalType::Group,
+        }
+    }
+
+    fn capabilities(
+        &self,
+        id: Id,
+        access_token: &AccessToken,
+        has_access: bool,
+    ) -> PrincipalObject {
+        let may_get_availability = access_token
+            .has_permission(Permission::JmapPrincipalGetAvailability)
+            && (access_token.may_query_any_account() || self.is_same_tenant(access_token));
+        let calendars = Map::from(vec![
+            (
+                Key::Borrowed("accountId"),
+                if has_access {
+                    Value::Element(PrincipalValue::Id(id))
+                } else {
+                    Value::Null
+                },
+            ),
+            (
+                Key::Borrowed("mayGetAvailability"),
+                Value::Bool(may_get_availability),
+            ),
+            (
+                Key::Borrowed("mayShareWith"),
+                Value::Bool(id.document_id() != access_token.account_id()),
+            ),
+            (
+                Key::Borrowed("calendarAddress"),
+                if self.addresses.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Str(format!("mailto:{}", self.name()).into())
+                },
+            ),
+        ]);
+        Value::Object(Map::from_iter(
+            [
+                (Capability::Mail, Map::new()),
+                (Capability::Contacts, Map::new()),
+                (Capability::FileNode, Map::new()),
+                (Capability::Principals, Map::new()),
+                (Capability::Calendars, calendars),
+            ]
+            .into_iter()
+            .map(|(capability, value)| {
+                (
+                    Key::Property(PrincipalProperty::Capability(capability)),
+                    Value::Object(value),
+                )
+            }),
+        ))
     }
 }
 

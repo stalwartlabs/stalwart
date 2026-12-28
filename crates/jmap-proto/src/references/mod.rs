@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use ahash::AHashMap;
-use compact_str::format_compact;
+use crate::error::set::SetError;
+use ahash::{AHashMap, AHashSet};
+use compact_str::{CompactString, format_compact};
+use jmap_tools::Property;
+use std::{
+    fmt::{self, Display},
+    mem,
+};
 use utils::map::vec_map::VecMap;
 
 pub mod eval;
@@ -14,10 +20,59 @@ pub mod resolve;
 
 pub(crate) enum Graph<'x> {
     Some {
+        child: u32,
         child_id: &'x str,
-        graph: &'x mut AHashMap<String, Vec<String>>,
+        links: &'x mut ReferenceLinks,
+        redefined: &'x AHashSet<String>,
+    },
+    Created {
+        ids: &'x AHashSet<&'x str>,
+        redefined: &'x AHashSet<String>,
     },
     None,
+}
+
+impl Graph<'_> {
+    fn redefines(&self, id_ref: &str) -> bool {
+        match self {
+            Graph::Some {
+                child_id,
+                redefined,
+                ..
+            } => *child_id != id_ref && redefined.contains(id_ref),
+            Graph::Created { redefined, .. } => redefined.contains(id_ref),
+            Graph::None => false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum InvalidReference {
+    NotFound(String),
+    WrongType,
+}
+
+impl Display for InvalidReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            InvalidReference::NotFound(id_ref) => write!(f, "Id reference {id_ref:?} not found."),
+            InvalidReference::WrongType => f.write_str("Id reference points to invalid type."),
+        }
+    }
+}
+
+impl From<InvalidReference> for trc::Error {
+    fn from(err: InvalidReference) -> Self {
+        trc::JmapEvent::InvalidResultReference
+            .into_err()
+            .details(format_compact!("{err}"))
+    }
+}
+
+impl<P: Property> From<InvalidReference> for SetError<P> {
+    fn from(err: InvalidReference) -> Self {
+        SetError::invalid_properties().with_description(err.to_string())
+    }
 }
 
 const MAX_REFERENCE_DEPTH: usize = 1000;
@@ -35,84 +90,124 @@ fn cyclical_reference() -> trc::Error {
         .details("Cyclical references are not allowed.")
 }
 
-fn topological_sort<T>(
-    create: &mut VecMap<String, T>,
-    graph: AHashMap<String, Vec<String>>,
-) -> trc::Result<VecMap<String, T>> {
-    let positions: AHashMap<&str, usize> = create
-        .iter()
-        .enumerate()
-        .map(|(position, (id, _))| (id.as_str(), position))
-        .collect();
-    for (from_id, to_ids) in graph.iter() {
-        for to_id in to_ids {
-            if !positions.contains_key(to_id.as_str()) {
-                return Err(trc::JmapEvent::InvalidResultReference.into_err().details(
-                    format_compact!(
-                        "Invalid reference to non-existing object {to_id:?} from {from_id:?}"
-                    ),
-                ));
-            }
-        }
+struct ReferenceLink {
+    child: u32,
+    id_ref: CompactString,
+}
+
+#[derive(Default)]
+pub(crate) struct ReferenceLinks(Vec<ReferenceLink>);
+
+type ResolvedLink = (u32, Option<u32>);
+
+impl ReferenceLinks {
+    fn push(&mut self, child: u32, id_ref: &str) {
+        self.0.push(ReferenceLink {
+            child,
+            id_ref: CompactString::new(id_ref),
+        });
     }
 
-    let mut states = vec![VisitState::New; create.len()];
-    let mut order = Vec::with_capacity(create.len());
-    let mut it_stack = Vec::new();
+    fn forget(&mut self, child: u32) {
+        while self.0.pop_if(|link| link.child == child).is_some() {}
+    }
 
-    for root in graph.keys() {
-        let mut it = std::slice::from_ref(root).iter();
-        loop {
-            while let Some(from_id) = it.next() {
-                let Some(&position) = positions.get(from_id.as_str()) else {
-                    continue;
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn resolve<T>(&self, create: &VecMap<String, T>) -> Vec<ResolvedLink> {
+        let positions = create
+            .keys()
+            .map(String::as_str)
+            .zip(0u32..)
+            .collect::<AHashMap<_, _>>();
+        self.0
+            .iter()
+            .map(|link| (link.child, positions.get(link.id_ref.as_str()).copied()))
+            .collect()
+    }
+
+    fn first_missing(&self, resolved: &[ResolvedLink]) -> Option<&str> {
+        self.0
+            .iter()
+            .zip(resolved)
+            .find(|(_, (_, target))| target.is_none())
+            .map(|(link, _)| link.id_ref.as_str())
+    }
+}
+
+trait SortByReferences {
+    fn sort_by_references(&mut self, links: &[ResolvedLink]) -> trc::Result<()>;
+}
+
+impl<T> SortByReferences for VecMap<String, T> {
+    fn sort_by_references(&mut self, links: &[ResolvedLink]) -> trc::Result<()> {
+        if links
+            .iter()
+            .all(|(child, target)| target.is_none_or(|target| target < *child))
+        {
+            return Ok(());
+        }
+
+        let mut targets = vec![&[][..]; self.len()];
+        for links in links.chunk_by(|(child, _), (next, _)| child == next) {
+            if let [(child, _), ..] = links
+                && let Some(targets) = targets.get_mut(*child as usize)
+            {
+                *targets = links;
+            }
+        }
+
+        let mut nodes = targets
+            .into_iter()
+            .map(|targets| (VisitState::New, targets.iter()))
+            .collect::<Vec<_>>();
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut open = Vec::new();
+        for root in 0..nodes.len() {
+            let mut next = Some(root);
+            while let Some(position) = next.or_else(|| open.last().copied()) {
+                let Some((state, targets)) = nodes.get_mut(position) else {
+                    break;
                 };
-                let Some(state) = states.get_mut(position) else {
-                    continue;
-                };
-                match state {
-                    VisitState::Placed => continue,
-                    VisitState::Open => return Err(cyclical_reference()),
-                    VisitState::New => {}
-                }
-                if let Some(to_ids) = graph.get(from_id) {
-                    *state = VisitState::Open;
-                    it_stack.push((it, position));
-                    if it_stack.len() > MAX_REFERENCE_DEPTH {
-                        return Err(cyclical_reference());
+                if next.is_some() {
+                    match state {
+                        VisitState::Placed => {
+                            next = None;
+                            continue;
+                        }
+                        VisitState::Open => return Err(cyclical_reference()),
+                        VisitState::New => {
+                            *state = VisitState::Open;
+                            open.push(position);
+                            if open.len() > MAX_REFERENCE_DEPTH {
+                                return Err(cyclical_reference());
+                            }
+                        }
                     }
-                    it = to_ids.iter();
-                } else {
+                }
+                next = targets
+                    .find_map(|(_, target)| *target)
+                    .map(|target| target as usize);
+                if next.is_none() {
                     *state = VisitState::Placed;
                     order.push(position);
+                    open.pop();
                 }
             }
+        }
 
-            if let Some((prev_it, position)) = it_stack.pop() {
-                it = prev_it;
-                if let Some(state) = states.get_mut(position) {
-                    *state = VisitState::Placed;
-                }
-                order.push(position);
-            } else {
-                break;
+        let mut slots = mem::take(self).into_iter().map(Some).collect::<Vec<_>>();
+        let mut sorted_create = VecMap::with_capacity(slots.len());
+        for position in order {
+            if let Some((id, value)) = slots.get_mut(position).and_then(Option::take) {
+                sorted_create.append(id, value);
             }
         }
+        *self = sorted_create;
+        Ok(())
     }
-    drop(positions);
-
-    let mut slots: Vec<Option<(String, T)>> =
-        std::mem::take(create).into_iter().map(Some).collect();
-    let mut sorted_create = VecMap::with_capacity(slots.len());
-    for position in order {
-        if let Some((id, value)) = slots.get_mut(position).and_then(Option::take) {
-            sorted_create.append(id, value);
-        }
-    }
-    for (id, value) in slots.into_iter().flatten() {
-        sorted_create.append(id, value);
-    }
-    Ok(sorted_create)
 }
 
 #[cfg(all(test, stalwart_tests))]

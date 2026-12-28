@@ -9,7 +9,7 @@ use crate::message::messagedata::EmailMessageData;
 use crate::sieve::SeenIdHash;
 use crate::submission::{DeliveryResults, EmailSubmission};
 use common::{MessageStoreCache, Server, auth::ChangedBy, storage::index::ObjectIndexBuilder};
-use groupware::calendar::storage::ItipAutoExpunge;
+use groupware::calendar::notification::expunge::ItipAutoExpunge;
 use std::{future::Future, time::Duration};
 use store::write::key::DeserializeBigEndian;
 use store::write::{Archive, ArchiveBytes, IndexPropertyClass, SearchIndex, now};
@@ -69,6 +69,7 @@ impl EmailDeletion for Server {
         batch: &mut BatchBuilder,
         document_ids: RoaringBitmap,
     ) -> trc::Result<RoaringBitmap> {
+        let changed_by = self.charged_to(changed_by, account_id).await?;
         let cache = self
             .get_cached_messages(account_id)
             .await

@@ -10,7 +10,7 @@ use crate::{
     object::AnyId,
     request::{
         Call, RequestMethod,
-        parser::{CallList, LenientCall, json_error_event},
+        parser::{CallList, ErrorText, LenientCall, json_error_event},
     },
     response::{Response, ResponseMethod, serialize::serialize_hex, status::PushObject},
 };
@@ -23,6 +23,7 @@ use serde::{
 use simdutf8::basic::from_utf8;
 use std::{borrow::Cow, fmt, marker::PhantomData};
 use types::type_state::DataType;
+use utils::text::CowStr;
 
 #[derive(Debug)]
 pub struct WebSocketRequest<'x> {
@@ -127,9 +128,10 @@ impl<'x> WebSocketMessage<'x> {
         text: &'x str,
         err: serde_json::Error,
     ) -> Result<Self, (trc::JmapEvent, CompactString)> {
+        let reason = ErrorText::capped(err);
         serde_json::from_str::<LenientWebSocketMessage>(text)
             .map(|message| message.0)
-            .map_err(|_| (json_error_event(text), err.to_compact_string()))
+            .map_err(|_| (json_error_event(text), reason))
     }
 
     pub fn parse(
@@ -166,9 +168,17 @@ impl<'x> WebSocketMessage<'x> {
             Err((event, err)) => Err(WebSocketParseError::invalid(
                 event,
                 err,
-                WebSocketMessageId::parse(text),
+                Self::parse_id(text),
             )),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn parse_id(text: &str) -> Option<String> {
+        serde_json::from_str::<WebSocketMessageId>(text)
+            .ok()
+            .and_then(|message| message.id)
     }
 }
 
@@ -182,16 +192,6 @@ impl WebSocketParseError {
                 .details(format_compact!("Invalid WebSocket JMAP request {err}")),
             request_id,
         }
-    }
-}
-
-impl WebSocketMessageId {
-    #[cold]
-    #[inline(never)]
-    fn parse(text: &str) -> Option<String> {
-        serde_json::from_str::<WebSocketMessageId>(text)
-            .ok()
-            .and_then(|message| message.id)
     }
 }
 
@@ -246,10 +246,10 @@ impl<'de, C: CallList<'de>> Visitor<'de> for WebSocketMessageVisitor<C> {
         let mut found_request_keys = false;
         let mut found_push_keys = false;
 
-        while let Some(key) = map.next_key::<&str>()? {
+        while let Some(CowStr(key)) = map.next_key()? {
             hashify::fnc_map!(key.as_bytes(),
                 b"@type" => {
-                    message_type = MessageType::parse(map.next_value()?);
+                    message_type = MessageType::parse(&map.next_value::<CowStr>()?.0);
                 },
                 b"dataTypes" => {
                     push_enable.data_types = map.next_value::<Option<Vec<DataType>>>()?.unwrap_or_default();
@@ -263,7 +263,7 @@ impl<'de, C: CallList<'de>> Visitor<'de> for WebSocketMessageVisitor<C> {
                     request.id = map.next_value()?;
                 },
                 _ => {
-                    request.request.deserialize_field::<V, C>(key, &mut map)?;
+                    request.request.deserialize_field::<V, C>(&key, &mut map)?;
                     found_request_keys = true;
                 }
             );
@@ -306,8 +306,8 @@ impl<'x> WebSocketRequestError<'x> {
         }
     }
 
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap()
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string(self)
     }
 }
 
@@ -334,7 +334,7 @@ impl<'x> WebSocketResponse<'x> {
 }
 
 impl WebSocketPushObject {
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap()
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string(self)
     }
 }

@@ -70,14 +70,6 @@ impl<'ctx, P: Property, E: Element<Property = P>> Value<'ctx, P, E> {
         Value::Object(ObjectAsVec::from(Vec::new()))
     }
 
-    pub fn new_boolean_set(set: impl IntoIterator<Item = (Key<'ctx, P>, bool)>) -> Self {
-        let mut obj = Vec::new();
-        for (key, value) in set {
-            obj.push((key, value.into()));
-        }
-        Value::Object(obj.into())
-    }
-
     pub fn parse_json(json: &'ctx str) -> Result<Self, String> {
         Parser::parse(json)
     }
@@ -86,20 +78,6 @@ impl<'ctx, P: Property, E: Element<Property = P>> Value<'ctx, P, E> {
     #[inline]
     pub fn get<I: Index<'ctx, P, E>>(&'ctx self, index: I) -> &'ctx Value<'ctx, P, E> {
         index.index_into(self).unwrap_or(&Value::Null)
-    }
-
-    pub fn is_object_and_contains_key(&self, key: &Key<'_, P>) -> bool {
-        match self {
-            Value::Object(obj) => obj.contains_key(key),
-            _ => false,
-        }
-    }
-
-    pub fn is_object_and_contains_any_key(&self, keys: &[Key<'_, P>]) -> bool {
-        match self {
-            Value::Object(obj) => obj.contains_any_key(keys),
-            _ => false,
-        }
     }
 
     #[inline]
@@ -115,29 +93,9 @@ impl<'ctx, P: Property, E: Element<Property = P>> Value<'ctx, P, E> {
         matches!(self, Value::Null)
     }
 
-    /// Returns true if `Value` is Value::Array.
-    pub fn is_array(&self) -> bool {
-        matches!(self, Value::Array(_))
-    }
-
     /// Returns true if `Value` is Value::Object.
     pub fn is_object(&self) -> bool {
         matches!(self, Value::Object(_))
-    }
-
-    /// Returns true if `Value` is Value::Bool.
-    pub fn is_bool(&self) -> bool {
-        matches!(self, Value::Bool(_))
-    }
-
-    /// Returns true if `Value` is Value::Number.
-    pub fn is_number(&self) -> bool {
-        matches!(self, Value::Number(_))
-    }
-
-    /// Returns true if `Value` is Value::Str.
-    pub fn is_string(&self) -> bool {
-        matches!(self, Value::Str(_))
     }
 
     /// Returns true if the Value is an integer between i64::MIN and i64::MAX.
@@ -165,22 +123,6 @@ impl<'ctx, P: Property, E: Element<Property = P>> Value<'ctx, P, E> {
         match self {
             Value::Number(n) => n.is_f64(),
             _ => false,
-        }
-    }
-
-    /// If the Value is an Array, returns an iterator over the elements in the array.
-    pub fn iter_array(&self) -> Option<impl Iterator<Item = &Value<'_, P, E>>> {
-        match self {
-            Value::Array(arr) => Some(arr.iter()),
-            _ => None,
-        }
-    }
-
-    /// If the Value is an Object, returns an iterator over the elements in the object.
-    pub fn iter_object(&self) -> Option<impl Iterator<Item = (&Key<'_, P>, &Value<'_, P, E>)>> {
-        match self {
-            Value::Object(arr) => Some(arr.iter()),
-            _ => None,
         }
     }
 
@@ -269,13 +211,6 @@ impl<'ctx, P: Property, E: Element<Property = P>> Value<'ctx, P, E> {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(key, value)| value.as_bool().filter(|&b| b).map(|_| key))
-    }
-
-    pub fn into_element(self) -> Option<E> {
-        match self {
-            Value::Element(element) => Some(element),
-            _ => None,
-        }
     }
 
     /// If the Value is a Boolean, returns the associated bool. Returns None otherwise.
@@ -508,10 +443,8 @@ impl<'ctx, P: Property, E: Element> From<&'ctx serde_json::Value> for Value<'ctx
                     Value::Number(n.into())
                 } else if let Some(n) = n.as_u64() {
                     Value::Number(n.into())
-                } else if let Some(n) = n.as_f64() {
-                    Value::Number(n.into())
                 } else {
-                    unreachable!()
+                    n.as_f64().map_or(Value::Null, |n| Value::Number(n.into()))
                 }
             }
             serde_json::Value::String(val) => Value::Str(Cow::Borrowed(val)),

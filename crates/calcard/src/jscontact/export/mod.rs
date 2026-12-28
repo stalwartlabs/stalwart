@@ -10,16 +10,26 @@ use crate::{
         export::{EmbeddedBudget, ExportError, OutputBudget},
         jsprop::{converted::ConvertedLookup, ordered::OrderedMap},
     },
-    jscontact::{JSContactId, JSContactProperty, JSContactValue},
+    jscontact::{
+        JSContactId, JSContactProperty, JSContactValue,
+        export::localizations::{DefaultObjects, LocalizedJsprop},
+    },
     vcard::VCard,
 };
 use jmap_tools::{Key, Value};
 use std::hash::Hash;
 
+mod anniversaries;
 pub mod convert;
 pub mod entry;
+mod localizations;
+mod media;
+mod names;
+mod objects;
 pub mod params;
+mod places;
 pub mod props;
+mod structured;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -33,10 +43,15 @@ where
         Vec<Key<'static, JSContactProperty<I>>>,
         Value<'x, JSContactProperty<I>, JSContactValue<I, B>>,
     )>,
+    pub(super) preserved: Vec<Value<'x, JSContactProperty<I>, JSContactValue<I, B>>>,
     pub(super) converted_props_count: usize,
     pub(super) converted_lookup: ConvertedLookup,
     pub(super) converted_heads: OrderedMap<JSContactProperty<I>, ()>,
     pub(super) language: Option<String>,
+    pub(super) localized_jsprops: Vec<LocalizedJsprop<'x, I, B>>,
+    pub(super) mapped_titles: OrderedMap<String, ()>,
+    pub(super) defaults: DefaultObjects,
+    pub(super) has_full_name: bool,
     pub(super) output: OutputBudget,
 }
 

@@ -2950,6 +2950,58 @@ impl<'de> serde::Deserialize<'de> for CacheSwapType {
     }
 }
 
+impl EnumImpl for CalendarLinkDetail {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            CalendarLinkDetail,
+            b"busy" => CalendarLinkDetail::Busy,
+            b"full" => CalendarLinkDetail::Full,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            CalendarLinkDetail::Busy => "busy",
+            CalendarLinkDetail::Full => "full",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(CalendarLinkDetail::Busy),
+            1 => Some(CalendarLinkDetail::Full),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 2;
+}
+
+impl serde::Serialize for CalendarLinkDetail {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CalendarLinkDetail {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
 impl EnumImpl for CaptchaMode {
     fn parse(value: &str) -> Option<Self> {
         hashify::map! {
@@ -5010,6 +5062,7 @@ impl EnumImpl for DnsRecordType {
             b"autoConfigLegacy" => DnsRecordType::AutoConfigLegacy,
             b"autoDiscover" => DnsRecordType::AutoDiscover,
             b"dkim2Policy" => DnsRecordType::Dkim2Policy,
+            b"openPgpKey" => DnsRecordType::OpenPgpKey,
         }
         .copied()
     }
@@ -5029,6 +5082,7 @@ impl EnumImpl for DnsRecordType {
             DnsRecordType::AutoConfigLegacy => "autoConfigLegacy",
             DnsRecordType::AutoDiscover => "autoDiscover",
             DnsRecordType::Dkim2Policy => "dkim2Policy",
+            DnsRecordType::OpenPgpKey => "openPgpKey",
         }
     }
 
@@ -5051,11 +5105,12 @@ impl EnumImpl for DnsRecordType {
             10 => Some(DnsRecordType::AutoConfigLegacy),
             11 => Some(DnsRecordType::AutoDiscover),
             12 => Some(DnsRecordType::Dkim2Policy),
+            13 => Some(DnsRecordType::OpenPgpKey),
             _ => None,
         }
     }
 
-    const COUNT: usize = 13;
+    const COUNT: usize = 14;
 }
 
 impl serde::Serialize for DnsRecordType {
@@ -11394,6 +11449,7 @@ impl EnumImpl for Permission {
             b"calendarBookingManageTemplates" => Permission::CalendarBookingManageTemplates,
             b"calendarPollPublicLink" => Permission::CalendarPollPublicLink,
             b"calendarPollInvite" => Permission::CalendarPollInvite,
+            b"calendarLinkPublish" => Permission::CalendarLinkPublish,
             b"jmapPushSubscriptionGet" => Permission::JmapPushSubscriptionGet,
             b"jmapPushSubscriptionCreate" => Permission::JmapPushSubscriptionCreate,
             b"jmapPushSubscriptionUpdate" => Permission::JmapPushSubscriptionUpdate,
@@ -11708,6 +11764,11 @@ impl EnumImpl for Permission {
             b"sysCalendarUpdate" => Permission::SysCalendarUpdate,
             b"sysCalendarAlarmGet" => Permission::SysCalendarAlarmGet,
             b"sysCalendarAlarmUpdate" => Permission::SysCalendarAlarmUpdate,
+            b"sysCalendarLinkGet" => Permission::SysCalendarLinkGet,
+            b"sysCalendarLinkCreate" => Permission::SysCalendarLinkCreate,
+            b"sysCalendarLinkUpdate" => Permission::SysCalendarLinkUpdate,
+            b"sysCalendarLinkDestroy" => Permission::SysCalendarLinkDestroy,
+            b"sysCalendarLinkQuery" => Permission::SysCalendarLinkQuery,
             b"sysCalendarSchedulingGet" => Permission::SysCalendarSchedulingGet,
             b"sysCalendarSchedulingUpdate" => Permission::SysCalendarSchedulingUpdate,
             b"sysCalendarSettingsGet" => Permission::SysCalendarSettingsGet,
@@ -12135,6 +12196,7 @@ impl EnumImpl for Permission {
             b"calendarBookingManageTemplates" => Permission::CalendarBookingManageTemplates,
             b"calendarPollPublicLink" => Permission::CalendarPollPublicLink,
             b"calendarPollInvite" => Permission::CalendarPollInvite,
+            b"calendarLinkPublish" => Permission::CalendarLinkPublish,
             b"jmapPushSubscriptionGet" => Permission::JmapPushSubscriptionGet,
             b"jmapPushSubscriptionCreate" => Permission::JmapPushSubscriptionCreate,
             b"jmapPushSubscriptionUpdate" => Permission::JmapPushSubscriptionUpdate,
@@ -12432,6 +12494,11 @@ impl EnumImpl for Permission {
             b"sysCalendarUpdate" => Permission::SysCalendarUpdate,
             b"sysCalendarAlarmGet" => Permission::SysCalendarAlarmGet,
             b"sysCalendarAlarmUpdate" => Permission::SysCalendarAlarmUpdate,
+            b"sysCalendarLinkGet" => Permission::SysCalendarLinkGet,
+            b"sysCalendarLinkCreate" => Permission::SysCalendarLinkCreate,
+            b"sysCalendarLinkUpdate" => Permission::SysCalendarLinkUpdate,
+            b"sysCalendarLinkDestroy" => Permission::SysCalendarLinkDestroy,
+            b"sysCalendarLinkQuery" => Permission::SysCalendarLinkQuery,
             b"sysCalendarSchedulingGet" => Permission::SysCalendarSchedulingGet,
             b"sysCalendarSchedulingUpdate" => Permission::SysCalendarSchedulingUpdate,
             b"sysCalendarSettingsGet" => Permission::SysCalendarSettingsGet,
@@ -12837,6 +12904,7 @@ impl EnumImpl for Permission {
             Permission::CalendarBookingManageTemplates => "calendarBookingManageTemplates",
             Permission::CalendarPollPublicLink => "calendarPollPublicLink",
             Permission::CalendarPollInvite => "calendarPollInvite",
+            Permission::CalendarLinkPublish => "calendarLinkPublish",
             Permission::JmapPushSubscriptionGet => "jmapPushSubscriptionGet",
             Permission::JmapPushSubscriptionCreate => "jmapPushSubscriptionCreate",
             Permission::JmapPushSubscriptionUpdate => "jmapPushSubscriptionUpdate",
@@ -13194,6 +13262,11 @@ impl EnumImpl for Permission {
             Permission::SysCalendarUpdate => "sysCalendarUpdate",
             Permission::SysCalendarAlarmGet => "sysCalendarAlarmGet",
             Permission::SysCalendarAlarmUpdate => "sysCalendarAlarmUpdate",
+            Permission::SysCalendarLinkGet => "sysCalendarLinkGet",
+            Permission::SysCalendarLinkCreate => "sysCalendarLinkCreate",
+            Permission::SysCalendarLinkUpdate => "sysCalendarLinkUpdate",
+            Permission::SysCalendarLinkDestroy => "sysCalendarLinkDestroy",
+            Permission::SysCalendarLinkQuery => "sysCalendarLinkQuery",
             Permission::SysCalendarSchedulingGet => "sysCalendarSchedulingGet",
             Permission::SysCalendarSchedulingUpdate => "sysCalendarSchedulingUpdate",
             Permission::SysCalendarSettingsGet => "sysCalendarSettingsGet",
@@ -13690,6 +13763,7 @@ impl EnumImpl for Permission {
             692 => Some(Permission::CalendarBookingManageTemplates),
             693 => Some(Permission::CalendarPollPublicLink),
             694 => Some(Permission::CalendarPollInvite),
+            732 => Some(Permission::CalendarLinkPublish),
             12 => Some(Permission::JmapPushSubscriptionGet),
             13 => Some(Permission::JmapPushSubscriptionCreate),
             14 => Some(Permission::JmapPushSubscriptionUpdate),
@@ -14037,6 +14111,11 @@ impl EnumImpl for Permission {
             303 => Some(Permission::SysCalendarUpdate),
             304 => Some(Permission::SysCalendarAlarmGet),
             305 => Some(Permission::SysCalendarAlarmUpdate),
+            733 => Some(Permission::SysCalendarLinkGet),
+            734 => Some(Permission::SysCalendarLinkCreate),
+            735 => Some(Permission::SysCalendarLinkUpdate),
+            736 => Some(Permission::SysCalendarLinkDestroy),
+            737 => Some(Permission::SysCalendarLinkQuery),
             306 => Some(Permission::SysCalendarSchedulingGet),
             307 => Some(Permission::SysCalendarSchedulingUpdate),
             671 => Some(Permission::SysCalendarSettingsGet),
@@ -14507,7 +14586,7 @@ impl EnumImpl for Permission {
         }
     }
 
-    const COUNT: usize = 732;
+    const COUNT: usize = 738;
 }
 
 impl Permission {
@@ -15346,6 +15425,12 @@ impl Permission {
         Permission::SysVideoProviderQuery,
         Permission::SysBookingSlotGet,
         Permission::SysBookingSlotQuery,
+        Permission::CalendarLinkPublish,
+        Permission::SysCalendarLinkGet,
+        Permission::SysCalendarLinkCreate,
+        Permission::SysCalendarLinkUpdate,
+        Permission::SysCalendarLinkDestroy,
+        Permission::SysCalendarLinkQuery,
     ];
 }
 
@@ -19222,6 +19307,7 @@ impl EnumImpl for StorageQuota {
             b"maxPasskeys" => StorageQuota::MaxPasskeys,
             b"maxBookingPages" => StorageQuota::MaxBookingPages,
             b"maxPolls" => StorageQuota::MaxPolls,
+            b"maxCalendarLinks" => StorageQuota::MaxCalendarLinks,
         }
         .copied()
     }
@@ -19250,6 +19336,7 @@ impl EnumImpl for StorageQuota {
             StorageQuota::MaxPasskeys => "maxPasskeys",
             StorageQuota::MaxBookingPages => "maxBookingPages",
             StorageQuota::MaxPolls => "maxPolls",
+            StorageQuota::MaxCalendarLinks => "maxCalendarLinks",
         }
     }
 
@@ -19281,11 +19368,12 @@ impl EnumImpl for StorageQuota {
             19 => Some(StorageQuota::MaxPasskeys),
             20 => Some(StorageQuota::MaxBookingPages),
             21 => Some(StorageQuota::MaxPolls),
+            22 => Some(StorageQuota::MaxCalendarLinks),
             _ => None,
         }
     }
 
-    const COUNT: usize = 22;
+    const COUNT: usize = 23;
 }
 
 impl serde::Serialize for StorageQuota {
@@ -22408,6 +22496,64 @@ impl serde::Serialize for TlsClientSettingsType {
 }
 
 impl<'de> serde::Deserialize<'de> for TlsClientSettingsType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = Cow::<str>::deserialize(deserializer)?;
+        Self::parse(&s).ok_or_else(|| serde::de::Error::unknown_variant(&s, &[]))
+    }
+}
+
+impl EnumImpl for TlsKeyExchangeGroup {
+    fn parse(value: &str) -> Option<Self> {
+        hashify::map! {
+            value.as_bytes(),
+            TlsKeyExchangeGroup,
+            b"x25519mlkem768" => TlsKeyExchangeGroup::X25519mlkem768,
+            b"secp384r1" => TlsKeyExchangeGroup::Secp384r1,
+            b"x25519" => TlsKeyExchangeGroup::X25519,
+            b"secp256r1" => TlsKeyExchangeGroup::Secp256r1,
+        }
+        .copied()
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            TlsKeyExchangeGroup::X25519mlkem768 => "x25519mlkem768",
+            TlsKeyExchangeGroup::Secp384r1 => "secp384r1",
+            TlsKeyExchangeGroup::X25519 => "x25519",
+            TlsKeyExchangeGroup::Secp256r1 => "secp256r1",
+        }
+    }
+
+    fn to_id(&self) -> u16 {
+        *self as u16
+    }
+
+    fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0 => Some(TlsKeyExchangeGroup::X25519mlkem768),
+            1 => Some(TlsKeyExchangeGroup::Secp384r1),
+            2 => Some(TlsKeyExchangeGroup::X25519),
+            3 => Some(TlsKeyExchangeGroup::Secp256r1),
+            _ => None,
+        }
+    }
+
+    const COUNT: usize = 4;
+}
+
+impl serde::Serialize for TlsKeyExchangeGroup {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TlsKeyExchangeGroup {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,

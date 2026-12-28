@@ -10,7 +10,7 @@ use encodify::utf7::IMAP;
 use smallvec::SmallVec;
 use std::fmt::Display;
 
-pub type ArgumentBytes = SmallVec<[u8; TOKEN_INLINE_LEN]>;
+pub type ArgumentBytes = SmallVec<u8, TOKEN_INLINE_LEN>;
 
 const TOKEN_INLINE_LEN: usize = 22;
 
@@ -137,13 +137,64 @@ const fn byte_class_table() -> [u8; 256] {
     table
 }
 
-#[inline(always)]
-fn run_len(bytes: &[u8], class: u8) -> usize {
-    bytes
-        .iter()
-        .position(|&ch| BYTE_CLASS[ch as usize] & class != 0)
-        .unwrap_or(bytes.len())
+const SHORT_ARGUMENT_LEN: usize = 16;
+
+trait ByteRuns {
+    fn run_len(&self, class: u8) -> usize;
+    fn argument_run_len(&self, class: u8) -> usize;
+    fn long_run_len(&self, class: u8) -> usize;
 }
+
+impl ByteRuns for [u8] {
+    #[inline(always)]
+    fn run_len(&self, class: u8) -> usize {
+        self.iter()
+            .position(|&ch| BYTE_CLASS[ch as usize] & class != 0)
+            .unwrap_or(self.len())
+    }
+
+    #[inline(always)]
+    fn argument_run_len(&self, class: u8) -> usize {
+        let Some((head, tail)) = self.split_at_checked(SHORT_ARGUMENT_LEN) else {
+            return self.run_len(class);
+        };
+        let len = head.run_len(class);
+        if len < SHORT_ARGUMENT_LEN {
+            len
+        } else {
+            len + tail.long_run_len(class)
+        }
+    }
+
+    #[inline(never)]
+    fn long_run_len(&self, class: u8) -> usize {
+        let brackets = class & CLASS_BRACKET != 0;
+        let (chunks, tail) = self.as_chunks::<SHORT_ARGUMENT_LEN>();
+        let mut total = 0;
+        for chunk in chunks {
+            if chunk.iter().fold(false, |found, &ch| {
+                found | ArgumentBuffer::is_end(ch, brackets)
+            }) {
+                return total + chunk.run_len(class);
+            }
+            total += SHORT_ARGUMENT_LEN;
+        }
+        total + tail.run_len(class)
+    }
+}
+
+const _: () = {
+    let mut ch = 0;
+    while ch < 256 {
+        let class = BYTE_CLASS[ch];
+        assert!(ArgumentBuffer::is_end(ch as u8, false) == (class & CLASS_ARGUMENT != 0));
+        assert!(
+            ArgumentBuffer::is_end(ch as u8, true)
+                == (class & (CLASS_ARGUMENT | CLASS_BRACKET) != 0)
+        );
+        ch += 1;
+    }
+};
 
 impl<T: CommandParser> Receiver<T> {
     pub fn new() -> Self {
@@ -241,7 +292,7 @@ impl<T: CommandParser> Receiver<T> {
 
     fn push_argument(&mut self, in_quote: bool) -> Result<(), Error> {
         if !self.buf.is_empty() {
-            let token = Token::Argument(ArgumentBytes::from_slice(self.buf.as_ref()));
+            let token = Token::Argument(ArgumentBytes::from(self.buf.as_ref()));
             self.push_request_token(token, self.buf.len())?;
             self.buf.clear();
         } else if in_quote {
@@ -250,12 +301,20 @@ impl<T: CommandParser> Receiver<T> {
         Ok(())
     }
 
+    #[inline(always)]
+    fn push_run(&mut self, run: &[u8]) -> Result<(), Error> {
+        self.push_request_token(Token::Argument(ArgumentBytes::from(run)), run.len())
+    }
+
     fn push_literal(&mut self) -> Result<(), Error> {
         if !self.buf.is_empty() {
             if self.request.command.tokenize_nil() && self.is_nil() {
                 return self.push_nil_string();
             }
             let len = self.buf.len();
+            if len <= TOKEN_INLINE_LEN {
+                return self.push_argument(false);
+            }
             let token = Token::Argument(ArgumentBytes::from_vec(self.buf.take_moved()));
             self.push_request_token(token, len)?;
         }
@@ -268,7 +327,7 @@ impl<T: CommandParser> Receiver<T> {
 
     #[cold]
     fn push_nil_string(&mut self) -> Result<(), Error> {
-        let token = Token::NilString(ArgumentBytes::from_slice(self.buf.as_ref()));
+        let token = Token::NilString(ArgumentBytes::from(self.buf.as_ref()));
         self.push_request_token(token, self.buf.len())?;
         self.buf.clear();
         Ok(())
@@ -294,7 +353,7 @@ impl<T: CommandParser> Receiver<T> {
                 }
                 State::Tag => {
                     let slice = bytes.as_slice();
-                    let (run, tail) = slice.split_at(run_len(slice, CLASS_TAG));
+                    let (run, tail) = slice.split_at(slice.run_len(CLASS_TAG));
                     if let Err(allowed) = self.buf.extend_checked(run, TAG_MAX_LEN) {
                         *bytes = slice.split_at(allowed + 1).1.iter();
                         return Err(
@@ -334,7 +393,7 @@ impl<T: CommandParser> Receiver<T> {
                 }
                 State::Command { is_uid } => {
                     let slice = bytes.as_slice();
-                    let (run, tail) = slice.split_at(run_len(slice, CLASS_COMMAND));
+                    let (run, tail) = slice.split_at(slice.run_len(CLASS_COMMAND));
                     if let Err(allowed) = self.buf.extend_checked_uppercase(run, COMMAND_MAX_LEN) {
                         *bytes = slice.split_at(allowed + 1).1.iter();
                         return Err(
@@ -385,9 +444,16 @@ impl<T: CommandParser> Receiver<T> {
                     };
                     loop {
                         let slice = bytes.as_slice();
-                        let (run, tail) = slice.split_at(run_len(slice, class));
+                        let (run, tail) = slice.split_at(slice.argument_run_len(class));
                         if let Some(&last) = run.last() {
-                            if let Err(allowed) = self.buf.extend_checked(run, ARG_MAX_LEN) {
+                            if let Some((ch, rest)) = tail.split_first()
+                                && !matches!(ch, b'"' | b'{')
+                                && self.buf.is_empty()
+                                && run.len() <= ARG_MAX_LEN
+                            {
+                                *bytes = rest.iter();
+                                self.push_run(run)?;
+                            } else if let Err(allowed) = self.buf.extend_checked(run, ARG_MAX_LEN) {
                                 *bytes = slice.split_at(allowed + 1).1.iter();
                                 return Err(self.error_reset(
                                     "Argument exceeds maximum length of 8000 bytes.",
@@ -495,7 +561,18 @@ impl<T: CommandParser> Receiver<T> {
                         continue;
                     }
                     let slice = bytes.as_slice();
-                    let (run, tail) = slice.split_at(run_len(slice, CLASS_QUOTED));
+                    let (run, tail) = slice.split_at(slice.run_len(CLASS_QUOTED));
+                    if let Some((b'"', rest)) = tail.split_first()
+                        && self.buf.is_empty()
+                        && !run.is_empty()
+                        && run.len() <= ARG_MAX_LEN
+                        && !self.request.command.tokenize_nil()
+                    {
+                        *bytes = rest.iter();
+                        self.push_run(run)?;
+                        state = State::Argument { last_ch: b' ' };
+                        continue;
+                    }
                     if let Err(allowed) = self.buf.extend_checked(run, ARG_MAX_LEN) {
                         *bytes = slice.split_at(allowed + 1).1.iter();
                         return Err(self.error_reset("Quoted argument too long."));
@@ -653,6 +730,18 @@ impl<T: CommandParser> Receiver<T> {
 }
 
 impl ArgumentBuffer {
+    #[inline(always)]
+    const fn is_end(ch: u8, brackets: bool) -> bool {
+        (ch == b' ')
+            | ((ch.wrapping_sub(b'\t') <= b'\r' - b'\t') & (ch != b'\x0b'))
+            | (ch == b'"')
+            | (ch == b'{')
+            | (ch == b'(')
+            | (ch == b')')
+            | (brackets
+                & ((ch == b'[') | (ch == b']') | (ch == b'<') | (ch == b'>') | (ch == b'.')))
+    }
+
     pub fn new() -> Self {
         ArgumentBuffer {
             buf: Vec::with_capacity(ARG_INIT_LEN),
@@ -773,7 +862,7 @@ impl Token {
     pub fn unwrap_bytes(self) -> ArgumentBytes {
         match self {
             Token::Argument(value) | Token::NilString(value) => value,
-            other => ArgumentBytes::from_slice(other.as_bytes()),
+            other => ArgumentBytes::from(other.as_bytes()),
         }
     }
 

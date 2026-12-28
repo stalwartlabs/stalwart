@@ -9,7 +9,7 @@ use crate::message::{
     body::{truncate_html, truncate_plain},
     metadata::{BodyList, MAX_NESTING, PartFlags, PartKind, PartSource, PartView},
 };
-use jmap_proto::object::email::{EmailProperty, EmailValue};
+use jmap_proto::object::email::EmailProperty;
 use jmap_tools::{Key, Map, Value};
 use std::borrow::Cow;
 use types::blob::{BlobId, EncodedRange};
@@ -146,9 +146,8 @@ impl<'a> EmailRender<'a, '_> {
     }
 
     fn part_blob_id(&self, part: PartView<'a>) -> JmapValue<'a> {
-        self.inner_blob_id(part).map_or(Value::Null, |blob_id| {
-            Value::Element(EmailValue::BlobId(blob_id))
-        })
+        self.inner_blob_id(part)
+            .map_or(Value::Null, |blob_id| Value::Element(blob_id.into()))
     }
 
     pub(super) fn inner_blob_id(&self, part: PartView<'a>) -> Option<BlobId> {

@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::{Email, SpamFilterContext, analysis::eq_lowercase_str};
+use crate::{
+    Email, SpamFilterContext,
+    analysis::{RepeatedLookup, eq_lowercase_str},
+};
 use common::Server;
 use mail_parser::{HeaderName, Host, Protocol};
 use smtp_proto::MAIL_SMTPUTF8;
@@ -25,7 +28,8 @@ impl SpamFilterAnalyzeReceived for Server {
         let mut rcvd_via_auth = ctx.input.authenticated_as.is_some();
 
         let is_smtputf8 = (ctx.input.env_from_flags & MAIL_SMTPUTF8) != 0;
-        let has_recipients = ctx.output.all_recipients().next().is_some();
+        let mut check_delivered_for = ctx.output.all_recipients().next().is_some();
+        let mut recipients = RepeatedLookup::new();
 
         for header in ctx.input.message.headers() {
             if header.name() == HeaderName::Received {
@@ -53,15 +57,16 @@ impl SpamFilterAnalyzeReceived for Server {
                         ctx.result.add_tag("FORGED_RCVD_TRAIL");
                     }
 
-                    if has_recipients
+                    if check_delivered_for
                         && let Some(delivered_for) = received.for_().map(Email::new)
-                        && ctx
-                            .output
-                            .all_recipients()
-                            .any(|r| r.email == delivered_for)
+                        && recipients.contains(
+                            ctx.output.all_recipients().map(|rcpt| &rcpt.email),
+                            &delivered_for,
+                        )
                     {
                         // Recipient appears on Received trail
                         ctx.result.add_tag("PREVIOUSLY_DELIVERED");
+                        check_delivered_for = false;
                     }
 
                     if matches!(received.from(), Some(Host::IpAddr(_))) {

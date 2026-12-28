@@ -9,6 +9,7 @@ use jmap_proto::{
     object::JmapObject,
     types::state::State,
 };
+use std::cmp;
 use types::id::Id;
 
 pub struct QueryResponseBuilder {
@@ -58,11 +59,10 @@ impl QueryResponseBuilder {
                 } else {
                     None
                 },
-                limit: match request.limit {
-                    Some(requested) => requested > max_results,
-                    None => total_results > max_results,
-                }
-                .then_some(max_results),
+                limit: request
+                    .limit
+                    .is_none_or(|limit| limit > max_results)
+                    .then_some(max_results),
             },
         }
     }
@@ -75,7 +75,6 @@ impl QueryResponseBuilder {
     pub fn add_id(&mut self, id: Id) -> bool {
         let id_u64 = id.id();
 
-        // Pagination
         if !self.has_anchor {
             if self.position >= 0 {
                 if self.position > 0 {
@@ -97,7 +96,7 @@ impl QueryResponseBuilder {
 
             if id_u64 == self.anchor {
                 self.anchor_found = true;
-                self.position = (current_index + self.anchor_offset).max(0);
+                self.position = current_index.saturating_add(self.anchor_offset).max(0);
             }
 
             if self.anchor_offset >= 0 {
@@ -123,8 +122,15 @@ impl QueryResponseBuilder {
         true
     }
 
-    pub fn is_full(&self) -> bool {
-        self.response.ids.len() == self.limit
+    pub fn add_counted(&mut self, id: Id) -> bool {
+        match &mut self.response.total {
+            Some(total) => {
+                *total += 1;
+                self.add_id(id);
+                true
+            }
+            None => self.add_id(id),
+        }
     }
 
     pub fn build(mut self) -> trc::Result<QueryResponse> {
@@ -141,7 +147,7 @@ impl QueryResponseBuilder {
             let start = self.position.max(0) as usize;
             if self.anchor_offset < 0 {
                 let start = start.min(self.response.ids.len());
-                let end = std::cmp::min(start + self.limit, self.response.ids.len());
+                let end = cmp::min(start + self.limit, self.response.ids.len());
                 self.response.ids = self.response.ids[start..end].to_vec();
             }
             self.response.position = start as i32;
@@ -163,7 +169,7 @@ impl QueryResponseBuilder {
                 0
             };
             self.response.position = start_offset as i32;
-            let end_offset = std::cmp::min(start_offset + self.limit, self.response.ids.len());
+            let end_offset = cmp::min(start_offset + self.limit, self.response.ids.len());
 
             self.response.ids = self.response.ids[start_offset..end_offset].to_vec();
         }
@@ -211,6 +217,20 @@ impl QueryResponseBuilder {
                     .is_none_or(|limit| limit > max_results)
                     .then_some(max_results),
             },
+        }
+    }
+
+    pub fn page_limit(&self) -> Option<usize> {
+        if self.limit == 0 {
+            None
+        } else if self.has_anchor {
+            usize::try_from(self.anchor_offset.max(0))
+                .ok()
+                .map(|offset| offset + self.limit + 1)
+        } else {
+            usize::try_from(self.requested_position)
+                .ok()
+                .map(|position| position + self.limit)
         }
     }
 

@@ -11,9 +11,10 @@ use crate::{
 use common::{
     BuildServer,
     config::smtp::session::Stage,
-    network::{self, SessionManager, SessionStream},
+    network::{self, CLOSE_TIMEOUT, SessionManager, SessionStream, ready_or_timeout},
 };
 use std::time::Instant;
+use tokio::io::AsyncWriteExt;
 use tokio_rustls::server::TlsStream;
 use trc::{SecurityEvent, SmtpEvent};
 
@@ -47,9 +48,13 @@ impl SessionManager for SmtpSessionManager {
             && session.init_conn().await
             && session.handle_conn().await
             && session.instance.acceptor.is_tls()
-            && let Ok(mut session) = session.into_tls().await
         {
-            session.handle_conn().await;
+            if let Ok(mut session) = session.into_tls().await {
+                session.handle_conn().await;
+                ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
+            }
+        } else {
+            ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
         }
     }
 
@@ -256,7 +261,7 @@ impl<T: SessionStream> Session<T> {
     }
 
     pub async fn into_tls(self) -> Result<Session<TlsStream<T>>, ()> {
-        Ok(Session {
+        let mut session = Session {
             hostname: self.hostname,
             stream: self
                 .instance
@@ -267,6 +272,8 @@ impl<T: SessionStream> Session<T> {
             instance: self.instance,
             server: self.server,
             params: self.params,
-        })
+        };
+        session.eval_conn_params().await;
+        Ok(session)
     }
 }

@@ -9,6 +9,8 @@ use common::Server;
 use mail_parser::HeaderName;
 use std::future::Future;
 
+const MAX_MESSAGE_ID_LEN: usize = 998;
+
 pub trait SpamFilterAnalyzeMid: Sync + Send {
     fn spam_filter_analyze_message_id(
         &self,
@@ -87,23 +89,29 @@ impl SpamFilterAnalyzeMid for Server {
                 }
 
                 // To/Cc addresses present in Message-ID checks
-                let mut has_contains = false;
-                let mut has_rhs_match = false;
-                for rcpt in ctx.output.all_recipients() {
-                    if mid.contains(rcpt.email.address.as_str()) {
-                        has_contains = true;
-                    } else if mid_host.fqdn == rcpt.email.domain_part.fqdn {
-                        has_rhs_match = true;
+                if mid.len() <= MAX_MESSAGE_ID_LEN {
+                    let mut has_contains = false;
+                    let mut has_rhs_match = false;
+                    for rcpt in ctx
+                        .output
+                        .all_recipients()
+                        .filter(|rcpt| !rcpt.email.address.is_empty())
+                    {
+                        if mid.contains(rcpt.email.address.as_str()) {
+                            has_contains = true;
+                        } else if mid_host.fqdn == rcpt.email.domain_part.fqdn {
+                            has_rhs_match = true;
+                        }
+                        if has_contains && has_rhs_match {
+                            break;
+                        }
                     }
-                    if has_contains && has_rhs_match {
-                        break;
+                    if has_contains {
+                        ctx.result.add_tag("MID_CONTAINS_TO");
                     }
-                }
-                if has_contains {
-                    ctx.result.add_tag("MID_CONTAINS_TO");
-                }
-                if has_rhs_match {
-                    ctx.result.add_tag("MID_RHS_MATCH_TO");
+                    if has_rhs_match {
+                        ctx.result.add_tag("MID_RHS_MATCH_TO");
+                    }
                 }
             } else {
                 ctx.result.add_tag("INVALID_MSGID");

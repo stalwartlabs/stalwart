@@ -8,6 +8,79 @@ use std::borrow::Cow;
 
 use crate::common::{IanaString, IanaType};
 
+macro_rules! iana_names {
+    ($type:ident, $archived:ident { $($name:literal => $variant:ident,)+ }) => {
+        $crate::common::iana::iana_names!(@parse $type { $($name => $variant,)+ });
+
+        impl $crate::common::IanaString for $type {
+            fn as_str(&self) -> &'static str {
+                match self {
+                    $($type::$variant => $name,)+
+                }
+            }
+        }
+
+        #[cfg(feature = "rkyv")]
+        impl $crate::common::IanaString for $archived {
+            fn as_str(&self) -> &'static str {
+                match self {
+                    $($archived::$variant => $name,)+
+                }
+            }
+        }
+
+        #[cfg(feature = "rkyv")]
+        impl $archived {
+            pub fn to_native(&self) -> $type {
+                match self {
+                    $($archived::$variant => $type::$variant,)+
+                }
+            }
+        }
+    };
+    ($type:ident, $archived:ident { $($name:literal => $variant:ident,)+ ..$other:ident }) => {
+        $crate::common::iana::iana_names!(@parse $type { $($name => $variant,)+ });
+
+        impl $type {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $($type::$variant => $name,)+
+                    $type::$other(name) => name.as_str(),
+                }
+            }
+
+            pub fn into_string(self) -> std::borrow::Cow<'static, str> {
+                match self {
+                    $($type::$variant => std::borrow::Cow::Borrowed($name),)+
+                    $type::$other(name) => std::borrow::Cow::Owned(name),
+                }
+            }
+        }
+
+        #[cfg(feature = "rkyv")]
+        impl $archived {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $($archived::$variant => $name,)+
+                    $archived::$other(name) => name.as_str(),
+                }
+            }
+        }
+    };
+    (@parse $type:ident { $($name:literal => $variant:ident,)+ }) => {
+        impl $crate::common::IanaParse for $type {
+            fn parse(value: &[u8]) -> Option<Self> {
+                hashify::fnc_map_ignore_case!(value,
+                    $($name => Some($type::$variant),)+
+                    _ => None,
+                )
+            }
+        }
+    };
+}
+
+pub(crate) use iana_names;
+
 impl<I, O> IanaType<I, O> {
     pub fn iana(&self) -> Option<&I> {
         match self {
@@ -28,10 +101,6 @@ impl<I, O> IanaType<I, O> {
             IanaType::Iana(iana) => Some(iana),
             _ => None,
         }
-    }
-
-    pub fn is_iana(&self) -> bool {
-        matches!(self, IanaType::Iana(_))
     }
 
     pub fn is_iana_and(&self, f: impl FnOnce(&I) -> bool) -> bool {

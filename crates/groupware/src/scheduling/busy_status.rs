@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::scheduling::{InstanceId, ItipSnapshot, ItipSnapshots};
+use crate::scheduling::{
+    InstanceId, ItipSnapshot, ItipSnapshots, inbound::answer::UpdatedInstance,
+};
 use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarEntry, ICalendarParticipationStatus, ICalendarProperty,
     ICalendarValue,
@@ -36,61 +38,46 @@ impl CdoStatus {
             .find(|entry| CdoStatus::of(&entry.name) == Some(self))
             .map(|entry| entry.values.as_slice())
     }
-}
 
-fn is_kept_on_new_instance(name: &ICalendarProperty) -> bool {
-    !matches!(name, ICalendarProperty::Other(_)) || CdoStatus::of(name).is_some()
-}
+    pub fn names<'x>(
+        itip: &'x ICalendarComponent,
+        stored: &'x ICalendarComponent,
+    ) -> impl Iterator<Item = &'x ICalendarProperty> {
+        itip.entries
+            .iter()
+            .chain(&stored.entries)
+            .map(|entry| &entry.name)
+            .filter(|name| CdoStatus::of(name).is_some())
+    }
 
-pub(crate) fn new_instance_entries(instance: &ItipSnapshot<'_>) -> Vec<ICalendarEntry> {
-    let mut entries = instance
-        .comp
-        .entries
-        .iter()
-        .filter(|entry| is_kept_on_new_instance(&entry.name))
-        .cloned()
-        .collect();
-    adopt_if_accepted(instance, &mut entries);
-    entries
-}
+    pub fn adopt_intended(entries: &mut Vec<ICalendarEntry>) {
+        let Some(intended) = CdoStatus::Intended
+            .values(entries)
+            .map(<[ICalendarValue]>::to_vec)
+        else {
+            return;
+        };
+        match entries
+            .iter_mut()
+            .find(|entry| CdoStatus::of(&entry.name) == Some(CdoStatus::Busy))
+        {
+            Some(entry) => entry.values = intended.into(),
+            None => entries.push(ICalendarEntry {
+                name: ICalendarProperty::Other(BUSY_STATUS.to_string()),
+                params: vec![],
+                values: intended.into(),
+            }),
+        }
+    }
 
-pub fn cdo_status_names<'x>(
-    itip: &'x ICalendarComponent,
-    stored: &'x ICalendarComponent,
-) -> impl Iterator<Item = &'x ICalendarProperty> {
-    itip.entries
-        .iter()
-        .chain(&stored.entries)
-        .map(|entry| &entry.name)
-        .filter(|name| CdoStatus::of(name).is_some())
-}
-
-pub fn adopt_intended_status(entries: &mut Vec<ICalendarEntry>) {
-    let Some(intended) = CdoStatus::Intended
-        .values(entries)
-        .map(<[ICalendarValue]>::to_vec)
-    else {
-        return;
-    };
-    match entries
-        .iter_mut()
-        .find(|entry| CdoStatus::of(&entry.name) == Some(CdoStatus::Busy))
-    {
-        Some(entry) => entry.values = intended.into(),
-        None => entries.push(ICalendarEntry {
-            name: ICalendarProperty::Other(BUSY_STATUS.to_string()),
-            params: vec![],
-            values: intended.into(),
-        }),
+    pub(super) fn is_kept_on_new_instance(name: &ICalendarProperty) -> bool {
+        !matches!(name, ICalendarProperty::Other(_)) || CdoStatus::of(name).is_some()
     }
 }
 
-pub(crate) fn adopt_if_accepted(instance: &ItipSnapshot<'_>, entries: &mut Vec<ICalendarEntry>) {
-    if instance
-        .local_attendee()
-        .is_some_and(|attendee| attendee.part_stat == Some(&ICalendarParticipationStatus::Accepted))
-    {
-        adopt_intended_status(entries);
+impl ItipSnapshot<'_> {
+    pub(crate) fn new_instance_entries(&self) -> Vec<ICalendarEntry> {
+        UpdatedInstance::new(self).new_instance_entries()
     }
 }
 
@@ -131,7 +118,7 @@ impl AcceptedInstances {
     pub(crate) fn apply(self, ical: &mut ICalendar) {
         for comp_id in self.0 {
             if let Some(component) = ical.components.get_mut(usize::from(comp_id)) {
-                adopt_intended_status(&mut component.entries);
+                CdoStatus::adopt_intended(&mut component.entries);
             }
         }
     }

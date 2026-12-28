@@ -12,7 +12,11 @@ use registry::{
     },
     types::EnumImpl,
 };
-use std::{borrow::Cow, fmt::Display};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MethodName {
@@ -93,9 +97,149 @@ pub enum MethodFunction {
 }
 
 impl Display for MethodName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str().as_ref())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.obj {
+            MethodObject::Registry(_) => write!(f, "{}/{}", self.obj, self.fnc.as_str()),
+            _ => f.write_str(self.as_static_str()),
+        }
     }
+}
+
+macro_rules! method_names {
+    ($($name:literal => $object:ident, $function:ident;)+) => {
+        impl MethodName {
+            fn as_static_str(&self) -> &'static str {
+                match (self.obj, self.fnc) {
+                    $((MethodObject::$object, MethodFunction::$function) => $name,)+
+                    _ => "error",
+                }
+            }
+
+            fn parse_standard(name: &str) -> Option<Self> {
+                hashify::map!(name.as_bytes(), MethodName,
+                    $($name => MethodName {
+                        obj: MethodObject::$object,
+                        fnc: MethodFunction::$function,
+                    },)+
+                )
+                .copied()
+            }
+        }
+    };
+}
+
+method_names! {
+    "PushSubscription/get" => PushSubscription, Get;
+    "PushSubscription/set" => PushSubscription, Set;
+
+    "Mailbox/get" => Mailbox, Get;
+    "Mailbox/changes" => Mailbox, Changes;
+    "Mailbox/query" => Mailbox, Query;
+    "Mailbox/queryChanges" => Mailbox, QueryChanges;
+    "Mailbox/set" => Mailbox, Set;
+
+    "Thread/get" => Thread, Get;
+    "Thread/changes" => Thread, Changes;
+
+    "Email/get" => Email, Get;
+    "Email/changes" => Email, Changes;
+    "Email/query" => Email, Query;
+    "Email/queryChanges" => Email, QueryChanges;
+    "Email/set" => Email, Set;
+    "Email/copy" => Email, Copy;
+    "Email/import" => Email, Import;
+    "Email/parse" => Email, Parse;
+
+    "SearchSnippet/get" => SearchSnippet, Get;
+
+    "Identity/get" => Identity, Get;
+    "Identity/changes" => Identity, Changes;
+    "Identity/set" => Identity, Set;
+
+    "EmailSubmission/get" => EmailSubmission, Get;
+    "EmailSubmission/changes" => EmailSubmission, Changes;
+    "EmailSubmission/query" => EmailSubmission, Query;
+    "EmailSubmission/queryChanges" => EmailSubmission, QueryChanges;
+    "EmailSubmission/set" => EmailSubmission, Set;
+
+    "VacationResponse/get" => VacationResponse, Get;
+    "VacationResponse/set" => VacationResponse, Set;
+
+    "SieveScript/get" => SieveScript, Get;
+    "SieveScript/set" => SieveScript, Set;
+    "SieveScript/query" => SieveScript, Query;
+    "SieveScript/validate" => SieveScript, Validate;
+
+    "Principal/get" => Principal, Get;
+    "Principal/set" => Principal, Set;
+    "Principal/query" => Principal, Query;
+    "Principal/changes" => Principal, Changes;
+    "Principal/queryChanges" => Principal, QueryChanges;
+    "Principal/getAvailability" => Principal, GetAvailability;
+
+    "Quota/get" => Quota, Get;
+    "Quota/changes" => Quota, Changes;
+    "Quota/query" => Quota, Query;
+    "Quota/queryChanges" => Quota, QueryChanges;
+
+    "Blob/get" => Blob, Get;
+    "Blob/copy" => Blob, Copy;
+    "Blob/lookup" => Blob, Lookup;
+    "Blob/upload" => Blob, Upload;
+
+    "AddressBook/get" => AddressBook, Get;
+    "AddressBook/changes" => AddressBook, Changes;
+    "AddressBook/set" => AddressBook, Set;
+    "AddressBook/query" => AddressBook, Query;
+
+    "ContactCard/get" => ContactCard, Get;
+    "ContactCard/changes" => ContactCard, Changes;
+    "ContactCard/query" => ContactCard, Query;
+    "ContactCard/queryChanges" => ContactCard, QueryChanges;
+    "ContactCard/set" => ContactCard, Set;
+    "ContactCard/copy" => ContactCard, Copy;
+    "ContactCard/parse" => ContactCard, Parse;
+
+    "FileNode/get" => FileNode, Get;
+    "FileNode/changes" => FileNode, Changes;
+    "FileNode/query" => FileNode, Query;
+    "FileNode/queryChanges" => FileNode, QueryChanges;
+    "FileNode/set" => FileNode, Set;
+    "FileNode/copy" => FileNode, Copy;
+
+    "ShareNotification/get" => ShareNotification, Get;
+    "ShareNotification/changes" => ShareNotification, Changes;
+    "ShareNotification/set" => ShareNotification, Set;
+    "ShareNotification/query" => ShareNotification, Query;
+    "ShareNotification/queryChanges" => ShareNotification, QueryChanges;
+
+    "Calendar/get" => Calendar, Get;
+    "Calendar/changes" => Calendar, Changes;
+    "Calendar/set" => Calendar, Set;
+    "Calendar/query" => Calendar, Query;
+
+    "CalendarEvent/get" => CalendarEvent, Get;
+    "CalendarEvent/changes" => CalendarEvent, Changes;
+    "CalendarEvent/query" => CalendarEvent, Query;
+    "CalendarEvent/queryChanges" => CalendarEvent, QueryChanges;
+    "CalendarEvent/set" => CalendarEvent, Set;
+    "CalendarEvent/copy" => CalendarEvent, Copy;
+    "CalendarEvent/parse" => CalendarEvent, Parse;
+
+    "CalendarEventNotification/get" => CalendarEventNotification, Get;
+    "CalendarEventNotification/changes" => CalendarEventNotification, Changes;
+    "CalendarEventNotification/set" => CalendarEventNotification, Set;
+    "CalendarEventNotification/query" => CalendarEventNotification, Query;
+    "CalendarEventNotification/queryChanges" => CalendarEventNotification, QueryChanges;
+
+    "ParticipantIdentity/get" => ParticipantIdentity, Get;
+    "ParticipantIdentity/changes" => ParticipantIdentity, Changes;
+    "ParticipantIdentity/set" => ParticipantIdentity, Set;
+
+    "MDN/send" => Mdn, Send;
+    "MDN/parse" => Mdn, Parse;
+
+    "Core/echo" => Core, Echo;
 }
 
 impl MethodName {
@@ -120,263 +264,14 @@ impl MethodName {
     }
 
     pub fn as_str(&self) -> Cow<'static, str> {
-        match (self.fnc, self.obj) {
-            (MethodFunction::Get, MethodObject::PushSubscription) => "PushSubscription/get",
-            (MethodFunction::Set, MethodObject::PushSubscription) => "PushSubscription/set",
-
-            (MethodFunction::Get, MethodObject::Mailbox) => "Mailbox/get",
-            (MethodFunction::Changes, MethodObject::Mailbox) => "Mailbox/changes",
-            (MethodFunction::Query, MethodObject::Mailbox) => "Mailbox/query",
-            (MethodFunction::QueryChanges, MethodObject::Mailbox) => "Mailbox/queryChanges",
-            (MethodFunction::Set, MethodObject::Mailbox) => "Mailbox/set",
-
-            (MethodFunction::Get, MethodObject::Thread) => "Thread/get",
-            (MethodFunction::Changes, MethodObject::Thread) => "Thread/changes",
-
-            (MethodFunction::Get, MethodObject::Email) => "Email/get",
-            (MethodFunction::Changes, MethodObject::Email) => "Email/changes",
-            (MethodFunction::Query, MethodObject::Email) => "Email/query",
-            (MethodFunction::QueryChanges, MethodObject::Email) => "Email/queryChanges",
-            (MethodFunction::Set, MethodObject::Email) => "Email/set",
-            (MethodFunction::Copy, MethodObject::Email) => "Email/copy",
-            (MethodFunction::Import, MethodObject::Email) => "Email/import",
-            (MethodFunction::Parse, MethodObject::Email) => "Email/parse",
-
-            (MethodFunction::Get, MethodObject::SearchSnippet) => "SearchSnippet/get",
-
-            (MethodFunction::Get, MethodObject::Identity) => "Identity/get",
-            (MethodFunction::Changes, MethodObject::Identity) => "Identity/changes",
-            (MethodFunction::Set, MethodObject::Identity) => "Identity/set",
-
-            (MethodFunction::Get, MethodObject::EmailSubmission) => "EmailSubmission/get",
-            (MethodFunction::Changes, MethodObject::EmailSubmission) => "EmailSubmission/changes",
-            (MethodFunction::Query, MethodObject::EmailSubmission) => "EmailSubmission/query",
-            (MethodFunction::QueryChanges, MethodObject::EmailSubmission) => {
-                "EmailSubmission/queryChanges"
-            }
-            (MethodFunction::Set, MethodObject::EmailSubmission) => "EmailSubmission/set",
-
-            (MethodFunction::Get, MethodObject::VacationResponse) => "VacationResponse/get",
-            (MethodFunction::Set, MethodObject::VacationResponse) => "VacationResponse/set",
-
-            (MethodFunction::Get, MethodObject::SieveScript) => "SieveScript/get",
-            (MethodFunction::Set, MethodObject::SieveScript) => "SieveScript/set",
-            (MethodFunction::Query, MethodObject::SieveScript) => "SieveScript/query",
-            (MethodFunction::Validate, MethodObject::SieveScript) => "SieveScript/validate",
-
-            (MethodFunction::Get, MethodObject::Principal) => "Principal/get",
-            (MethodFunction::Set, MethodObject::Principal) => "Principal/set",
-            (MethodFunction::Query, MethodObject::Principal) => "Principal/query",
-            (MethodFunction::Changes, MethodObject::Principal) => "Principal/changes",
-            (MethodFunction::QueryChanges, MethodObject::Principal) => "Principal/queryChanges",
-            (MethodFunction::GetAvailability, MethodObject::Principal) => {
-                "Principal/getAvailability"
-            }
-
-            (MethodFunction::Get, MethodObject::Quota) => "Quota/get",
-            (MethodFunction::Changes, MethodObject::Quota) => "Quota/changes",
-            (MethodFunction::Query, MethodObject::Quota) => "Quota/query",
-            (MethodFunction::QueryChanges, MethodObject::Quota) => "Quota/queryChanges",
-
-            (MethodFunction::Get, MethodObject::Blob) => "Blob/get",
-            (MethodFunction::Copy, MethodObject::Blob) => "Blob/copy",
-            (MethodFunction::Lookup, MethodObject::Blob) => "Blob/lookup",
-            (MethodFunction::Upload, MethodObject::Blob) => "Blob/upload",
-
-            (MethodFunction::Get, MethodObject::AddressBook) => "AddressBook/get",
-            (MethodFunction::Changes, MethodObject::AddressBook) => "AddressBook/changes",
-            (MethodFunction::Set, MethodObject::AddressBook) => "AddressBook/set",
-            (MethodFunction::Query, MethodObject::AddressBook) => "AddressBook/query",
-
-            (MethodFunction::Get, MethodObject::ContactCard) => "ContactCard/get",
-            (MethodFunction::Changes, MethodObject::ContactCard) => "ContactCard/changes",
-            (MethodFunction::Query, MethodObject::ContactCard) => "ContactCard/query",
-            (MethodFunction::QueryChanges, MethodObject::ContactCard) => "ContactCard/queryChanges",
-            (MethodFunction::Set, MethodObject::ContactCard) => "ContactCard/set",
-            (MethodFunction::Copy, MethodObject::ContactCard) => "ContactCard/copy",
-            (MethodFunction::Parse, MethodObject::ContactCard) => "ContactCard/parse",
-
-            (MethodFunction::Get, MethodObject::FileNode) => "FileNode/get",
-            (MethodFunction::Changes, MethodObject::FileNode) => "FileNode/changes",
-            (MethodFunction::Query, MethodObject::FileNode) => "FileNode/query",
-            (MethodFunction::QueryChanges, MethodObject::FileNode) => "FileNode/queryChanges",
-            (MethodFunction::Set, MethodObject::FileNode) => "FileNode/set",
-            (MethodFunction::Copy, MethodObject::FileNode) => "FileNode/copy",
-
-            (MethodFunction::Get, MethodObject::ShareNotification) => "ShareNotification/get",
-            (MethodFunction::Changes, MethodObject::ShareNotification) => {
-                "ShareNotification/changes"
-            }
-            (MethodFunction::Query, MethodObject::ShareNotification) => "ShareNotification/query",
-            (MethodFunction::QueryChanges, MethodObject::ShareNotification) => {
-                "ShareNotification/queryChanges"
-            }
-            (MethodFunction::Set, MethodObject::ShareNotification) => "ShareNotification/set",
-
-            (MethodFunction::Get, MethodObject::Calendar) => "Calendar/get",
-            (MethodFunction::Changes, MethodObject::Calendar) => "Calendar/changes",
-            (MethodFunction::Set, MethodObject::Calendar) => "Calendar/set",
-            (MethodFunction::Query, MethodObject::Calendar) => "Calendar/query",
-
-            (MethodFunction::Get, MethodObject::CalendarEvent) => "CalendarEvent/get",
-            (MethodFunction::Changes, MethodObject::CalendarEvent) => "CalendarEvent/changes",
-            (MethodFunction::Query, MethodObject::CalendarEvent) => "CalendarEvent/query",
-            (MethodFunction::QueryChanges, MethodObject::CalendarEvent) => {
-                "CalendarEvent/queryChanges"
-            }
-            (MethodFunction::Set, MethodObject::CalendarEvent) => "CalendarEvent/set",
-            (MethodFunction::Copy, MethodObject::CalendarEvent) => "CalendarEvent/copy",
-            (MethodFunction::Parse, MethodObject::CalendarEvent) => "CalendarEvent/parse",
-
-            (MethodFunction::Get, MethodObject::CalendarEventNotification) => {
-                "CalendarEventNotification/get"
-            }
-            (MethodFunction::Changes, MethodObject::CalendarEventNotification) => {
-                "CalendarEventNotification/changes"
-            }
-            (MethodFunction::Query, MethodObject::CalendarEventNotification) => {
-                "CalendarEventNotification/query"
-            }
-            (MethodFunction::QueryChanges, MethodObject::CalendarEventNotification) => {
-                "CalendarEventNotification/queryChanges"
-            }
-            (MethodFunction::Set, MethodObject::CalendarEventNotification) => {
-                "CalendarEventNotification/set"
-            }
-
-            (MethodFunction::Get, MethodObject::ParticipantIdentity) => "ParticipantIdentity/get",
-            (MethodFunction::Changes, MethodObject::ParticipantIdentity) => {
-                "ParticipantIdentity/changes"
-            }
-            (MethodFunction::Set, MethodObject::ParticipantIdentity) => "ParticipantIdentity/set",
-
-            (MethodFunction::Send, MethodObject::Mdn) => "MDN/send",
-            (MethodFunction::Parse, MethodObject::Mdn) => "MDN/parse",
-
-            (MethodFunction::Echo, MethodObject::Core) => "Core/echo",
-            (method, MethodObject::Registry(obj)) => {
-                return Cow::Owned(format!("x:{}/{}", obj.as_str(), method.as_str()));
-            }
-            _ => "error",
+        match self.obj {
+            MethodObject::Registry(_) => Cow::Owned(self.to_string()),
+            _ => Cow::Borrowed(self.as_static_str()),
         }
-        .into()
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        hashify::map!(s.as_bytes(), (MethodObject, MethodFunction),
-            "PushSubscription/get" => (MethodObject::PushSubscription, MethodFunction::Get),
-            "PushSubscription/set" => (MethodObject::PushSubscription, MethodFunction::Set),
-
-            "Mailbox/get" => (MethodObject::Mailbox, MethodFunction::Get),
-            "Mailbox/changes" => (MethodObject::Mailbox, MethodFunction::Changes),
-            "Mailbox/query" => (MethodObject::Mailbox, MethodFunction::Query),
-            "Mailbox/queryChanges" => (MethodObject::Mailbox, MethodFunction::QueryChanges),
-            "Mailbox/set" => (MethodObject::Mailbox, MethodFunction::Set),
-
-            "Thread/get" => (MethodObject::Thread, MethodFunction::Get),
-            "Thread/changes" => (MethodObject::Thread, MethodFunction::Changes),
-
-            "Email/get" => (MethodObject::Email, MethodFunction::Get),
-            "Email/changes" => (MethodObject::Email, MethodFunction::Changes),
-            "Email/query" => (MethodObject::Email, MethodFunction::Query),
-            "Email/queryChanges" => (MethodObject::Email, MethodFunction::QueryChanges),
-            "Email/set" => (MethodObject::Email, MethodFunction::Set),
-            "Email/copy" => (MethodObject::Email, MethodFunction::Copy),
-            "Email/import" => (MethodObject::Email, MethodFunction::Import),
-            "Email/parse" => (MethodObject::Email, MethodFunction::Parse),
-
-            "SearchSnippet/get" => (MethodObject::SearchSnippet, MethodFunction::Get),
-
-            "Identity/get" => (MethodObject::Identity, MethodFunction::Get),
-            "Identity/changes" => (MethodObject::Identity, MethodFunction::Changes),
-            "Identity/set" => (MethodObject::Identity, MethodFunction::Set),
-
-            "EmailSubmission/get" => (MethodObject::EmailSubmission, MethodFunction::Get),
-            "EmailSubmission/changes" => (MethodObject::EmailSubmission, MethodFunction::Changes),
-            "EmailSubmission/query" => (MethodObject::EmailSubmission, MethodFunction::Query),
-            "EmailSubmission/queryChanges" => (MethodObject::EmailSubmission, MethodFunction::QueryChanges),
-            "EmailSubmission/set" => (MethodObject::EmailSubmission, MethodFunction::Set),
-
-            "VacationResponse/get" => (MethodObject::VacationResponse, MethodFunction::Get),
-            "VacationResponse/set" => (MethodObject::VacationResponse, MethodFunction::Set),
-
-            "SieveScript/get" => (MethodObject::SieveScript, MethodFunction::Get),
-            "SieveScript/set" => (MethodObject::SieveScript, MethodFunction::Set),
-            "SieveScript/query" => (MethodObject::SieveScript, MethodFunction::Query),
-            "SieveScript/validate" => (MethodObject::SieveScript, MethodFunction::Validate),
-
-            "Principal/get" => (MethodObject::Principal, MethodFunction::Get),
-            "Principal/set" => (MethodObject::Principal, MethodFunction::Set),
-            "Principal/query" => (MethodObject::Principal, MethodFunction::Query),
-            "Principal/changes" => (MethodObject::Principal, MethodFunction::Changes),
-            "Principal/queryChanges" => (MethodObject::Principal, MethodFunction::QueryChanges),
-            "Principal/getAvailability" => (MethodObject::Principal, MethodFunction::GetAvailability),
-
-            "Quota/get" => (MethodObject::Quota, MethodFunction::Get),
-            "Quota/changes" => (MethodObject::Quota, MethodFunction::Changes),
-            "Quota/query" => (MethodObject::Quota, MethodFunction::Query),
-            "Quota/queryChanges" => (MethodObject::Quota, MethodFunction::QueryChanges),
-
-            "Blob/get" => (MethodObject::Blob, MethodFunction::Get),
-            "Blob/copy" => (MethodObject::Blob, MethodFunction::Copy),
-            "Blob/lookup" => (MethodObject::Blob, MethodFunction::Lookup),
-            "Blob/upload" => (MethodObject::Blob, MethodFunction::Upload),
-
-            "AddressBook/get" => (MethodObject::AddressBook, MethodFunction::Get),
-            "AddressBook/changes" => (MethodObject::AddressBook, MethodFunction::Changes),
-            "AddressBook/set" => (MethodObject::AddressBook, MethodFunction::Set),
-            "AddressBook/query" => (MethodObject::AddressBook, MethodFunction::Query),
-
-            "ContactCard/get" => (MethodObject::ContactCard, MethodFunction::Get),
-            "ContactCard/changes" => (MethodObject::ContactCard, MethodFunction::Changes),
-            "ContactCard/query" => (MethodObject::ContactCard, MethodFunction::Query),
-            "ContactCard/queryChanges" => (MethodObject::ContactCard, MethodFunction::QueryChanges),
-            "ContactCard/set" => (MethodObject::ContactCard, MethodFunction::Set),
-            "ContactCard/copy" => (MethodObject::ContactCard, MethodFunction::Copy),
-            "ContactCard/parse" => (MethodObject::ContactCard, MethodFunction::Parse),
-
-            "FileNode/get" => (MethodObject::FileNode, MethodFunction::Get),
-            "FileNode/changes" => (MethodObject::FileNode, MethodFunction::Changes),
-            "FileNode/query" => (MethodObject::FileNode, MethodFunction::Query),
-            "FileNode/queryChanges" => (MethodObject::FileNode, MethodFunction::QueryChanges),
-            "FileNode/set" => (MethodObject::FileNode, MethodFunction::Set),
-            "FileNode/copy" => (MethodObject::FileNode, MethodFunction::Copy),
-
-            "ShareNotification/get" => (MethodObject::ShareNotification, MethodFunction::Get),
-            "ShareNotification/changes" => (MethodObject::ShareNotification, MethodFunction::Changes),
-            "ShareNotification/set" => (MethodObject::ShareNotification, MethodFunction::Set),
-            "ShareNotification/query" => (MethodObject::ShareNotification, MethodFunction::Query),
-            "ShareNotification/queryChanges" => (MethodObject::ShareNotification, MethodFunction::QueryChanges),
-
-            "Calendar/get" => (MethodObject::Calendar, MethodFunction::Get),
-            "Calendar/changes" => (MethodObject::Calendar, MethodFunction::Changes),
-            "Calendar/set" => (MethodObject::Calendar, MethodFunction::Set),
-            "Calendar/query" => (MethodObject::Calendar, MethodFunction::Query),
-
-            "CalendarEvent/get" => (MethodObject::CalendarEvent, MethodFunction::Get),
-            "CalendarEvent/changes" => (MethodObject::CalendarEvent, MethodFunction::Changes),
-            "CalendarEvent/query" => (MethodObject::CalendarEvent, MethodFunction::Query),
-            "CalendarEvent/queryChanges" => (MethodObject::CalendarEvent, MethodFunction::QueryChanges),
-            "CalendarEvent/set" => (MethodObject::CalendarEvent, MethodFunction::Set),
-            "CalendarEvent/copy" => (MethodObject::CalendarEvent, MethodFunction::Copy),
-            "CalendarEvent/parse" => (MethodObject::CalendarEvent, MethodFunction::Parse),
-
-            "CalendarEventNotification/get" => (MethodObject::CalendarEventNotification, MethodFunction::Get),
-            "CalendarEventNotification/changes" => (MethodObject::CalendarEventNotification, MethodFunction::Changes),
-            "CalendarEventNotification/set" => (MethodObject::CalendarEventNotification, MethodFunction::Set),
-            "CalendarEventNotification/query" => (MethodObject::CalendarEventNotification, MethodFunction::Query),
-            "CalendarEventNotification/queryChanges" => (MethodObject::CalendarEventNotification, MethodFunction::QueryChanges),
-
-            "ParticipantIdentity/get" => (MethodObject::ParticipantIdentity, MethodFunction::Get),
-            "ParticipantIdentity/changes" => (MethodObject::ParticipantIdentity, MethodFunction::Changes),
-            "ParticipantIdentity/set" => (MethodObject::ParticipantIdentity, MethodFunction::Set),
-
-            "MDN/send" => (MethodObject::Mdn, MethodFunction::Send),
-            "MDN/parse" => (MethodObject::Mdn, MethodFunction::Parse),
-
-            "Core/echo" => (MethodObject::Core, MethodFunction::Echo),
-
-        ).copied().or_else(|| {
+        Self::parse_standard(s).or_else(|| {
             let (obj, fnc) = s.strip_prefix("x:")?.split_once('/')?;
             let obj = ObjectType::parse(obj)?;
             let fnc = hashify::map!(fnc.as_bytes(), MethodFunction,
@@ -384,7 +279,8 @@ impl MethodName {
                 "set" => MethodFunction::Set,
                 "query" => MethodFunction::Query,
                 "registrationOptions" => MethodFunction::RegistrationOptions,
-            ).copied()?;
+            )
+            .copied()?;
 
             let flags = obj.flags();
             let offered = match fnc {
@@ -398,17 +294,16 @@ impl MethodName {
                 _ => true,
             };
 
-            if offered {
-                (MethodObject::Registry(obj), fnc).into()
-            } else {
-                None
-            }
-        }).map(|(obj, fnc)| MethodName { obj, fnc })
+            offered.then_some(MethodName {
+                obj: MethodObject::Registry(obj),
+                fnc,
+            })
+        })
     }
 }
 
 impl Display for MethodObject {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             MethodObject::Blob => "Blob",
             MethodObject::EmailSubmission => "EmailSubmission",
@@ -463,10 +358,10 @@ impl MethodFunction {
 }
 
 impl MethodObject {
-    pub fn unwrap_registry(self) -> ObjectType {
+    pub fn registry_object(self) -> trc::Result<ObjectType> {
         match self {
-            MethodObject::Registry(obj) => obj,
-            _ => panic!("Not a registry method object"),
+            MethodObject::Registry(obj) => Ok(obj),
+            _ => Err(trc::JmapEvent::UnknownMethod.into_err()),
         }
     }
 }
@@ -476,7 +371,7 @@ impl<'de> serde::Deserialize<'de> for MethodName {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = <Cow<str>>::deserialize(deserializer)?;
+        let CowStr(value) = CowStr::deserialize(deserializer)?;
 
         MethodName::parse(value.as_ref())
             .ok_or_else(|| serde::de::Error::custom(format!("Invalid method name: {:?}", value)))
@@ -488,6 +383,9 @@ impl serde::Serialize for MethodName {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(self.as_str().as_ref())
+        match self.obj {
+            MethodObject::Registry(_) => serializer.collect_str(self),
+            _ => serializer.serialize_str(self.as_static_str()),
+        }
     }
 }

@@ -8,23 +8,26 @@ use super::{PostgresStore, into_error, is_timeout_error};
 use crate::{
     Deserialize, Fetch, IterateParams, Key, Subspace, ValueKey,
     backend::{
-        ValueColumn,
-        postgres::{
-            ITERATE_CHUNK_SIZE, MIN_ITERATE_CHUNK_SIZE, into_pool_error, pooled::PooledConn,
+        postgres::{into_pool_error, pooled::PooledConn},
+        sql::{
+            ValueColumn,
+            iterate::IterateScan,
+            point_scan::{PointLimits, PointScan},
+            range_scan::{Emitted, RangeAttempt, RangeCallback, RangeScan, RangeStep, Timeout},
         },
-        range_batch::{Bounds, RangeAttempt, RangeCursor, Timeout},
     },
     dispatch::store::point_keys,
-    write::{AnyKey, ChunkPlan, ValueClass, backoff},
+    write::ValueClass,
 };
 use futures::{TryStreamExt, pin_mut};
 use std::fmt::Write;
 use tokio_postgres::{Row, RowStream, types::ToSql};
 
 pub(super) const MAX_POINT_KEYS: usize = 4096;
-const DEGRADED_POINT_KEYS: usize = 512;
-const MIN_POINT_KEYS: usize = 16;
-const MAX_RANGES_PER_STMT: usize = 64;
+const POINT_LIMITS: PointLimits = PointLimits {
+    max: MAX_POINT_KEYS,
+    degraded: 512,
+};
 const BEGIN_READ: &str = "START TRANSACTION ISOLATION LEVEL REPEATABLE READ";
 const COMMIT: &str = "COMMIT";
 const ROLLBACK: &str = "ROLLBACK";
@@ -79,15 +82,10 @@ impl PostgresStore {
         let subspace = params.begin.subspace();
         let stmts = self.sql.get(subspace);
         let column = ValueColumn::new(params.values, subspace);
-        let mut from = params.begin.serialize(0);
-        let mut to = params.end.serialize(0);
-        let mut last_key = Vec::new();
-        let mut resuming = false;
-        let mut plan = ChunkPlan::new(params.fetch);
-        let mut attempt = 0;
+        let mut scan = IterateScan::new(&params);
 
         loop {
-            let limit = plan.limit(resuming);
+            let limit = scan.next_chunk();
             let (statement, bound) = match limit {
                 Some(limit) if limit > 1 => (
                     stmts.iterate_limit(params.ascending, params.values),
@@ -98,9 +96,6 @@ impl PostgresStore {
                     None,
                 ),
             };
-            let mut skip_resumed = resuming;
-            let mut progressed = false;
-            let mut fetched = 0u64;
             let mut timed_out = None;
 
             let result = match conn.prepare_cached(statement).await {
@@ -109,10 +104,10 @@ impl PostgresStore {
                     super::probe::record(super::probe::Statement::Iterate);
                     match &bound {
                         Some(bound) => {
-                            conn.query_raw(&s, [&from as &(dyn ToSql + Sync), &to, bound])
+                            conn.query_raw(&s, [&scan.from as &(dyn ToSql + Sync), &scan.to, bound])
                                 .await
                         }
-                        None => conn.query_raw(&s, &[&from, &to]).await,
+                        None => conn.query_raw(&s, &[&scan.from, &scan.to]).await,
                     }
                 }
                 Err(err) => Err(err),
@@ -137,25 +132,19 @@ impl PostgresStore {
                                     }
                                 };
 
-                                fetched += 1;
                                 #[cfg(stalwart_tests)]
                                 super::probe::row_sent();
-                                if skip_resumed {
-                                    skip_resumed = false;
-                                    if key == last_key.as_slice() {
-                                        continue;
-                                    }
+                                if scan.is_repeated(key) {
+                                    continue;
                                 }
 
-                                if !cb(key, value)? || !plan.consume_row() {
+                                if !cb(key, value)? || !scan.wants_more() {
                                     #[cfg(stalwart_tests)]
                                     super::probe::drain(rows.as_mut()).await;
                                     return Ok(());
                                 }
 
-                                last_key.clear();
-                                last_key.extend_from_slice(key);
-                                progressed = true;
+                                scan.delivered(key);
                             }
                             Ok(None) => break,
                             Err(err) if is_timeout_error(&err) => {
@@ -170,31 +159,8 @@ impl PostgresStore {
                 Err(err) => return Err(into_error(err)),
             }
 
-            if progressed {
-                attempt = 0;
-                match timed_out {
-                    None if limit.is_some_and(|limit| fetched >= u64::from(limit)) => plan.grow(),
-                    None => return Ok(()),
-                    Some(_) => (),
-                }
-                if params.ascending {
-                    from.clone_from(&last_key);
-                } else {
-                    to.clone_from(&last_key);
-                }
-                resuming = true;
-            } else {
-                match timed_out {
-                    Some(err)
-                        if !plan
-                            .degrade(ITERATE_CHUNK_SIZE, MIN_ITERATE_CHUNK_SIZE, &mut attempt)
-                            .await =>
-                    {
-                        return Err(into_error(err));
-                    }
-                    Some(_) => (),
-                    None => return Ok(()),
-                }
+            if !scan.has_next_chunk(timed_out.is_some()).await {
+                return timed_out.map_or(Ok(()), |err| Err(into_error(err)));
             }
         }
     }
@@ -217,11 +183,7 @@ impl PostgresStore {
                 iterate_points(&mut conn, query, &keys, column, &mut cb).await
             }
             None => {
-                let bounds = ranges
-                    .iter()
-                    .map(|params| (params.begin.serialize(0), params.end.serialize(0)))
-                    .collect::<Vec<_>>();
-                self.iterate_ranges(conn, subspace, bounds, column, &mut cb)
+                self.iterate_ranges(conn, subspace, RangeScan::new(&ranges), column, &mut cb)
                     .await
             }
         }
@@ -250,18 +212,6 @@ impl PostgresStore {
     }
 }
 
-type RangeCallback<'y> =
-    &'y mut (dyn for<'x> FnMut(&'x [u8], &'x [u8]) -> trc::Result<bool> + Send + Sync);
-
-enum Emitted {
-    Done,
-    Stopped,
-    TimedOut {
-        error: tokio_postgres::Error,
-        delivered: bool,
-    },
-}
-
 async fn iterate_points(
     conn: &mut PooledConn,
     query: &str,
@@ -269,40 +219,19 @@ async fn iterate_points(
     column: ValueColumn,
     cb: RangeCallback<'_>,
 ) -> trc::Result<()> {
-    let mut pending = keys;
-    let mut last_key = Vec::new();
-    let mut plan = ChunkPlan::new(Fetch::All);
-    let mut attempt = 0;
+    let mut scan = PointScan::new(keys, POINT_LIMITS);
 
     loop {
-        let size = plan
-            .limit(false)
-            .map_or(MAX_POINT_KEYS, |size| size as usize);
-        let before = pending.len();
-        let error = match points_attempt(conn, query, &mut pending, size, column, &mut last_key, cb)
-            .await?
-        {
-            None => return Ok(()),
-            Some(Timeout::Begin(_)) if backoff(&mut attempt).await => continue,
-            Some(Timeout::Begin(error)) => return Err(into_error(error)),
-            Some(Timeout::Statement(error)) => error,
-        };
-        pending = keys_after(pending, &last_key);
-        if pending.is_empty() {
+        let before = scan.pending.len();
+        let Some(timeout) = points_attempt(conn, query, &mut scan, column, cb).await? else {
             return Ok(());
-        } else if pending.len() < before {
-            attempt = 0;
-        } else if !plan
-            .degrade(
-                DEGRADED_POINT_KEYS
-                    .min(pending.len() / 2)
-                    .max(MIN_POINT_KEYS),
-                MIN_POINT_KEYS,
-                &mut attempt,
-            )
+        };
+        if !scan
+            .is_retryable(before, timeout)
             .await
+            .map_err(into_error)?
         {
-            return Err(into_error(error));
+            return Ok(());
         }
     }
 }
@@ -310,23 +239,22 @@ async fn iterate_points(
 async fn points_attempt(
     conn: &mut PooledConn,
     query: &str,
-    pending: &mut &[Vec<u8>],
-    size: usize,
+    scan: &mut PointScan<'_>,
     column: ValueColumn,
-    last_key: &mut Vec<u8>,
     cb: RangeCallback<'_>,
 ) -> trc::Result<Option<Timeout<tokio_postgres::Error>>> {
-    if pending.len() <= size {
+    let size = scan.keys_per_statement();
+    if scan.pending.len() <= size {
         let rows = match conn.prepare_cached(query).await {
             Ok(statement) => {
                 #[cfg(stalwart_tests)]
                 super::probe::record(super::probe::Statement::Iterate);
-                conn.query_raw(&statement, [pending as &(dyn ToSql + Sync)])
+                conn.query_raw(&statement, [&scan.pending as &(dyn ToSql + Sync)])
                     .await
             }
             Err(error) => Err(error),
         };
-        return match emit(rows, column, false, last_key, cb).await? {
+        return match emit(rows, column, false, &mut scan.last_key, cb).await? {
             Emitted::Done | Emitted::Stopped => Ok(None),
             Emitted::TimedOut { error, .. } => Ok(Some(Timeout::Statement(error))),
         };
@@ -344,15 +272,15 @@ async fn points_attempt(
         }
         Err(error) => return Err(into_error(error)),
     };
-    while !pending.is_empty() {
-        let (chunk, rest) = pending.split_at(pending.len().min(size));
+    while !scan.pending.is_empty() {
+        let (chunk, rest) = scan.pending.split_at(scan.pending.len().min(size));
         #[cfg(stalwart_tests)]
         super::probe::record(super::probe::Statement::Iterate);
         let rows = conn
             .query_raw(&statement, [&chunk as &(dyn ToSql + Sync)])
             .await;
-        match emit(rows, column, false, last_key, cb).await? {
-            Emitted::Done => *pending = rest,
+        match emit(rows, column, false, &mut scan.last_key, cb).await? {
+            Emitted::Done => scan.pending = rest,
             Emitted::Stopped => return Ok(None),
             Emitted::TimedOut { error, .. } => {
                 let ended = conn.batch_execute(ROLLBACK).await;
@@ -371,44 +299,20 @@ impl PostgresStore {
         &self,
         mut conn: PooledConn,
         subspace: Subspace,
-        mut bounds: Vec<Bounds>,
+        mut scan: RangeScan,
         column: ValueColumn,
         cb: RangeCallback<'_>,
     ) -> trc::Result<()> {
         let table = subspace.name();
-        let mut cursor = RangeCursor::default();
-        let mut per_statement = MAX_RANGES_PER_STMT;
-        let mut attempt = 0;
 
         loop {
-            match ranges_attempt(
-                &mut conn,
-                table,
-                &mut bounds,
-                &mut cursor,
-                per_statement,
-                column,
-                cb,
-            )
-            .await?
-            {
-                RangeAttempt::Finished => return Ok(()),
-                RangeAttempt::BeginTimedOut(error) => {
-                    if !backoff(&mut attempt).await {
-                        return Err(error);
-                    }
-                }
-                RangeAttempt::TimedOut { delivered: true } => attempt = 0,
-                RangeAttempt::TimedOut { delivered: false } => {
-                    match cursor.halve(per_statement, bounds.len()) {
-                        Some(size) => per_statement = size,
-                        None => {
-                            drop(conn);
-                            return self
-                                .iterate_each(subspace, &bounds, &cursor, column, cb)
-                                .await;
-                        }
-                    }
+            let attempt = ranges_attempt(&mut conn, table, &mut scan, column, cb).await?;
+            match scan.next_step(attempt).await? {
+                RangeStep::Finished => return Ok(()),
+                RangeStep::Retry => {}
+                RangeStep::IterateEach => {
+                    drop(conn);
+                    return self.iterate_each(subspace, &scan, column, cb).await;
                 }
             }
         }
@@ -417,24 +321,12 @@ impl PostgresStore {
     async fn iterate_each(
         &self,
         subspace: Subspace,
-        bounds: &[Bounds],
-        cursor: &RangeCursor,
+        scan: &RangeScan,
         column: ValueColumn,
         cb: RangeCallback<'_>,
     ) -> trc::Result<()> {
         let mut stopped = false;
-        for (begin, end) in cursor.remaining(bounds) {
-            let params = IterateParams::new(
-                AnyKey {
-                    subspace,
-                    key: begin,
-                },
-                AnyKey {
-                    subspace,
-                    key: end.to_vec(),
-                },
-            )
-            .set_values(column.is_selected());
+        for params in scan.remaining(subspace, column) {
             self.iterate(params, |key, value| {
                 let more = cb(key, value)?;
                 stopped = !more;
@@ -467,17 +359,14 @@ fn range_query(table: &str, values: bool, count: usize) -> String {
 async fn ranges_attempt(
     conn: &mut PooledConn,
     table: &str,
-    bounds: &mut [Bounds],
-    cursor: &mut RangeCursor,
-    size: usize,
+    scan: &mut RangeScan,
     column: ValueColumn,
     cb: RangeCallback<'_>,
 ) -> trc::Result<RangeAttempt> {
-    let total = bounds.len();
-    if cursor.start >= total {
+    if scan.is_finished() {
         return Ok(RangeAttempt::Finished);
-    } else if total - cursor.start <= size {
-        let chunk = bounds.get(cursor.start..).unwrap_or_default();
+    } else if scan.is_single_statement() {
+        let chunk = scan.chunk();
         let rows = async {
             let s = conn
                 .prepare_cached(&range_query(table, column.is_selected(), chunk.len()))
@@ -495,14 +384,17 @@ async fn ranges_attempt(
         }
         .await;
         return Ok(
-            match emit(rows, column, cursor.resumed, &mut cursor.last_key, cb).await? {
+            match emit(
+                rows,
+                column,
+                scan.cursor.resumed,
+                &mut scan.cursor.last_key,
+                cb,
+            )
+            .await?
+            {
                 Emitted::Done | Emitted::Stopped => RangeAttempt::Finished,
-                Emitted::TimedOut { delivered, .. } => {
-                    if delivered {
-                        cursor.advance(bounds, total);
-                    }
-                    RangeAttempt::TimedOut { delivered }
-                }
+                Emitted::TimedOut { delivered, .. } => scan.chunk_timed_out(delivered),
             },
         );
     }
@@ -510,9 +402,8 @@ async fn ranges_attempt(
     if let Err(error) = begin_read(conn).await? {
         return Ok(RangeAttempt::BeginTimedOut(into_error(error)));
     }
-    while cursor.start < total {
-        let end = (cursor.start + size).min(total);
-        let chunk = bounds.get(cursor.start..end).unwrap_or_default();
+    while !scan.is_finished() {
+        let chunk = scan.chunk();
         let rows = async {
             let s = conn
                 .prepare_cached(&range_query(table, column.is_selected(), chunk.len()))
@@ -529,19 +420,22 @@ async fn ranges_attempt(
             .await
         }
         .await;
-        match emit(rows, column, cursor.resumed, &mut cursor.last_key, cb).await? {
-            Emitted::Done => {
-                cursor.start = end;
-                cursor.resumed = false;
-            }
+        match emit(
+            rows,
+            column,
+            scan.cursor.resumed,
+            &mut scan.cursor.last_key,
+            cb,
+        )
+        .await?
+        {
+            Emitted::Done => scan.chunk_done(),
             Emitted::Stopped => return Ok(RangeAttempt::Finished),
             Emitted::TimedOut { delivered, .. } => {
-                if delivered {
-                    cursor.advance(bounds, end);
-                }
+                let timed_out = scan.chunk_timed_out(delivered);
                 let ended = conn.batch_execute(ROLLBACK).await;
                 conn.end_transaction(ended)?;
-                return Ok(RangeAttempt::TimedOut { delivered });
+                return Ok(timed_out);
             }
         }
     }
@@ -579,7 +473,7 @@ async fn emit(
     resumed: bool,
     last_key: &mut Vec<u8>,
     cb: RangeCallback<'_>,
-) -> trc::Result<Emitted> {
+) -> trc::Result<Emitted<tokio_postgres::Error>> {
     let rows = match rows {
         Ok(rows) => rows,
         Err(error) if is_timeout_error(&error) => {
@@ -641,9 +535,4 @@ fn read_counter(row: &Row) -> trc::Result<[u8; 8]> {
     row.try_get::<_, i64>(1)
         .map(i64::to_le_bytes)
         .map_err(into_error)
-}
-
-fn keys_after<'x>(keys: &'x [Vec<u8>], last_key: &[u8]) -> &'x [Vec<u8>] {
-    keys.split_at(keys.partition_point(|key| key.as_slice() <= last_key))
-        .1
 }

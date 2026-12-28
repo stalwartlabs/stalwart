@@ -10,13 +10,16 @@ use crate::{
     objects::Loaded,
     schedule::{
         OpenSchedule, date_of, days_of, intersect_intervals, local_day, local_seconds_of_day,
-        local_timestamp, merge_intervals, resolve_tz, weekday_of,
+        local_timestamp, merge_intervals, weekday_of,
     },
     slots::SlotRules,
 };
 use ahash::AHashMap;
 use calcard::common::timezone::Tz;
-use groupware::calendar::working_hours::WorkingHoursHandler;
+use groupware::calendar::{
+    booking::SESSION_UID_PREFIX,
+    working_hours::{ResolveTz, WorkingHoursHandler},
+};
 use registry::{
     schema::{
         enums::{
@@ -245,7 +248,7 @@ impl Scheduler<'_> {
             .or(participants.first())
         {
             Some(participant) => participant.schedule.tz(),
-            None => resolve_tz(owner_tz.get(self).await?),
+            None => owner_tz.get(self).await?.resolve_tz(),
         };
         let max_seats = self.max_seats(page);
 
@@ -323,7 +326,7 @@ impl Scheduler<'_> {
                 .participant_schedule(profile, page, member.kind, member.account_id, &mut owner_tz)
                 .await
                 .map(|schedule| schedule.tz()),
-            None => owner_tz.get(self).await.map(resolve_tz),
+            None => owner_tz.get(self).await.map(ResolveTz::resolve_tz),
         }
     }
 
@@ -453,7 +456,7 @@ impl Scheduler<'_> {
                 } else {
                     self.host_time_zone(account_id, owner_tz).await?
                 };
-                let tz = resolve_tz(tz);
+                let tz = tz.resolve_tz();
                 Ok(if named {
                     OpenSchedule::closed(tz)
                 } else {
@@ -1228,7 +1231,7 @@ fn status_blocks(status: BookingStatus, created_at: i64, code_expiry: i64, now: 
 }
 
 pub(crate) fn session_uid_prefix(page_id: Id) -> String {
-    format!("stalwart-booking-g{}-", page_id.id())
+    format!("{SESSION_UID_PREFIX}{}-", page_id.id())
 }
 
 fn exceeds(days: &[i32], from: i32, to: i32, cap: Option<u64>) -> bool {

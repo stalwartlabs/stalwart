@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::text::{ConstNeedle, IgnoreCaseNeedle, lowercase};
+use crate::text::{ConstNeedle, IgnoreCaseNeedle, casefold, lowercase, simple_casefold};
 use ahash::{AHashMap, AHashSet};
-use serde::Deserialize;
-use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchType {
@@ -21,8 +19,15 @@ pub enum MatchType {
 #[derive(Debug, Clone)]
 pub struct GlobPattern {
     pattern: Vec<PatternChar>,
-    to_lower: bool,
+    case: PatternCase,
     literal: Option<Box<Literal>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatternCase {
+    Sensitive,
+    Lower,
+    Folded,
 }
 
 #[derive(Debug, Clone)]
@@ -76,10 +81,58 @@ impl GlobPattern {
             }
         }
 
+        GlobPattern::new(
+            chars,
+            if to_lower {
+                PatternCase::Lower
+            } else {
+                PatternCase::Sensitive
+            },
+        )
+    }
+
+    pub fn wildcards(pattern: &str) -> Self {
+        let mut chars = Vec::with_capacity(pattern.len());
+        for char in casefold(pattern).chars() {
+            match char {
+                '*' => {
+                    if let Some(PatternChar::WildcardMany { num, .. }) = chars.last_mut() {
+                        *num += 1;
+                    } else {
+                        chars.push(PatternChar::WildcardMany {
+                            num: 1,
+                            match_pos: 0,
+                        });
+                    }
+                }
+                '?' => chars.push(PatternChar::WildcardSingle { match_pos: 0 }),
+                char => chars.push(PatternChar::Char { char, match_pos: 0 }),
+            }
+        }
+        GlobPattern::new(chars, PatternCase::Folded)
+    }
+
+    pub fn containing(text: &str) -> Self {
+        const ANY: PatternChar = PatternChar::WildcardMany {
+            num: 1,
+            match_pos: 0,
+        };
+        let text = casefold(text);
+        let mut chars = Vec::with_capacity(text.len() + 2);
+        chars.push(ANY);
+        chars.extend(
+            text.chars()
+                .map(|char| PatternChar::Char { char, match_pos: 0 }),
+        );
+        chars.push(ANY);
+        GlobPattern::new(chars, PatternCase::Folded)
+    }
+
+    fn new(pattern: Vec<PatternChar>, case: PatternCase) -> Self {
         GlobPattern {
-            literal: Literal::classify(&chars, to_lower).map(Box::new),
-            pattern: chars,
-            to_lower,
+            literal: Literal::classify(&pattern, case).map(Box::new),
+            pattern,
+            case,
         }
     }
 
@@ -114,13 +167,31 @@ impl GlobPattern {
     }
 
     pub fn matches(&self, value: &str) -> bool {
+        if self.case == PatternCase::Folded && !value.is_ascii() {
+            let folded = casefold(value);
+            return match self.literal.as_deref() {
+                Some(Literal::Contains(needle)) => needle.contains(&folded),
+                Some(Literal::ContainsIgnoreCase(needle)) => needle.contains(&folded),
+                None => {
+                    self.matches_chars(&folded, identity)
+                        || (self.has_single_wildcard()
+                            && self.matches_chars(value, simple_casefold))
+                }
+            };
+        }
         match self.literal.as_deref() {
             Some(Literal::Contains(needle)) => needle.contains(value),
             Some(Literal::ContainsIgnoreCase(needle)) => needle.contains(value),
-            None if !self.to_lower => self.matches_chars(value, identity),
+            None if self.case == PatternCase::Sensitive => self.matches_chars(value, identity),
             None if value.is_ascii() => self.matches_chars(value, char::to_ascii_lowercase),
             None => self.matches_chars(&lowercase(value), identity),
         }
+    }
+
+    fn has_single_wildcard(&self) -> bool {
+        self.pattern
+            .iter()
+            .any(|char| matches!(char, PatternChar::WildcardSingle { .. }))
     }
 
     // Credits: Algorithm ported from https://research.swtch.com/glob
@@ -167,7 +238,7 @@ impl GlobPattern {
 }
 
 impl Literal {
-    fn classify(pattern: &[PatternChar], to_lower: bool) -> Option<Self> {
+    fn classify(pattern: &[PatternChar], case: PatternCase) -> Option<Self> {
         let [
             PatternChar::WildcardMany { .. },
             middle @ ..,
@@ -183,10 +254,10 @@ impl Literal {
                 _ => None,
             })
             .collect::<Option<String>>()?;
-        if !to_lower {
-            Some(Literal::Contains(ConstNeedle::new(&literal)))
-        } else if literal.is_ascii() {
+        if case != PatternCase::Sensitive && literal.is_ascii() {
             Some(Literal::ContainsIgnoreCase(IgnoreCaseNeedle::new(&literal)))
+        } else if case != PatternCase::Lower {
+            Some(Literal::Contains(ConstNeedle::new(&literal)))
         } else {
             None
         }
@@ -195,7 +266,7 @@ impl Literal {
 
 impl PartialEq for GlobPattern {
     fn eq(&self, other: &Self) -> bool {
-        self.pattern == other.pattern && self.to_lower == other.to_lower
+        self.pattern == other.pattern && self.case == other.case
     }
 }
 
@@ -303,18 +374,6 @@ impl MatchType {
             MatchType::Matches(pattern) => pattern.matches(value),
             MatchType::All => true,
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for GlobPattern {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Ok(GlobPattern::compile(
-            <Cow<&str>>::deserialize(deserializer)?.as_ref(),
-            true,
-        ))
     }
 }
 

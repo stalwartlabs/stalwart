@@ -42,7 +42,7 @@ struct AccountScope {
 }
 
 impl AccountScope {
-    fn of(scopes: &mut SmallVec<[AccountScope; 2]>, account_id: u32) -> &mut Self {
+    fn of(scopes: &mut SmallVec<AccountScope, 2>, account_id: u32) -> &mut Self {
         let index = match scopes
             .iter()
             .position(|scope| scope.account_id == account_id)
@@ -105,7 +105,7 @@ impl EasGetItemEstimate for Server {
         }
 
         let mut responses = Vec::with_capacity(request.collections.len());
-        let mut scopes: SmallVec<[AccountScope; 2]> = SmallVec::new();
+        let mut scopes: SmallVec<AccountScope, 2> = SmallVec::new();
         for collection in &request.collections {
             let collection_id = collection.collection_id.as_ref();
             let resolved = ctx

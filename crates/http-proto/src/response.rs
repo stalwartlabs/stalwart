@@ -15,6 +15,7 @@ use hyper::{
     header::{self, HeaderName, HeaderValue},
 };
 use serde_json::json;
+use std::io;
 
 use crate::{
     DownloadResponse, HtmlResponse, HttpResponse, HttpResponseBody, JsonProblemResponse,
@@ -140,7 +141,7 @@ impl HttpResponse {
 
     pub fn with_stream_body(
         mut self,
-        stream: http_body_util::combinators::BoxBody<hyper::body::Bytes, hyper::Error>,
+        stream: http_body_util::combinators::BoxBody<hyper::body::Bytes, io::Error>,
     ) -> Self {
         self.body = HttpResponseBody::Stream(stream);
         self
@@ -239,7 +240,7 @@ impl HttpResponse {
         }
     }
 
-    pub fn build(self) -> hyper::Response<BoxBody<Bytes, hyper::Error>> {
+    pub fn build(self) -> hyper::Response<BoxBody<Bytes, io::Error>> {
         let status = self.status;
         match self.body {
             HttpResponseBody::Text(body) => self.builder.body(
@@ -304,7 +305,7 @@ impl HttpResponse {
 fn build_failed(
     status: StatusCode,
     err: hyper::http::Error,
-) -> hyper::Response<BoxBody<Bytes, hyper::Error>> {
+) -> hyper::Response<BoxBody<Bytes, io::Error>> {
     trc::event!(
         Http(trc::HttpEvent::Error),
         Details = "Failed to build HTTP response",

@@ -56,30 +56,21 @@ pub(crate) async fn check_dnsbl(
     scope: Element,
     location: Location,
 ) {
-    let (mut checks, max_checks) = match scope {
-        Element::Email => (
-            ctx.result.rbl_email_checks,
-            server.core.spam.dnsbl.max_email_checks,
-        ),
-        Element::Ip => (
-            ctx.result.rbl_ip_checks,
-            server.core.spam.dnsbl.max_ip_checks,
-        ),
-        Element::Url => (
-            ctx.result.rbl_url_checks,
-            server.core.spam.dnsbl.max_url_checks,
-        ),
-        Element::Domain => (
-            ctx.result.rbl_domain_checks,
-            server.core.spam.dnsbl.max_domain_checks,
-        ),
+    let dnsbls = &server.core.spam.dnsbl;
+    let (mut checks, dnsbls) = match scope {
+        Element::Email => (ctx.result.rbl_email_checks, &dnsbls.email),
+        Element::Ip => (ctx.result.rbl_ip_checks, &dnsbls.ip),
+        Element::Url => (ctx.result.rbl_url_checks, &dnsbls.url),
+        Element::Domain => (ctx.result.rbl_domain_checks, &dnsbls.domain),
         Element::Header | Element::Body | Element::Any => unreachable!(),
     };
+    if dnsbls.max_checks == 0 || checks > dnsbls.max_checks {
+        return;
+    }
 
     let mut arena = std::mem::take(ctx.arena.get_mut());
-    for dnsbl in &server.core.spam.dnsbl.servers {
-        if dnsbl.scope == scope
-            && checks < max_checks
+    for dnsbl in &dnsbls.servers {
+        if checks <= dnsbls.max_checks
             && let Some(codes) = dnsbl_codes(
                 server,
                 dnsbl,
@@ -91,6 +82,7 @@ pub(crate) async fn check_dnsbl(
                     location,
                 ),
                 scope,
+                dnsbls.max_checks,
                 &mut checks,
                 &mut arena,
             )
@@ -118,12 +110,27 @@ pub(crate) async fn check_dnsbl(
     }
     *ctx.arena.get_mut() = arena;
 
-    match scope {
-        Element::Email => ctx.result.rbl_email_checks = checks,
-        Element::Ip => ctx.result.rbl_ip_checks = checks,
-        Element::Url => ctx.result.rbl_url_checks = checks,
-        Element::Domain => ctx.result.rbl_domain_checks = checks,
+    let limit_tag = match scope {
+        Element::Email => {
+            ctx.result.rbl_email_checks = checks;
+            "DNSBL_EMAIL_LIMIT_EXCEEDED"
+        }
+        Element::Ip => {
+            ctx.result.rbl_ip_checks = checks;
+            "DNSBL_IP_LIMIT_EXCEEDED"
+        }
+        Element::Url => {
+            ctx.result.rbl_url_checks = checks;
+            "DNSBL_URL_LIMIT_EXCEEDED"
+        }
+        Element::Domain => {
+            ctx.result.rbl_domain_checks = checks;
+            "DNSBL_DOMAIN_LIMIT_EXCEEDED"
+        }
         Element::Header | Element::Body | Element::Any => unreachable!(),
+    };
+    if checks > dnsbls.max_checks {
+        ctx.result.add_tag(limit_tag);
     }
 }
 
@@ -132,10 +139,10 @@ async fn dnsbl_codes(
     config: &DnsBlServer,
     resolver: SpamFilterResolver<'_, impl ResolveVariable>,
     element: Element,
+    max_checks: usize,
     checks: &mut usize,
     arena: &mut Bump,
 ) -> Option<Arc<[IpResolver]>> {
-    let time = Instant::now();
     let span_id = resolver.input.span_id;
     let spam_lookup = &server.inner.cache.spam_lookup;
     let zone = server
@@ -152,8 +159,13 @@ async fn dnsbl_codes(
     let zone = match zone {
         Zone::Cached(SpamLookup::Dnsbl(codes)) => return Some(codes),
         Zone::Cached(_) => return None,
+        Zone::Lookup(_) if *checks >= max_checks => {
+            *checks += 1;
+            return None;
+        }
         Zone::Lookup(zone) => zone,
     };
+    let time = Instant::now();
 
     #[cfg(stalwart_tests)]
     {

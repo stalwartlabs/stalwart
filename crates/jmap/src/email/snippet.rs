@@ -17,7 +17,7 @@ use email::{
     },
     message::{
         messagedata::{EmailMessageData, MetadataForm},
-        metadata::{PartKind, PartSource},
+        metadata::{ArchivedMessageMetadata, PartKind, PartSource, RawMessage},
     },
 };
 use jmap_proto::{
@@ -46,86 +46,23 @@ pub trait EmailSearchSnippet: Sync + Send {
     ) -> impl Future<Output = trc::Result<GetSearchSnippetResponse>> + Send;
 }
 
+struct SnippetTerms {
+    terms: Vec<String>,
+    language: Language,
+    is_exact: bool,
+}
+
+trait MatchingPart {
+    fn matching_part(&self, raw: RawMessage<'_>, terms: &SnippetTerms) -> Option<String>;
+}
+
 impl EmailSearchSnippet for Server {
     async fn email_search_snippet(
         &self,
         request: GetSearchSnippetRequest,
         access_token: &AccessToken,
     ) -> trc::Result<GetSearchSnippetResponse> {
-        let mut filter_stack = vec![];
-        let mut include_term = true;
-        let mut terms = vec![];
-        let mut seen = CheekyHashSet::default();
-        let mut planned = 0usize;
-        let mut conditions = 0usize;
-        let mut is_exact = false;
-        let mut language = self.core.email.default_language;
-
-        for cond in request.filter {
-            match cond {
-                Filter::Property(cond) => {
-                    if let EmailFilter::Text(text)
-                    | EmailFilter::Subject(text)
-                    | EmailFilter::Body(text) = cond
-                        && include_term
-                    {
-                        conditions += 1;
-                        if conditions > MAX_QUERY_LEAVES {
-                            return Err(too_many_terms());
-                        }
-                        let (text, language_) =
-                            Language::detect(text, self.core.email.default_language);
-                        language = language_;
-                        if (text.starts_with('"') && text.ends_with('"'))
-                            || (text.starts_with('\'') && text.ends_with('\''))
-                        {
-                            let before = terms.len();
-                            terms.extend(
-                                language
-                                    .tokenize_text(&text, MAX_TOKEN_LENGTH)
-                                    .take(MAX_PLANNED_TOKENS)
-                                    .map(|token| token.word.into_owned()),
-                            );
-                            planned += terms.len() - before;
-                            is_exact = true;
-                        } else {
-                            let mut condition_words = 0;
-                            for token in Stemmer::new(&text, language, MAX_TOKEN_LENGTH) {
-                                if !seen.insert(CheekyHash::new(token.word.as_bytes())) {
-                                    continue;
-                                }
-                                terms.push(token.word.into_owned());
-                                if let Some(stemmed_word) = token.stemmed_word
-                                    && seen.insert(CheekyHash::new(stemmed_word.as_bytes()))
-                                {
-                                    terms.push(stemmed_word.into_owned());
-                                }
-                                condition_words += 1;
-                                if condition_words == MAX_PLANNED_TOKENS {
-                                    break;
-                                }
-                            }
-                            planned += condition_words;
-                        }
-                        if planned > MAX_QUERY_PLANNED_TOKENS {
-                            return Err(too_many_terms());
-                        }
-                    }
-                }
-                Filter::And | Filter::Or => {
-                    filter_stack.push(cond);
-                }
-                Filter::Not => {
-                    filter_stack.push(cond);
-                    include_term = !include_term;
-                }
-                Filter::Close => {
-                    if matches!(filter_stack.pop(), Some(Filter::Not)) {
-                        include_term = !include_term;
-                    }
-                }
-            }
-        }
+        let terms = SnippetTerms::parse(request.filter, self.core.email.default_language)?;
         let email_ids = request.email_ids.unwrap();
         if email_ids.len() > self.core.jmap.snippet_max_results {
             return Err(trc::JmapEvent::RequestTooLarge.into_err());
@@ -206,16 +143,12 @@ impl EmailSearchSnippet for Server {
                         Lookup::Skip => continue,
                     };
                     let metadata = structure.unarchive().caused_by(trc::location!())?;
-                    let root = metadata.root();
 
-                    // Add subject snippet
-                    if let Some(subject) = root
+                    snippet.subject = metadata
+                        .root()
                         .envelope()
                         .subject()
-                        .and_then(|subject| generate_snippet(subject, &terms, language, is_exact))
-                    {
-                        snippet.subject = subject.into();
-                    }
+                        .and_then(|subject| terms.snippet(subject));
 
                     // Download message
                     let blob_hash = metadata.blob_hash();
@@ -237,40 +170,7 @@ impl EmailSearchSnippet for Server {
                         continue;
                     };
                     let raw = metadata.raw_message(None, &raw_body);
-                    let source = PartSource::Raw(raw);
-
-                    // Find a matching part
-                    'outer: for part in root.parts() {
-                        match part.kind() {
-                            PartKind::Text | PartKind::Html => {
-                                if let Some(body) = part.plain_text(&source).and_then(|text| {
-                                    generate_snippet(&text, &terms, language, is_exact)
-                                }) {
-                                    snippet.preview = body.into();
-                                    break;
-                                }
-                            }
-                            PartKind::Message => {
-                                let Some(nested) = part.nested() else {
-                                    continue;
-                                };
-                                let Some(nested_source) = metadata.source(nested, raw) else {
-                                    continue;
-                                };
-                                for part in nested.parts().filter(|part| part.is_text()) {
-                                    if let Some(body) =
-                                        part.plain_text(&nested_source).and_then(|text| {
-                                            generate_snippet(&text, &terms, language, is_exact)
-                                        })
-                                    {
-                                        snippet.preview = body.into();
-                                        break 'outer;
-                                    }
-                                }
-                            }
-                            _ => (),
-                        }
-                    }
+                    snippet.preview = metadata.matching_part(raw, &terms);
 
                     response.list.push(snippet);
                 }
@@ -289,9 +189,123 @@ impl EmailSearchSnippet for Server {
     }
 }
 
-#[cold]
-fn too_many_terms() -> trc::Error {
-    trc::LimitEvent::SizeRequest
-        .into_err()
-        .details("Too many search terms in one query")
+impl SnippetTerms {
+    fn parse(filters: Vec<Filter<EmailFilter>>, default_language: Language) -> trc::Result<Self> {
+        let mut terms = SnippetTerms {
+            terms: Vec::new(),
+            language: default_language,
+            is_exact: false,
+        };
+        let mut filter_stack = Vec::new();
+        let mut include_term = true;
+        let mut seen = CheekyHashSet::default();
+        let mut planned = 0usize;
+        let mut conditions = 0usize;
+
+        for filter in filters {
+            match filter {
+                Filter::Property(
+                    EmailFilter::Text(text) | EmailFilter::Subject(text) | EmailFilter::Body(text),
+                ) if include_term => {
+                    conditions += 1;
+                    if conditions > MAX_QUERY_LEAVES {
+                        return Err(SnippetTerms::too_many());
+                    }
+                    let (text, language) = Language::detect(text, default_language);
+                    terms.language = language;
+                    planned += if (text.starts_with('"') && text.ends_with('"'))
+                        || (text.starts_with('\'') && text.ends_with('\''))
+                    {
+                        terms.add_exact(&text)
+                    } else {
+                        terms.add_stemmed(&text, &mut seen)
+                    };
+                    if planned > MAX_QUERY_PLANNED_TOKENS {
+                        return Err(SnippetTerms::too_many());
+                    }
+                }
+                Filter::Property(_) => {}
+                Filter::And | Filter::Or => filter_stack.push(filter),
+                Filter::Not => {
+                    filter_stack.push(filter);
+                    include_term = !include_term;
+                }
+                Filter::Close => {
+                    if matches!(filter_stack.pop(), Some(Filter::Not)) {
+                        include_term = !include_term;
+                    }
+                }
+            }
+        }
+
+        Ok(terms)
+    }
+
+    fn add_exact(&mut self, text: &str) -> usize {
+        let before = self.terms.len();
+        self.terms.extend(
+            self.language
+                .tokenize_text(text, MAX_TOKEN_LENGTH)
+                .take(MAX_PLANNED_TOKENS)
+                .map(|token| token.word.into_owned()),
+        );
+        self.is_exact = true;
+        self.terms.len() - before
+    }
+
+    fn add_stemmed(&mut self, text: &str, seen: &mut CheekyHashSet) -> usize {
+        let mut words = 0;
+        for token in Stemmer::new(text, self.language, MAX_TOKEN_LENGTH) {
+            if !seen.insert(CheekyHash::new(token.word.as_bytes())) {
+                continue;
+            }
+            self.terms.push(token.word.into_owned());
+            if let Some(stemmed_word) = token.stemmed_word
+                && seen.insert(CheekyHash::new(stemmed_word.as_bytes()))
+            {
+                self.terms.push(stemmed_word.into_owned());
+            }
+            words += 1;
+            if words == MAX_PLANNED_TOKENS {
+                break;
+            }
+        }
+        words
+    }
+
+    fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    fn snippet(&self, text: &str) -> Option<String> {
+        generate_snippet(text, &self.terms, self.language, self.is_exact)
+    }
+
+    #[cold]
+    fn too_many() -> trc::Error {
+        trc::LimitEvent::SizeRequest
+            .into_err()
+            .details("Too many search terms in one query")
+    }
+}
+
+impl MatchingPart for ArchivedMessageMetadata {
+    fn matching_part(&self, raw: RawMessage<'_>, terms: &SnippetTerms) -> Option<String> {
+        let source = PartSource::Raw(raw);
+        self.root().parts().find_map(|part| match part.kind() {
+            PartKind::Text | PartKind::Html => part
+                .plain_text(&source)
+                .and_then(|text| terms.snippet(&text)),
+            PartKind::Message => {
+                let nested = part.nested()?;
+                let source = self.source(nested, raw)?;
+                nested
+                    .parts()
+                    .filter(|part| part.is_text())
+                    .filter_map(|part| part.plain_text(&source))
+                    .find_map(|text| terms.snippet(&text))
+            }
+            _ => None,
+        })
+    }
 }

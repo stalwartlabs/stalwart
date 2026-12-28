@@ -6,8 +6,8 @@
 
 use crate::{
     common::jsprop::{
-        ordered::SCAN_LIMIT,
-        patch::{PatchIndex, pointer_key},
+        ordered::MEMBER_SCAN_LIMIT,
+        patch::{PatchIndex, PointerItemExt},
     },
     jscalendar::{JSCalendarId, JSCalendarProperty, JSCalendarType, JSCalendarValue, Uuid5},
 };
@@ -280,13 +280,13 @@ impl<I: JSCalendarId, B: JSCalendarId> JSCalendarValueExt<I>
         if obj.iter().any(|(key, _)| key.matches_pointer_item(last)) {
             return;
         }
-        if let Some(key) = pointer_key(last) {
+        if let Some(key) = last.member_key() {
             obj.insert_unchecked(key, patch);
         }
     }
 
     fn apply_jsprops(&mut self, patches: Vec<(JsonPointer<JSCalendarProperty<I>>, Self)>) {
-        if patches.len() <= SCAN_LIMIT {
+        if patches.len() <= MEMBER_SCAN_LIMIT {
             for (pointer, patch) in patches {
                 self.apply_jsprop(pointer.as_slice(), patch);
             }
@@ -325,7 +325,7 @@ impl<I: JSCalendarId, B: JSCalendarId> JSCalendarValueExt<I>
             return;
         };
         if index.position(obj.as_vec(), last).is_none()
-            && let Some(key) = pointer_key(last)
+            && let Some(key) = last.member_key()
         {
             obj.insert_unchecked(key, patch);
         }

@@ -31,6 +31,15 @@ use types::metadata::{
 #[path = "../../../../../../stalwart-tests/unit/dav/src/common/dead/patch/tests.rs"]
 mod tests;
 
+trait DeadProperty {
+    fn dead_name(&self) -> XmlName<'_>;
+}
+
+trait DeadValue {
+    fn from_text(text: String) -> Self;
+    fn text_len(&self) -> usize;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DisplayName {
     Live,
@@ -75,8 +84,8 @@ impl DeadPatch {
         let mut dead = Vec::new();
         ops.retain_mut(|op| {
             let taken = match op {
-                PropertyUpdateOp::Set(value) => take_set(value, display_name),
-                PropertyUpdateOp::Remove(property) => take_remove(property, display_name),
+                PropertyUpdateOp::Set(value) => DeadOp::take_set(value, display_name),
+                PropertyUpdateOp::Remove(property) => DeadOp::take_remove(property, display_name),
             };
             taken.map(|op| dead.push(op)).is_none()
         });
@@ -86,7 +95,7 @@ impl DeadPatch {
     pub fn take_values(values: &mut Vec<DavPropertyValue>, display_name: DisplayName) -> Self {
         let mut dead = Vec::new();
         values.retain_mut(|value| {
-            take_set(value, display_name)
+            DeadOp::take_set(value, display_name)
                 .map(|op| dead.push(op))
                 .is_none()
         });
@@ -157,12 +166,14 @@ impl DeadPatch {
             outcomes.push(match op {
                 DeadOp::Set { .. } if is_full => Outcome::StorageFull,
                 DeadOp::Set { property, value } => {
-                    if is_live_display_name(property) && text_len(value) > live_property_size {
+                    if matches!(property, DavProperty::WebDav(WebDavProperty::DisplayName))
+                        && value.text_len() > live_property_size
+                    {
                         Outcome::TooLarge
                     } else {
-                        match builder.set_dav(dead_name(property), value) {
+                        match builder.set_dav(property.dead_name(), value) {
                             Ok(_) if entry_bound.check(builder.len(), pending_removes).is_err() => {
-                                builder.remove_dav(&dead_name(property));
+                                builder.remove_dav(&property.dead_name());
                                 is_full = true;
                                 Outcome::StorageFull
                             }
@@ -174,7 +185,7 @@ impl DeadPatch {
                 }
                 DeadOp::Remove { property } => {
                     pending_removes = pending_removes.saturating_sub(1);
-                    builder.remove_dav(&dead_name(property));
+                    builder.remove_dav(&property.dead_name());
                     Outcome::Removed
                 }
             });
@@ -235,6 +246,43 @@ impl DeadPatch {
 }
 
 impl DeadOp {
+    fn take_set(value: &mut DavPropertyValue, display_name: DisplayName) -> Option<Self> {
+        let dead = match (&value.property, &mut value.value, display_name) {
+            (DavProperty::Dead(_), DavValue::Dead(dead), _) => mem::take(dead.as_mut()),
+            (
+                DavProperty::WebDav(WebDavProperty::DisplayName),
+                DavValue::String(text),
+                DisplayName::Stored,
+            ) => XmlValue::from_text(mem::take(text)),
+            (
+                DavProperty::WebDav(WebDavProperty::DisplayName),
+                DavValue::Null,
+                DisplayName::Stored,
+            ) => XmlValue::default(),
+            _ => return None,
+        };
+        Some(DeadOp::Set {
+            property: Self::take_property(&mut value.property),
+            value: dead,
+        })
+    }
+
+    fn take_remove(property: &mut DavProperty, display_name: DisplayName) -> Option<Self> {
+        match (&*property, display_name) {
+            (DavProperty::Dead(_), _)
+            | (DavProperty::WebDav(WebDavProperty::DisplayName), DisplayName::Stored) => {
+                Some(DeadOp::Remove {
+                    property: Self::take_property(property),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn take_property(property: &mut DavProperty) -> DavProperty {
+        mem::replace(property, DavProperty::WebDav(WebDavProperty::GetETag))
+    }
+
     fn into_property(self) -> DavProperty {
         match self {
             DeadOp::Set { property, .. } | DeadOp::Remove { property, .. } => property,
@@ -287,70 +335,34 @@ impl Outcome {
     }
 }
 
-fn take_set(value: &mut DavPropertyValue, display_name: DisplayName) -> Option<DeadOp> {
-    let dead = match (&value.property, &mut value.value, display_name) {
-        (DavProperty::Dead(_), DavValue::Dead(dead), _) => mem::take(dead.as_mut()),
-        (
-            DavProperty::WebDav(WebDavProperty::DisplayName),
-            DavValue::String(text),
-            DisplayName::Stored,
-        ) => text_value(mem::take(text)),
-        (DavProperty::WebDav(WebDavProperty::DisplayName), DavValue::Null, DisplayName::Stored) => {
-            XmlValue::default()
+impl DeadProperty for DavProperty {
+    fn dead_name(&self) -> XmlName<'_> {
+        match self {
+            DavProperty::Dead(name) => XmlName::borrowed(name.namespace(), name.name()),
+            _ => DISPLAY_NAME_PROPERTY,
         }
-        _ => return None,
-    };
-    Some(DeadOp::Set {
-        property: take_property(&mut value.property),
-        value: dead,
-    })
+    }
 }
 
-fn take_remove(property: &mut DavProperty, display_name: DisplayName) -> Option<DeadOp> {
-    match (&*property, display_name) {
-        (DavProperty::Dead(_), _)
-        | (DavProperty::WebDav(WebDavProperty::DisplayName), DisplayName::Stored) => {
-            Some(DeadOp::Remove {
-                property: take_property(property),
+impl DeadValue for XmlValue<'static> {
+    fn from_text(text: String) -> Self {
+        XmlValue {
+            children: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![XmlNode::Text(Cow::Owned(text))]
+            },
+            ..Default::default()
+        }
+    }
+
+    fn text_len(&self) -> usize {
+        self.children
+            .iter()
+            .map(|child| match child {
+                XmlNode::Text(text) => text.len(),
+                XmlNode::Element(_) => 0,
             })
-        }
-        _ => None,
+            .sum()
     }
-}
-
-fn take_property(property: &mut DavProperty) -> DavProperty {
-    mem::replace(property, DavProperty::WebDav(WebDavProperty::GetETag))
-}
-
-fn dead_name(property: &DavProperty) -> XmlName<'_> {
-    match property {
-        DavProperty::Dead(name) => XmlName::borrowed(name.namespace(), name.name()),
-        _ => DISPLAY_NAME_PROPERTY,
-    }
-}
-
-fn text_value(text: String) -> XmlValue<'static> {
-    XmlValue {
-        children: if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![XmlNode::Text(Cow::Owned(text))]
-        },
-        ..Default::default()
-    }
-}
-
-fn is_live_display_name(property: &DavProperty) -> bool {
-    matches!(property, DavProperty::WebDav(WebDavProperty::DisplayName))
-}
-
-fn text_len(value: &XmlValue<'_>) -> usize {
-    value
-        .children
-        .iter()
-        .map(|child| match child {
-            XmlNode::Text(text) => text.len(),
-            XmlNode::Element(_) => 0,
-        })
-        .sum()
 }

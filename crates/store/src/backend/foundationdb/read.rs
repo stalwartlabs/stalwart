@@ -13,17 +13,16 @@ use super::{
 use crate::{
     Deserialize, Fetch, ITERATE_BATCH_GROWTH, IterateParams, Key, ValueKey, WITH_SUBSPACE,
     backend::deserialize_i64_le,
-    write::{MAX_COMMIT_ATTEMPTS, MAX_COMMIT_TIME, ValueClass, key::KeySerializer},
+    write::{CommitRetry, ValueClass, key::KeySerializer},
 };
 use fdb::{
     Bytes, Direction, ErrorCode, PageSize, RangeCursor, RangeOptions, ReadOptions, ReadTransaction,
     ReadVersionPolicy, Readahead, Snapshot, Transaction, Version,
 };
 use std::{
-    mem::{swap, take},
+    mem::{replace, swap, take},
     num::NonZeroU32,
     ops::Bound,
-    time::Instant,
 };
 
 pub(crate) enum ChunkedValue {
@@ -86,8 +85,7 @@ impl FdbStore {
         U: Deserialize,
     {
         let key = key.serialize(WITH_SUBSPACE);
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut trx = self.read_trx_with(policy).await?;
 
         loop {
@@ -102,8 +100,7 @@ impl FdbStore {
                 }
                 Ok(ChunkedValue::None) => return Ok(None),
                 Err(err) => {
-                    self.on_read_error(&mut trx, err, &mut retry_count, start)
-                        .await?;
+                    self.on_read_error(&mut trx, err, &mut retry).await?;
                 }
             }
         }
@@ -111,16 +108,14 @@ impl FdbStore {
 
     pub(crate) async fn key_exists(&self, key: impl Key) -> trc::Result<bool> {
         let key = key.serialize(WITH_SUBSPACE);
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut trx = self.read_trx().await?;
 
         loop {
             match trx.exists(&key).await {
                 Ok(exists) => return Ok(exists),
                 Err(err) => {
-                    self.on_read_error(&mut trx, err, &mut retry_count, start)
-                        .await?;
+                    self.on_read_error(&mut trx, err, &mut retry).await?;
                 }
             }
         }
@@ -132,7 +127,7 @@ impl FdbStore {
         cb: impl for<'x> FnMut(&'x [u8], &'x [u8]) -> trc::Result<bool> + Sync + Send,
     ) -> trc::Result<()> {
         let begin = params.begin.serialize(WITH_SUBSPACE);
-        let end = params.end.serialize(WITH_SUBSPACE);
+        let mut end = params.end.serialize(WITH_SUBSPACE);
         if begin > end {
             return Ok(());
         }
@@ -146,8 +141,7 @@ impl FdbStore {
             Fetch::Expect(rows) => Some((u64::from(rows) + 1).max(MIN_EXPECT_WINDOW)),
             Fetch::All | Fetch::Limit(_) => None,
         };
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut last_key = vec![];
         let mut read_key = vec![];
         let mut next_trx: Option<ReadTransaction<'_>> = None;
@@ -235,7 +229,20 @@ impl FdbStore {
                             cursor.set_page(page_size(budget));
                         }
                     }
-                    Ok(None) => return assembly.finish(&mut sink, params.values),
+                    Ok(None) => {
+                        if params.values
+                            && let Assembly::Forward(Some(chunk)) = &assembly
+                            && let tail_end = chunk.tail_end()
+                            && end < tail_end
+                        {
+                            drop(cursor);
+                            last_key = replace(&mut end, tail_end);
+                            sink.left = 1;
+                            next_trx = Some(trx);
+                            continue 'outer;
+                        }
+                        return assembly.finish(&mut sink, params.values);
+                    }
                     Err(err) => {
                         drop(cursor);
                         if err.error_code() == ErrorCode::TRANSACTION_TOO_OLD
@@ -246,16 +253,13 @@ impl FdbStore {
                             }
                             self.db.invalidate_read_version();
                             continue 'outer;
-                        } else if err.is_retryable()
-                            && retry_count < MAX_COMMIT_ATTEMPTS
-                            && start.elapsed() < MAX_COMMIT_TIME
-                        {
+                        } else if err.is_retryable() && retry.is_allowed() {
                             if !read_key.is_empty() {
                                 swap(&mut last_key, &mut read_key);
                             }
                             trx.on_error(err).await.map_err(into_error)?;
                             next_trx = Some(trx);
-                            retry_count += 1;
+                            retry.advance();
                             continue 'outer;
                         } else {
                             return Err(into_error(err));
@@ -286,8 +290,7 @@ impl FdbStore {
             })
             .collect::<Vec<_>>();
         let mut resume = Resume::default();
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut trx = self.read_trx().await?;
 
         loop {
@@ -313,8 +316,7 @@ impl FdbStore {
                         self.db.invalidate_read_version();
                         trx = self.read_trx().await?;
                     } else {
-                        self.on_read_error(&mut trx, error, &mut retry_count, start)
-                            .await?;
+                        self.on_read_error(&mut trx, error, &mut retry).await?;
                     }
                 }
             }
@@ -326,8 +328,7 @@ impl FdbStore {
         key: impl Into<ValueKey<ValueClass>> + Sync + Send,
     ) -> trc::Result<i64> {
         let key = key.into().serialize(WITH_SUBSPACE);
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut trx = self.read_trx().await?;
 
         loop {
@@ -335,8 +336,7 @@ impl FdbStore {
                 Ok(Some(bytes)) => return deserialize_i64_le(&key, &bytes),
                 Ok(None) => return Ok(0),
                 Err(err) => {
-                    self.on_read_error(&mut trx, err, &mut retry_count, start)
-                        .await?;
+                    self.on_read_error(&mut trx, err, &mut retry).await?;
                 }
             }
         }
@@ -346,15 +346,11 @@ impl FdbStore {
         &self,
         trx: &mut ReadTransaction<'_>,
         err: fdb::Error,
-        retry_count: &mut u32,
-        start: Instant,
+        retry: &mut CommitRetry,
     ) -> trc::Result<()> {
-        if err.is_retryable()
-            && *retry_count < MAX_COMMIT_ATTEMPTS
-            && start.elapsed() < MAX_COMMIT_TIME
-        {
+        if err.is_retryable() && retry.is_allowed() {
             trx.on_error(err).await.map_err(into_error)?;
-            *retry_count += 1;
+            retry.advance();
             Ok(())
         } else {
             Err(into_error(err))
@@ -426,17 +422,24 @@ pub(super) async fn read_chunked_value(
     key: &[u8],
     source: &mut Source<'_, '_>,
 ) -> fdb::Result<ChunkedValue> {
-    if let Some(bytes) = source.get(key).await? {
-        if bytes.len() < MAX_VALUE_SIZE {
-            return Ok(ChunkedValue::Single(bytes));
-        }
-        Ok(match read_chunk_tail(key, source, &bytes).await? {
-            Some(chunked) => chunked,
-            None => ChunkedValue::Single(bytes),
-        })
-    } else {
-        Ok(ChunkedValue::None)
+    match source.get(key).await? {
+        Some(head) => complete_value(key, source, head).await,
+        None => Ok(ChunkedValue::None),
     }
+}
+
+pub(super) async fn complete_value(
+    key: &[u8],
+    source: &mut Source<'_, '_>,
+    head: Bytes,
+) -> fdb::Result<ChunkedValue> {
+    if head.len() < MAX_VALUE_SIZE {
+        return Ok(ChunkedValue::Single(head));
+    }
+    Ok(match read_chunk_tail(key, source, &head).await? {
+        Some(chunked) => chunked,
+        None => ChunkedValue::Single(head),
+    })
 }
 
 pub(super) async fn read_chunk_tail(

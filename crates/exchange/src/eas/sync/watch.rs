@@ -31,7 +31,7 @@ struct AccountProbes {
 
 #[derive(Default)]
 pub struct WatchProbes {
-    accounts: SmallVec<[AccountProbes; 2]>,
+    accounts: SmallVec<AccountProbes, 2>,
 }
 
 impl WatchProbes {

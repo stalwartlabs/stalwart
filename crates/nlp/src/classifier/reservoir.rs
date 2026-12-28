@@ -80,6 +80,11 @@ impl<T: Clone + Eq> SampleReservoir<T> {
             class.buffer.swap_remove(pos);
         }
     }
+
+    pub fn retain_samples(&mut self, mut keep: impl FnMut(&T, bool) -> bool) {
+        self.spam.buffer.retain(|item| keep(item, true));
+        self.ham.buffer.retain(|item| keep(item, false));
+    }
 }
 
 impl<T> Default for SampleReservoir<T> {

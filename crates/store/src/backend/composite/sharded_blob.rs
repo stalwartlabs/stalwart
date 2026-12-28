@@ -8,9 +8,9 @@
  *
  */
 
-use crate::{BlobStore, Store, registry::bootstrap::Bootstrap};
+use crate::{BlobStore, registry::bootstrap::Bootstrap};
 use registry::schema::structs::ShardedBlobStore;
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 pub struct ShardedBlob {
     pub stores: Vec<BlobStore>,
@@ -38,124 +38,6 @@ impl ShardedBlob {
     #[inline(always)]
     fn shard_of(&self, key: &[u8]) -> usize {
         xxhash_rust::xxh3::xxh3_64(key) as usize % self.stores.len()
-    }
-
-    pub async fn get_blob(
-        &self,
-        key: &[u8],
-        read_range: Range<usize>,
-    ) -> trc::Result<Option<Vec<u8>>> {
-        async move {
-            match self.get_store(key) {
-                BlobStore::Store(store) => match store {
-                    #[cfg(feature = "sqlite")]
-                    Store::SQLite(store) => store.get_blob(key, read_range).await,
-                    #[cfg(feature = "foundation")]
-                    Store::FoundationDb(store) => store.get_blob(key, read_range).await,
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.get_blob(key, read_range).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.get_blob(key, read_range).await,
-                    #[cfg(feature = "rocks")]
-                    Store::RocksDb(store) => store.get_blob(key, read_range).await,
-                    Store::Ephemeral(store) => store.get_blob(key, read_range).await,
-                    // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                    // SPDX-License-Identifier: LicenseRef-SEL
-                    #[cfg(all(
-                        feature = "enterprise",
-                        any(feature = "postgres", feature = "mysql")
-                    ))]
-                    Store::SQLReadReplica(store) => store.get_blob(key, read_range).await,
-                    // SPDX-SnippetEnd
-                    Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-                },
-                BlobStore::Fs(store) => store.get_blob(key, read_range).await,
-                #[cfg(feature = "s3")]
-                BlobStore::S3(store) => store.get_blob(key, read_range).await,
-                #[cfg(feature = "azure")]
-                BlobStore::Azure(store) => store.get_blob(key, read_range).await,
-                BlobStore::Sharded(_) => unimplemented!(),
-                BlobStore::Mirrored(_) => Err(trc::StoreEvent::NotSupported.into()),
-            }
-        }
-        .await
-    }
-
-    pub async fn put_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
-        async move {
-            match self.get_store(key) {
-                BlobStore::Store(store) => match store {
-                    #[cfg(feature = "sqlite")]
-                    Store::SQLite(store) => store.put_blob(key, data).await,
-                    #[cfg(feature = "foundation")]
-                    Store::FoundationDb(store) => store.put_blob(key, &data).await,
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.put_blob(key, &data).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.put_blob(key, &data).await,
-                    #[cfg(feature = "rocks")]
-                    Store::RocksDb(store) => store.put_blob(key, data).await,
-                    Store::Ephemeral(store) => store.put_blob(key, &data).await,
-                    // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                    // SPDX-License-Identifier: LicenseRef-SEL
-                    #[cfg(all(
-                        feature = "enterprise",
-                        any(feature = "postgres", feature = "mysql")
-                    ))]
-                    // SPDX-SnippetEnd
-                    Store::SQLReadReplica(store) => store.put_blob(key, &data).await,
-                    Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-                },
-                BlobStore::Fs(store) => store.put_blob(key, &data).await,
-                #[cfg(feature = "s3")]
-                BlobStore::S3(store) => store.put_blob(key, data).await,
-                #[cfg(feature = "azure")]
-                BlobStore::Azure(store) => store.put_blob(key, data).await,
-                BlobStore::Sharded(_) => unimplemented!(),
-                BlobStore::Mirrored(_) => Err(trc::StoreEvent::NotSupported.into()),
-            }
-        }
-        .await
-    }
-
-    pub async fn delete_blob(&self, key: &[u8]) -> trc::Result<bool> {
-        async move {
-            match self.get_store(key) {
-                BlobStore::Store(store) => match store {
-                    #[cfg(feature = "sqlite")]
-                    Store::SQLite(store) => store.delete_blob(key).await,
-                    #[cfg(feature = "foundation")]
-                    Store::FoundationDb(store) => store.delete_blob(key).await,
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.delete_blob(key).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.delete_blob(key).await,
-                    #[cfg(feature = "rocks")]
-                    Store::RocksDb(store) => store.delete_blob(key).await,
-                    Store::Ephemeral(store) => store.delete_blob(key).await,
-                    // SPDX-SnippetBegin
-                    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                    // SPDX-License-Identifier: LicenseRef-SEL
-                    #[cfg(all(
-                        feature = "enterprise",
-                        any(feature = "postgres", feature = "mysql")
-                    ))]
-                    Store::SQLReadReplica(store) => store.delete_blob(key).await,
-                    // SPDX-SnippetEnd
-                    Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-                },
-                BlobStore::Fs(store) => store.delete_blob(key).await,
-                #[cfg(feature = "s3")]
-                BlobStore::S3(store) => store.delete_blob(key).await,
-                #[cfg(feature = "azure")]
-                BlobStore::Azure(store) => store.delete_blob(key).await,
-                BlobStore::Sharded(_) => unimplemented!(),
-                BlobStore::Mirrored(_) => Err(trc::StoreEvent::NotSupported.into()),
-            }
-        }
-        .await
     }
 
     pub async fn delete_blobs(&self, keys: &[&[u8]]) -> trc::Result<()> {

@@ -10,14 +10,14 @@ use ahash::AHashSet;
 use calcard::{
     common::{
         DateTimeResult,
-        timezone::{Tz, ZonedDateTime},
+        timezone::{NaiveTimestamp, Tz, ZonedDateTime},
     },
     icalendar::{
         ArchivedICalendarComponent, ArchivedICalendarParameterName, ICalendarComponent,
         ICalendarParameterName, ICalendarProperty, ICalendarValue,
     },
 };
-use jiff::{SignedDuration, Timestamp, civil::DateTime};
+use jiff::{Timestamp, civil::DateTime};
 use std::{cell::LazyCell, str::FromStr};
 use store::write::bitpack::BitpackIterator;
 use types::{OverlapCondition, OverlapRule, TimeRange};
@@ -26,27 +26,8 @@ use utils::codec::leb128::Leb128;
 const RECURRENCE_KEY_EPOCH: i64 = -2208988800;
 const RECURRENCE_KEY_GRANULARITY: i64 = 60;
 pub const SECONDS_PER_DAY: i64 = 86_400;
-const NAIVE_EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
 pub const MAX_UTC_OFFSET: i64 = SECONDS_PER_DAY;
 const EXPANSION_SKIP_MARGIN: i64 = 2 * MAX_UTC_OFFSET;
-
-pub trait NaiveTimestamp: Sized {
-    fn naive_timestamp(&self) -> i64;
-
-    fn from_naive_timestamp(timestamp: i64) -> Option<Self>;
-}
-
-impl NaiveTimestamp for DateTime {
-    fn naive_timestamp(&self) -> i64 {
-        self.duration_since(NAIVE_EPOCH).as_secs()
-    }
-
-    fn from_naive_timestamp(timestamp: i64) -> Option<Self> {
-        NAIVE_EPOCH
-            .checked_add(SignedDuration::from_secs(timestamp))
-            .ok()
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RecurrenceKey(u32);
@@ -234,7 +215,7 @@ impl RecurrenceShift {
         Some(RecurrenceShift {
             tz,
             nominal: start_naive - recurrence_naive,
-            exact: resolve_local(tz, start_naive)? - recurrence_id.utc,
+            exact: tz.resolve_local(start_naive)? - recurrence_id.utc,
         })
     }
 
@@ -247,7 +228,7 @@ impl RecurrenceShift {
     ) -> Option<RecurrenceId> {
         if tz == self.tz {
             let naive = start_naive - self.nominal;
-            let utc = resolve_local(tz, naive)?;
+            let utc = tz.resolve_local(naive)?;
             if recurrence_tz == tz {
                 Some(RecurrenceId { utc, naive })
             } else {
@@ -744,16 +725,14 @@ impl CalendarEventData {
                     (None, Some(ICalendarValue::Duration(duration))) => effective_tz(start_tz)
                         .from_local(start_date_time.date_time)?
                         .checked_add_nominal(duration.to_nominal()?)?,
-                    (None, _) if !start.has_time() => resolve_local_zoned(
-                        effective_tz(end_tz),
-                        start_date_naive + SECONDS_PER_DAY,
-                    )?,
-                    (None, _) => resolve_local_zoned(effective_tz(end_tz), start_date_naive)?,
+                    (None, _) if !start.has_time() => effective_tz(end_tz)
+                        .resolve_local_zoned(start_date_naive + SECONDS_PER_DAY)?,
+                    (None, _) => effective_tz(end_tz).resolve_local_zoned(start_date_naive)?,
                 };
                 (start_tz, end)
             }
         };
-        let start_zoned = resolve_local_zoned(effective_tz(component_tz), start_date_naive)?;
+        let start_zoned = effective_tz(component_tz).resolve_local_zoned(start_date_naive)?;
 
         Some(CalendarEventExpansion {
             comp_id,
@@ -839,12 +818,21 @@ impl RangeFlags {
     }
 }
 
-pub fn resolve_local(tz: Tz, naive_secs: i64) -> Option<i64> {
-    resolve_local_zoned(tz, naive_secs).map(|dt| dt.timestamp())
+pub trait LocalTimeResolver {
+    fn resolve_local(self, naive_secs: i64) -> Option<i64>;
+
+    fn resolve_local_zoned(self, naive_secs: i64) -> Option<ZonedDateTime>;
 }
 
-pub fn resolve_local_zoned(tz: Tz, naive_secs: i64) -> Option<ZonedDateTime> {
-    tz.from_local(DateTime::from_naive_timestamp(naive_secs)?)
+impl LocalTimeResolver for Tz {
+    fn resolve_local(self, naive_secs: i64) -> Option<i64> {
+        self.resolve_local_zoned(naive_secs)
+            .map(|dt| dt.timestamp())
+    }
+
+    fn resolve_local_zoned(self, naive_secs: i64) -> Option<ZonedDateTime> {
+        self.from_local(DateTime::from_naive_timestamp(naive_secs)?)
+    }
 }
 
 #[cfg(all(test, stalwart_tests))]

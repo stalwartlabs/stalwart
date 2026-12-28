@@ -41,14 +41,27 @@ pub(crate) async fn get_folder(
     request: &GetFolder<'_>,
 ) -> trc::Result<HttpResponse> {
     let mut tree = ctx.folder_tree(server).await?;
-    if lacks_archive(ctx, &tree, request)
-        && server
-            .folder_archive(caller.access_token, ctx.account.account_id)
+    if lacks_archive(ctx, &tree, request) {
+        let account_id = ctx.account.account_id;
+        match server
+            .folder_archive(caller.access_token, account_id)
             .await?
-            .is_ok()
-    {
-        ctx.folders_changed();
-        tree = ctx.folder_tree(server).await?;
+        {
+            Ok(_) => {
+                ctx.folders_changed();
+                tree = ctx.folder_tree(server).await?;
+            }
+            Err(err) => {
+                trc::error!(
+                    trc::ResourceEvent::Error
+                        .into_err()
+                        .account_id(account_id)
+                        .ctx(trc::Key::Reason, format!("{err:?}"))
+                        .details("EWS GetFolder found and created no Archive folder")
+                        .caused_by(trc::location!())
+                );
+            }
+        }
     }
     let listing = if request.folder_ids.iter().any(|id| {
         let selector = FolderSelector::from(id);

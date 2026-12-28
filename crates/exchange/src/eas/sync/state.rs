@@ -26,11 +26,11 @@ pub struct CollectionOptions {
     pub window_size: Option<u32>,
     pub deletes_as_moves: Option<bool>,
     pub conversation_mode: Option<bool>,
-    pub options: SmallVec<[SyncOptions; 2]>,
+    pub options: SmallVec<SyncOptions, 2>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct SupportedFields(Option<SmallVec<[Tag; 16]>>);
+pub struct SupportedFields(Option<SmallVec<Tag, 16>>);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientView {
@@ -96,7 +96,7 @@ impl CollectionOptions {
 
 impl SupportedFields {
     pub fn new(tags: Option<&[Tag]>) -> Self {
-        SupportedFields(tags.map(SmallVec::from_slice))
+        SupportedFields(tags.map(SmallVec::from))
     }
 
     pub fn ghosting(&self) -> Ghosting<'_> {

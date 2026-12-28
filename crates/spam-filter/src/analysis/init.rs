@@ -7,13 +7,13 @@
 use super::url::UrlParts;
 use crate::{
     ContextToken, Email, Hostname, IpParts, Recipient, SpamFilterContext, SpamFilterInput,
-    SpamFilterOutput, SpamFilterResult, TextPart, modules::html::html_to_tokens,
+    SpamFilterOutput, SpamFilterResult, TextPart, TextTokens, is_address,
+    modules::html::html_to_tokens,
 };
 use common::{Server, expr::Bump};
 use mail_auth::DmarcResult;
 use mail_parser::{HeaderName, Mailbox, PartKind, thread_name};
 use nlp::tokenizers::types::{TokenType, TypesTokenizer};
-use std::borrow::Cow;
 use store::ahash::AHashSet;
 use sync_wrapper::SyncWrapper;
 
@@ -172,14 +172,18 @@ impl<'x> SpamFilterContext<'x> {
                 tags: AHashSet::with_capacity(TAG_CAPACITY),
                 ..Default::default()
             },
+            trust_answers: Default::default(),
             arena: SyncWrapper::new(Bump::new()),
         }
     }
 }
 
-pub(crate) fn tokenize(text: &str) -> Vec<ContextToken<'_>> {
-    let mut tokens = Vec::with_capacity((text.len() / BYTES_PER_TOKEN).min(MAX_RESERVED_TOKENS));
-    tokens.extend(types_tokenizer(text).map(|token| context_token(token.word)));
+pub(crate) fn tokenize(text: &str) -> TextTokens<'_> {
+    let mut tokens =
+        TextTokens::with_capacity((text.len() / BYTES_PER_TOKEN).min(MAX_RESERVED_TOKENS));
+    for token in types_tokenizer(text) {
+        tokens.push(context_token(token.word));
+    }
     tokens
 }
 
@@ -188,15 +192,7 @@ fn tokenize_addresses(text: &str) -> Vec<ContextToken<'_>> {
         return Vec::new();
     }
     types_tokenizer(text)
-        .filter(|token| {
-            matches!(
-                token.word,
-                TokenType::Url(_)
-                    | TokenType::UrlNoScheme(_)
-                    | TokenType::IpAddr(_)
-                    | TokenType::Email(_)
-            )
-        })
+        .filter(|token| is_address(&token.word))
         .map(|token| context_token(token.word))
         .collect()
 }
@@ -211,18 +207,18 @@ fn types_tokenizer(text: &str) -> TypesTokenizer<'_> {
 
 fn context_token<'x>(word: TokenType<&'x str, &'x str, &'x str, &'x str>) -> ContextToken<'x> {
     match word {
-        TokenType::Alphabetic(s) => TokenType::Alphabetic(Cow::Borrowed(s)),
-        TokenType::Alphanumeric(s) => TokenType::Alphanumeric(Cow::Borrowed(s)),
-        TokenType::Integer(s) => TokenType::Integer(Cow::Borrowed(s)),
+        TokenType::Alphabetic(s) => TokenType::Alphabetic(s),
+        TokenType::Alphanumeric(s) => TokenType::Alphanumeric(s),
+        TokenType::Integer(s) => TokenType::Integer(s),
         TokenType::Other(s) => TokenType::Other(s),
         TokenType::Punctuation(s) => TokenType::Punctuation(s),
         TokenType::Space => TokenType::Space,
         TokenType::Url(url) => TokenType::Url(Box::new(UrlParts::new(url))),
-        TokenType::UrlNoHost(s) => TokenType::UrlNoHost(Cow::Borrowed(s)),
+        TokenType::UrlNoHost(s) => TokenType::UrlNoHost(s),
         TokenType::UrlNoScheme(s) => TokenType::UrlNoScheme(Box::new(UrlParts::no_scheme(s))),
         TokenType::IpAddr(i) => TokenType::IpAddr(IpParts::new(i)),
         TokenType::Email(e) => TokenType::Email(Box::new(Email::new(e))),
-        TokenType::Float(s) => TokenType::Float(Cow::Borrowed(s)),
+        TokenType::Float(s) => TokenType::Float(s),
     }
 }
 

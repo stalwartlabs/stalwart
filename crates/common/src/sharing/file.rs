@@ -6,6 +6,7 @@
 
 use crate::{GroupwareResources, auth::AccessToken};
 use ahash::AHashMap;
+use std::iter;
 use store::roaring::RoaringBitmap;
 use types::acl::Acl;
 use utils::map::bitmap::Bitmap;
@@ -52,17 +53,18 @@ impl FileNodeAccess {
     fn may_unbind_from(&self, parent_id: Option<u32>) -> bool {
         parent_id.is_some_and(|parent_id| self.has_acl(parent_id, Acl::RemoveItems))
     }
-
-    pub fn with_acl(&self, acl: Acl) -> RoaringBitmap {
-        self.grants
-            .iter()
-            .filter(|(_, grants)| grants.contains(acl))
-            .map(|(document_id, _)| *document_id)
-            .collect()
-    }
 }
 
 impl GroupwareResources {
+    pub fn stored_ancestors(&self, document_id: u32) -> impl Iterator<Item = u32> {
+        let parent_of = |document_id: &u32| {
+            self.resources
+                .find_any(*document_id)
+                .and_then(|resource| resource.parent_id())
+        };
+        iter::successors(parent_of(&document_id), parent_of).take(MAX_ANCESTOR_WALK)
+    }
+
     pub fn file_acl(&self, access_token: &AccessToken, document_id: u32) -> Bitmap<Acl> {
         let mut grants = Bitmap::new();
         let mut current = self.resources.find_any(document_id);

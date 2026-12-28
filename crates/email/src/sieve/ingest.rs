@@ -25,7 +25,7 @@ use common::{
     MessageStoreCache, Server,
     auth::{AccessToken, active_script::CachedActiveScript},
     config::mailstore::spamfilter::spam_status,
-    scripts::plugins::PluginContext,
+    scripts::plugins::{PluginContext, is_untrusted_plugin},
 };
 use compact_str::{CompactString, ToCompactString};
 use jmap_proto::object::mdn::{ActionMode, Disposition, DispositionType, Mdn, SendingMode};
@@ -382,6 +382,7 @@ impl SieveHandler<'_, '_> {
             recipients,
             message: raw_message,
             notify,
+            trusted: source != MessageSource::Redirect,
             source,
             spam_percentage,
             exploded: false,
@@ -520,6 +521,10 @@ impl<'x> Handler<'x> for SieveHandler<'x, '_> {
         id: u32,
         arguments: &[Variable<'x>],
     ) -> Reply<Variable<'x>> {
+        if !is_untrusted_plugin(id) {
+            return Reply::Ready(Variable::default());
+        }
+
         self.pending = Some(PendingWork::Function {
             id,
             arguments: arguments.to_vec(),
@@ -946,11 +951,20 @@ impl SieveScriptIngest for Server {
         }
         drop(ctx);
 
-        if !sender_authentication.is_authenticated()
-            && generated
-                .iter()
-                .any(|message| message.source == MessageSource::Redirect)
-            && let Some(aligned) = aligned_from(&message, mail_from.domain_part())
+        if sender_authentication != SenderAuthentication::Unauthenticated {
+            for redirect in generated
+                .iter_mut()
+                .filter(|generated| generated.source == MessageSource::Redirect)
+            {
+                redirect.trusted = !message_changed
+                    || MessageParser::new()
+                        .parse_headers(&redirect.message)
+                        .is_some_and(|redirected| redirected.authors().eq(message.authors()));
+            }
+        } else if generated
+            .iter()
+            .any(|message| message.source == MessageSource::Redirect)
+            && let Some(aligned) = message.aligned_from(mail_from.domain_part())
         {
             generated.retain(|message| message.source != MessageSource::Redirect);
             trc::event!(
@@ -1173,6 +1187,7 @@ impl SieveScriptIngest for Server {
                                 source: MessageSource::Notification,
                                 spam_percentage: None,
                                 exploded: false,
+                                trusted: true,
                             });
                         }
                     }
@@ -1414,16 +1429,24 @@ fn write_received_header(buf: &mut Vec<u8>, hostname: &str, id: u64) {
     buf.extend_from_slice(b"\r\n");
 }
 
-fn aligned_from<'a>(message: &'a Message<'_>, account_domain: &str) -> Option<&'a str> {
-    message
-        .headers()
-        .all(HeaderName::From)
-        .filter_map(|header| header.value().as_address())
-        .flat_map(|addresses| addresses.mailboxes())
-        .filter_map(|mailbox| mailbox.address())
-        .find(|address| {
+trait MessageAuthors {
+    fn authors(&self) -> impl Iterator<Item = &str>;
+
+    fn aligned_from(&self, account_domain: &str) -> Option<&str> {
+        self.authors().find(|address| {
             address
                 .try_domain_part()
                 .is_some_and(|domain| is_same_organizational_domain(domain, account_domain))
         })
+    }
+}
+
+impl MessageAuthors for Message<'_> {
+    fn authors(&self) -> impl Iterator<Item = &str> {
+        self.headers()
+            .all(HeaderName::From)
+            .filter_map(|header| header.value().as_address())
+            .flat_map(|addresses| addresses.mailboxes())
+            .filter_map(|mailbox| mailbox.address())
+    }
 }

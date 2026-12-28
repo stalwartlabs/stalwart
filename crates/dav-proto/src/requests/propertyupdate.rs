@@ -5,7 +5,11 @@
  */
 
 use crate::{
-    parser::{DavParser, Token, tokenizer::Tokenizer, value::InheritedLang},
+    parser::{
+        DavParser, Token,
+        tokenizer::Tokenizer,
+        value::{InheritedLang, RequestLang},
+    },
     schema::{
         Element, NamedElement, Namespace,
         request::{PropertyUpdate, PropertyUpdateOp},
@@ -20,6 +24,7 @@ impl DavParser for PropertyUpdate {
             ops: Vec::with_capacity(4),
         };
 
+        let mut request = RequestLang::new(request);
         loop {
             match stream.token()? {
                 Token::ElementStart {
@@ -33,7 +38,7 @@ impl DavParser for PropertyUpdate {
                     let prop = stream.expect_named_element_raw(NamedElement::dav(Element::Prop))?;
                     stream.collect_property_values(
                         |value| update.ops.push(PropertyUpdateOp::Set(value)),
-                        &mut InheritedLang::new(&prop, &raw, &request),
+                        &mut InheritedLang::new(&prop, &raw, &mut request),
                     )?;
                     stream.expect_element_end()?;
                 }
@@ -58,7 +63,6 @@ impl DavParser for PropertyUpdate {
                     break;
                 }
                 Token::UnknownElement(_) => {
-                    // Ignore unknown elements
                     stream.seek_element_end()?;
                 }
                 token => return Err(token.into_unexpected()),

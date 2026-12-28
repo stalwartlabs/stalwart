@@ -14,26 +14,6 @@ pub mod requests;
 pub mod responses;
 pub mod schema;
 
-pub fn xml_pretty_print(xml_string: &str) -> String {
-    // Create a reader
-    let mut reader = quick_xml::Reader::from_str(xml_string);
-    let mut writer = quick_xml::Writer::new_with_indent(std::io::Cursor::new(Vec::new()), b' ', 2);
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(quick_xml::events::Event::Eof) => break,
-            Ok(event) => {
-                writer.write_event(event).unwrap();
-            }
-            Err(e) => panic!("Error at position {}: {:?}", reader.buffer_position(), e),
-        }
-        buf.clear();
-    }
-
-    let result = writer.into_inner().into_inner();
-    String::from_utf8(result).unwrap()
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RequestHeaders<'x> {
     pub uri: &'x str,
@@ -202,36 +182,3 @@ impl From<&RequestHeaders<'_>> for Value {
         Value::Array(values)
     }
 }
-
-/*
-
-
-Implemented:
-
-RFC4918 - HTTP Extensions for Web Distributed Authoring and Versioning (WebDAV)
-RFC5689 - Extended MKCOL for Web Distributed Authoring and Versioning (WebDAV)
-RFC6578 - Collection Synchronization for Web Distributed Authoring and Versioning (WebDAV)
-RFC3744 - Web Distributed Authoring and Versioning (WebDAV) Access Control Protocol
-RFC4331 - Quota and Size Properties for Distributed Authoring and Versioning (DAV) Collections
-RFC5397 - WebDAV Current Principal Extension
-RFC8144 - Use of the Prefer Header Field in Web Distributed Authoring and Versioning (WebDAV)
-RFC4791 - Calendaring Extensions to WebDAV (CalDAV)
-RFC7809 - Calendaring Extensions to WebDAV (CalDAV) Time Zones by Reference
-RFC6638 - Scheduling Extensions to CalDAV
-RFC6352 - CardDAV vCard Extensions to Web Distributed Authoring and Versioning (WebDAV)
-RFC6764 - Locating Services for Calendaring Extensions to WebDAV (CalDAV) and vCard Extensions to WebDAV (CardDAV)
-
-Out of scope:
-
-RFC5842 - Binding Extensions to Web Distributed Authoring and Versioning (WebDAV)
-RFC4316 - Datatypes for Web Distributed Authoring and Versioning (WebDAV) Properties
-RFC4709 - Mounting Web Distributed Authoring and Versioning (WebDAV) Servers
-RFC3648 - Web Distributed Authoring and Versioning (WebDAV) Ordered Collections Protocol
-RFC4437 - Web Distributed Authoring and Versioning (WebDAV) Redirect Reference Resources
-RFC8607 - Calendaring Extensions to WebDAV (CalDAV) Managed Attachments
-RFC5995 - Using POST to Add Members to Web Distributed Authoring and Versioning (WebDAV) Collections
-RFC3253 - Versioning Extensions to WebDAV (Web Distributed Authoring and Versioning)
-RFC5323 - Web Distributed Authoring and Versioning (WebDAV) SEARCH
-
-
-*/

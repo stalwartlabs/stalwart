@@ -337,6 +337,7 @@ impl TlsConnectors {
         Ok(TlsConnectors {
             pki_verify: material.tls_connector(false)?,
             dummy_verify: material.tls_connector(true)?,
+            dane_verify: material.dane_connector()?,
         })
     }
 }

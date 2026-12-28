@@ -396,6 +396,7 @@ permission_scopes!(
         CalendarBookingManageTemplates,
         CalendarPollPublicLink,
         CalendarPollInvite,
+        CalendarLinkPublish,
     ],
     OAuthScopes::INTEROPERABLE => [
         JmapPushSubscriptionGet,
@@ -546,6 +547,11 @@ permission_scopes!(
         SysPollResponseUpdate,
         SysPollResponseDestroy,
         SysPollResponseQuery,
+        SysCalendarLinkGet,
+        SysCalendarLinkCreate,
+        SysCalendarLinkUpdate,
+        SysCalendarLinkDestroy,
+        SysCalendarLinkQuery,
     ],
 );
 

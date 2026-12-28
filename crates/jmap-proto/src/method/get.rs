@@ -5,9 +5,13 @@
  */
 
 use crate::{
-    object::JmapObject,
+    object::{
+        JmapObject,
+        metadata::{MetadataProperty, MetadataSelection},
+    },
     request::{
         IntoValid, MaybeInvalid,
+        capability::{Capability, CapabilityIds},
         deserialize::{DeserializeArguments, deserialize_request},
         reference::{MaybeIdReference, MaybeResultReference, ResultReference},
     },
@@ -144,6 +148,26 @@ impl<T: JmapObject> GetRequest<T> {
         } else {
             default.to_vec()
         }
+    }
+
+    pub fn select_properties(
+        &mut self,
+        defaults: &[T::Property],
+        using: CapabilityIds,
+    ) -> trc::Result<(Vec<T::Property>, MetadataSelection)>
+    where
+        T::Property: MetadataProperty,
+    {
+        let is_explicit = self.properties.is_some();
+        let mut properties = self.unwrap_properties(defaults);
+        let selection = if is_explicit {
+            MetadataSelection::extract(&mut properties)?
+        } else if using.contains(Capability::Metadata) {
+            MetadataSelection::all()
+        } else {
+            MetadataSelection::default()
+        };
+        Ok((properties, selection))
     }
 
     #[allow(clippy::type_complexity)]

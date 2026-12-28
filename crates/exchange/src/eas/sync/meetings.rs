@@ -443,7 +443,7 @@ impl Decider<'_> {
             &content
                 .unarchive::<CalendarEventContent>()
                 .caused_by(trc::location!())?
-                .data
+                .unfiltered()
                 .event,
         ))
     }

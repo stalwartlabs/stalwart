@@ -5,8 +5,7 @@
  */
 
 use calcard::common::timezone::Tz;
-pub use groupware::calendar::working_hours::resolve_tz;
-use groupware::calendar::working_hours::weekday_index;
+use groupware::calendar::working_hours::{ResolveTz, WeekdayIndex};
 use jiff::{
     Timestamp,
     civil::{Date, DateTime, Time},
@@ -77,7 +76,7 @@ impl OpenSchedule {
         time_off.sort_unstable();
 
         OpenSchedule {
-            tz: resolve_tz(schedule.time_zone.or(fallback_tz)),
+            tz: schedule.time_zone.or(fallback_tz).resolve_tz(),
             weekly,
             overrides,
             time_off,
@@ -86,7 +85,7 @@ impl OpenSchedule {
 
     pub fn from_working_hours(hours: &WorkingHours, fallback_tz: Option<TimeZone>) -> Self {
         OpenSchedule {
-            tz: resolve_tz(hours.time_zone.or(fallback_tz)),
+            tz: hours.time_zone.or(fallback_tz).resolve_tz(),
             weekly: weekly_intervals(hours.slots.iter()),
             overrides: Vec::new(),
             time_off: Vec::new(),
@@ -163,7 +162,7 @@ fn weekly_intervals<'x>(slots: impl Iterator<Item = &'x WorkingHoursSlot>) -> Ve
             continue;
         }
         for day in slot.days.iter() {
-            weekly.push((weekday_index(*day), start, end));
+            weekly.push((day.weekday_index(), start, end));
         }
     }
     weekly.sort_unstable();

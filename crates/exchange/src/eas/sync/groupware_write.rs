@@ -62,19 +62,24 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         CalendarEventContent,
-        write::{
-            EventCreate, EventDeletion, EventWrite, EventWriteError, EventWriter, ItipMode,
-            assert_unique_uid,
+        event::{
+            validate::EventUids,
+            writer::{
+                AttendeeLimit, CreateOptions, EventCreate, EventDeletion, EventWrite,
+                EventWriteError, EventWriter, ItipMode,
+            },
         },
+        privacy::EventViewer,
     },
     contact::{
         ContactCardContent,
-        write::{CardCreate, CardWriteError, CardWriter},
+        writer::{CardCreate, CardWriteError, CardWriter},
     },
+    write::WriteContext,
 };
 use jiff::Timestamp;
 use registry::schema::enums::StorageQuota;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::sync::Arc;
 use store::{
     ValueKey,
@@ -739,6 +744,7 @@ impl<'x> GroupwareWriter<'x> {
             description: description.as_deref(),
             description_html: calendar.body.as_ref().and_then(incoming_html),
             organizer: writer
+                .ctx
                 .account_info
                 .addresses()
                 .first()
@@ -768,7 +774,7 @@ impl<'x> GroupwareWriter<'x> {
         let written = match writer.prepare_create(self.target.container_id, &ical).await {
             Ok(new) => {
                 writer
-                    .create(
+                    .create_with(
                         new,
                         EventCreate {
                             name: format!("{}{ICAL_EXTENSION}", new_uid()),
@@ -779,6 +785,10 @@ impl<'x> GroupwareWriter<'x> {
                             } else {
                                 ItipMode::Suppress
                             },
+                        },
+                        CreateOptions {
+                            attendee_limit: AttendeeLimit::Organized,
+                            ..Default::default()
                         },
                     )
                     .await
@@ -887,7 +897,7 @@ impl<'x> GroupwareWriter<'x> {
             calendar,
             description: description.as_deref(),
             description_html: calendar.body.as_ref().and_then(incoming_html),
-            owner: writer.account_info.addresses(),
+            owner: writer.ctx.account_info.addresses(),
             version: self.ctx.version,
             ghosting: self.ghosting,
             now: Timestamp::now(),
@@ -925,7 +935,7 @@ impl<'x> GroupwareWriter<'x> {
         if ical_size(self.server, &ical).is_none() {
             return Ok(Err(SyncStatus::CONVERSION_ERROR));
         }
-        let itip = if organized || self.organizes(&writer, &ical) {
+        let itip = if (organized || self.organizes(&writer, &ical)) && !edit.is_draft()? {
             ItipMode::Send
         } else {
             ItipMode::Suppress
@@ -975,7 +985,8 @@ impl<'x> GroupwareWriter<'x> {
 
     fn organizes(&self, writer: &EventWriter<'_>, ical: &ICalendar) -> bool {
         self.schedules()
-            && event_meeting_role(ical, writer.account_info.addresses()) == MeetingRole::Organizer
+            && event_meeting_role(ical, writer.ctx.account_info.addresses())
+                == MeetingRole::Organizer
     }
 
     async fn delete_itip(
@@ -1005,7 +1016,7 @@ impl<'x> GroupwareWriter<'x> {
                     .server
                     .store()
                     .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-                        writer.account_id,
+                        writer.ctx.account_id,
                         Collection::CalendarEvent,
                         document_id,
                         CalendarEventField::Content,
@@ -1017,14 +1028,16 @@ impl<'x> GroupwareWriter<'x> {
                 };
                 stored = content
                     .unarchive::<CalendarEventContent>()
-                    .and_then(|content| rkyv_deserialize::<_, ICalendar>(&content.data.event))
+                    .and_then(|content| {
+                        rkyv_deserialize::<_, ICalendar>(&content.unfiltered().event)
+                    })
                     .caused_by(trc::location!())?;
                 deletion.set_content(content);
                 &stored
             }
         };
         Ok(
-            match event_meeting_role(ical, writer.account_info.addresses()) {
+            match event_meeting_role(ical, writer.ctx.account_info.addresses()) {
                 MeetingRole::Organizer => ItipMode::Send,
                 MeetingRole::Attendee | MeetingRole::None => ItipMode::Suppress,
             },
@@ -1076,13 +1089,13 @@ impl<'x> GroupwareWriter<'x> {
             .get_or_try_init(|| self.server.account_info(self.ctx.account_id))
             .await
             .caused_by(trc::location!())?;
-        Ok(EventWriter {
+        Ok(EventWriter::new(WriteContext {
             server: self.server,
             access_token: &self.ctx.access_token,
             account_id: self.ctx.account_id,
             resources: self.resources,
             account_info,
-        })
+        }))
     }
 
     fn card_writer(&self) -> CardWriter<'_> {
@@ -1133,7 +1146,9 @@ fn event_status(err: EventWriteError) -> trc::Result<SyncStatus> {
         | EventWriteError::UnsupportedComponent
         | EventWriteError::ScheduleTagMismatch
         | EventWriteError::UserData(_)
+        | EventWriteError::TooManyAttendees(_)
         | EventWriteError::TooManyRecipients
+        | EventWriteError::Refused(_)
         | EventWriteError::Scheduling(..) => Ok(SyncStatus::CONVERSION_ERROR),
         EventWriteError::Store(err) => store_status(err),
     }
@@ -1158,7 +1173,7 @@ fn skeleton(kind: ICalendarComponentType, uid: &str, now: Timestamp) -> ICalenda
     let text = |name, value: &str| ICalendarEntry {
         name,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Text(value.to_string())],
+        values: SmallVec::from([ICalendarValue::Text(value.to_string())]),
     };
     ICalendar {
         components: vec![
@@ -1177,9 +1192,9 @@ fn skeleton(kind: ICalendarComponentType, uid: &str, now: Timestamp) -> ICalenda
                     ICalendarEntry {
                         name: ICalendarProperty::Dtstamp,
                         params: Vec::new(),
-                        values: smallvec![ICalendarValue::PartialDateTime(
-                            PartialDateTime::from_utc_timestamp(now.as_second())
-                        )],
+                        values: SmallVec::from([ICalendarValue::PartialDateTime(
+                            PartialDateTime::from_utc_timestamp(now.as_second()),
+                        )]),
                     },
                 ],
                 component_ids: Vec::new(),
@@ -1207,12 +1222,11 @@ impl GroupwareWriter<'_> {
         if !stable {
             return None;
         }
-        match assert_unique_uid(
-            self.resources,
-            &self.ctx.access_token,
-            self.ctx.account_id,
+        match self.resources.assert_unique_event_uid(
             self.target.container_id,
-            Some(uid),
+            uid,
+            EventViewer::of(&self.ctx.access_token, self.ctx.account_id),
+            None,
         ) {
             Err(EventWriteError::UidConflict { document_id, .. }) if view.shows(document_id) => {
                 Some(document_id)

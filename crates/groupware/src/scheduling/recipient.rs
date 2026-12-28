@@ -6,7 +6,7 @@
 
 use crate::{
     calendar::EVENT_HIDE_ATTENDEES,
-    scheduling::{ItipError, ItipMessage},
+    scheduling::{ItipError, ItipMessage, ItipSummary},
 };
 use calcard::icalendar::ICalendar;
 use common::config::groupware::GroupwareConfig;
@@ -49,30 +49,54 @@ impl RecipientPolicy {
             max_ical_size: config.max_ical_size,
         }
     }
-}
 
-pub(crate) fn itip_messages_per_recipient(
-    messages: Vec<ItipMessage<ICalendar>>,
-    policy: RecipientPolicy,
-) -> Result<Vec<ItipMessage<ICalendar>>, ItipError> {
-    if messages
-        .iter()
-        .map(|message| message.to.len())
-        .sum::<usize>()
-        >= policy.max_recipients
-    {
-        return Err(ItipError::TooManyRecipients);
-    }
-
-    let mut result = Vec::with_capacity(messages.len());
-    for message in messages {
-        if message.from_organizer {
-            RecipientSplit::split(message, policy, &mut result);
-        } else {
-            result.push(message);
+    pub(crate) fn split_messages(
+        self,
+        messages: Vec<ItipMessage<ICalendar>>,
+    ) -> Result<Vec<ItipMessage<ICalendar>>, ItipError> {
+        if messages
+            .iter()
+            .map(|message| message.to.len())
+            .sum::<usize>()
+            >= self.max_recipients
+        {
+            return Err(ItipError::TooManyRecipients);
         }
+
+        let mut result = Vec::with_capacity(messages.len());
+        for message in messages {
+            if message.from_organizer {
+                RecipientSplit::split(message, self, &mut result);
+            } else {
+                result.push(message);
+            }
+        }
+        Ok(result)
     }
-    Ok(result)
+
+    pub(crate) fn split_delegations(
+        self,
+        messages: Vec<ItipMessage<ICalendar>>,
+    ) -> Result<Vec<ItipMessage<ICalendar>>, ItipError> {
+        let is_delegation = |message: &ItipMessage<ICalendar>| {
+            !message.from_organizer && matches!(message.summary, ItipSummary::Invite(_))
+        };
+        if self.visibility == AttendeeVisibility::All || !messages.iter().any(is_delegation) {
+            return Ok(messages);
+        }
+
+        let mut result = Vec::with_capacity(messages.len());
+        for message in messages {
+            if !is_delegation(&message) {
+                result.push(message);
+            } else if message.to.len() < self.max_recipients {
+                RecipientSplit::split(message, self, &mut result);
+            } else {
+                return Err(ItipError::TooManyRecipients);
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(all(test, stalwart_tests))]

@@ -7,21 +7,24 @@
 use crate::{
     U64_LEN,
     backend::{
-        MAX_TOKEN_LENGTH,
         mysql::{
-            DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE, MysqlSearchField, MysqlStore, into_error,
-            is_chunk_too_large_error,
+            MysqlSearchField, MysqlStore,
+            fulltext::BooleanQuery,
+            into_error, is_chunk_too_large_error, is_deadlock_error,
             read::{MAX_POINT_KEYS, POINT_BUCKETS},
+        },
+        sql::{
+            chunk::{DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE},
+            search::{DocumentKey, SqlSearchField},
         },
     },
     search::{
         IndexDocument, KeyValueMatch, SearchFilter, SearchQuery, SearchResults, SearchValue,
         TextMatch,
     },
-    write::SearchIndex,
+    write::{CommitRetry, SearchIndex},
 };
-use mysql_async::{TxOpts, Value, prelude::Queryable};
-use nlp::tokenizers::word::WordTokenizer;
+use mysql_async::{Conn, Error, TxOpts, Value, prelude::Queryable};
 use roaring::RoaringBitmap;
 use std::{cmp::Ordering, fmt::Write};
 
@@ -33,29 +36,19 @@ const GROUP_CLOSE: &str = ")";
 const NOT_CLOSE: &str = ") IS NOT TRUE";
 
 impl MysqlStore {
-    pub async fn index(&self, mut documents: Vec<IndexDocument>) -> trc::Result<()> {
-        documents.sort_by_key(|document| document.index as u8);
-        let mut batches = row_batches(documents).into_iter();
+    pub async fn index(&self, documents: Vec<IndexDocument>) -> trc::Result<()> {
+        let batches = row_batches(documents);
+        if batches.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.conn_pool.get_conn().await.map_err(into_error)?;
+        let mut retry = None;
 
-        match (batches.next(), batches.len()) {
-            (Some(batch), 0) => conn
-                .exec_drop(batch.statement(), batch.values)
-                .await
-                .map_err(into_error),
-            (Some(batch), _) => {
-                let mut trx = conn
-                    .start_transaction(TxOpts::default())
-                    .await
-                    .map_err(into_error)?;
-                for batch in std::iter::once(batch).chain(batches) {
-                    trx.exec_drop(batch.statement(), batch.values)
-                        .await
-                        .map_err(into_error)?;
-                }
-                trx.commit().await.map_err(into_error)
+        loop {
+            match upsert(&mut conn, &batches).await {
+                Ok(()) => return Ok(()),
+                Err(err) => retry_deadlock(&mut retry, err).await?,
             }
-            (None, _) => Ok(()),
         }
     }
 
@@ -64,11 +57,7 @@ impl MysqlStore {
         index: SearchIndex,
         filters: &[SearchFilter],
     ) -> trc::Result<R> {
-        let mut query = format!(
-            "SELECT {} FROM {}",
-            R::field().column(),
-            index.mysql_table()
-        );
+        let mut query = format!("SELECT {} FROM {}", R::field().column(), index.sql_table());
         let params = build_filter(&mut query, filters);
         let mut conn = self.conn_pool.get_conn().await.map_err(into_error)?;
         let s = conn.prep(query).await.map_err(into_error)?;
@@ -91,7 +80,7 @@ impl MysqlStore {
         filters: &[SearchFilter],
         candidates: &[u32],
     ) -> trc::Result<RoaringBitmap> {
-        let mut base = format!("SELECT docid FROM {}", index.mysql_table());
+        let mut base = format!("SELECT docid FROM {}", index.sql_table());
         let params = build_filter(&mut base, filters);
         base.push_str(if filters.is_empty() {
             " WHERE docid IN (?"
@@ -141,13 +130,14 @@ impl MysqlStore {
     }
 
     pub async fn unindex(&self, filter: SearchQuery) -> trc::Result<u64> {
-        let table = filter.index.mysql_table();
+        let table = filter.index.sql_table();
         let mut query = format!("DELETE FROM {table} ");
         let params = build_filter(&mut query, &filter.filters);
 
         let mut conn = self.conn_pool.get_conn().await.map_err(into_error)?;
         let mut chunk_size = DELETE_CHUNK_SIZE;
         let mut deleted = 0;
+        let mut retry = None;
 
         loop {
             let s = conn
@@ -163,18 +153,47 @@ impl MysqlStore {
                         if affected < chunk_size as u64 {
                             return Ok(deleted);
                         }
+                        retry = None;
                     }
                     Err(err)
                         if is_chunk_too_large_error(&err) && chunk_size > MIN_DELETE_CHUNK_SIZE =>
                     {
                         chunk_size = (chunk_size / 2).max(MIN_DELETE_CHUNK_SIZE);
+                        retry = None;
                         break;
                     }
-                    Err(err) => return Err(into_error(err)),
+                    Err(err) => retry_deadlock(&mut retry, err).await?,
                 }
             }
         }
     }
+}
+
+async fn upsert(conn: &mut Conn, batches: &[RowBatch]) -> Result<(), Error> {
+    if let [batch] = batches {
+        return conn
+            .exec_drop(batch.statement(), batch.values.clone())
+            .await;
+    }
+
+    let mut trx = conn.start_transaction(TxOpts::default()).await?;
+    for batch in batches {
+        trx.exec_drop(batch.statement(), batch.values.clone())
+            .await?;
+    }
+    trx.commit().await
+}
+
+async fn retry_deadlock(retry: &mut Option<CommitRetry>, err: Error) -> trc::Result<()> {
+    if !is_deadlock_error(&err) {
+        return Err(into_error(err));
+    }
+    let retry = retry.get_or_insert_with(CommitRetry::new);
+    if !retry.is_allowed() {
+        return Err(retry.exhausted(into_error(err)));
+    }
+    retry.wait().await;
+    Ok(())
 }
 
 fn build_filter(query: &mut String, filters: &[SearchFilter]) -> Vec<Value> {
@@ -206,38 +225,7 @@ fn build_filter(query: &mut String, filters: &[SearchFilter]) -> Vec<Value> {
                 }
 
                 if field.is_text() {
-                    let text_query = match op {
-                        TextMatch::Exact => format!("{value:?}"),
-                        TextMatch::Standard => {
-                            let mut text_query = String::with_capacity(value.len() + 1);
-                            for item in WordTokenizer::new(value, MAX_TOKEN_LENGTH) {
-                                if !text_query.is_empty() {
-                                    text_query.push(' ');
-                                }
-                                text_query.push('+');
-                                text_query.push_str(&item.word);
-                            }
-                            text_query
-                        }
-                        TextMatch::Prefix => {
-                            let mut text_query = String::with_capacity(value.len() + 2);
-                            for item in WordTokenizer::new(value, MAX_TOKEN_LENGTH) {
-                                if !text_query.is_empty() {
-                                    text_query.push(' ');
-                                }
-                                text_query.push('+');
-                                text_query.push_str(&item.word);
-                                text_query.push('*');
-                            }
-                            text_query
-                        }
-                    };
-                    let _ = write!(
-                        query,
-                        "MATCH({}) AGAINST(? IN BOOLEAN MODE)",
-                        field.column()
-                    );
-                    values.push(Value::Bytes(text_query.into_bytes()));
+                    BooleanQuery::new(value, *op).write_match(field.column(), query, &mut values);
                 } else {
                     query.push_str(field.column());
                     match op {
@@ -367,7 +355,7 @@ impl RowBatch {
         let num_columns = columns.clone().count();
         let mut query =
             String::with_capacity(64 + self.rows * (2 * num_columns + 3) + 32 * num_columns);
-        let _ = write!(query, "INSERT INTO {} (", index.mysql_table());
+        let _ = write!(query, "INSERT INTO {} (", index.sql_table());
         for (pos, field) in columns.enumerate() {
             if pos > 0 {
                 query.push(',');
@@ -400,7 +388,9 @@ impl RowBatch {
     }
 }
 
-fn row_batches(documents: Vec<IndexDocument>) -> Vec<RowBatch> {
+fn row_batches(mut documents: Vec<IndexDocument>) -> Vec<RowBatch> {
+    documents.sort_by_cached_key(DocumentKey::of);
+
     let mut batches = Vec::new();
     let mut values = Vec::new();
     let mut current = None;
@@ -419,12 +409,9 @@ fn row_batches(documents: Vec<IndexDocument>) -> Vec<RowBatch> {
         }
 
         for field in index.primary_keys().iter().chain(index.all_fields()) {
-            values.push(
-                document
-                    .fields
-                    .remove(field)
-                    .map_or(Value::NULL, Value::from),
-            );
+            values.push(document.fields.remove(field).map_or(Value::NULL, |value| {
+                value.into_column(field.column_type().max_text_len())
+            }));
         }
         current = Some(index);
         rows += 1;
@@ -465,16 +452,11 @@ fn value_len(value: &SearchValue) -> usize {
     }
 }
 
-impl From<SearchValue> for Value {
-    fn from(value: SearchValue) -> Self {
-        match value {
+impl SearchValue {
+    fn into_column(self, max_text_len: usize) -> Value {
+        match self {
             SearchValue::Text { mut value, .. } => {
-                // Truncate values larger than 16MB to avoid MySQL errors
-                if value.len() > 16_777_214 {
-                    let pos = value.floor_char_boundary(16_777_214);
-                    value.truncate(pos);
-                }
-
+                value.truncate(value.floor_char_boundary(max_text_len));
                 Value::Bytes(value.into_bytes())
             }
             SearchValue::KeyValues(vec_map) => serde_json::to_string(&vec_map)

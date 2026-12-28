@@ -5,171 +5,188 @@
  */
 
 use crate::{
-    responses::XmlEscape,
+    responses::{WriteXml, XmlEscape},
     schema::{
         Namespace, Namespaces,
         response::{BaseCondition, CalCondition, CardCondition, Condition, ErrorResponse},
     },
 };
-use std::fmt::Display;
 
-impl Display for ErrorResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><D:error {}>",
-            self.namespaces
-        )?;
+impl WriteXml for ErrorResponse {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:error ");
+        self.namespaces.write_xml(out);
+        out.push('>');
 
         match &self.error {
-            Condition::Base(e) => e.fmt(f)?,
-            Condition::Cal(e) => e.fmt(f)?,
-            Condition::Card(e) => e.fmt(f)?,
+            Condition::Base(e) => e.write_xml(out),
+            Condition::Cal(e) => e.write_xml(out),
+            Condition::Card(e) => e.write_xml(out),
         }
 
-        write!(f, "</D:error>")
+        out.push_str("</D:error>");
     }
 }
 
-impl Display for Condition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:error>")?;
+impl WriteXml for Condition {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:error>");
 
         match self {
-            Condition::Base(e) => e.fmt(f)?,
-            Condition::Cal(e) => e.fmt(f)?,
-            Condition::Card(e) => e.fmt(f)?,
+            Condition::Base(e) => e.write_xml(out),
+            Condition::Cal(e) => e.write_xml(out),
+            Condition::Card(e) => e.write_xml(out),
         }
 
-        write!(f, "</D:error>")
+        out.push_str("</D:error>");
     }
 }
 
-impl Display for BaseCondition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for BaseCondition {
+    fn write_xml(&self, out: &mut String) {
         match self {
             BaseCondition::NoConflictingLock(items) => {
-                write!(f, "<D:no-conflicting-lock>{items}</D:no-conflicting-lock>")
+                out.push_str("<D:no-conflicting-lock>");
+                items.write_xml(out);
+                out.push_str("</D:no-conflicting-lock>");
             }
-            BaseCondition::LockTokenSubmitted(items) => write!(
-                f,
-                "<D:lock-token-submitted>{items}</D:lock-token-submitted>"
-            ),
+            BaseCondition::LockTokenSubmitted(items) => {
+                out.push_str("<D:lock-token-submitted>");
+                items.write_xml(out);
+                out.push_str("</D:lock-token-submitted>");
+            }
             BaseCondition::LockTokenMatchesRequestUri => {
-                write!(f, "<D:lock-token-matches-request-uri/>")
+                out.push_str("<D:lock-token-matches-request-uri/>")
             }
             BaseCondition::CannotModifyProtectedProperty => {
-                write!(f, "<D:cannot-modify-protected-property/>")
+                out.push_str("<D:cannot-modify-protected-property/>")
             }
-            BaseCondition::NoExternalEntities => write!(f, "<D:no-external-entities/>"),
-            BaseCondition::PreservedLiveProperties => write!(f, "<D:preserved-live-properties/>"),
-            BaseCondition::PropFindFiniteDepth => write!(f, "<D:propfind-finite-depth/>"),
-            BaseCondition::ResourceMustBeNull => write!(f, "<D:resource-must-be-null/>"),
+            BaseCondition::NoExternalEntities => out.push_str("<D:no-external-entities/>"),
+            BaseCondition::PreservedLiveProperties => {
+                out.push_str("<D:preserved-live-properties/>")
+            }
+            BaseCondition::PropFindFiniteDepth => out.push_str("<D:propfind-finite-depth/>"),
+            BaseCondition::ResourceMustBeNull => out.push_str("<D:resource-must-be-null/>"),
             BaseCondition::NeedPrivileges(resources) => {
-                write!(f, "<D:need-privileges>{resources}</D:need-privileges>")
+                out.push_str("<D:need-privileges>");
+                resources.write_xml(out);
+                out.push_str("</D:need-privileges>");
             }
             BaseCondition::NumberOfMatchesWithinLimit => {
-                write!(f, "<D:number-of-matches-within-limits/>")
+                out.push_str("<D:number-of-matches-within-limits/>")
             }
-            BaseCondition::QuotaNotExceeded => write!(f, "<D:quota-not-exceeded/>"),
-            BaseCondition::ValidResourceType => write!(f, "<D:valid-resourcetype/>"),
-            BaseCondition::ValidSyncToken => write!(f, "<D:valid-sync-token/>"),
-            BaseCondition::NoAceConflict => write!(f, "<D:no-ace-conflict/>"),
-            BaseCondition::NoProtectedAceConflict => write!(f, "<D:no-protected-ace-conflict/>"),
-            BaseCondition::NoInheritedAceConflict => write!(f, "<D:no-inherited-ace-conflict/>"),
-            BaseCondition::LimitedNumberOfAces => write!(f, "<D:limited-number-of-aces/>"),
-            BaseCondition::DenyBeforeGrant => write!(f, "<D:deny-before-grant/>"),
-            BaseCondition::GrantOnly => write!(f, "<D:grant-only/>"),
-            BaseCondition::NoInvert => write!(f, "<D:no-invert/>"),
-            BaseCondition::NoAbstract => write!(f, "<D:no-abstract/>"),
-            BaseCondition::NotSupportedPrivilege => write!(f, "<D:not-supported-privilege/>"),
-            BaseCondition::MissingRequiredPrincipal => write!(f, "<D:missing-required-principal/>"),
-            BaseCondition::RecognizedPrincipal => write!(f, "<D:recognized-principal/>"),
-            BaseCondition::AllowedPrincipal => write!(f, "<D:allowed-principal/>"),
+            BaseCondition::QuotaNotExceeded => out.push_str("<D:quota-not-exceeded/>"),
+            BaseCondition::ValidResourceType => out.push_str("<D:valid-resourcetype/>"),
+            BaseCondition::ValidSyncToken => out.push_str("<D:valid-sync-token/>"),
+            BaseCondition::NoAceConflict => out.push_str("<D:no-ace-conflict/>"),
+            BaseCondition::NoProtectedAceConflict => out.push_str("<D:no-protected-ace-conflict/>"),
+            BaseCondition::NoInheritedAceConflict => out.push_str("<D:no-inherited-ace-conflict/>"),
+            BaseCondition::LimitedNumberOfAces => out.push_str("<D:limited-number-of-aces/>"),
+            BaseCondition::DenyBeforeGrant => out.push_str("<D:deny-before-grant/>"),
+            BaseCondition::GrantOnly => out.push_str("<D:grant-only/>"),
+            BaseCondition::NoInvert => out.push_str("<D:no-invert/>"),
+            BaseCondition::NoAbstract => out.push_str("<D:no-abstract/>"),
+            BaseCondition::NotSupportedPrivilege => out.push_str("<D:not-supported-privilege/>"),
+            BaseCondition::MissingRequiredPrincipal => {
+                out.push_str("<D:missing-required-principal/>")
+            }
+            BaseCondition::RecognizedPrincipal => out.push_str("<D:recognized-principal/>"),
+            BaseCondition::AllowedPrincipal => out.push_str("<D:allowed-principal/>"),
         }
     }
 }
 
-impl Display for CalCondition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for CalCondition {
+    fn write_xml(&self, out: &mut String) {
         match self {
             CalCondition::CalendarCollectionLocationOk => {
-                write!(f, "<A:calendar-collection-location-ok/>")
+                out.push_str("<A:calendar-collection-location-ok/>")
             }
-            CalCondition::ValidCalendarData => write!(f, "<A:valid-calendar-data/>"),
-            CalCondition::ValidFilter => write!(f, "<A:valid-filter/>"),
-            CalCondition::ValidTimezone => write!(f, "<A:valid-timezone/>"),
+            CalCondition::ValidCalendarData => out.push_str("<A:valid-calendar-data/>"),
+            CalCondition::ValidFilter => out.push_str("<A:valid-filter/>"),
+            CalCondition::ValidTimezone => out.push_str("<A:valid-timezone/>"),
             CalCondition::ValidCalendarObjectResource => {
-                write!(f, "<A:valid-calendar-object-resource/>")
+                out.push_str("<A:valid-calendar-object-resource/>")
             }
             CalCondition::NoUidConflict(uid) => {
-                write!(f, "<A:no-uid-conflict>{uid}</A:no-uid-conflict>")
+                out.push_str("<A:no-uid-conflict>");
+                uid.write_xml(out);
+                out.push_str("</A:no-uid-conflict>");
             }
             CalCondition::InitializeCalendarCollection => {
-                write!(f, "<A:initialize-calendar-collection/>")
+                out.push_str("<A:initialize-calendar-collection/>")
             }
-            CalCondition::SupportedCalendarData => write!(f, "<A:supported-calendar-data/>"),
-            CalCondition::SupportedFilter => write!(f, "<A:supported-filter/>"),
+            CalCondition::SupportedCalendarData => out.push_str("<A:supported-calendar-data/>"),
+            CalCondition::SupportedFilter => out.push_str("<A:supported-filter/>"),
             CalCondition::SupportedCollation(c) => {
-                write!(f, "<A:supported-collation>")?;
-                c.write_escaped_to(f)?;
-                write!(f, "</A:supported-collation>")
+                out.push_str("<A:supported-collation>");
+                c.write_escaped_to(out);
+                out.push_str("</A:supported-collation>")
             }
-            CalCondition::MinDateTime => write!(f, "<A:min-date-time/>"),
-            CalCondition::MaxDateTime => write!(f, "<A:max-date-time/>"),
+            CalCondition::MinDateTime => out.push_str("<A:min-date-time/>"),
+            CalCondition::MaxDateTime => out.push_str("<A:max-date-time/>"),
             CalCondition::MaxResourceSize(l) => {
-                write!(f, "<A:max-resource-size>{l}</A:max-resource-size>")
+                out.push_str("<A:max-resource-size>");
+                l.write_xml(out);
+                out.push_str("</A:max-resource-size>");
             }
-            CalCondition::MaxInstances => write!(f, "<A:max-instances/>"),
-            CalCondition::MaxAttendeesPerInstance => write!(f, "<A:max-attendees-per-instance/>"),
-            CalCondition::UniqueSchedulingObjectResource(href) => write!(
-                f,
-                "<A:unique-scheduling-object-resource>{href}</A:unique-scheduling-object-resource>"
-            ),
+            CalCondition::MaxInstances => out.push_str("<A:max-instances/>"),
+            CalCondition::MaxAttendeesPerInstance => {
+                out.push_str("<A:max-attendees-per-instance/>")
+            }
+            CalCondition::UniqueSchedulingObjectResource(href) => {
+                out.push_str("<A:unique-scheduling-object-resource>");
+                href.write_xml(out);
+                out.push_str("</A:unique-scheduling-object-resource>");
+            }
             CalCondition::SameOrganizerInAllComponents => {
-                write!(f, "<A:same-organizer-in-all-components/>")
+                out.push_str("<A:same-organizer-in-all-components/>")
             }
             CalCondition::AllowedOrganizerObjectChange => {
-                write!(f, "<A:allowed-organizer-scheduling-object-change/>")
+                out.push_str("<A:allowed-organizer-scheduling-object-change/>")
             }
             CalCondition::AllowedAttendeeObjectChange => {
-                write!(f, "<A:allowed-attendee-scheduling-object-change/>")
+                out.push_str("<A:allowed-attendee-scheduling-object-change/>")
             }
-            CalCondition::DefaultCalendarNeeded => write!(f, "<A:default-calendar-needed/>"),
+            CalCondition::DefaultCalendarNeeded => out.push_str("<A:default-calendar-needed/>"),
             CalCondition::ValidScheduleDefaultCalendarUrl => {
-                write!(f, "<A:valid-schedule-default-calendar-URL/>")
+                out.push_str("<A:valid-schedule-default-calendar-URL/>")
             }
-            CalCondition::ValidSchedulingMessage => write!(f, "<A:valid-scheduling-message/>"),
-            CalCondition::ValidOrganizer => write!(f, "<A:valid-organizer/>"),
+            CalCondition::ValidSchedulingMessage => out.push_str("<A:valid-scheduling-message/>"),
+            CalCondition::ValidOrganizer => out.push_str("<A:valid-organizer/>"),
             CalCondition::SupportedCalendarComponent => {
-                write!(f, "<A:supported-calendar-component/>")
+                out.push_str("<A:supported-calendar-component/>")
             }
         }
     }
 }
 
-impl Display for CardCondition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for CardCondition {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            CardCondition::SupportedAddressData => write!(f, "<B:supported-address-data/>"),
+            CardCondition::SupportedAddressData => out.push_str("<B:supported-address-data/>"),
             CardCondition::SupportedAddressDataConversion => {
-                write!(f, "<B:supported-address-data-conversion/>")
+                out.push_str("<B:supported-address-data-conversion/>")
             }
-            CardCondition::SupportedFilter => write!(f, "<B:supported-filter/>"),
+            CardCondition::SupportedFilter => out.push_str("<B:supported-filter/>"),
             CardCondition::SupportedCollation(c) => {
-                write!(f, "<B:supported-collation>")?;
-                c.write_escaped_to(f)?;
-                write!(f, "</B:supported-collation>")
+                out.push_str("<B:supported-collation>");
+                c.write_escaped_to(out);
+                out.push_str("</B:supported-collation>")
             }
-            CardCondition::ValidAddressData => write!(f, "<B:valid-address-data/>"),
+            CardCondition::ValidAddressData => out.push_str("<B:valid-address-data/>"),
             CardCondition::NoUidConflict(uid) => {
-                write!(f, "<B:no-uid-conflict>{uid}</B:no-uid-conflict>")
+                out.push_str("<B:no-uid-conflict>");
+                uid.write_xml(out);
+                out.push_str("</B:no-uid-conflict>");
             }
             CardCondition::MaxResourceSize(l) => {
-                write!(f, "<B:max-resource-size>{l}</B:max-resource-size>")
+                out.push_str("<B:max-resource-size>");
+                l.write_xml(out);
+                out.push_str("</B:max-resource-size>");
             }
             CardCondition::AddressBookCollectionLocationOk => {
-                write!(f, "<B:addressbook-collection-location-ok/>")
+                out.push_str("<B:addressbook-collection-location-ok/>")
             }
         }
     }
@@ -194,6 +211,10 @@ impl From<BaseCondition> for Condition {
 }
 
 impl ErrorResponse {
+    pub fn to_xml(&self) -> String {
+        self.to_document()
+    }
+
     pub fn new(error: impl Into<Condition>) -> Self {
         ErrorResponse {
             namespaces: Namespaces::default(),

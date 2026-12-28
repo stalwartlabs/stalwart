@@ -25,7 +25,7 @@ use common::{
     i18n::{Locale, locale_or_default},
 };
 use groupware::{
-    calendar::{working_hours::WorkingHoursHandler, write::ItipMode},
+    calendar::{event::writer::ItipMode, working_hours::WorkingHoursHandler},
     scheduling::{
         ItipTime, ItipTimeKind, ItipValue,
         format::{DateStyle, TextFormatter},

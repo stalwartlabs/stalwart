@@ -23,7 +23,7 @@ use crate::{
     mail_copy::{AcrossCopied, AcrossCopy, copy_across},
 };
 use common::Server;
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     ews::types::ids::{BaseItemId, TargetFolderId},
     ids::ews::EwsObjectId,
@@ -152,8 +152,7 @@ pub(super) async fn transfer_mail(
         Placement::Copy => MailWrite::Read,
     };
     let limits = &server.core.email.limits;
-    let ids = EmailIds::load(server, ctx).await?;
-    let cache = server.get_cached_messages(ctx.account.account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let mut claimed = RoaringBitmap::new();
     let mut checked = Vec::with_capacity(mail);
     for (slot, (id, outcome)) in item_ids.iter().zip(placed.iter_mut()).enumerate() {
@@ -246,8 +245,8 @@ pub(super) async fn transfer_mail(
         filings.dedup();
         let filed = commit_edits(
             server,
+            destination_ctx,
             caller,
-            destination_id,
             &filings,
             |round, document_id| {
                 let Some(data) = round.cache.message_data(*document_id) else {
@@ -278,22 +277,16 @@ pub(super) async fn transfer_mail(
     }
 
     if placement == Placement::Move && !copied.is_empty() {
-        let removed = commit_edits(
-            server,
-            caller,
-            ctx.account.account_id,
-            &copied,
-            |round, (_, item)| {
-                #[cfg(stalwart_tests)]
-                if FAIL_REMOVAL.load(Ordering::Relaxed) {
-                    return Ok(Err(ItemError::Conflict));
-                }
-                match writable_mail(ctx, round.cache, *item, MailWrite::Move) {
-                    Ok(item) => place_or_remove(round, item, None, None),
-                    Err(err) => Ok(Err(err)),
-                }
-            },
-        )
+        let removed = commit_edits(server, ctx, caller, &copied, |round, (_, item)| {
+            #[cfg(stalwart_tests)]
+            if FAIL_REMOVAL.load(Ordering::Relaxed) {
+                return Ok(Err(ItemError::Conflict));
+            }
+            match writable_mail(ctx, round.cache, *item, MailWrite::Move) {
+                Ok(item) => place_or_remove(round, item, None, None),
+                Err(err) => Ok(Err(err)),
+            }
+        })
         .await?;
         for ((slot, _), outcome) in copied.iter().zip(removed.outcomes) {
             if let Err(err) = outcome {

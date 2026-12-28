@@ -9,6 +9,7 @@ use roaring::RoaringBitmap;
 
 pub mod blob;
 pub mod lookup;
+pub(crate) mod macros;
 pub mod search;
 pub mod store;
 
@@ -56,7 +57,7 @@ impl Store {
         match self {
             #[cfg(feature = "sqlite")]
             Self::SQLite(_) => "sqlite",
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             Self::FoundationDb(_) => "foundationdb",
             #[cfg(feature = "postgres")]
             Self::PostgreSQL(_) => "postgresql",
@@ -99,7 +100,7 @@ impl Store {
             Self::PostgreSQL(_) => ReadShape::Keys,
             #[cfg(feature = "mysql")]
             Self::MySQL(_) => ReadShape::Keys,
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             Self::FoundationDb(_) => ReadShape::Ranges(POINT_SCAN_GAP),
             // SPDX-SnippetBegin
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>

@@ -117,7 +117,6 @@ impl ParticipantIdentityGet for Server {
         };
 
         for id in ids {
-            // Obtain the identity object
             let document_id = id.document_id();
             let Some(identity) = identities.identities.iter().find(|i| i.id == document_id) else {
                 response.push_not_found(id);
@@ -200,7 +199,6 @@ impl ParticipantIdentityGet for Server {
         }
         let name = account_info.description().unwrap_or(account_info.name());
 
-        // Build identities
         let identities = ParticipantIdentities {
             identities: account_info
                 .addresses()

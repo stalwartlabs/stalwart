@@ -44,9 +44,9 @@ use exchange_proto::{
         },
     },
 };
-use groupware::{
-    calendar::itip::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
-    scheduling::ItipError,
+use groupware::scheduling::{
+    ItipError,
+    ingest::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
 };
 use std::{borrow::Cow, iter};
 use trc::AddContext;

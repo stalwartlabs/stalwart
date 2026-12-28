@@ -8,13 +8,15 @@ use super::{
     AttendeeVisibility, RecipientPolicy,
     series::{Recurrence, Series, SeriesPlan},
 };
-use crate::{
-    calendar::identity::OwnerEntry,
-    scheduling::{
-        Email, ItipField, ItipMessage, ItipParticipant, ItipSummary, ItipTime, ItipValue,
-        event_cancel::CancelScope,
-        itip::{itip_add_tz, itip_build_envelope},
-    },
+use crate::calendar::{
+    jsprop::{JspropAudience, JspropEntry},
+    participants::GuestReference,
+};
+use crate::decode_mailto_address;
+use crate::scheduling::{
+    Email, ItipField, ItipMessage, ItipParticipant, ItipSummary, ItipTime, ItipValue,
+    event_cancel::CancelScope,
+    itip::{ItipExport, ItipExportComponent},
 };
 use ahash::{AHashMap, RandomState};
 use calcard::{
@@ -25,13 +27,12 @@ use calcard::{
     },
 };
 use indexmap::IndexMap;
-use std::{borrow::Cow, iter};
-
-const PARTICIPANTS_POINTER: &str = "participants";
+use std::borrow::Cow;
 
 pub(super) struct RecipientSplit<'x> {
     ical: &'x ICalendar,
     visibility: AttendeeVisibility,
+    from_organizer: bool,
     addresses: AHashMap<String, u32>,
     components: Vec<SchedulingComponent<'x>>,
     series: Series<'x>,
@@ -48,10 +49,10 @@ struct SchedulingComponent<'x> {
     alarms: Vec<(u32, Option<u32>)>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum EntryOwner<'x> {
     Address(u32),
-    Participant(&'x str),
+    Participant { id: Cow<'x, str>, names_guest: bool },
     Unknown,
 }
 
@@ -80,7 +81,7 @@ impl<'x> RecipientSplit<'x> {
         } = message;
         to.sort_unstable();
 
-        let split = RecipientSplit::new(&ical, policy);
+        let split = RecipientSplit::new(&ical, policy, (!from_organizer).then_some(from.as_str()));
         let groups = split.groups(to);
         if let [(view, _)] = groups.as_slice()
             && split.visibility == AttendeeVisibility::All
@@ -105,7 +106,7 @@ impl<'x> RecipientSplit<'x> {
         }
     }
 
-    fn new(ical: &'x ICalendar, policy: RecipientPolicy) -> Self {
+    fn new(ical: &'x ICalendar, policy: RecipientPolicy, delegator: Option<&str>) -> Self {
         let scheduling_components = || {
             ical.components
                 .first()
@@ -158,7 +159,7 @@ impl<'x> RecipientSplit<'x> {
                             if is_hidden && let Some(participant_id) = entry.participant_id() {
                                 scheduling.participant_ids.push((address, participant_id));
                             }
-                            if is_hidden && entry.is_owner_entry() {
+                            if is_hidden && entry.is_owner() {
                                 scheduling.owner_addresses.push(address);
                             }
                         }
@@ -169,7 +170,10 @@ impl<'x> RecipientSplit<'x> {
                             ));
                         }
                     }
-                    ICalendarProperty::Organizer if is_hidden => {
+                    ICalendarProperty::Organizer
+                        if is_hidden
+                            && entry.organizer_is_participant(component.has_stated_owner()) =>
+                    {
                         if let Some(email) = entry
                             .values
                             .first()
@@ -225,6 +229,11 @@ impl<'x> RecipientSplit<'x> {
                             .push(participant_id.clone());
                     }
                 }
+                if let Some(delegator) = delegator.and_then(|email| addresses.get(email))
+                    && let Err(position) = scheduling.owner_addresses.binary_search(delegator)
+                {
+                    scheduling.owner_addresses.insert(position, *delegator);
+                }
                 scheduling.alarms = component
                     .component_ids
                     .iter()
@@ -260,6 +269,7 @@ impl<'x> RecipientSplit<'x> {
         RecipientSplit {
             ical,
             visibility: policy.visibility,
+            from_organizer: delegator.is_none(),
             addresses,
             components,
             series,
@@ -319,10 +329,10 @@ impl<'x> RecipientSplit<'x> {
         summary: &ItipSummary,
     ) -> Option<ItipMessage<ICalendar>> {
         let root = self.ical.components.first()?;
-        let recipient = recipients
-            .first()
-            .filter(|_| self.visibility == AttendeeVisibility::RecipientOnly)
-            .map(String::as_str);
+        let is_hidden = self.visibility == AttendeeVisibility::RecipientOnly;
+        let is_sent =
+            |entry: &ICalendarEntry| !is_hidden || entry.name != ICalendarProperty::Jsprop;
+        let recipient = recipients.first().filter(|_| is_hidden).map(String::as_str);
         let address = recipient.and_then(|recipient| self.addresses.get(recipient).copied());
         let plan = (!view.excluded.is_empty()).then(|| {
             let mut excluded = view.excluded.iter().peekable();
@@ -399,13 +409,19 @@ impl<'x> RecipientSplit<'x> {
             {
                 *is_copied = true;
                 *slot = source.clone();
+                slot.entries.retain(is_sent);
                 children.extend(&source.component_ids);
             }
         }
         if let Some(slot) = components.first_mut() {
             *slot = ICalendarComponent {
                 component_type: root.component_type.clone(),
-                entries: root.entries.clone(),
+                entries: root
+                    .entries
+                    .iter()
+                    .filter(|entry| is_sent(entry))
+                    .cloned()
+                    .collect(),
                 component_ids: root_ids,
             };
         }
@@ -419,7 +435,7 @@ impl<'x> RecipientSplit<'x> {
 
         Some(ItipMessage {
             from: from.to_string(),
-            from_organizer: true,
+            from_organizer: self.from_organizer,
             to: recipients,
             summary,
             message,
@@ -546,7 +562,7 @@ impl<'x> RecipientSplit<'x> {
             .cloned()
             .unwrap_or_else(PartialDateTime::now);
         let attendees = recipients.iter().map(String::as_str).collect::<Vec<_>>();
-        let mut envelope = itip_build_envelope(ICalendarMethod::Cancel);
+        let mut envelope = ICalendarComponent::itip_envelope(ICalendarMethod::Cancel);
         envelope.component_ids.push(1);
         let mut message = ICalendar {
             components: vec![
@@ -554,7 +570,7 @@ impl<'x> RecipientSplit<'x> {
                 CancelScope::Attendees(&attendees).build_component(master, sequence, dt_stamp),
             ],
         };
-        itip_add_tz(&mut message, self.ical);
+        message.add_itip_timezones(self.ical);
 
         Some(ItipMessage {
             from: from.to_string(),
@@ -586,13 +602,32 @@ impl SchedulingComponent<'_> {
         );
         for (index, entry) in source.entries.iter().enumerate() {
             let mut entry = Cow::Borrowed(entry);
-            if let Some((_, owner)) = owners.next_if(|(owner_index, _)| *owner_index == index)
-                && !owner.is_visible_to(address, participant_id)
-            {
-                if !self.is_owner(owner) {
+            if let Some((_, owner)) = owners.next_if(|(owner_index, _)| *owner_index == index) {
+                let is_own = owner.is_visible_to(address, participant_id);
+                if !is_own && !self.is_owner(owner) {
                     continue;
                 }
-                if entry.name == ICalendarProperty::Attendee {
+                if matches!(
+                    owner,
+                    EntryOwner::Participant {
+                        names_guest: true,
+                        ..
+                    }
+                ) && !entry.names_only_visible_guests(
+                    &source.component_type,
+                    |reference, name| match reference {
+                        GuestReference::Address => {
+                            self.is_visible_address(name, address, addresses)
+                        }
+                        GuestReference::Id => {
+                            participant_id == Some(name)
+                                || self.owner_participant_ids.iter().any(|id| id == name)
+                        }
+                    },
+                ) {
+                    continue;
+                }
+                if !is_own && entry.name == ICalendarProperty::Attendee {
                     entry
                         .to_mut()
                         .params
@@ -642,50 +677,40 @@ impl SchedulingComponent<'_> {
         ) || param
             .value
             .as_text()
-            .and_then(|value| Email::new(value, &[]))
-            .and_then(|email| addresses.get(&email.email).copied())
-            .is_some_and(|delegate| {
-                Some(delegate) == address || self.owner_addresses.binary_search(&delegate).is_ok()
-            })
+            .is_some_and(|delegate| self.is_visible_address(delegate, address, addresses))
+    }
+
+    fn is_visible_address(
+        &self,
+        name: &str,
+        address: Option<u32>,
+        addresses: &AHashMap<String, u32>,
+    ) -> bool {
+        !name.contains('?')
+            && addresses
+                .get(&decode_mailto_address(name.trim()).trim().to_lowercase())
+                .is_some_and(|guest| {
+                    Some(*guest) == address || self.owner_addresses.binary_search(guest).is_ok()
+                })
     }
 
     fn is_owner(&self, owner: &EntryOwner<'_>) -> bool {
         match owner {
             EntryOwner::Address(address) => self.owner_addresses.binary_search(address).is_ok(),
-            EntryOwner::Participant(segment) => self
-                .owner_participant_ids
-                .iter()
-                .any(|participant_id| EntryOwner::pointer_segment_eq(segment, participant_id)),
+            EntryOwner::Participant { id, .. } => self.owner_participant_ids.contains(id),
             EntryOwner::Unknown => false,
         }
     }
 }
 
 impl<'x> EntryOwner<'x> {
-    fn from_jsprop(entry: &'x ICalendarEntry) -> Option<Self> {
-        let pointer = entry
-            .parameter(&ICalendarParameterName::Jsptr)
-            .and_then(|value| value.as_text())
-            .unwrap_or_default();
-        let participants = pointer
-            .strip_prefix(PARTICIPANTS_POINTER)
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
-        match participants
-            .and_then(|rest| rest.strip_prefix('/'))
-            .map(|rest| rest.split_once('/').map_or(rest, |(id, _)| id))
-            .filter(|id| !id.is_empty())
-        {
-            Some(participant_id) => Some(EntryOwner::Participant(participant_id)),
-            None if participants.is_some()
-                || entry
-                    .values
-                    .iter()
-                    .filter_map(|value| value.as_text())
-                    .any(|value| value.contains(PARTICIPANTS_POINTER)) =>
-            {
-                Some(EntryOwner::Unknown)
+    fn from_jsprop(entry: &ICalendarEntry) -> Option<Self> {
+        match entry.jsprop_audience() {
+            JspropAudience::Everyone => None,
+            JspropAudience::Participant { id, names_guest } => {
+                Some(EntryOwner::Participant { id, names_guest })
             }
-            None => None,
+            JspropAudience::Nobody => Some(EntryOwner::Unknown),
         }
     }
 
@@ -705,24 +730,9 @@ impl<'x> EntryOwner<'x> {
     fn is_visible_to(&self, address: Option<u32>, participant_id: Option<&str>) -> bool {
         match self {
             EntryOwner::Address(owner) => address == Some(*owner),
-            EntryOwner::Participant(segment) => participant_id.is_some_and(|participant_id| {
-                EntryOwner::pointer_segment_eq(segment, participant_id)
-            }),
+            EntryOwner::Participant { id, .. } => participant_id == Some(id.as_ref()),
             EntryOwner::Unknown => false,
         }
-    }
-
-    fn pointer_segment_eq(segment: &str, value: &str) -> bool {
-        let mut bytes = segment.bytes();
-        iter::from_fn(|| match bytes.next()? {
-            b'~' => match bytes.next() {
-                Some(b'0') => Some(b'~'),
-                Some(b'1') => Some(b'/'),
-                _ => Some(u8::MAX),
-            },
-            byte => Some(byte),
-        })
-        .eq(value.bytes())
     }
 }
 

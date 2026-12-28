@@ -5,8 +5,9 @@
  */
 
 use super::{
-    CommitError, Write,
+    CommitError,
     flight::{StatementId, StatementKind, Transaction},
+    plan::Write,
 };
 use crate::{
     Shape, Subspace, WITH_SUBSPACE,

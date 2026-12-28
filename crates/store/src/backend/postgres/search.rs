@@ -5,9 +5,14 @@
  */
 
 use crate::{
-    backend::postgres::{
-        DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE, PostgresStore, PsqlSearchField, into_error,
-        into_pool_error, is_timeout_error,
+    backend::{
+        postgres::{
+            PostgresStore, into_error, into_pool_error, is_timeout_error, stop_words::WordFilters,
+        },
+        sql::{
+            chunk::{DELETE_CHUNK_SIZE, MIN_DELETE_CHUNK_SIZE},
+            search::{DocumentKey, SqlSearchField},
+        },
     },
     search::{
         IndexDocument, KeyValueMatch, SearchField, SearchFilter, SearchQuery, SearchResults,
@@ -19,7 +24,7 @@ use futures::{TryStreamExt, pin_mut};
 use nlp::language::Language;
 use roaring::RoaringBitmap;
 use serde::{Serialize, Serializer, ser::SerializeMap};
-use std::{cmp::Ordering, fmt::Write};
+use std::{borrow::Cow, cmp::Ordering, fmt::Write};
 use tokio_postgres::{
     RowStream,
     types::{FromSql, IsNull, Json, ToSql, Type, WrongType},
@@ -73,6 +78,22 @@ impl PostgresStore {
         pg_lang(language)
             .filter(|config| self.ts_configs.contains(config))
             .unwrap_or(PG_UNSTEMMED_LANG)
+    }
+
+    fn stop_word_close(
+        &self,
+        language: Language,
+        word_pos: usize,
+        words_pos: usize,
+    ) -> Cow<'static, str> {
+        match self.ts_config(&language) {
+            PG_UNSTEMMED_LANG => GROUP_CLOSE.into(),
+            config => format!(
+                " OR (numnode(plainto_tsquery('{config}', ${word_pos})) = 0 \
+                 AND numnode(plainto_tsquery('{config}', ${words_pos})) > 0))"
+            )
+            .into(),
+        }
     }
 
     pub async fn index(&self, mut documents: Vec<IndexDocument>) -> trc::Result<()> {
@@ -142,7 +163,7 @@ impl PostgresStore {
         index: SearchIndex,
         filters: &[SearchFilter],
     ) -> trc::Result<R> {
-        let mut query = format!("SELECT {} FROM {}", R::field().column(), index.psql_table());
+        let mut query = format!("SELECT {} FROM {}", R::field().column(), index.sql_table());
         let params = self.build_filter(&mut query, filters, TsQueryForm::Inline);
         self.select(query, &params, TsQueryForm::Inline).await
     }
@@ -165,7 +186,7 @@ impl PostgresStore {
                 .await;
         }
 
-        let mut query = format!("SELECT {} FROM {}", R::field().column(), index.psql_table());
+        let mut query = format!("SELECT {} FROM {}", R::field().column(), index.sql_table());
         let form = TsQueryForm::of(mask.len());
         let params = self.build_filter(&mut query, filters, form);
         self.select(query, &params, form).await
@@ -196,7 +217,7 @@ impl PostgresStore {
             query,
             " FROM {} WHERE {} = ${} AND {document_column} >= ${} AND {document_column} <= ${} \
              OFFSET 0) c{where_clause}",
-            index.psql_table(),
+            index.sql_table(),
             SearchField::AccountId.column(),
             params.len() + 1,
             params.len() + 2,
@@ -214,7 +235,7 @@ impl PostgresStore {
         filters: &[SearchFilter],
         candidates: &[u32],
     ) -> trc::Result<RoaringBitmap> {
-        let mut query = format!("SELECT docid FROM {}", index.psql_table());
+        let mut query = format!("SELECT docid FROM {}", index.sql_table());
         let mut params = self.build_filter(&mut query, filters, TsQueryForm::Inline);
         let candidates = candidates
             .iter()
@@ -275,7 +296,7 @@ impl PostgresStore {
 
     pub async fn unindex(&self, filter: SearchQuery) -> trc::Result<u64> {
         debug_assert!(!filter.filters.is_empty());
-        let table = filter.index.psql_table();
+        let table = filter.index.sql_table();
         let mut where_clause = String::new();
         let params = self.build_filter(&mut where_clause, &filter.filters, TsQueryForm::Inline);
         let conn = self.conn_pool.get().await.map_err(into_pool_error)?;
@@ -329,8 +350,13 @@ impl PostgresStore {
         let mut operator = &SearchFilter::And;
         let mut is_first = true;
         let mut values = Vec::new();
+        let mut words_pos = filters.conjunction_words().map(|words| {
+            values.push(FilterParam::Words(words));
+            values.len()
+        });
+        let mut remaining = filters.iter();
 
-        for filter in filters {
+        while let Some(filter) = remaining.next() {
             match filter {
                 SearchFilter::Text {
                     field,
@@ -463,9 +489,26 @@ impl PostgresStore {
                         is_first = false;
                     }
 
-                    operator_stack.push((operator, is_first, GROUP_CLOSE));
+                    let nested = remaining.as_slice();
+                    let (close, nested_words_pos) = if matches!(filter, SearchFilter::And) {
+                        let nested_words_pos = nested.conjunction_words().map(|words| {
+                            values.push(FilterParam::Words(words));
+                            values.len()
+                        });
+                        (Cow::Borrowed(GROUP_CLOSE), nested_words_pos)
+                    } else {
+                        let close = words_pos.zip(nested.word_language()).map_or(
+                            Cow::Borrowed(GROUP_CLOSE),
+                            |(words_pos, language)| {
+                                self.stop_word_close(language, values.len() + 1, words_pos)
+                            },
+                        );
+                        (close, None)
+                    };
+                    operator_stack.push((operator, is_first, close, words_pos));
                     operator = filter;
                     is_first = true;
+                    words_pos = nested_words_pos;
                     query.push('(');
                 }
                 SearchFilter::Not => {
@@ -479,19 +522,20 @@ impl PostgresStore {
                         is_first = false;
                     }
 
-                    operator_stack.push((operator, is_first, NOT_CLOSE));
+                    operator_stack.push((operator, is_first, Cow::Borrowed(NOT_CLOSE), words_pos));
                     operator = &SearchFilter::Or;
                     is_first = true;
+                    words_pos = None;
                     query.push('(');
                 }
                 SearchFilter::End => {
-                    let (parent, parent_first, close) =
-                        operator_stack
-                            .pop()
-                            .unwrap_or((&SearchFilter::And, true, GROUP_CLOSE));
+                    let (parent, parent_first, close, parent_words_pos) = operator_stack
+                        .pop()
+                        .unwrap_or((&SearchFilter::And, true, Cow::Borrowed(GROUP_CLOSE), None));
                     operator = parent;
                     is_first = parent_first;
-                    query.push_str(close);
+                    words_pos = parent_words_pos;
+                    query.push_str(&close);
                 }
                 SearchFilter::DocumentSet(_) => {
                     debug_assert!(
@@ -578,29 +622,6 @@ impl ToSql for SearchValue {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct DocumentKey(u8, u64, u64);
-
-impl DocumentKey {
-    fn of(document: &IndexDocument) -> Self {
-        let mut keys =
-            document
-                .index
-                .primary_keys()
-                .iter()
-                .map(|field| match document.fields.get(field) {
-                    Some(SearchValue::Uint(value)) => *value,
-                    Some(SearchValue::Int(value)) => value.cast_unsigned(),
-                    _ => 0,
-                });
-        DocumentKey(
-            document.index as u8,
-            keys.next().unwrap_or_default(),
-            keys.next().unwrap_or_default(),
-        )
-    }
-}
-
 async fn collect_ids<R: SearchResults>(rows: RowStream) -> trc::Result<(R, usize)> {
     pin_mut!(rows);
     let mut results = R::default();
@@ -660,7 +681,7 @@ fn upsert_statement(index: SearchIndex) -> String {
 
     let mut statement = format!(
         "INSERT INTO {} ({columns}) SELECT {values} FROM unnest({arrays}) AS u({aliases}) ON CONFLICT (",
-        index.psql_table()
+        index.sql_table()
     );
     for (pos, field) in primary_keys.iter().enumerate() {
         if pos > 0 {
@@ -796,6 +817,7 @@ impl IntegerColumn {
 #[derive(Debug)]
 enum FilterParam<'x> {
     Text(&'x str),
+    Words(String),
     Integer(u64, IntegerColumn),
     Ids(&'x [i32]),
     Pair(JsonPair<'x>),
@@ -818,7 +840,7 @@ impl Serialize for JsonPair<'_> {
 impl FilterParam<'_> {
     fn sql_type(&self) -> Type {
         match self {
-            FilterParam::Text(_) => Type::TEXT,
+            FilterParam::Text(_) | FilterParam::Words(_) => Type::TEXT,
             FilterParam::Integer(_, IntegerColumn::Int4) => Type::INT4,
             FilterParam::Integer(_, IntegerColumn::Int8) => Type::INT8,
             FilterParam::Ids(_) => Type::INT4_ARRAY,
@@ -835,6 +857,7 @@ impl ToSql for FilterParam<'_> {
     ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
         match self {
             FilterParam::Text(value) => value.to_sql(ty, out),
+            FilterParam::Words(words) => words.to_sql(ty, out),
             FilterParam::Integer(value, _) => match *ty {
                 Type::INT4 => i32::try_from(*value)?.to_sql(ty, out),
                 _ => i64::try_from(*value)?.to_sql(ty, out),
@@ -855,6 +878,7 @@ impl ToSql for FilterParam<'_> {
     ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
         match self {
             FilterParam::Text(value) => value.to_sql_checked(ty, out),
+            FilterParam::Words(words) => words.to_sql_checked(ty, out),
             FilterParam::Integer(value, _) => match *ty {
                 Type::INT4 => i32::try_from(*value)?.to_sql_checked(ty, out),
                 _ => i64::try_from(*value)?.to_sql_checked(ty, out),

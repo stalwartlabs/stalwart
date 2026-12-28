@@ -5,21 +5,20 @@
  */
 
 use crate::{
-    common::{IanaString, IanaType, writer::write_jscomps},
+    common::IanaString,
     jscontact::{
-        JSContactGrammaticalGender, JSContactId, JSContactKind, JSContactProperty, JSContactType,
-        JSContactValue,
-        import::{EntryState, VCardParams},
+        JSContactId, JSContactProperty, JSContactType, JSContactValue,
+        import::{EntryState, ImportedValue},
     },
-    vcard::{
-        VCardEntry, VCardGramGender, VCardKind, VCardParameterName, VCardValue, VCardValueType,
-    },
+    vcard::{VCardEntry, VCardParameterName, VCardValue, VCardValueType},
 };
 use jmap_tools::{Key, Map, Value};
-use smallvec::smallvec;
-use std::borrow::Cow;
+use smallvec::SmallVec;
+use std::{borrow::Cow, iter, mem};
 
-#[allow(clippy::wrong_self_convention)]
+const MAX_HOUR_EAST: u8 = 14;
+const MAX_HOUR_WEST: u8 = 12;
+
 impl EntryState {
     pub(super) fn new(entry: VCardEntry, keep_converted_path: bool) -> Self {
         Self {
@@ -28,80 +27,6 @@ impl EntryState {
             map_name: false,
             keep_converted_path,
         }
-    }
-
-    pub(super) fn has_conversion_params(&self) -> bool {
-        self.map_name || !self.entry.params.is_empty() || self.entry.group.is_some()
-    }
-
-    pub(super) fn jcal_parameters<I: JSContactId, B: JSContactId>(
-        &mut self,
-        params: &mut VCardParams<I, B>,
-        value_type: &mut Option<IanaType<VCardValueType, String>>,
-    ) {
-        if self.entry.params.is_empty() && self.entry.group.is_none() {
-            return;
-        }
-        let (default_type, _) = self.entry.name.default_types();
-        let default_type = default_type.unwrap_vcard();
-
-        for param in std::mem::take(&mut self.entry.params) {
-            let value = match &param.name {
-                VCardParameterName::Value => {
-                    if let Some(v) = param
-                        .value
-                        .into_value_type()
-                        .filter(|v| !v.is_iana_and(|v| v == &default_type))
-                    {
-                        *value_type = Some(v);
-                    }
-                    continue;
-                }
-
-                VCardParameterName::Created => {
-                    let Some(IanaType::Iana(timestamp)) = param.value.into_timestamp() else {
-                        continue;
-                    };
-
-                    Value::Element(JSContactValue::Timestamp(timestamp))
-                }
-                VCardParameterName::Jscomps => {
-                    let Some(v) = param.value.into_jscomps() else {
-                        continue;
-                    };
-                    let mut jscomps = String::new();
-                    let _ = write_jscomps(&mut jscomps, &v);
-                    Value::Str(jscomps.into())
-                }
-                VCardParameterName::Other(name) if name.eq_ignore_ascii_case("group") => {
-                    // The GROUP parameter (Section 7.1 of [RFC7095]) does not convert to JSContact.
-                    // It exclusively is for use in jCard and MUST NOT be set in a vCard.
-                    continue;
-                }
-                VCardParameterName::Group => {
-                    // The GROUP parameter (Section 7.1 of [RFC7095]) does not convert to JSContact.
-                    // It exclusively is for use in jCard and MUST NOT be set in a vCard.
-                    continue;
-                }
-                _ => Value::Str(param.value.into_text()),
-            };
-
-            params.push(param.name, value);
-        }
-
-        if let Some(group) = self.entry.group.take() {
-            params.set(VCardParameterName::Group, vec![group.into()]);
-        }
-    }
-
-    pub(super) fn set_converted_to(&mut self, converted_to: impl FnOnce() -> String) {
-        self.converted_to = Some(
-            if self.keep_converted_path && self.has_conversion_params() {
-                converted_to()
-            } else {
-                String::new()
-            },
-        );
     }
 
     pub(super) fn take_text_value_type(&mut self) -> bool {
@@ -133,7 +58,8 @@ impl EntryState {
             return false;
         };
         let param = self.entry.params.remove(position);
-        self.entry.values = smallvec![VCardValue::Text(param.value.into_text().into_owned())];
+        self.entry.values =
+            SmallVec::from([VCardValue::Text(param.value.into_text().into_owned())]);
         true
     }
 
@@ -141,182 +67,143 @@ impl EntryState {
         self.map_name = true;
     }
 
-    pub(super) fn to_text<I: JSContactId, B: JSContactId>(
+    fn take_value<T>(
         &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        self.to_string().map(Into::into)
-    }
-
-    pub(super) fn to_string(&mut self) -> Option<Cow<'static, str>> {
-        let mut values = std::mem::take(&mut self.entry.values).into_iter();
-        match values.next()? {
-            VCardValue::Text(v) => Some(Cow::Owned(v)),
-            VCardValue::Component(v) => Some(Cow::Owned(v.join(","))),
-            VCardValue::Binary(data) => Some(Cow::Owned(data.to_unwrapped_string())),
-            VCardValue::Sex(v) => Some(v.as_str().into()),
-            VCardValue::GramGender(v) => Some(v.as_str().into()),
-            VCardValue::Kind(v) => Some(v.as_str().into()),
-            other => {
-                self.entry.values.push(other);
-                self.entry.values.extend(values);
+        convert: impl FnOnce(VCardValue) -> Result<T, VCardValue>,
+    ) -> Option<T> {
+        let mut values = mem::take(&mut self.entry.values).into_iter();
+        match convert(values.next()?) {
+            Ok(value) => Some(value),
+            Err(value) => {
+                self.entry.values = iter::once(value).chain(values).collect();
                 None
             }
         }
     }
 
-    pub(super) fn component(&self, position: u32, value: u32) -> Option<&str> {
-        match self.entry.values.get(position as usize)? {
-            VCardValue::Text(text) if value == 0 => Some(text.as_str()),
-            VCardValue::Component(values) => values.get(value as usize).map(String::as_str),
+    pub(super) fn take_string(&mut self) -> Option<Cow<'static, str>> {
+        self.take_value(|value| match value {
+            VCardValue::Binary(data) => Ok(Cow::Owned(data.to_unwrapped_string())),
+            VCardValue::Sex(sex) => Ok(sex.as_str().into()),
+            VCardValue::GramGender(gender) => Ok(gender.as_str().into()),
+            VCardValue::Kind(kind) => Ok(kind.as_str().into()),
+            value => value.into_joined_text().map(Cow::Owned),
+        })
+    }
+
+    pub(super) fn take_text<I: JSContactId, B: JSContactId>(
+        &mut self,
+    ) -> Option<ImportedValue<I, B>> {
+        self.take_string().map(Value::Str)
+    }
+
+    pub(super) fn take_kind<I: JSContactId, B: JSContactId>(
+        &mut self,
+    ) -> Option<ImportedValue<I, B>> {
+        self.take_value(|value| match value {
+            VCardValue::Kind(kind) => Ok(Value::Element(JSContactValue::Kind(kind.into()))),
+            value => value.into_joined_text().map(|text| Value::Str(text.into())),
+        })
+    }
+
+    pub(super) fn take_gram_gender<I: JSContactId, B: JSContactId>(
+        &mut self,
+    ) -> Option<ImportedValue<I, B>> {
+        self.take_value(|value| match value {
+            VCardValue::GramGender(gender) => Ok(Value::Element(
+                JSContactValue::GrammaticalGender(gender.into()),
+            )),
+            value => value.into_joined_text().map(|text| Value::Str(text.into())),
+        })
+    }
+
+    pub(super) fn take_time_zone<I: JSContactId, B: JSContactId>(
+        &mut self,
+    ) -> Option<ImportedValue<I, B>> {
+        self.take_value(|value| match value {
+            VCardValue::PartialDateTime(offset) if offset.has_zone() => {
+                let max_hour = if offset.tz_minus {
+                    MAX_HOUR_WEST
+                } else {
+                    MAX_HOUR_EAST
+                };
+                let hour = offset.tz_hour.unwrap_or_default();
+                if hour > max_hour || offset.tz_minute.is_some_and(|minute| minute != 0) {
+                    return Err(VCardValue::PartialDateTime(offset));
+                }
+                let zone = match hour {
+                    0 => Cow::Borrowed("Etc/UTC"),
+                    hour => Cow::Owned(format!(
+                        "Etc/GMT{}{hour}",
+                        if offset.tz_minus { "+" } else { "-" }
+                    )),
+                };
+                Ok(Value::Str(zone))
+            }
+            value => value.into_joined_text().map(|text| Value::Str(text.into())),
+        })
+    }
+
+    pub(super) fn timestamp<I: JSContactId, B: JSContactId>(&self) -> Option<ImportedValue<I, B>> {
+        match self.entry.values.first() {
+            Some(VCardValue::PartialDateTime(date)) => date
+                .to_timestamp()
+                .map(|timestamp| Value::Element(JSContactValue::Timestamp(timestamp))),
             _ => None,
         }
     }
 
-    pub(super) fn text_parts_borrowed(&self) -> impl Iterator<Item = &str> + '_ {
-        self.entry.values.iter().filter_map(|value| value.as_text())
-    }
-
-    pub(super) fn to_kind<I: JSContactId, B: JSContactId>(
-        &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        let mut values = std::mem::take(&mut self.entry.values).into_iter();
-        match values.next()? {
-            VCardValue::Kind(v) => Value::Element(JSContactValue::Kind(match v {
-                VCardKind::Application => JSContactKind::Application,
-                VCardKind::Device => JSContactKind::Device,
-                VCardKind::Group => JSContactKind::Group,
-                VCardKind::Individual => JSContactKind::Individual,
-                VCardKind::Location => JSContactKind::Location,
-                VCardKind::Org => JSContactKind::Org,
-            }))
-            .into(),
-            VCardValue::Text(v) => Value::Str(v.into()).into(),
-            VCardValue::Component(v) => Value::Str(v.join(",").into()).into(),
-            other => {
-                self.entry.values.push(other);
-                self.entry.values.extend(values);
-                None
-            }
-        }
-    }
-
-    pub(super) fn to_gram_gender<I: JSContactId, B: JSContactId>(
-        &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        let mut values = std::mem::take(&mut self.entry.values).into_iter();
-        match values.next()? {
-            VCardValue::GramGender(v) => {
-                Value::Element(JSContactValue::GrammaticalGender(match v {
-                    VCardGramGender::Animate => JSContactGrammaticalGender::Animate,
-                    VCardGramGender::Common => JSContactGrammaticalGender::Common,
-                    VCardGramGender::Feminine => JSContactGrammaticalGender::Feminine,
-                    VCardGramGender::Inanimate => JSContactGrammaticalGender::Inanimate,
-                    VCardGramGender::Masculine => JSContactGrammaticalGender::Masculine,
-                    VCardGramGender::Neuter => JSContactGrammaticalGender::Neuter,
-                }))
-                .into()
-            }
-            VCardValue::Text(v) => Value::Str(v.into()).into(),
-            VCardValue::Component(v) => Value::Str(v.join(",").into()).into(),
-            other => {
-                self.entry.values.push(other);
-                self.entry.values.extend(values);
-                None
-            }
-        }
-    }
-
-    pub(super) fn to_timestamp<I: JSContactId, B: JSContactId>(
-        &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        if let Some(VCardValue::PartialDateTime(dt)) = self.entry.values.first()
-            && let Some(timestamp) = dt.to_timestamp()
-        {
-            return Value::Element(JSContactValue::Timestamp(timestamp)).into();
-        }
-
-        None
-    }
-
-    pub(super) fn to_tz<I: JSContactId, B: JSContactId>(
-        &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        let mut values = std::mem::take(&mut self.entry.values).into_iter();
-        match values.next()? {
-            VCardValue::PartialDateTime(v) if v.has_zone() => {
-                let hour = v.tz_hour.unwrap_or_default();
-
-                Value::Str(
-                    if hour != 0 {
-                        format!("Etc/GMT{}{}", if v.tz_minus { "+" } else { "-" }, hour)
-                    } else {
-                        "Etc/UTC".to_string()
-                    }
-                    .into(),
-                )
-                .into()
-            }
-            VCardValue::Text(v) => Value::Str(v.into()).into(),
-            VCardValue::Component(v) => Value::Str(v.join(",").into()).into(),
-            other => {
-                self.entry.values.push(other);
-                self.entry.values.extend(values);
-                None
-            }
-        }
-    }
-
-    pub(super) fn to_anniversary<I: JSContactId, B: JSContactId>(
-        &mut self,
-    ) -> Option<Value<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        if let Some(VCardValue::PartialDateTime(dt)) = self.entry.values.first() {
-            if let Some(timestamp) = dt.to_timestamp() {
-                Some(Value::Object(Map::from(vec![
-                    (
-                        Key::Property(JSContactProperty::Type),
-                        Value::Element(JSContactValue::Type(JSContactType::Timestamp)),
-                    ),
-                    (
-                        Key::Property(JSContactProperty::Utc),
-                        Value::Element(JSContactValue::Timestamp(timestamp)),
-                    ),
-                ])))
-            } else if dt.day.is_some() || dt.month.is_some() || dt.year.is_some() {
-                let mut props = Map::from(vec![(
+    pub(super) fn anniversary<I: JSContactId, B: JSContactId>(
+        &self,
+    ) -> Option<ImportedValue<I, B>> {
+        let Some(VCardValue::PartialDateTime(date)) = self.entry.values.first() else {
+            return None;
+        };
+        if let Some(timestamp) = date.to_timestamp() {
+            return Some(Value::Object(Map::from(vec![
+                (
                     Key::Property(JSContactProperty::Type),
-                    Value::Element(JSContactValue::Type(JSContactType::PartialDate)),
-                )]);
-                if let Some(year) = dt.year {
-                    props.insert_unchecked(
-                        Key::Property(JSContactProperty::Year),
-                        Value::Number((year as u64).into()),
-                    );
-                }
-                if let Some(month) = dt.month {
-                    props.insert_unchecked(
-                        Key::Property(JSContactProperty::Month),
-                        Value::Number((month as u64).into()),
-                    );
-                }
-                if let Some(day) = dt.day {
-                    props.insert_unchecked(
-                        Key::Property(JSContactProperty::Day),
-                        Value::Number((day as u64).into()),
-                    );
-                }
-
-                Some(Value::Object(props))
-            } else {
-                None
-            }
-        } else {
-            None
+                    Value::Element(JSContactValue::Type(JSContactType::Timestamp)),
+                ),
+                (
+                    Key::Property(JSContactProperty::Utc),
+                    Value::Element(JSContactValue::Timestamp(timestamp)),
+                ),
+            ])));
         }
+
+        let parts = [
+            (JSContactProperty::Year, date.year.map(u64::from)),
+            (JSContactProperty::Month, date.month.map(u64::from)),
+            (JSContactProperty::Day, date.day.map(u64::from)),
+        ];
+        if parts.iter().all(|(_, part)| part.is_none()) {
+            return None;
+        }
+        let mut object = Vec::with_capacity(parts.len() + 1);
+        object.push((
+            Key::Property(JSContactProperty::Type),
+            Value::Element(JSContactValue::Type(JSContactType::PartialDate)),
+        ));
+        object.extend(parts.into_iter().filter_map(|(property, part)| {
+            part.map(|part| (Key::Property(property), Value::Number(part.into())))
+        }));
+        Some(Value::Object(Map::from(object)))
     }
 
     pub(super) fn non_default_language(&self, default_language: Option<&str>) -> Option<&str> {
-        self.entry
-            .language()
-            .filter(|&lang| Some(lang) != default_language)
+        self.entry.language().filter(|lang| {
+            default_language.is_none_or(|default| !default.eq_ignore_ascii_case(lang))
+        })
+    }
+}
+
+impl VCardValue {
+    fn into_joined_text(self) -> Result<String, Self> {
+        match self {
+            VCardValue::Text(text) => Ok(text),
+            VCardValue::Component(texts) => Ok(texts.join(",")),
+            other => Err(other),
+        }
     }
 }

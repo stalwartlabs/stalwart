@@ -8,7 +8,7 @@ use ahash::{AHashMap, RandomState};
 use std::{borrow::Borrow, hash::Hash, vec::IntoIter};
 
 pub(crate) const INDEX_THRESHOLD: usize = 16;
-pub(crate) const SCAN_LIMIT: usize = 64;
+pub(crate) const MEMBER_SCAN_LIMIT: usize = 64;
 
 #[derive(Debug)]
 pub(crate) struct OrderedMap<K, V> {
@@ -59,6 +59,15 @@ impl<K: Hash + Eq, V> OrderedMap<K, V> {
         Q: Hash + Eq + ?Sized,
     {
         self.position(key).is_some()
+    }
+
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let position = self.position(key)?;
+        self.entries.get(position).map(|(_, value)| value)
     }
 
     pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
@@ -158,8 +167,17 @@ impl PositionIndex {
         entries: &[(K, V)],
         key: &K,
     ) -> Option<usize> {
-        let scan = || entries.iter().position(|(item, _)| item == key);
-        if entries.len() <= SCAN_LIMIT {
+        self.position_by(entries, key, |(item, _)| item)
+    }
+
+    pub(crate) fn position_by<'e, T, Q: Hash + Eq>(
+        &mut self,
+        entries: &'e [T],
+        query: Q,
+        key: impl Fn(&'e T) -> Q,
+    ) -> Option<usize> {
+        let scan = || entries.iter().position(|item| key(item) == query);
+        if entries.len() <= MEMBER_SCAN_LIMIT {
             return scan();
         }
         if entries.len() < self.indexed {
@@ -168,14 +186,14 @@ impl PositionIndex {
         let index = self
             .index
             .get_or_insert_with(|| HashIndex::with_capacity(entries.len()));
-        for (position, (item, _)) in entries.iter().enumerate().skip(self.indexed) {
-            index.insert(item, position);
+        for (position, item) in entries.iter().enumerate().skip(self.indexed) {
+            index.insert(&key(item), position);
         }
         self.indexed = entries.len();
 
-        let position = index.get(key)?;
+        let position = index.get(&query)?;
         match entries.get(position) {
-            Some((item, _)) if item == key => Some(position),
+            Some(item) if key(item) == query => Some(position),
             _ => scan(),
         }
     }
@@ -207,10 +225,21 @@ impl<P: Hash + Eq> PositionIndexes<P> {
         entries: &[(K, V)],
         key: &K,
     ) -> Option<usize> {
-        if entries.len() <= SCAN_LIMIT {
-            entries.iter().position(|(item, _)| item == key)
+        self.position_by(path, entries, key, |(item, _)| item)
+    }
+
+    #[inline]
+    pub(crate) fn position_by<'e, T, Q: Hash + Eq>(
+        &mut self,
+        path: P,
+        entries: &'e [T],
+        query: Q,
+        key: impl Fn(&'e T) -> Q,
+    ) -> Option<usize> {
+        if entries.len() <= MEMBER_SCAN_LIMIT {
+            entries.iter().position(|item| key(item) == query)
         } else {
-            self.indexed_position(path, entries, key)
+            self.indexed_position(path, entries, query, key)
         }
     }
 
@@ -229,17 +258,18 @@ impl<P: Hash + Eq> PositionIndexes<P> {
 
     #[cold]
     #[inline(never)]
-    fn indexed_position<K: Hash + Eq, V>(
+    fn indexed_position<'e, T, Q: Hash + Eq>(
         &mut self,
         path: P,
-        entries: &[(K, V)],
-        key: &K,
+        entries: &'e [T],
+        query: Q,
+        key: impl Fn(&'e T) -> Q,
     ) -> Option<usize> {
         self.0
             .get_or_insert_default()
             .entry(path)
             .or_default()
-            .position(entries, key)
+            .position_by(entries, query, key)
     }
 }
 

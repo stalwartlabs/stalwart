@@ -7,7 +7,8 @@
 use crate::{
     api::{
         acl::JmapRights,
-        metadata::{MetadataDocuments, MetadataType, ObjectMetadata, select_properties},
+        default_container::DefaultContainer,
+        metadata::{MetadataDocuments, MetadataType, ObjectMetadata},
     },
     changes::state::JmapCacheState,
 };
@@ -22,13 +23,12 @@ use jmap_tools::{Map, Value};
 use store::{
     ValueKey,
     roaring::RoaringBitmap,
-    write::{Archive, ArchiveBytes, ValueClass},
+    write::{Archive, ArchiveBytes},
 };
 use trc::AddContext;
 use types::{
     acl::{Acl, AclGrant},
     collection::{Collection, SyncCollection},
-    field::PrincipalField,
 };
 
 pub trait AddressBookGet: Sync + Send {
@@ -48,8 +48,7 @@ impl AddressBookGet for Server {
         using: CapabilityIds,
     ) -> trc::Result<GetResponse<addressbook::AddressBook>> {
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
-        let (properties, selection) = select_properties(
-            &mut request,
+        let (properties, selection) = request.select_properties(
             &[
                 AddressBookProperty::Id,
                 AddressBookProperty::Name,
@@ -83,15 +82,9 @@ impl AddressBookGet for Server {
             cache.shared_containers(access_token, [Acl::Read, Acl::ReadItems], true)
         };
         let default_address_book_id = if properties.contains(&AddressBookProperty::IsDefault) {
-            self.store()
-                .get_value::<u32>(ValueKey {
-                    account_id,
-                    collection: Collection::Principal.into(),
-                    document_id: 0,
-                    class: ValueClass::Property(PrincipalField::DefaultAddressBookId.into()),
-                })
-                .await
-                .caused_by(trc::location!())?
+            DefaultContainer::address_book(account_id)
+                .stored(self)
+                .await?
                 .or_else(|| cache.document_ids(true).min())
         } else {
             None
@@ -132,7 +125,6 @@ impl AddressBookGet for Server {
         };
 
         for id in ids {
-            // Obtain the address_book object
             let document_id = id.document_id();
             if !address_book_ids.contains(document_id) {
                 response.push_not_found(id);
@@ -164,7 +156,11 @@ impl AddressBookGet for Server {
                     AddressBookProperty::Name => {
                         result.insert_unchecked(
                             AddressBookProperty::Name,
-                            address_book.preferences(personal_id).name.to_string(),
+                            address_book
+                                .preferences(personal_id)
+                                .map_or_else(String::new, |preferences| {
+                                    preferences.name.to_string()
+                                }),
                         );
                     }
                     AddressBookProperty::Description => {
@@ -172,15 +168,16 @@ impl AddressBookGet for Server {
                             AddressBookProperty::Description,
                             address_book
                                 .preferences(personal_id)
-                                .description
-                                .as_ref()
-                                .map(|v| v.to_string()),
+                                .and_then(|preferences| preferences.description.as_ref())
+                                .map(|description| description.to_string()),
                         );
                     }
                     AddressBookProperty::SortOrder => {
                         result.insert_unchecked(
                             AddressBookProperty::SortOrder,
-                            address_book.preferences(personal_id).sort_order.to_native(),
+                            address_book
+                                .preferences(personal_id)
+                                .map_or(0, |preferences| preferences.sort_order.to_native()),
                         );
                     }
                     AddressBookProperty::IsDefault => {

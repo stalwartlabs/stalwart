@@ -169,9 +169,9 @@ impl RopContext<'_, '_> {
                 } else {
                     SubscriptionScope::Message {
                         folder: folder.counter(),
-                        message: MapiId::from_eid(message)
-                            .filter(|id| !id.space.is_folder())
-                            .ok_or(ErrorCode::NOT_FOUND)?
+                        message: self
+                            .message_id(mailbox_id, folder.counter(), message)
+                            .await?
                             .counter(),
                     }
                 }
@@ -492,7 +492,7 @@ impl RopContext<'_, '_> {
             })
         };
         let mut groupware_deletes = false;
-        let mut touched: SmallVec<[u32; TOUCHED_INLINE]> = SmallVec::new();
+        let mut touched: SmallVec<u32, TOUCHED_INLINE> = SmallVec::new();
         for change in &changes.changes {
             match *change {
                 Change::InsertContainer(id) | Change::UpdateContainer(id) => {

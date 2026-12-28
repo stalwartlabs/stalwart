@@ -4,31 +4,35 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::schema::{
-    request::DavPropertyValue,
-    response::{Condition, List, Prop, PropStat, ResponseDescription, Status},
+use crate::{
+    responses::WriteXml,
+    schema::{
+        request::DavPropertyValue,
+        response::{Condition, List, Prop, PropStat, ResponseDescription, Status},
+    },
 };
 use hyper::StatusCode;
-use std::fmt::Display;
 
-impl Display for PropStat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:propstat>")?;
-        self.prop.fmt(f)?;
-        self.status.fmt(f)?;
+impl WriteXml for PropStat {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:propstat>");
+        self.prop.write_xml(out);
+        self.status.write_xml(out);
         if let Some(error) = &self.error {
-            error.fmt(f)?;
+            error.write_xml(out);
         }
         if let Some(response_description) = &self.response_description {
-            response_description.fmt(f)?;
+            response_description.write_xml(out);
         }
-        write!(f, "</D:propstat>")
+        out.push_str("</D:propstat>");
     }
 }
 
-impl Display for Prop {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:prop>{}</D:prop>", self.0)
+impl WriteXml for Prop {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:prop>");
+        self.0.write_xml(out);
+        out.push_str("</D:prop>");
     }
 }
 

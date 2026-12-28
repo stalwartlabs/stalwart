@@ -48,9 +48,7 @@ use utils::{sanitize_email, sanitize_envelope_address};
 
 mod ndr;
 
-use ndr::{
-    DEFAULT_FROM_ADDRESS, DEFAULT_FROM_NAME, DEFAULT_REPORTING_MTA, ReportSender, Undelivered,
-};
+use ndr::{DEFAULT_FROM_ADDRESS, DEFAULT_FROM_NAME, ReportSender, Undelivered};
 
 pub struct Submission<'x> {
     pub access_token: &'x AccessToken,
@@ -163,8 +161,8 @@ struct Envelope {
     mail_from: String,
     rcpt_to: Vec<String>,
     prefix: Vec<u8>,
-    bcc: SmallVec<[Range<usize>; 1]>,
-    stripped: SmallVec<[Range<usize>; 1]>,
+    bcc: SmallVec<Range<usize>, 1>,
+    stripped: SmallVec<Range<usize>, 1>,
     return_receipt: bool,
 }
 
@@ -560,10 +558,7 @@ impl SubmitTask {
                     .eval_if(&config.smtp.queue.dsn.address)
                     .await
                     .unwrap_or_else(|| DEFAULT_FROM_ADDRESS.to_string()),
-                reporting_mta: session
-                    .eval_if(&config.smtp.report.submitter)
-                    .await
-                    .unwrap_or_else(|| DEFAULT_REPORTING_MTA.to_string()),
+                reporting_mta: config.network.server_name.clone(),
             };
             Some(Undelivered::new(rejected, &wire.message, sender))
         };
@@ -578,9 +573,7 @@ impl SubmitTask {
                 undelivered,
             })
         } else {
-            Err(SubmitError::Rejected(
-                String::from_utf8_lossy(&response).trim_end().into(),
-            ))
+            Err(SubmitError::Rejected(response.reason().into()))
         }
     }
 
@@ -841,16 +834,11 @@ impl Envelope {
                 from = address;
             }
         }
-        let mut sender = None;
-        let mut stripped: SmallVec<[Range<usize>; 1]> = SmallVec::new();
+        let mut stripped: SmallVec<Range<usize>, 1> = SmallVec::new();
         for header in headers.all(HeaderName::Sender) {
             let list = header.value().as_address().ok_or(SubmitError::Malformed)?;
             match own_address(&list, account) {
-                Ok(address) => {
-                    if sender.is_none() {
-                        sender = address;
-                    }
-                }
+                Ok(_) => {}
                 Err(SubmitError::SendAsDenied)
                     if caller.is_some_and(|caller| own_address(&list, caller).is_ok()) =>
                 {
@@ -861,7 +849,7 @@ impl Envelope {
         }
 
         let mut prefix = Vec::new();
-        let from = match from {
+        let mail_from = match from {
             Some(from) => {
                 if from_name == FromName::Account
                     && let Some(name) = account
@@ -891,7 +879,6 @@ impl Envelope {
             }
         };
         stripped.sort_unstable_by_key(|range| range.start);
-        let mail_from = sender.unwrap_or(from);
         if !headers.contains(HeaderName::Date) {
             prefix.extend_from_slice(b"Date: ");
             Date::now().write_header(&mut prefix, 6);
@@ -961,7 +948,7 @@ impl Envelope {
         if self.stripped.is_empty() {
             extend_without(&mut message, &raw, &self.bcc);
         } else {
-            let mut removed: SmallVec<[Range<usize>; 2]> =
+            let mut removed: SmallVec<Range<usize>, 2> =
                 self.bcc.iter().chain(&self.stripped).cloned().collect();
             removed.sort_unstable_by_key(|range| range.start);
             extend_without(&mut message, &raw, &removed);

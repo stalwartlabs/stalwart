@@ -22,9 +22,9 @@ use common::{
 };
 use compact_str::{CompactString, ToCompactString};
 use crypto::Protection;
-use groupware::{
-    calendar::itip::{ItipIngest, ItipIngestError, ItipOrigin},
-    scheduling::{ItipError, ItipMessages},
+use groupware::scheduling::{
+    ItipError, ItipMessages,
+    ingest::{ItipIngest, ItipIngestError, ItipOrigin},
 };
 use mail_parser::{HeaderName, Message, MessageParser, MessagePart, thread_name};
 use memchr::memmem;
@@ -282,14 +282,14 @@ impl EmailIngest for Server {
         // Check quota
         let start_time = Instant::now();
         let account_id = params.access_token.account_id();
+        let mut raw_message_len = params.raw_message.len() as u64;
+        let account = self.account(account_id).await.caused_by(trc::location!())?;
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        let tenant_id = params.access_token.tenant_id();
+        let tenant_id = account.tenant_id();
         // SPDX-SnippetEnd
-        let mut raw_message_len = params.raw_message.len() as u64;
-        let account = self.account(account_id).await.caused_by(trc::location!())?;
         let limits = &self.core.email.limits;
         if matches!(
             params.source,
@@ -483,6 +483,7 @@ impl EmailIngest for Server {
                     // Check if the message is a trusted reply to a previous message
                     if is_spam
                         && self.core.spam.trusted_reply
+                        && sender_authentication.is_authenticated()
                         && let Some(thread_id) = thread_result.thread_id
                         && Box::pin(checks::is_trusted_reply(
                             self,
@@ -601,8 +602,7 @@ impl EmailIngest for Server {
                                         );
                                     }
                                     Err(ItipIngestError::Message(itip_error)) => match itip_error {
-                                        ItipError::NothingToSend
-                                        | ItipError::OtherSchedulingAgent => (),
+                                        ItipError::NothingToSend => (),
                                         err => {
                                             trc::event!(
                                                 Calendar(trc::CalendarEvent::ItipMessageError),

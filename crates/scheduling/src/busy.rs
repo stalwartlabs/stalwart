@@ -169,7 +169,7 @@ impl BusyFilter<'_> {
                         let content = archive
                             .unarchive::<CalendarEventContent>()
                             .caused_by(trc::location!())?;
-                        let event = &content.data.event;
+                        let event = &content.unfiltered().event;
                         if !self.exclude_uids.is_empty()
                             && event.uids().any(|uid| self.exclude_uids.contains(&uid))
                         {
@@ -197,7 +197,7 @@ impl BusyFilter<'_> {
                             return Ok(true);
                         }
                         for expansion in content
-                            .data
+                            .unfiltered()
                             .expand(calendar.tz, window, OverlapRule::Jmap)
                             .unwrap_or_default()
                         {

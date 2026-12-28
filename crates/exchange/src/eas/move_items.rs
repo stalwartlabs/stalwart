@@ -74,7 +74,7 @@ impl EasMoveItems for Server {
             .iter()
             .map(|route| Outcome::Failed(route.err().unwrap_or(MoveItemsStatus::INVALID_SOURCE)))
             .collect::<Vec<_>>();
-        let mut distinct: SmallVec<[Route; 2]> = SmallVec::new();
+        let mut distinct: SmallVec<Route, 2> = SmallVec::new();
         for route in routes.iter().flatten() {
             if !distinct.contains(route) {
                 distinct.push(*route);
@@ -91,11 +91,11 @@ impl EasMoveItems for Server {
                 .enumerate()
                 .filter(|(_, item_route)| **item_route == Ok(route))
                 .map(|(slot, _)| slot)
-                .collect::<SmallVec<[usize; 8]>>();
+                .collect::<SmallVec<usize, 8>>();
             let moves = slots
                 .iter()
                 .filter_map(|slot| request.moves.get(*slot))
-                .collect::<SmallVec<[&MoveItem<'_>; 8]>>();
+                .collect::<SmallVec<&MoveItem<'_>, 8>>();
             let results = if route.from == route.to {
                 move_within(self, &from, &moves).await?
             } else {
@@ -248,7 +248,7 @@ async fn move_across(
     )
     .await?;
     let mut created = Vec::with_capacity(crossings.len());
-    let mut existing = SmallVec::<[(usize, u32); 4]>::new();
+    let mut existing = SmallVec::<(usize, u32), 4>::new();
     for (index, (crossing, copied)) in crossings.iter().zip(copied).enumerate() {
         match copied {
             AcrossCopied::Created(document_id) => created.push((index, document_id)),

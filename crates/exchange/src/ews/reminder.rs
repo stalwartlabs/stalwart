@@ -50,7 +50,8 @@ use exchange_proto::{
     },
 };
 use groupware::calendar::{
-    CalendarEventContent, EVENT_HAS_ALARMS, EVENT_USES_DEFAULT_ALERTS, write::ItipMode,
+    CalendarEventContent, EVENT_HAS_ALARMS, EVENT_USES_DEFAULT_ALERTS,
+    event::writer::{AttendeeLimit, ItipMode},
 };
 use http_proto::HttpResponse;
 use jiff::Timestamp;
@@ -272,10 +273,14 @@ async fn collect_events(
                     continue;
                 }
             };
-            let Some(expansions) = archived.data.expand(Tz::UTC, range, OverlapRule::CalDav) else {
+            let Some(expansions) =
+                archived
+                    .unfiltered()
+                    .expand(Tz::UTC, range, OverlapRule::CalDav)
+            else {
                 continue;
             };
-            let components = &archived.data.event.components;
+            let components = &archived.unfiltered().event.components;
             for expansion in expansions {
                 let Some(component) = usize::try_from(expansion.comp_id)
                     .ok()
@@ -298,21 +303,20 @@ async fn collect_events(
         if recurrences.is_empty() {
             continue;
         }
-        let ical = match content.deserialize::<CalendarEventContent>() {
-            Ok(content) => events
-                .event_view(item.document_id)
-                .apply(content.data.event),
+        let ical = match events.event_reader(item.document_id).read_ical(content) {
+            Ok(Some(ical)) => ical,
+            Ok(None) => continue,
             Err(err) => {
                 trc::error!(err.caused_by(trc::location!()));
                 continue;
             }
         };
-        let send = archives.send_state(item.document_id);
+        let state = archives.state(item.document_id);
         let mut seen_master = false;
         for recurrence in &recurrences {
             let reminder = match *recurrence {
                 Some(recurrence) => events
-                    .instance(&ical, item, change_id, send, recurrence, fields)
+                    .instance(&ical, item, change_id, state, recurrence, fields)
                     .and_then(|loaded| {
                         build_event(window, &loaded.loaded.content?.props, || {
                             (
@@ -323,7 +327,7 @@ async fn collect_events(
                     }),
                 None if !seen_master => {
                     seen_master = true;
-                    master(&ical, item, change_id, send, fields, &options).and_then(|loaded| {
+                    master(&ical, item, change_id, state, fields, &options).and_then(|loaded| {
                         build_event(window, &loaded.content?.props, || {
                             (events.item_id(item, change_id), None)
                         })
@@ -474,11 +478,19 @@ async fn perform(
                 .unwrap_or(Timestamp::MAX);
             let mut resolved = None;
             let updated = writer
-                .update_ical(event, None, ItipMode::Suppress, |ical| {
-                    let (instance, id) = scope_instance(ical, scope)?.ok_or(ItemError::NotFound)?;
-                    resolved = Some(instance);
-                    set_occurrence_reminder(ical, id, action, now).map_err(|_| ItemError::NotFound)
-                })
+                .update_ical(
+                    event,
+                    None,
+                    ItipMode::Suppress,
+                    AttendeeLimit::Enforced,
+                    |ical| {
+                        let (instance, id) =
+                            scope_instance(ical, scope)?.ok_or(ItemError::NotFound)?;
+                        resolved = Some(instance);
+                        set_occurrence_reminder(ical, id, action, now)
+                            .map_err(|_| ItemError::NotFound)
+                    },
+                )
                 .await?;
             Ok(match (updated, resolved) {
                 (Ok((change_id, _)), Some(instance)) => {

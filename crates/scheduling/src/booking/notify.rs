@@ -8,10 +8,10 @@ use super::{commit::EmailSite, page::location_key, view::location_text};
 use crate::{
     Scheduler,
     mail::{Envelope, IcsPlacement, Notice, fill, format_time},
-    schedule::resolve_tz,
 };
 use calcard::common::timezone::Tz;
 use common::i18n::{self, Locale};
+use groupware::calendar::working_hours::ResolveTz;
 use registry::{
     schema::{
         enums::{
@@ -71,7 +71,7 @@ impl NoticeContext<'_> {
 
     fn booker_tz(&self) -> Tz {
         match self.booking.time_zone {
-            Some(time_zone) => resolve_tz(Some(time_zone)),
+            Some(time_zone) => time_zone.resolve_tz(),
             None => self.tz,
         }
     }

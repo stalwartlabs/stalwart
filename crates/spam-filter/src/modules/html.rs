@@ -1011,7 +1011,11 @@ fn element_hiding(
 fn style_hiding(style: &str, state: InheritedHiding) -> Hiding {
     let mut inherited = InheritedOverride::default();
     let style = style.as_bytes();
+    let mut scanned = 0;
     for colon in memchr_iter(b':', style) {
+        if colon < scanned {
+            continue;
+        }
         let Some(rest) = style.get(colon + 1..) else {
             continue;
         };
@@ -1041,6 +1045,7 @@ fn style_hiding(style: &str, state: InheritedHiding) -> Hiding {
             .and_then(|head| head.rsplit(|&ch| ch == b';').next())
             .unwrap_or_default();
         let value = rest.split(|&ch| ch == b';').next().unwrap_or_default();
+        scanned = colon + 1 + value.len();
         let value = value.trim_ascii();
         let (value, important) = value
             .strip_suffix(b"!important")

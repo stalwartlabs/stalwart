@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ScanMeter, TestResult, glob::CompiledGlob};
+use super::{
+    COMPARISON_BYTES, TestResult,
+    matching::{Key, Pattern},
+};
 use crate::{
     Context, Sieve,
     bytecode::ops,
@@ -25,7 +28,7 @@ impl<'x> Context<'x> {
         let comparator = Comparator::from_code(test.comparator);
         let match_type = test.match_type.match_type();
         let use_global_flags = test.variable_list.is_empty();
-        let mut variables: SmallVec<[Variable<'x>; 4]> = SmallVec::new();
+        let mut variables: SmallVec<Variable<'x>, 4> = SmallVec::new();
         let mut iter = script.recs(test.variable_list)?;
         while let Some(rec) = iter.next() {
             let value = ValueRef::decode(script, rec, &mut iter)?;
@@ -36,7 +39,15 @@ impl<'x> Context<'x> {
             }
         }
 
+        let scan_bytes = if use_global_flags {
+            self.global_flags().iter().map(|flag| flag.len() + 1).sum()
+        } else {
+            variables.iter().map(|flags| flags.len() + 1).sum::<usize>()
+        }
+        .saturating_mul(COMPARISON_BYTES);
+
         let result = if let MatchType::Count(rel_match) = &match_type {
+            self.charge_scan(1, scan_bytes)?;
             let flag_count = if use_global_flags {
                 self.global_flags().len()
             } else {
@@ -51,65 +62,64 @@ impl<'x> Context<'x> {
                 .any(|key| rel_match.cmp(&Number::from(flag_count as i64), &key.to_number()))
         } else {
             let mut captured_values = Vec::new();
-            let mut meter = self.scan_meter(1);
-            let result = self.tokenize_flags(script, test.flags, |check_flag| {
-                if use_global_flags {
-                    self.global_flags().iter().any(|flag| {
-                        check_flag_matches(
-                            &comparator,
-                            &match_type,
-                            flag,
-                            check_flag,
-                            &mut captured_values,
-                            &mut meter,
-                        )
-                    })
-                } else {
-                    variables.iter().any(|flags| {
-                        flags.to_string().split(' ').any(|flag| {
-                            check_flag_matches(
-                                &comparator,
-                                &match_type,
-                                flag,
-                                check_flag,
-                                &mut captured_values,
-                                &mut meter,
-                            )
-                        })
-                    })
+            let mut error = None;
+            let mut matches_key = |check_flag: &'x str| {
+                if let Err(err) = self.charge_scan(1, scan_bytes) {
+                    error = Some(err);
+                    return true;
                 }
-            })?;
-            self.settle_scan(meter)?;
-            if !captured_values.is_empty() {
-                self.set_match_variables(captured_values);
+                let key = Key::new(Variable::borrowed(check_flag), Pattern::Dynamic);
+                let mut is_match = |flag: &str| {
+                    match &match_type {
+                        MatchType::Is => Ok(comparator.is(&flag, &check_flag)),
+                        MatchType::Contains => Ok(comparator.contains(flag, check_flag)),
+                        MatchType::Value(rel_match) => {
+                            Ok(comparator.relational(rel_match, &flag, &check_flag))
+                        }
+                        MatchType::Matches(capture_positions) => self.glob_matches(
+                            script,
+                            comparator.is_casemap(),
+                            &key,
+                            flag,
+                            *capture_positions,
+                            &mut captured_values,
+                        ),
+                        MatchType::Regex(capture_positions) => self.regex_matches(
+                            script,
+                            &key,
+                            flag,
+                            *capture_positions,
+                            &mut captured_values,
+                        ),
+                        MatchType::Count(_) | MatchType::List => Ok(false),
+                    }
+                    .unwrap_or_else(|err| {
+                        error = Some(err);
+                        true
+                    })
+                };
+                if use_global_flags {
+                    self.global_flags().iter().any(|flag| is_match(flag))
+                } else {
+                    variables
+                        .iter()
+                        .any(|flags| flags.to_string().split(' ').any(&mut is_match))
+                }
+            };
+            let result = if matches!(match_type, MatchType::Regex(_)) {
+                self.eval_strings(script, test.flags)?
+                    .into_iter()
+                    .any(|pattern| !pattern.is_empty() && matches_key(pattern))
+            } else {
+                self.tokenize_flags(script, test.flags, matches_key)?
+            };
+            if let Some(err) = error {
+                return Err(err);
             }
+            self.set_match_variables(&match_type, result, captured_values);
             result
         };
 
         Ok(TestResult::Bool(result ^ test.is_not))
-    }
-}
-
-fn check_flag_matches(
-    comparator: &Comparator,
-    match_type: &MatchType,
-    flag: &str,
-    check_flag: &str,
-    captured_values: &mut Vec<(usize, String)>,
-    meter: &mut ScanMeter,
-) -> bool {
-    match match_type {
-        MatchType::Is => comparator.is(&flag, &check_flag),
-        MatchType::Contains => comparator.contains(flag, check_flag),
-        MatchType::Value(rel_match) => comparator.relational(rel_match, &flag, &check_flag),
-        MatchType::Matches(capture_positions) | MatchType::Regex(capture_positions) => {
-            let glob = CompiledGlob::compile(check_flag, comparator.is_casemap());
-            if *capture_positions == 0 {
-                glob.matches(flag, meter)
-            } else {
-                glob.capture(flag, *capture_positions, captured_values, meter)
-            }
-        }
-        MatchType::Count(_) | MatchType::List => false,
     }
 }

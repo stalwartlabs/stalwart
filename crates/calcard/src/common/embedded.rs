@@ -6,11 +6,6 @@
 
 use ahash::AHashSet;
 
-use crate::{
-    icalendar::{ICalendar, ICalendarProperty, ICalendarValue, Uri},
-    vcard::{VCard, VCardProperty, VCardValue},
-};
-
 pub(crate) fn distinct_size<'x>(binaries: impl Iterator<Item = &'x [u8]>) -> usize {
     let mut distinct: AHashSet<&[u8]> = AHashSet::new();
     let mut size = 0usize;
@@ -24,69 +19,86 @@ pub(crate) fn distinct_size<'x>(binaries: impl Iterator<Item = &'x [u8]>) -> usi
     size
 }
 
-impl ICalendar {
-    pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
-        self.components
-            .iter()
-            .filter(|component| component.component_type.converts_links())
-            .flat_map(|component| component.entries.iter())
-            .filter(|entry| {
-                matches!(
-                    entry.name,
-                    ICalendarProperty::Attach | ICalendarProperty::Image
-                )
-            })
-            .filter_map(|entry| entry.values.first().and_then(ICalendarValue::binary_bytes))
-    }
+macro_rules! embedded_data {
+    () => {
+        impl Calendar {
+            pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
+                self.components
+                    .iter()
+                    .filter(|component| component.component_type.converts_links())
+                    .flat_map(|component| component.entries.iter())
+                    .filter(|entry| {
+                        matches!(
+                            entry.name,
+                            CalendarProperty::Attach | CalendarProperty::Image
+                        )
+                    })
+                    .filter_map(|entry| entry.values.first().and_then(|value| value.binary_bytes()))
+            }
 
-    pub fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
-        self.components
-            .iter()
-            .flat_map(|component| component.entries.iter())
-            .flat_map(|entry| entry.values.iter())
-            .filter_map(|value| match value {
-                ICalendarValue::Binary(data) => Some(data.as_slice()),
-                ICalendarValue::Uri(Uri::Data(data)) => Some(data.data.as_slice()),
-                _ => None,
-            })
-    }
+            pub(crate) fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
+                self.components
+                    .iter()
+                    .flat_map(|component| component.entries.iter())
+                    .flat_map(|entry| entry.values.iter())
+                    .filter_map(|value| match value {
+                        CalendarValue::Binary(data) => Some(data.as_slice()),
+                        CalendarValue::Uri(UriValue::Data(data)) => Some(data.data.as_slice()),
+                        _ => None,
+                    })
+            }
 
-    pub fn embedded_size(&self) -> usize {
-        distinct_size(self.embedded_binaries())
-    }
+            pub fn embedded_size(&self) -> usize {
+                distinct_size(self.embedded_binaries())
+            }
+        }
+
+        impl Card {
+            pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
+                self.entries
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            entry.name,
+                            CardProperty::Photo | CardProperty::Logo | CardProperty::Sound
+                        )
+                    })
+                    .filter_map(|entry| match entry.values.first() {
+                        Some(CardValue::Binary(data)) if !data.data.is_empty() => {
+                            Some(data.data.as_slice())
+                        }
+                        _ => None,
+                    })
+            }
+
+            pub(crate) fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
+                self.entries
+                    .iter()
+                    .flat_map(|entry| entry.values.iter())
+                    .filter_map(|value| match value {
+                        CardValue::Binary(data) => Some(data.data.as_slice()),
+                        _ => None,
+                    })
+            }
+
+            pub fn embedded_size(&self) -> usize {
+                distinct_size(self.embedded_binaries())
+            }
+        }
+    };
 }
 
-impl VCard {
-    pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
-        self.entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.name,
-                    VCardProperty::Photo | VCardProperty::Logo | VCardProperty::Sound
-                )
-            })
-            .filter_map(|entry| match entry.values.first() {
-                Some(VCardValue::Binary(data)) if !data.data.is_empty() => {
-                    Some(data.data.as_slice())
-                }
-                _ => None,
-            })
-    }
+mod live {
+    use super::distinct_size;
+    use crate::{
+        icalendar::{
+            ICalendar as Calendar, ICalendarProperty as CalendarProperty,
+            ICalendarValue as CalendarValue, Uri as UriValue,
+        },
+        vcard::{VCard as Card, VCardProperty as CardProperty, VCardValue as CardValue},
+    };
 
-    pub fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
-        self.entries
-            .iter()
-            .flat_map(|entry| entry.values.iter())
-            .filter_map(|value| match value {
-                VCardValue::Binary(data) => Some(data.data.as_slice()),
-                _ => None,
-            })
-    }
-
-    pub fn embedded_size(&self) -> usize {
-        distinct_size(self.embedded_binaries())
-    }
+    embedded_data!();
 }
 
 #[cfg(feature = "rkyv")]
@@ -94,95 +106,16 @@ mod archived {
     use super::distinct_size;
     use crate::{
         icalendar::{
-            ArchivedICalendar, ArchivedICalendarProperty, ArchivedICalendarValue, ArchivedUri,
+            ArchivedICalendar as Calendar, ArchivedICalendarProperty as CalendarProperty,
+            ArchivedICalendarValue as CalendarValue, ArchivedUri as UriValue,
         },
-        vcard::{ArchivedVCard, ArchivedVCardProperty, ArchivedVCardValue},
+        vcard::{
+            ArchivedVCard as Card, ArchivedVCardProperty as CardProperty,
+            ArchivedVCardValue as CardValue,
+        },
     };
 
-    impl ArchivedICalendar {
-        pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
-            self.components
-                .iter()
-                .filter(|component| component.component_type.converts_links())
-                .flat_map(|component| component.entries.iter())
-                .filter(|entry| {
-                    matches!(
-                        entry.name,
-                        ArchivedICalendarProperty::Attach | ArchivedICalendarProperty::Image
-                    )
-                })
-                .filter_map(|entry| {
-                    entry
-                        .values
-                        .first()
-                        .and_then(ArchivedICalendarValue::binary_bytes)
-                })
-        }
-
-        pub fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
-            self.components
-                .iter()
-                .flat_map(|component| component.entries.iter())
-                .flat_map(|entry| entry.values.iter())
-                .filter_map(|value| match value {
-                    ArchivedICalendarValue::Binary(data) => Some(data.as_ref()),
-                    ArchivedICalendarValue::Uri(ArchivedUri::Data(data)) => {
-                        Some(data.data.as_ref())
-                    }
-                    _ => None,
-                })
-        }
-
-        pub fn embedded_size(&self) -> usize {
-            distinct_size(self.embedded_binaries())
-        }
-    }
-
-    impl ArchivedICalendarValue {
-        pub(crate) fn binary_bytes(&self) -> Option<&[u8]> {
-            match self {
-                ArchivedICalendarValue::Binary(data) => Some(data.as_ref()),
-                ArchivedICalendarValue::Uri(ArchivedUri::Data(data)) => Some(data.data.as_ref()),
-                _ => None,
-            }
-            .filter(|data| !data.is_empty())
-        }
-    }
-
-    impl ArchivedVCard {
-        pub fn blob_binaries(&self) -> impl Iterator<Item = &[u8]> {
-            self.entries
-                .iter()
-                .filter(|entry| {
-                    matches!(
-                        entry.name,
-                        ArchivedVCardProperty::Photo
-                            | ArchivedVCardProperty::Logo
-                            | ArchivedVCardProperty::Sound
-                    )
-                })
-                .filter_map(|entry| match entry.values.first() {
-                    Some(ArchivedVCardValue::Binary(data)) if !data.data.is_empty() => {
-                        Some(data.data.as_ref())
-                    }
-                    _ => None,
-                })
-        }
-
-        pub fn embedded_binaries(&self) -> impl Iterator<Item = &[u8]> {
-            self.entries
-                .iter()
-                .flat_map(|entry| entry.values.iter())
-                .filter_map(|value| match value {
-                    ArchivedVCardValue::Binary(data) => Some(data.data.as_ref()),
-                    _ => None,
-                })
-        }
-
-        pub fn embedded_size(&self) -> usize {
-            distinct_size(self.embedded_binaries())
-        }
-    }
+    embedded_data!();
 }
 
 #[cfg(all(test, stalwart_tests))]

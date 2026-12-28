@@ -314,8 +314,6 @@ impl ImapResponse for Response {
         const ATTRIBUTE_LEN: usize = 16;
         const TAG_LEN: usize = 24;
         const OBJECT_ID_LEN: usize = 56;
-        const STATUS_FRAMING_LEN: usize = 24;
-        const STATUS_ITEM_LEN: usize = 24;
         const METADATA_FRAMING_LEN: usize = 20;
         const METADATA_ENTRY_LEN: usize = 16;
 
@@ -351,11 +349,7 @@ impl ImapResponse for Response {
             + self
                 .status_items
                 .iter()
-                .map(|item| {
-                    STATUS_FRAMING_LEN
-                        + item.mailbox_name.len() * 2
-                        + item.items.len() * STATUS_ITEM_LEN
-                })
+                .map(StatusItem::size_hint)
                 .sum::<usize>()
     }
 }

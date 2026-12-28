@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+#[cfg(feature = "exchange")]
+use crate::network::autoconfig::EWS_PATH;
 use crate::{Server, manager::application::Resource};
 use registry::schema::{enums::ServiceProtocol, structs::Service};
 use std::fmt::Write;
@@ -14,12 +16,21 @@ impl Server {
         &self,
         uri: Option<&str>,
     ) -> trc::Result<Resource<Vec<u8>>> {
+        #[cfg(feature = "exchange")]
+        let ews_url = self.core.exchange.enabled.then(|| {
+            let base_url = self.core.network.http.url_https.trim_end_matches('/');
+            format!("{base_url}{EWS_PATH}")
+        });
+        #[cfg(not(feature = "exchange"))]
+        let ews_url: Option<String> = None;
+
         Ok(Resource::new(
             "application/xml; charset=utf-8",
             build_autoconfig_response(
                 UrlParams::new(uri).get("emailaddress"),
                 &self.core.network.server_name,
                 &self.core.network.info.services,
+                ews_url.as_deref(),
             )
             .into_bytes(),
         ))
@@ -30,6 +41,7 @@ fn build_autoconfig_response(
     emailaddress: Option<&str>,
     default_host: &str,
     services: &VecMap<ServiceProtocol, Service>,
+    ews_url: Option<&str>,
 ) -> String {
     let email = emailaddress.and_then(sanitize_email);
     let domain = email
@@ -74,6 +86,21 @@ fn build_autoconfig_response(
                 let _ = writeln!(&mut config, "\t\t</{tag}>");
             }
         }
+    }
+
+    if let Some(ews_url) = ews_url {
+        let _ = writeln!(
+            &mut config,
+            concat!(
+                "\t\t<incomingServer type=\"ews\">\n",
+                "\t\t\t<url>{}</url>\n",
+                "\t\t\t<authentication system=\"http\">Basic</authentication>\n",
+                "\t\t\t<authentication>password-cleartext</authentication>\n",
+                "\t\t\t<username>%EMAILADDRESS%</username>\n",
+                "\t\t</incomingServer>"
+            ),
+            ews_url
+        );
     }
 
     config.push_str("\t</emailProvider>\n");

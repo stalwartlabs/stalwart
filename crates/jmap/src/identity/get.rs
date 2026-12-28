@@ -11,6 +11,7 @@ use email::identity::{ArchivedEmailAddress, Identity};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse, all_ids},
     object::identity::{self, IdentityProperty, IdentityValue},
+    types::state::State,
 };
 use jmap_tools::{Map, Value};
 use std::{collections::BTreeSet, future::Future};
@@ -35,7 +36,12 @@ pub trait IdentityGet: Sync + Send {
     fn identity_get_or_create(
         &self,
         account_id: u32,
-    ) -> impl Future<Output = trc::Result<StoredIdentities>> + Send;
+    ) -> impl Future<Output = trc::Result<(State, StoredIdentities)>> + Send;
+
+    fn identities_with_state(
+        &self,
+        account_id: u32,
+    ) -> impl Future<Output = trc::Result<(State, StoredIdentities)>> + Send;
 
     fn identities(
         &self,
@@ -60,7 +66,7 @@ impl IdentityGet for Server {
             IdentityProperty::MayDelete,
         ]);
         let account_id = request.account_id.document_id();
-        let identities = self.identity_get_or_create(account_id).await?;
+        let (state, identities) = self.identity_get_or_create(account_id).await?;
         let ids = if let Some(ids) = ids {
             ids
         } else {
@@ -71,10 +77,7 @@ impl IdentityGet for Server {
         };
         let mut response = GetResponse {
             account_id: request.account_id.into(),
-            state: self
-                .get_state(account_id, SyncCollection::Identity)
-                .await?
-                .into(),
+            state: state.into(),
             list: Vec::with_capacity(ids.len()),
             not_found: not_found_ids,
         };
@@ -117,13 +120,12 @@ impl IdentityGet for Server {
                         );
                     }
                     IdentityProperty::Bcc => {
-                        result
-                            .insert_unchecked(IdentityProperty::Bcc, email_to_value(&identity.bcc));
+                        result.insert_unchecked(IdentityProperty::Bcc, identity.bcc.to_value());
                     }
                     IdentityProperty::ReplyTo => {
                         result.insert_unchecked(
                             IdentityProperty::ReplyTo,
-                            email_to_value(&identity.reply_to),
+                            identity.reply_to.to_value(),
                         );
                     }
                     property => {
@@ -137,7 +139,10 @@ impl IdentityGet for Server {
         Ok(response)
     }
 
-    async fn identity_get_or_create(&self, account_id: u32) -> trc::Result<StoredIdentities> {
+    async fn identity_get_or_create(
+        &self,
+        account_id: u32,
+    ) -> trc::Result<(State, StoredIdentities)> {
         // Obtain account info
         let account_info = self
             .account_info(account_id)
@@ -165,13 +170,13 @@ impl IdentityGet for Server {
             ))
             .await
             .caused_by(trc::location!())?;
-        let identities = self.identities(account_id).await?;
 
         if stored_hash == Some(addresses_hash) {
-            return Ok(identities);
+            return self.identities_with_state(account_id).await;
         }
 
         // Determine which addresses are missing and which identities are no longer valid
+        let identities = self.identities(account_id).await?;
         let member_of = &account_info.account().id_member_of;
         let mut missing_addresses = addresses.clone();
         let mut obsolete = Vec::new();
@@ -246,7 +251,17 @@ impl IdentityGet for Server {
             Err(err) => return Err(err.caused_by(trc::location!())),
         }
 
-        self.identities(account_id).await
+        self.identities_with_state(account_id).await
+    }
+
+    async fn identities_with_state(
+        &self,
+        account_id: u32,
+    ) -> trc::Result<(State, StoredIdentities)> {
+        let state = self.get_state(account_id, SyncCollection::Identity).await?;
+        self.identities(account_id)
+            .await
+            .map(|identities| (state, identities))
     }
 
     async fn identities(&self, account_id: u32) -> trc::Result<StoredIdentities> {
@@ -267,23 +282,25 @@ impl IdentityGet for Server {
     }
 }
 
-fn email_to_value(
-    email: &ArchivedOption<ArchivedVec<ArchivedEmailAddress>>,
-) -> Value<'static, IdentityProperty, IdentityValue> {
-    if let ArchivedOption::Some(email) = email {
-        Value::Array(
-            email
-                .iter()
-                .map(|email| {
-                    Value::Object(
-                        Map::with_capacity(2)
-                            .with_key_value(IdentityProperty::Name, &email.name)
-                            .with_key_value(IdentityProperty::Email, &email.email),
-                    )
-                })
-                .collect(),
-        )
-    } else {
-        Value::Null
+trait AddressList {
+    fn to_value(&self) -> Value<'static, IdentityProperty, IdentityValue>;
+}
+
+impl AddressList for ArchivedOption<ArchivedVec<ArchivedEmailAddress>> {
+    fn to_value(&self) -> Value<'static, IdentityProperty, IdentityValue> {
+        self.as_ref().map_or(Value::Null, |addresses| {
+            Value::Array(
+                addresses
+                    .iter()
+                    .map(|address| {
+                        Value::Object(
+                            Map::with_capacity(2)
+                                .with_key_value(IdentityProperty::Name, &address.name)
+                                .with_key_value(IdentityProperty::Email, &address.email),
+                        )
+                    })
+                    .collect(),
+            )
+        })
     }
 }

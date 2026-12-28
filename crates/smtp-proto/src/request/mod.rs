@@ -46,6 +46,7 @@ define_tokens_64! {
     FULL,
     HDRS,
     RFC822,
+    UTF_8 = "UTF-8",
 }
 
 define_tokens_128! {

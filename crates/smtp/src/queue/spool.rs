@@ -26,7 +26,7 @@ use registry::schema::structs::SpamTrainingSample;
 use registry::types::datetime::UTCDateTime;
 use registry::types::id::ObjectId;
 use registry::types::{EnumImpl, ObjectImpl};
-use smtp_proto::RCPT_NOTIFY_NEVER;
+use smtp_proto::{MAIL_BODY_8BITMIME, MAIL_BODY_BINARYMIME, RCPT_NOTIFY_NEVER};
 use std::borrow::Cow;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -520,6 +520,9 @@ impl MessageWrapper {
             );
         }
         self.message.metadata = metadata.into_boxed_slice();
+        if !self.has_flag(MAIL_BODY_8BITMIME | MAIL_BODY_BINARYMIME) && !message.is_ascii() {
+            self.message.flags |= MAIL_BODY_8BITMIME;
+        }
 
         // Reserve and write blob
         let mut batch = BatchBuilder::new();

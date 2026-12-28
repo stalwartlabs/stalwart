@@ -529,18 +529,6 @@ impl ArchivedContactCardContent {
                         _ => (),
                     }
                 }
-
-                /*for param in entry.params.iter() {
-                    if let ArchivedVCardParameterValue::Text(value) = &param.value {
-                        let lang = if is_text {
-                            detector.detect(value.as_str(), MIN_LANGUAGE_SCORE);
-                            Language::Unknown
-                        } else {
-                            Language::None
-                        };
-                        document.index_text(field.clone(), value, lang);
-                    }
-                }*/
             }
         }
 

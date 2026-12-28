@@ -325,6 +325,7 @@ fn is_reserved_url_prefix(prefix: &str) -> bool {
         "api",
         "mail",
         "calendar",
+        "calfeed",
         "autodiscover",
         "robots.txt",
         "healthz",

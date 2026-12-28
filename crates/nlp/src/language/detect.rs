@@ -4,9 +4,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+// The modules are ported from https://github.com/greyblake/whatlang-rs, MIT license
+mod lang;
+mod script;
+mod symbols;
+mod tables;
+mod trigram;
+
 use super::Language;
 use ahash::AHashMap;
-use whatlang::{Lang, Script, detect, detect_script};
+use lang::Lang;
+use script::{ScriptCounts, ScriptLanguages};
 
 pub const MIN_LANGUAGE_SCORE: f64 = 0.6;
 pub const MAX_LANGUAGE_SAMPLE: usize = 4 << 10;
@@ -91,19 +99,31 @@ impl LanguageDetector {
             }
         }
         detect(if sample.is_empty() { text } else { &sample })
-            .map(|info| (Language::from(info.lang()), info.confidence()))
+            .map(|(lang, confidence)| (Language::from(lang), confidence))
+    }
+
+    pub fn detect_code(text: &str) -> Option<&'static str> {
+        detect(text).map(|(lang, _)| lang.code())
     }
 
     pub(crate) fn detect_by_script(text: &str) -> Option<Language> {
-        match detect_script(text)? {
-            Script::Mandarin => detect(text).map(|info| info.lang()),
-            script => match script.langs() {
-                [lang] => Some(*lang),
-                _ => None,
-            },
+        let scripts = ScriptCounts::new(text);
+        match scripts.main_script(text)?.languages() {
+            ScriptLanguages::One(lang) => Some(lang),
+            ScriptLanguages::Han => Some(scripts.han_language().0),
+            ScriptLanguages::Group(_) => None,
         }
         .map(Language::from)
     }
+}
+
+fn detect(text: &str) -> Option<(Lang, f64)> {
+    let scripts = ScriptCounts::new(text);
+    Some(match scripts.main_script(text)?.languages() {
+        ScriptLanguages::One(lang) => (lang, 1.0),
+        ScriptLanguages::Han => scripts.han_language(),
+        ScriptLanguages::Group(group) => group.detect(text),
+    })
 }
 
 impl From<Lang> for Language {
@@ -178,7 +198,7 @@ impl From<Lang> for Language {
             Lang::Cat => Language::Catalan,
             Lang::Tgl => Language::Tagalog,
             Lang::Hye => Language::Armenian,
-            _ => Language::Unknown,
+            Lang::Cym => Language::Unknown,
         }
     }
 }

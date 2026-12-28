@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+#[cfg(feature = "nats")]
+use crate::backend::nats::pubsub::NatsMsg;
 use crate::{Coordinator, Msg, MsgKind, PubSubStream, Publisher, Subscription};
 use std::marker::PhantomData;
 #[cfg(feature = "keep")]
@@ -82,7 +84,7 @@ impl Subscription {
             #[cfg(feature = "keep")]
             Subscription::Keep(subscription) => PubSubStream::Keep(subscription),
             #[cfg(feature = "nats")]
-            Subscription::Nats(subscriber) => PubSubStream::Nats(subscriber),
+            Subscription::Nats(subscription) => PubSubStream::Nats(subscription),
             #[cfg(feature = "zenoh")]
             Subscription::Zenoh(subscriber) => PubSubStream::Zenoh(subscriber),
             #[cfg(feature = "kafka")]
@@ -100,9 +102,7 @@ impl<'x> PubSubStream<'x> {
             #[cfg(feature = "keep")]
             PubSubStream::Keep(subscription) => subscription.next().await.map(Msg::Keep),
             #[cfg(feature = "nats")]
-            PubSubStream::Nats(subscriber) => {
-                crate::backend::nats::pubsub::nats_next(subscriber).await
-            }
+            PubSubStream::Nats(subscription) => subscription.next().await.map(Msg::Nats),
             #[cfg(feature = "zenoh")]
             PubSubStream::Zenoh(subscriber) => {
                 crate::backend::zenoh::pubsub::zenoh_next(subscriber).await
@@ -124,7 +124,7 @@ impl Msg<'_> {
             #[cfg(feature = "keep")]
             Msg::Keep(_) => &[],
             #[cfg(feature = "nats")]
-            Msg::Nats(msg) => msg.payload.as_ref(),
+            Msg::Nats(msg) => msg.payload(),
             #[cfg(feature = "zenoh")]
             Msg::Zenoh(msg) => msg.payload(),
             #[cfg(feature = "kafka")]
@@ -141,6 +141,11 @@ impl Msg<'_> {
                 delivery if delivery.needs_catch_up() => MsgKind::CatchUp,
                 _ => MsgKind::Ignore,
             };
+        }
+
+        #[cfg(feature = "nats")]
+        if let Msg::Nats(NatsMsg::Reconnected) = self {
+            return MsgKind::CatchUp;
         }
 
         MsgKind::Payload

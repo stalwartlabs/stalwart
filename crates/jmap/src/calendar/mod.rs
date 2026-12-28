@@ -7,6 +7,7 @@
 use groupware::calendar::availability::AvailabilityPreference;
 use jmap_proto::object::calendar::IncludeInAvailability;
 
+mod alert;
 pub mod get;
 pub mod set;
 

@@ -17,12 +17,10 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 use store::{
-    ValueKey,
     search::{FileSearchField, IndexDocument, SearchField},
-    write::{Archive, ArchiveBytes, SearchIndex},
+    write::SearchIndex,
 };
 use trc::AddContext;
-use types::collection::Collection;
 
 const HTML_INPUT_FACTOR: usize = 4;
 
@@ -39,13 +37,7 @@ pub(crate) async fn build_file_document(
     let Some(index_fields) = server.core.email.index_fields.get(&SearchIndex::File) else {
         return Ok(Some(empty_document()));
     };
-    let Some(archive) = server
-        .store()
-        .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-            account_id,
-            Collection::FileNode,
-            document_id,
-        ))
+    let Some(archive) = FileNode::read(server, account_id, document_id)
         .await
         .caused_by(trc::location!())?
     else {

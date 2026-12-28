@@ -57,6 +57,7 @@ impl EventType {
             b"auth.warning" => EventType::Auth(AuthEvent::Warning),
             b"auth.credential-expired" => EventType::Auth(AuthEvent::CredentialExpired),
             b"auth.unavailable" => EventType::Auth(AuthEvent::Unavailable),
+            b"auth.credentials-required" => EventType::Auth(AuthEvent::CredentialsRequired),
             b"cache.miss" => EventType::Cache(CacheEvent::Miss),
             b"cache.hit" => EventType::Cache(CacheEvent::Hit),
             b"cache.stale" => EventType::Cache(CacheEvent::Stale),
@@ -90,6 +91,7 @@ impl EventType {
             b"cluster.message-skipped" => EventType::Cluster(ClusterEvent::MessageSkipped),
             b"cluster.message-invalid" => EventType::Cluster(ClusterEvent::MessageInvalid),
             b"cluster.node-id-renewed" => EventType::Cluster(ClusterEvent::NodeIdRenewed),
+            b"cluster.in-memory-store-not-shared" => EventType::Cluster(ClusterEvent::InMemoryStoreNotShared),
             b"dane.authentication-success" => EventType::Dane(DaneEvent::AuthenticationSuccess),
             b"dane.authentication-failure" => EventType::Dane(DaneEvent::AuthenticationFailure),
             b"dane.no-certificates-found" => EventType::Dane(DaneEvent::NoCertificatesFound),
@@ -282,6 +284,7 @@ impl EventType {
             b"jmap.from-account-not-supported-by-method" => EventType::Jmap(JmapEvent::FromAccountNotSupportedByMethod),
             b"jmap.not-found" => EventType::Jmap(JmapEvent::NotFound),
             b"jmap.cannot-calculate-changes" => EventType::Jmap(JmapEvent::CannotCalculateChanges),
+            b"jmap.too-many-changes" => EventType::Jmap(JmapEvent::TooManyChanges),
             b"jmap.unknown-data-type" => EventType::Jmap(JmapEvent::UnknownDataType),
             b"jmap.unknown-capability" => EventType::Jmap(JmapEvent::UnknownCapability),
             b"jmap.not-json" => EventType::Jmap(JmapEvent::NotJson),
@@ -754,6 +757,7 @@ impl EventType {
             b"auth.warning" => EventType::Auth(AuthEvent::Warning),
             b"auth.credential-expired" => EventType::Auth(AuthEvent::CredentialExpired),
             b"auth.unavailable" => EventType::Auth(AuthEvent::Unavailable),
+            b"auth.credentials-required" => EventType::Auth(AuthEvent::CredentialsRequired),
             b"cache.miss" => EventType::Cache(CacheEvent::Miss),
             b"cache.hit" => EventType::Cache(CacheEvent::Hit),
             b"cache.stale" => EventType::Cache(CacheEvent::Stale),
@@ -787,6 +791,7 @@ impl EventType {
             b"cluster.message-skipped" => EventType::Cluster(ClusterEvent::MessageSkipped),
             b"cluster.message-invalid" => EventType::Cluster(ClusterEvent::MessageInvalid),
             b"cluster.node-id-renewed" => EventType::Cluster(ClusterEvent::NodeIdRenewed),
+            b"cluster.in-memory-store-not-shared" => EventType::Cluster(ClusterEvent::InMemoryStoreNotShared),
             b"dane.authentication-success" => EventType::Dane(DaneEvent::AuthenticationSuccess),
             b"dane.authentication-failure" => EventType::Dane(DaneEvent::AuthenticationFailure),
             b"dane.no-certificates-found" => EventType::Dane(DaneEvent::NoCertificatesFound),
@@ -979,6 +984,7 @@ impl EventType {
             b"jmap.from-account-not-supported-by-method" => EventType::Jmap(JmapEvent::FromAccountNotSupportedByMethod),
             b"jmap.not-found" => EventType::Jmap(JmapEvent::NotFound),
             b"jmap.cannot-calculate-changes" => EventType::Jmap(JmapEvent::CannotCalculateChanges),
+            b"jmap.too-many-changes" => EventType::Jmap(JmapEvent::TooManyChanges),
             b"jmap.unknown-data-type" => EventType::Jmap(JmapEvent::UnknownDataType),
             b"jmap.unknown-capability" => EventType::Jmap(JmapEvent::UnknownCapability),
             b"jmap.not-json" => EventType::Jmap(JmapEvent::NotJson),
@@ -1440,6 +1446,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Warning) => "auth.warning",
             EventType::Auth(AuthEvent::CredentialExpired) => "auth.credential-expired",
             EventType::Auth(AuthEvent::Unavailable) => "auth.unavailable",
+            EventType::Auth(AuthEvent::CredentialsRequired) => "auth.credentials-required",
             EventType::Cache(CacheEvent::Miss) => "cache.miss",
             EventType::Cache(CacheEvent::Hit) => "cache.hit",
             EventType::Cache(CacheEvent::Stale) => "cache.stale",
@@ -1481,6 +1488,9 @@ impl EventType {
             EventType::Cluster(ClusterEvent::MessageSkipped) => "cluster.message-skipped",
             EventType::Cluster(ClusterEvent::MessageInvalid) => "cluster.message-invalid",
             EventType::Cluster(ClusterEvent::NodeIdRenewed) => "cluster.node-id-renewed",
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared) => {
+                "cluster.in-memory-store-not-shared"
+            }
             EventType::Dane(DaneEvent::AuthenticationSuccess) => "dane.authentication-success",
             EventType::Dane(DaneEvent::AuthenticationFailure) => "dane.authentication-failure",
             EventType::Dane(DaneEvent::NoCertificatesFound) => "dane.no-certificates-found",
@@ -1725,6 +1735,7 @@ impl EventType {
             }
             EventType::Jmap(JmapEvent::NotFound) => "jmap.not-found",
             EventType::Jmap(JmapEvent::CannotCalculateChanges) => "jmap.cannot-calculate-changes",
+            EventType::Jmap(JmapEvent::TooManyChanges) => "jmap.too-many-changes",
             EventType::Jmap(JmapEvent::UnknownDataType) => "jmap.unknown-data-type",
             EventType::Jmap(JmapEvent::UnknownCapability) => "jmap.unknown-capability",
             EventType::Jmap(JmapEvent::NotJson) => "jmap.not-json",
@@ -2357,6 +2368,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Warning) => 578,
             EventType::Auth(AuthEvent::CredentialExpired) => 260,
             EventType::Auth(AuthEvent::Unavailable) => 674,
+            EventType::Auth(AuthEvent::CredentialsRequired) => 695,
             EventType::Cache(CacheEvent::Miss) => 45,
             EventType::Cache(CacheEvent::Hit) => 46,
             EventType::Cache(CacheEvent::Stale) => 47,
@@ -2390,6 +2402,7 @@ impl EventType {
             EventType::Cluster(ClusterEvent::MessageSkipped) => 42,
             EventType::Cluster(ClusterEvent::MessageInvalid) => 44,
             EventType::Cluster(ClusterEvent::NodeIdRenewed) => 259,
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared) => 693,
             EventType::Dane(DaneEvent::AuthenticationSuccess) => 62,
             EventType::Dane(DaneEvent::AuthenticationFailure) => 61,
             EventType::Dane(DaneEvent::NoCertificatesFound) => 64,
@@ -2582,6 +2595,7 @@ impl EventType {
             EventType::Jmap(JmapEvent::FromAccountNotSupportedByMethod) => 654,
             EventType::Jmap(JmapEvent::NotFound) => 208,
             EventType::Jmap(JmapEvent::CannotCalculateChanges) => 203,
+            EventType::Jmap(JmapEvent::TooManyChanges) => 694,
             EventType::Jmap(JmapEvent::UnknownDataType) => 214,
             EventType::Jmap(JmapEvent::UnknownCapability) => 213,
             EventType::Jmap(JmapEvent::NotJson) => 209,
@@ -3112,6 +3126,7 @@ impl EventType {
             578 => Some(EventType::Auth(AuthEvent::Warning)),
             260 => Some(EventType::Auth(AuthEvent::CredentialExpired)),
             674 => Some(EventType::Auth(AuthEvent::Unavailable)),
+            695 => Some(EventType::Auth(AuthEvent::CredentialsRequired)),
             45 => Some(EventType::Cache(CacheEvent::Miss)),
             46 => Some(EventType::Cache(CacheEvent::Hit)),
             47 => Some(EventType::Cache(CacheEvent::Stale)),
@@ -3145,6 +3160,7 @@ impl EventType {
             42 => Some(EventType::Cluster(ClusterEvent::MessageSkipped)),
             44 => Some(EventType::Cluster(ClusterEvent::MessageInvalid)),
             259 => Some(EventType::Cluster(ClusterEvent::NodeIdRenewed)),
+            693 => Some(EventType::Cluster(ClusterEvent::InMemoryStoreNotShared)),
             62 => Some(EventType::Dane(DaneEvent::AuthenticationSuccess)),
             61 => Some(EventType::Dane(DaneEvent::AuthenticationFailure)),
             64 => Some(EventType::Dane(DaneEvent::NoCertificatesFound)),
@@ -3355,6 +3371,7 @@ impl EventType {
             654 => Some(EventType::Jmap(JmapEvent::FromAccountNotSupportedByMethod)),
             208 => Some(EventType::Jmap(JmapEvent::NotFound)),
             203 => Some(EventType::Jmap(JmapEvent::CannotCalculateChanges)),
+            694 => Some(EventType::Jmap(JmapEvent::TooManyChanges)),
             214 => Some(EventType::Jmap(JmapEvent::UnknownDataType)),
             213 => Some(EventType::Jmap(JmapEvent::UnknownCapability)),
             209 => Some(EventType::Jmap(JmapEvent::NotJson)),
@@ -4228,6 +4245,7 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapError) => Level::Warn,
             EventType::Calendar(CalendarEvent::AlarmFailed) => Level::Warn,
             EventType::Cluster(ClusterEvent::SubscriberDisconnected) => Level::Warn,
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared) => Level::Warn,
             EventType::Delivery(DeliveryEvent::MissingOutboundHostname) => Level::Warn,
             EventType::Delivery(DeliveryEvent::ConcurrencyLimitExceeded) => Level::Warn,
             EventType::Delivery(DeliveryEvent::RateLimitExceeded) => Level::Warn,
@@ -4363,6 +4381,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Warning) => "Authentication warning",
             EventType::Auth(AuthEvent::CredentialExpired) => "Credential expired",
             EventType::Auth(AuthEvent::Unavailable) => "Authentication backend unavailable",
+            EventType::Auth(AuthEvent::CredentialsRequired) => "Credentials required",
             EventType::Cache(CacheEvent::Miss) => "Cache miss",
             EventType::Cache(CacheEvent::Hit) => "Cache hit",
             EventType::Cache(CacheEvent::Stale) => "Cache is stale",
@@ -4404,6 +4423,9 @@ impl EventType {
             EventType::Cluster(ClusterEvent::MessageSkipped) => "PubSub message skipped",
             EventType::Cluster(ClusterEvent::MessageInvalid) => "Invalid PubSub message",
             EventType::Cluster(ClusterEvent::NodeIdRenewed) => "Node ID renewed",
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared) => {
+                "In-memory store is not shared between nodes"
+            }
             EventType::Dane(DaneEvent::AuthenticationSuccess) => "DANE authentication successful",
             EventType::Dane(DaneEvent::AuthenticationFailure) => "DANE authentication failed",
             EventType::Dane(DaneEvent::NoCertificatesFound) => "No certificates found for DANE",
@@ -4640,6 +4662,7 @@ impl EventType {
             }
             EventType::Jmap(JmapEvent::NotFound) => "JMAP resource not found",
             EventType::Jmap(JmapEvent::CannotCalculateChanges) => "Cannot calculate JMAP changes",
+            EventType::Jmap(JmapEvent::TooManyChanges) => "Too many JMAP query changes",
             EventType::Jmap(JmapEvent::UnknownDataType) => "Unknown JMAP data type",
             EventType::Jmap(JmapEvent::UnknownCapability) => "Unknown JMAP capability",
             EventType::Jmap(JmapEvent::NotJson) => "JMAP request is not JSON",
@@ -5246,6 +5269,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Unavailable) => {
                 "Authentication service temporarily unavailable, please try again later"
             }
+            EventType::Auth(AuthEvent::CredentialsRequired) => "Authentication is required",
             EventType::Cache(CacheEvent::Miss) => "Cache miss",
             EventType::Cache(CacheEvent::Hit) => "Cache hit",
             EventType::Cache(CacheEvent::Stale) => "Cache stale",
@@ -5259,6 +5283,9 @@ impl EventType {
             EventType::Cache(CacheEvent::SwapSkip) => "Cache snapshot skipped",
             EventType::Cache(CacheEvent::SwapMetrics) => "Cache swap metrics",
             EventType::Cache(CacheEvent::SwapFlush) => "Cache swap flushed",
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared) => {
+                "Several nodes use this database without a shared in-memory store"
+            }
             EventType::Imap(ImapEvent::ConnectionStart) => "IMAP error",
             EventType::Imap(ImapEvent::ConnectionEnd) => "IMAP error",
             EventType::Imap(ImapEvent::GetAcl) => "IMAP error",
@@ -5321,6 +5348,7 @@ impl EventType {
             }
             EventType::Jmap(JmapEvent::NotFound) => "Not found",
             EventType::Jmap(JmapEvent::CannotCalculateChanges) => "Cannot calculate changes",
+            EventType::Jmap(JmapEvent::TooManyChanges) => "Too many changes",
             EventType::Jmap(JmapEvent::UnknownDataType) => "Unknown data type",
             EventType::Jmap(JmapEvent::UnknownCapability) => "Unknown capability",
             EventType::Jmap(JmapEvent::NotJson) => "Not JSON",
@@ -5599,6 +5627,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Failed) => "stalwart.auth.failed",
             EventType::Auth(AuthEvent::TooManyAttempts) => "stalwart.auth.too_many_attempts",
             EventType::Auth(AuthEvent::Error) => "stalwart.auth.error",
+            EventType::Auth(AuthEvent::CredentialsRequired) => "stalwart.auth.credentials_required",
             EventType::Cache(CacheEvent::Miss) => "stalwart.cache.miss",
             EventType::Cache(CacheEvent::Hit) => "stalwart.cache.hit",
             EventType::Cache(CacheEvent::Stale) => "stalwart.cache.stale",
@@ -6212,6 +6241,9 @@ impl EventType {
             EventType::Auth(AuthEvent::Failed) => "stalwart_auth_failed_total",
             EventType::Auth(AuthEvent::TooManyAttempts) => "stalwart_auth_too_many_attempts_total",
             EventType::Auth(AuthEvent::Error) => "stalwart_auth_error_total",
+            EventType::Auth(AuthEvent::CredentialsRequired) => {
+                "stalwart_auth_credentials_required_total"
+            }
             EventType::Cache(CacheEvent::Miss) => "stalwart_cache_miss_total",
             EventType::Cache(CacheEvent::Hit) => "stalwart_cache_hit_total",
             EventType::Cache(CacheEvent::Stale) => "stalwart_cache_stale_total",
@@ -6967,6 +6999,7 @@ impl EventType {
             EventType::Auth(AuthEvent::Warning),
             EventType::Auth(AuthEvent::CredentialExpired),
             EventType::Auth(AuthEvent::Unavailable),
+            EventType::Auth(AuthEvent::CredentialsRequired),
             EventType::Cache(CacheEvent::Miss),
             EventType::Cache(CacheEvent::Hit),
             EventType::Cache(CacheEvent::Stale),
@@ -7000,6 +7033,7 @@ impl EventType {
             EventType::Cluster(ClusterEvent::MessageSkipped),
             EventType::Cluster(ClusterEvent::MessageInvalid),
             EventType::Cluster(ClusterEvent::NodeIdRenewed),
+            EventType::Cluster(ClusterEvent::InMemoryStoreNotShared),
             EventType::Dane(DaneEvent::AuthenticationSuccess),
             EventType::Dane(DaneEvent::AuthenticationFailure),
             EventType::Dane(DaneEvent::NoCertificatesFound),
@@ -7192,6 +7226,7 @@ impl EventType {
             EventType::Jmap(JmapEvent::FromAccountNotSupportedByMethod),
             EventType::Jmap(JmapEvent::NotFound),
             EventType::Jmap(JmapEvent::CannotCalculateChanges),
+            EventType::Jmap(JmapEvent::TooManyChanges),
             EventType::Jmap(JmapEvent::UnknownDataType),
             EventType::Jmap(JmapEvent::UnknownCapability),
             EventType::Jmap(JmapEvent::NotJson),
@@ -7704,6 +7739,7 @@ impl MetricType {
             b"auth.failed" => MetricType::AuthFailed,
             b"auth.too-many-attempts" => MetricType::AuthTooManyAttempts,
             b"auth.error" => MetricType::AuthError,
+            b"auth.credentials-required" => MetricType::AuthCredentialsRequired,
             b"cache.messages-size" => MetricType::CacheMessagesSize,
             b"cache.messages-large-size" => MetricType::CacheMessagesLargeSize,
             b"cache.size" => MetricType::CacheSize,
@@ -8108,6 +8144,7 @@ impl MetricType {
             b"auth.failed" => MetricType::AuthFailed,
             b"auth.too-many-attempts" => MetricType::AuthTooManyAttempts,
             b"auth.error" => MetricType::AuthError,
+            b"auth.credentials-required" => MetricType::AuthCredentialsRequired,
             b"cache.messages-size" => MetricType::CacheMessagesSize,
             b"cache.messages-large-size" => MetricType::CacheMessagesLargeSize,
             b"cache.size" => MetricType::CacheSize,
@@ -8521,6 +8558,7 @@ impl MetricType {
             MetricType::AuthFailed => "auth.failed",
             MetricType::AuthTooManyAttempts => "auth.too-many-attempts",
             MetricType::AuthError => "auth.error",
+            MetricType::AuthCredentialsRequired => "auth.credentials-required",
             MetricType::CacheMessagesSize => "cache.messages-size",
             MetricType::CacheMessagesLargeSize => "cache.messages-large-size",
             MetricType::CacheSize => "cache.size",
@@ -8975,6 +9013,7 @@ impl MetricType {
             MetricType::AuthFailed => 40,
             MetricType::AuthTooManyAttempts => 41,
             MetricType::AuthError => 42,
+            MetricType::AuthCredentialsRequired => 402,
             MetricType::CacheMessagesSize => 348,
             MetricType::CacheMessagesLargeSize => 349,
             MetricType::CacheSize => 350,
@@ -9417,6 +9456,7 @@ impl MetricType {
             40 => Some(MetricType::AuthFailed),
             41 => Some(MetricType::AuthTooManyAttempts),
             42 => Some(MetricType::AuthError),
+            402 => Some(MetricType::AuthCredentialsRequired),
             348 => Some(MetricType::CacheMessagesSize),
             349 => Some(MetricType::CacheMessagesLargeSize),
             350 => Some(MetricType::CacheSize),
@@ -9854,6 +9894,7 @@ impl MetricType {
             MetricType::AuthFailed => 30,
             MetricType::AuthTooManyAttempts => 33,
             MetricType::AuthError => 29,
+            MetricType::AuthCredentialsRequired => 695,
             MetricType::CacheMiss => 45,
             MetricType::CacheHit => 46,
             MetricType::CacheStale => 47,
@@ -10251,6 +10292,7 @@ impl MetricType {
             MetricType::AuthFailed => "Authentication failed",
             MetricType::AuthTooManyAttempts => "Too many authentication attempts",
             MetricType::AuthError => "Authentication error",
+            MetricType::AuthCredentialsRequired => "Credentials required",
             MetricType::CacheMessagesSize => "Memory used by the e-mail data cache",
             MetricType::CacheMessagesLargeSize => {
                 "Total size of the large-account e-mail data caches held in memory, both those retained by the large tier and those still referenced by in-flight requests"
@@ -10710,6 +10752,7 @@ impl MetricType {
             | MetricType::AuthFailed
             | MetricType::AuthTooManyAttempts
             | MetricType::AuthError
+            | MetricType::AuthCredentialsRequired
             | MetricType::CacheMiss
             | MetricType::CacheHit
             | MetricType::CacheStale
@@ -11388,6 +11431,7 @@ impl MetricType {
             MetricType::AuthFailed,
             MetricType::AuthTooManyAttempts,
             MetricType::AuthError,
+            MetricType::AuthCredentialsRequired,
             MetricType::CacheMessagesSize,
             MetricType::CacheMessagesLargeSize,
             MetricType::CacheSize,

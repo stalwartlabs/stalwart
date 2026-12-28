@@ -141,17 +141,21 @@ impl Response {
         const FRAMING_LEN: usize = 64;
         const SEQUENCE_ID_LEN: usize = 6;
         const PLAIN_ID_LEN: usize = 8;
+        const STATUS_LEN: usize = 128;
 
-        let mut buf = Vec::with_capacity(
-            FRAMING_LEN
-                + tag.len()
-                + self.ids.len()
-                    * if self.is_esearch {
-                        SEQUENCE_ID_LEN
-                    } else {
-                        PLAIN_ID_LEN
-                    },
-        );
+        let mut ids_len = self.ids.len()
+            * if self.is_esearch {
+                SEQUENCE_ID_LEN
+            } else {
+                PLAIN_ID_LEN
+            };
+        if self.is_esearch
+            && !self.is_sort
+            && let Some(len) = self.ids.sequence_size_hint()
+        {
+            ids_len = ids_len.min(len.saturating_add(tag.len() + STATUS_LEN));
+        }
+        let mut buf = Vec::with_capacity(FRAMING_LEN + tag.len() + ids_len);
         if self.is_esearch {
             buf.extend_from_slice(b"* ESEARCH (TAG ");
             quoted_string(&mut buf, tag);
@@ -199,6 +203,22 @@ impl Response {
         }
         buf.extend_from_slice(b"\r\n");
         buf
+    }
+}
+
+trait SequenceSize {
+    fn sequence_size_hint(&self) -> Option<usize>;
+}
+
+impl SequenceSize for [u32] {
+    fn sequence_size_hint(&self) -> Option<usize> {
+        const RANGE_LEN: usize = 22;
+
+        let [first, inner @ .., last] = self else {
+            return None;
+        };
+        let gaps = (last.checked_sub(*first)? as usize).checked_sub(inner.len() + 1)?;
+        Some(gaps.saturating_add(1).saturating_mul(RANGE_LEN))
     }
 }
 

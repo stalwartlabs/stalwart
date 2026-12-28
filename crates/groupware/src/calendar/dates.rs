@@ -6,12 +6,12 @@
 
 use super::{
     Alarm, ArchivedCalendarEventData, ArchivedTimezone, CalendarEventData, Timezone,
-    alarm::ExpandAlarm,
-    alerts::{DefaultAlerts, ICalendarDefaultAlerts},
-    expand::RangeFlags,
-    overlap::ICalendarOverlap,
+    alarm::ExpandAlarm, expand::RangeFlags, overlap::ICalendarOverlap,
 };
-use crate::calendar::ComponentTimeRange;
+use crate::calendar::{
+    ComponentTimeRange,
+    alarm::alerts::{DefaultAlerts, ICalendarDefaultAlerts},
+};
 use calcard::{
     common::timezone::Tz,
     icalendar::{ICalendar, ICalendarComponentType},
@@ -27,6 +27,35 @@ use types::OverlapCondition;
 use utils::codec::leb128::Leb128;
 
 const MAX_TIME_SPAN: i64 = u32::MAX as i64;
+
+pub(super) trait ComponentAlarms {
+    fn component_alarms<'x>(
+        &'x self,
+        comp_id: u16,
+        default_alerts: &'x DefaultAlerts,
+    ) -> impl Iterator<Item = Alarm> + 'x;
+}
+
+impl ComponentAlarms for ICalendar {
+    fn component_alarms<'x>(
+        &'x self,
+        comp_id: u16,
+        default_alerts: &'x DefaultAlerts,
+    ) -> impl Iterator<Item = Alarm> + 'x {
+        self.component_by_id(u32::from(comp_id))
+            .map_or(&[][..], |component| component.component_ids.as_slice())
+            .iter()
+            .filter_map(move |alarm_id| {
+                let id = u16::try_from(*alarm_id).ok()?;
+                let alarm = self.component_by_id(*alarm_id)?;
+                (alarm.component_type == ICalendarComponentType::VAlarm
+                    && (!default_alerts.is_enabled()
+                        || self.is_kept_with_default_alerts(alarm, default_alerts)))
+                .then(|| alarm.expand_alarm(id, comp_id))
+                .flatten()
+            })
+    }
+}
 
 impl CalendarEventData {
     pub fn new(ical: ICalendar, default_tz: Tz, max_expansions: usize) -> Self {
@@ -57,24 +86,8 @@ impl CalendarEventData {
             let (start_timestamp_naive, end_timestamp_naive) = event.naive_timestamps();
 
             let (_, condition) = components.entry(comp_id).or_insert_with(|| {
-                // Expand alarms
                 let alarms = ical
-                    .component_by_id(event.comp_id)
-                    .map_or(&[][..], |c| c.component_ids.as_slice())
-                    .iter()
-                    .filter_map(|alarm_id| {
-                        let id = u16::try_from(*alarm_id).ok()?;
-                        ical.component_by_id(*alarm_id).and_then(|alarm| {
-                            if alarm.component_type == ICalendarComponentType::VAlarm
-                                && (!default_alerts.is_enabled()
-                                    || ical.is_kept_with_default_alerts(alarm, default_alerts))
-                            {
-                                alarm.expand_alarm(id, comp_id)
-                            } else {
-                                None
-                            }
-                        })
-                    })
+                    .component_alarms(comp_id, default_alerts)
                     .collect::<Vec<_>>();
                 (alarms, ical.overlap_condition(event.comp_id))
             });
@@ -112,7 +125,6 @@ impl CalendarEventData {
                     .write_leb128((instances[0] - ranges.base_offset) as u32)
                     .finalize(),
                 len => {
-                    // Bitpack instances
                     let mut instance_offsets = Vec::with_capacity(len);
                     for instance in instances {
                         debug_assert!(instance >= ranges.base_offset);

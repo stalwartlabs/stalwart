@@ -6,6 +6,7 @@
 
 pub mod body;
 pub mod copy;
+pub mod crlf;
 pub mod delete;
 pub mod delivery;
 pub mod headers;

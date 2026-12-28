@@ -327,17 +327,7 @@ impl<'x> Uploader<'x> {
                 },
             ) => match EmailRecord::new(raw, *received_at, keywords, properties) {
                 Ok(email) => {
-                    let ids = self.ids().await?;
-                    update_email(
-                        self.server,
-                        self.ctx,
-                        self.caller,
-                        ids,
-                        id,
-                        mailbox_id,
-                        &email,
-                    )
-                    .await?
+                    update_email(self.server, self.ctx, self.caller, id, mailbox_id, &email).await?
                 }
                 Err(err) => Err(err),
             },

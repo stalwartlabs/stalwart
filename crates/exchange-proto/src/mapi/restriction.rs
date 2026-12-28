@@ -209,7 +209,7 @@ impl<'a> Builder<'a, '_> {
                         offset: RopDecodeError::at(offset),
                     });
                 }
-                let mut list: SmallVec<[u16; 8]> = SmallVec::new();
+                let mut list: SmallVec<u16, 8> = SmallVec::new();
                 for _ in 0..count {
                     list.push(self.node(child_depth)?);
                 }

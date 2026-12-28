@@ -248,7 +248,7 @@ impl<'x> NoteWriter<'x> {
                 .0
                 .iter()
                 .map(|name| name.as_ref())
-                .collect::<SmallVec<[&str; 8]>>();
+                .collect::<SmallVec<&str, 8>>();
             if !matches!(
                 AccountCategories::new(&self.exchange).add_keywords(
                     &self.server.core.email.limits,

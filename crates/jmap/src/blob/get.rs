@@ -83,7 +83,7 @@ impl BlobOperations for Server {
                 for property in &properties {
                     let mut property = property.clone();
                     let value: Value<'static, BlobProperty, BlobValue> = match &property {
-                        BlobProperty::Id => Value::Element(BlobValue::BlobId(blob_id.clone())),
+                        BlobProperty::Id => Value::Element(blob_id.clone().into()),
                         BlobProperty::Size => bytes.len().into(),
                         BlobProperty::Digest(digest) => match digest {
                             DigestProperty::Sha => {

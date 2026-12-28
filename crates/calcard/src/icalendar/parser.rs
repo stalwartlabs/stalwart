@@ -16,7 +16,7 @@ use crate::{
     },
     icalendar::{ICalendarDay, ICalendarWeekday},
 };
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::{
     iter::Peekable,
     mem::{replace, take},
@@ -171,9 +171,9 @@ impl Params {
             | ICalendarParameterName::Member
             | ICalendarParameterName::SentBy
             | ICalendarParameterName::Schema => ICalendarParameterValue::Uri(Uri::from(token)),
-            ICalendarParameterName::Rsvp | ICalendarParameterName::Derived => {
-                IanaType::<Boolean, String>::from(token).into()
-            }
+            ICalendarParameterName::Rsvp
+            | ICalendarParameterName::Derived
+            | ICalendarParameterName::Owner => IanaType::<Boolean, String>::from(token).into(),
             ICalendarParameterName::Range => {
                 if token.text.as_ref().eq_ignore_ascii_case(b"THISANDFUTURE") {
                     ICalendarParameterValue::Bool(true)
@@ -519,10 +519,10 @@ impl Parser<'_> {
                 (Some(IanaType::Iana(ICalendarValueType::Recur)), _)
                     | (None, ValueType::Ical(ICalendarValueType::Recur))
             ) {
-                entry.values = smallvec![match self.rrule() {
+                entry.values = SmallVec::from([match self.rrule() {
                     Ok(rrule) => ICalendarValue::RecurrenceRule(Box::new(rrule)),
                     Err(other) => ICalendarValue::Text(other),
-                }];
+                }]);
             } else {
                 let mut payload = None;
                 while let Some(mut token) = self.value_token(params.encoding, &mut payload) {
@@ -690,7 +690,6 @@ impl Parser<'_> {
             }
             if token.stop_char != StopChar::Equal {
                 if !self.strict {
-                    // Ignore unknown tokens
                     while let Some(token_) = self.token_until_lf(&mut last_stop_char) {
                         if token_.stop_char == StopChar::Equal {
                             token = token_;
@@ -845,7 +844,6 @@ impl Parser<'_> {
                 },
                 _ => {
                     if !self.strict {
-                        // Ignore unknown tokens
                         while let Some(token) = self.token_until_lf(&mut last_stop_char) {                            if token.stop_char == StopChar::Semicolon{
                                 break;
                             }
@@ -915,13 +913,13 @@ impl Token<'_> {
 }
 
 impl PartialDateTime {
-    pub fn parse_ical_date(&mut self, iter: &mut Peekable<Iter<'_, u8>>) -> bool {
+    pub(crate) fn parse_ical_date(&mut self, iter: &mut Peekable<Iter<'_, u8>>) -> bool {
         parse_digits(iter, &mut self.year, 4, false)
             && parse_small_digits(iter, &mut self.month, 2, false)
             && parse_small_digits(iter, &mut self.day, 2, false)
     }
 
-    pub fn parse_ical_time(&mut self, iter: &mut Peekable<Iter<'_, u8>>) -> bool {
+    pub(crate) fn parse_ical_time(&mut self, iter: &mut Peekable<Iter<'_, u8>>) -> bool {
         if parse_small_digits(iter, &mut self.hour, 2, false)
             && parse_small_digits(iter, &mut self.minute, 2, false)
             && parse_small_digits(iter, &mut self.second, 2, false)
@@ -995,14 +993,6 @@ impl ICalendarMonth {
     pub fn new(month: u8, is_leap: bool) -> Self {
         let month = i8::try_from(month).unwrap_or(i8::MAX);
         ICalendarMonth(if is_leap { -month } else { month })
-    }
-
-    pub fn is_leap(&self) -> bool {
-        self.0 < 0
-    }
-
-    pub fn month(&self) -> u8 {
-        self.0.unsigned_abs()
     }
 }
 

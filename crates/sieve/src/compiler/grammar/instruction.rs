@@ -136,6 +136,7 @@ pub(crate) struct CompilerState<'x> {
     pub(crate) param_check: [bool; MAX_PARAMS],
     pub(crate) includes_num: usize,
     pub(crate) regex_weight: usize,
+    pub(crate) regex_build_weight: usize,
     pub(crate) constants: Vec<String>,
     pub(crate) constants_map: HashTable<ConstantId>,
     pub(crate) hasher: ahash::RandomState,
@@ -262,6 +263,7 @@ impl Compiler {
             param_check: [false; MAX_PARAMS],
             includes_num: 0,
             regex_weight: 0,
+            regex_build_weight: 0,
             constants: Vec::new(),
             constants_map: HashTable::new(),
             hasher: ahash::RandomState::new(),
@@ -1000,21 +1002,25 @@ impl CompilerState<'_> {
     }
 
     pub(crate) fn register_match_var(&mut self, num: usize) -> bool {
-        let mut block = &mut self.block;
+        let num_instructions = self.instructions.len();
+        let block = [&mut self.block]
+            .into_iter()
+            .chain(self.block_stack.iter_mut().rev())
+            .find(|block| {
+                block
+                    .match_test_pos
+                    .first()
+                    .is_some_and(|pos| *pos < num_instructions)
+            });
 
-        if block.match_test_pos.is_empty() {
-            for block_ in self.block_stack.iter_mut().rev() {
-                if !block_.match_test_pos.is_empty() {
-                    block = block_;
-                    break;
-                }
-            }
-        }
-
-        if !block.match_test_pos.is_empty() {
+        if let Some(block) = block {
             debug_assert!(num < 63);
 
-            for pos in &block.match_test_pos {
+            for pos in block
+                .match_test_pos
+                .iter()
+                .take_while(|pos| **pos < num_instructions)
+            {
                 if let Some(Instruction::Test(test)) = self.instructions.get_mut(*pos) {
                     let match_type = match &mut **test {
                         Test::Address(t) => &mut t.match_type,

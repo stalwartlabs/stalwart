@@ -12,8 +12,9 @@ use std::{
     ops::Range,
 };
 
-const SCAN_LIMIT: usize = 128;
+const CONVERTED_SCAN_LIMIT: usize = 128;
 const SHORT_LIST: usize = 8;
+const LOCALIZED_HEAD: usize = 2;
 
 pub(crate) type ConvertedEntry<'x, 'y, P, E> = (Vec<Key<'x, P>>, Value<'y, P, E>);
 
@@ -24,7 +25,7 @@ pub(crate) struct ConvertedLookup(Option<Box<ConvertedIndex>>);
 struct ConvertedIndex {
     state: RandomState,
     scopes: AHashMap<u64, Vec<usize>>,
-    positions: AHashMap<u64, SmallVec<[usize; 1]>>,
+    positions: AHashMap<u64, SmallVec<usize, 1>>,
     runs: AHashMap<u64, Run>,
     cursors: AHashMap<u64, usize>,
 }
@@ -39,6 +40,7 @@ pub(crate) struct ConvertedQuery<'q, P: Property> {
     pub(crate) language: Option<&'q str>,
     pub(crate) path: &'q [P],
     pub(crate) id: Option<&'q str>,
+    pub(crate) id_position: usize,
     pub(crate) excluded: Option<fn(&P) -> bool>,
 }
 
@@ -63,9 +65,9 @@ impl ConvertedLookup {
         &mut self,
         entries: &[ConvertedEntry<'_, '_, P, E>],
         localizations: Option<&P>,
-        query: ConvertedQuery<'_, P>,
+        query: &ConvertedQuery<'_, P>,
     ) -> Range<usize> {
-        if entries.len() <= SCAN_LIMIT {
+        if entries.len() <= CONVERTED_SCAN_LIMIT {
             0..entries.len()
         } else {
             self.find(entries, localizations, query)
@@ -79,7 +81,7 @@ impl ConvertedLookup {
         &mut self,
         entries: &[ConvertedEntry<'_, '_, P, E>],
         localizations: Option<&P>,
-        query: ConvertedQuery<'_, P>,
+        query: &ConvertedQuery<'_, P>,
     ) -> Option<usize> {
         self.0
             .get_or_insert_with(|| Box::new(ConvertedIndex::new(entries, localizations)))
@@ -124,7 +126,7 @@ impl ConvertedIndex {
     fn find<P: Property, E: Element<Property = P>>(
         &mut self,
         entries: &[ConvertedEntry<'_, '_, P, E>],
-        query: ConvertedQuery<'_, P>,
+        query: &ConvertedQuery<'_, P>,
     ) -> Option<usize> {
         let open_keys = |position: usize| {
             entries
@@ -144,7 +146,7 @@ impl ConvertedIndex {
         let members = self.scopes.get(&scope)?;
 
         let run = self.runs.entry(scope ^ head_hash).or_default();
-        let is_head = |member: &usize| open_keys(*member).map(|keys| keys.has_property(head));
+        let is_head = |member: &usize| open_keys(*member).map(|keys| query.has_head(keys));
         run.start += members
             .iter()
             .skip(run.start)
@@ -179,13 +181,44 @@ impl ConvertedIndex {
 }
 
 impl<P: Property> ConvertedQuery<'_, P> {
-    fn matches(&self, keys: &[Key<'_, P>]) -> bool {
-        self.path.iter().all(|property| keys.has_property(property))
-            && self.id.is_none_or(|id| keys.iter().any(|key| *key == id))
+    fn members<'k, 'x>(&self, keys: &'k [Key<'x, P>]) -> &'k [Key<'x, P>] {
+        let head = if self.language.is_some() {
+            LOCALIZED_HEAD
+        } else {
+            0
+        };
+        keys.get(head..).unwrap_or_default()
+    }
+
+    pub(crate) fn has_head(&self, keys: &[Key<'_, P>]) -> bool {
+        matches!(
+            (self.members(keys).first(), self.path.first()),
+            (Some(Key::Property(key)), Some(head)) if key == head
+        )
+    }
+
+    pub(crate) fn matches(&self, keys: &[Key<'_, P>]) -> bool {
+        let members = self.members(keys);
+        let has_path = match self.id {
+            Some(id) => members
+                .split_at_checked(self.id_position)
+                .and_then(|(parents, rest)| {
+                    rest.split_first().map(|(key, rest)| (parents, key, rest))
+                })
+                .is_some_and(|(parents, key, rest)| {
+                    *key == id
+                        && self.path.iter().all(|property| {
+                            parents.has_property(property) || rest.has_property(property)
+                        })
+                }),
+            None => self
+                .path
+                .iter()
+                .all(|property| members.has_property(property)),
+        };
+        has_path
             && self.excluded.is_none_or(|is_excluded| {
-                !keys
-                    .iter()
-                    .any(|key| matches!(key, Key::Property(property) if is_excluded(property)))
+                !matches!(keys.last(), Some(Key::Property(property)) if is_excluded(property))
             })
     }
 
@@ -193,6 +226,7 @@ impl<P: Property> ConvertedQuery<'_, P> {
         let mut hasher = state.build_hasher();
         self.language.hash(&mut hasher);
         self.id.hash(&mut hasher);
+        self.id_position.hash(&mut hasher);
         self.excluded.is_some().hash(&mut hasher);
         for property in self.path {
             Key::Property(property.clone()).hash(&mut hasher);

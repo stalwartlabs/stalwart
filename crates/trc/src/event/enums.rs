@@ -6,8 +6,8 @@
 
 // This file is auto-generated. Do not edit directly.
 
-pub const TOTAL_EVENT_COUNT: usize = 693;
-pub const TOTAL_METRIC_COUNT: usize = 402;
+pub const TOTAL_EVENT_COUNT: usize = 696;
+pub const TOTAL_METRIC_COUNT: usize = 403;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventType {
@@ -134,6 +134,7 @@ pub enum AuthEvent {
     Warning = 578,
     CredentialExpired = 260,
     Unavailable = 674,
+    CredentialsRequired = 695,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,6 +183,7 @@ pub enum ClusterEvent {
     MessageSkipped = 42,
     MessageInvalid = 44,
     NodeIdRenewed = 259,
+    InMemoryStoreNotShared = 693,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -439,6 +441,7 @@ pub enum JmapEvent {
     FromAccountNotSupportedByMethod = 654,
     NotFound = 208,
     CannotCalculateChanges = 203,
+    TooManyChanges = 694,
     UnknownDataType = 214,
     UnknownCapability = 213,
     NotJson = 209,
@@ -1089,6 +1092,7 @@ pub enum MetricType {
     AuthFailed = 40,
     AuthTooManyAttempts = 41,
     AuthError = 42,
+    AuthCredentialsRequired = 402,
     CacheMessagesSize = 348,
     CacheMessagesLargeSize = 349,
     CacheSize = 350,

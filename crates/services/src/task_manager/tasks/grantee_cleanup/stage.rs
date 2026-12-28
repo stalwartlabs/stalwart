@@ -15,20 +15,21 @@ use email::mailbox::Mailbox;
 use groupware::{
     calendar::{
         Calendar, CalendarEvent, CalendarEventContent, CalendarEventNotification, EVENT_HAS_ALARMS,
-        alarm::AlarmTarget,
-        schedule::{AlarmTasks, EventAlarmScheduler},
+        alarm::{AlarmTarget, planner::EventAlarmPlanner},
     },
     contact::AddressBook,
-    file::FileNode,
+    file::{FileNode, storage::ModifiedTime},
+    write::{ItemWrite, StoredItem},
 };
 use store::{
     ValueKey,
     rkyv::vec::ArchivedVec,
+    roaring::RoaringBitmap,
     write::{Archive, ArchiveBytes, BatchBuilder, now},
 };
 use types::{
     acl::ArchivedAclGrant,
-    collection::Collection,
+    collection::{Collection, SyncCollection},
     field::{CalendarEventField, Field},
 };
 
@@ -136,13 +137,7 @@ impl GranteeCleanup<'_> {
             return Ok(false);
         };
         let content = content.to_unarchived::<CalendarEventContent>()?;
-        let candidates = self.candidates(
-            content
-                .inner
-                .preferences
-                .iter()
-                .map(|pref| pref.account_id.to_native()),
-        );
+        let candidates = self.candidates(content.inner.accounts_with_preferences());
         if candidates.is_empty() {
             return Ok(false);
         }
@@ -174,31 +169,24 @@ impl GranteeCleanup<'_> {
             .with_document(document_id)
             .assert_value(CalendarEventField::Content.field(), &content);
         if event.inner.flags.to_native() & EVENT_HAS_ALARMS != 0 {
-            for &account_id in &lost_ids {
-                self.server
-                    .clear_event_alarms(
-                        self.owner_id,
-                        document_id,
-                        [AlarmTarget::Sharee(account_id)],
-                        &mut AlarmTasks::None,
-                        batch,
-                    )
-                    .await?;
-            }
+            EventAlarmPlanner::new(self.server, self.owner_id)
+                .clear(
+                    document_id,
+                    lost_ids.iter().copied().map(AlarmTarget::Sharee),
+                    batch,
+                )
+                .await?;
         }
 
         let mut new_content = content.deserialize::<CalendarEventContent>()?;
-        new_content
-            .preferences
-            .retain(|pref| !lost_ids.contains(&pref.account_id));
+        new_content.retain_preferences(|account_id| !lost_ids.contains(&account_id));
         event.deserialize::<CalendarEvent>()?.update_full(
             new_content,
-            self.changed_by,
-            event,
-            content.inner,
-            self.owner_id,
-            document_id,
-            None,
+            ItemWrite::new(self.changed_by, self.owner_id, document_id),
+            StoredItem {
+                item: event,
+                content: content.inner,
+            },
             batch,
         )?;
         Ok(true)
@@ -237,7 +225,11 @@ impl GranteeCleanup<'_> {
         notification.dismissed_by.retain(|id| !lost(*id));
         self.guard(batch);
 
-        notification.update_meta(self.changed_by, current, self.owner_id, document_id, batch)?;
+        notification.update_meta(
+            ItemWrite::new(self.changed_by, self.owner_id, document_id),
+            current,
+            batch,
+        )?;
         Ok(true)
     }
 
@@ -307,8 +299,8 @@ impl GranteeCleanup<'_> {
         let lost = |account_id| {
             self.lost_access(account_id, |viewer| {
                 self.files
-                    .as_deref()
-                    .is_none_or(|files| !files.file_acl(viewer, document_id).is_empty())
+                    .as_ref()
+                    .is_none_or(|files| files.has_access(viewer, document_id))
             })
         };
         if !has_grants && !candidates.iter().any(|account_id| lost(*account_id)) {
@@ -319,9 +311,33 @@ impl GranteeCleanup<'_> {
         node.acls
             .retain(|grant| !self.purges_grant(grant.account_id));
         node.unsubscribed.retain(|id| !lost(*id));
-        node.stamp_update(false);
+        node.stamp_update(ModifiedTime::Keep);
+        if has_grants && self.relisted_shares.contains(document_id) {
+            self.relist_files(document_id, batch);
+        }
 
         self.write(Collection::FileNode, document_id, current, node, batch)
+    }
+
+    fn relist_files(&self, folder_id: u32, batch: &mut BatchBuilder) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let mut below = RoaringBitmap::new();
+        files.collect_below(folder_id, &mut below);
+        batch
+            .with_account_id(self.owner_id)
+            .with_collection(Collection::FileNode);
+        for document_id in below {
+            batch
+                .with_document(document_id)
+                .log_item_update(SyncCollection::FileNode, None);
+        }
+        for document_id in files.ancestors(folder_id) {
+            batch
+                .with_document(document_id)
+                .log_container_update(SyncCollection::FileNode);
+        }
     }
 
     fn has_purged_grants(&self, acls: &ArchivedVec<ArchivedAclGrant>) -> bool {
@@ -331,7 +347,7 @@ impl GranteeCleanup<'_> {
 
     fn lost_access(&self, account_id: u32, has_access: impl Fn(&AccessToken) -> bool) -> bool {
         match self.purge {
-            Purge::Grantee(grantee_id) => account_id == grantee_id,
+            Purge::Grantees(_) | Purge::DeletedUser(_) => self.purges_grant(account_id),
             Purge::LostAccess => {
                 account_id != self.owner_id
                     && self.viewers.lock().get(&account_id).is_some_and(|viewer| {

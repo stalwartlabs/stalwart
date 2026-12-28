@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ElementLocation, is_trusted_domain};
+use super::{ElementLocation, RepeatedLookup};
 use crate::{
     Email, Hostname, Recipient, SpamFilterContext, TextPart,
     modules::{
@@ -39,12 +39,14 @@ impl SpamFilterAnalyzeDomain for Server {
             for email in &emails {
                 // Skip trusted domains
                 if !email.element.email.is_valid()
-                    || is_trusted_domain(
-                        self,
-                        &email.element.email.domain_part.fqdn,
-                        ctx.input.span_id,
-                    )
-                    .await
+                    || ctx
+                        .trust_answers
+                        .is_trusted(
+                            self,
+                            &email.element.email.domain_part.fqdn,
+                            ctx.input.span_id,
+                        )
+                        .await
                 {
                     continue;
                 }
@@ -59,9 +61,21 @@ impl SpamFilterAnalyzeDomain for Server {
             }
 
             // Validate domains
+            let dnsbl = &self.core.spam.dnsbl.domain;
             for domain in &domains {
+                if dnsbl.servers.is_empty()
+                    || dnsbl.max_checks == 0
+                    || ctx.result.rbl_domain_checks > dnsbl.max_checks
+                {
+                    break;
+                }
+
                 // Skip trusted domains
-                if !is_trusted_domain(self, &domain.element, ctx.input.span_id).await {
+                if !ctx
+                    .trust_answers
+                    .is_trusted(self, &domain.element, ctx.input.span_id)
+                    .await
+                {
                     // Check Domain DNSBL
                     check_dnsbl(
                         self,
@@ -188,6 +202,7 @@ pub fn collect_domains_and_emails(ctx: &mut SpamFilterContext<'_>) -> DomainsAnd
     ));
 
     // Add emails found in the message
+    let mut recipients = RepeatedLookup::new();
     for (part_id, part) in ctx.output.text_parts.iter().enumerate() {
         let is_body = ctx.input.is_body(part_id as u32);
         let (tokens, hidden_tokens) = match part {
@@ -233,15 +248,15 @@ pub fn collect_domains_and_emails(ctx: &mut SpamFilterContext<'_>) -> DomainsAnd
             TextPart::None => continue,
         };
 
-        for token in tokens.iter().chain(hidden_tokens) {
+        for token in tokens.addresses().chain(hidden_tokens) {
             if let TokenType::Email(email) = token {
-                if !ctx.input.is_train && is_body && !ctx.result.has_tag("RCPT_IN_BODY") {
-                    for rcpt in ctx.output.all_recipients() {
-                        if rcpt.email == **email {
-                            ctx.result.add_tag("RCPT_IN_BODY");
-                            break;
-                        }
-                    }
+                if !ctx.input.is_train
+                    && is_body
+                    && !ctx.result.has_tag("RCPT_IN_BODY")
+                    && recipients
+                        .contains(ctx.output.all_recipients().map(|rcpt| &rcpt.email), email)
+                {
+                    ctx.result.add_tag("RCPT_IN_BODY");
                 }
 
                 if email.is_valid() && !emails.contains(&**email) {

@@ -154,7 +154,7 @@ impl AccountIndexer {
                             self.add_term(document_id, term, field_id);
                         }
                     }
-                    if let Some(stem) = token.stem {
+                    if let Some(stem) = token.stem() {
                         let term = stem_term(&stem, buf);
                         match document.add_term(term, field_id, false) {
                             TermAdmission::Rejected => return false,

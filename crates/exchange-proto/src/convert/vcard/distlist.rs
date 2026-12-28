@@ -8,7 +8,7 @@ use std::{borrow::Cow, iter};
 
 use bytes::Bytes;
 use calcard::vcard::{VCard, VCardEntry, VCardKind, VCardProperty, VCardValue};
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{
     props::{DISPLAY_NAME, LID_FILE_UNDER, LID_FILE_UNDER_ID, NORMALIZED_SUBJECT, address_lid},
@@ -348,7 +348,7 @@ fn entry(name: VCardProperty, value: VCardValue) -> VCardEntry {
         group: None,
         name,
         params: Vec::new(),
-        values: smallvec![value],
+        values: SmallVec::from([value]),
     }
 }
 

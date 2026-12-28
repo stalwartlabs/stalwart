@@ -554,6 +554,14 @@ pub enum CacheSwapType {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u16)]
+pub enum CalendarLinkDetail {
+    #[default]
+    Busy = 0,
+    Full = 1,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u16)]
 pub enum CaptchaMode {
     #[default]
     Adaptive = 0,
@@ -923,6 +931,7 @@ pub enum DnsRecordType {
     AutoConfigLegacy = 10,
     AutoDiscover = 11,
     Dkim2Policy = 12,
+    OpenPgpKey = 13,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -2347,6 +2356,7 @@ pub enum Permission {
     CalendarBookingManageTemplates = 692,
     CalendarPollPublicLink = 693,
     CalendarPollInvite = 694,
+    CalendarLinkPublish = 732,
     JmapPushSubscriptionGet = 12,
     JmapPushSubscriptionCreate = 13,
     JmapPushSubscriptionUpdate = 14,
@@ -2694,6 +2704,11 @@ pub enum Permission {
     SysCalendarUpdate = 303,
     SysCalendarAlarmGet = 304,
     SysCalendarAlarmUpdate = 305,
+    SysCalendarLinkGet = 733,
+    SysCalendarLinkCreate = 734,
+    SysCalendarLinkUpdate = 735,
+    SysCalendarLinkDestroy = 736,
+    SysCalendarLinkQuery = 737,
     SysCalendarSchedulingGet = 306,
     SysCalendarSchedulingUpdate = 307,
     SysCalendarSettingsGet = 671,
@@ -3897,6 +3912,7 @@ pub enum StorageQuota {
     MaxPasskeys = 19,
     MaxBookingPages = 20,
     MaxPolls = 21,
+    MaxCalendarLinks = 22,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -4742,6 +4758,16 @@ pub enum TlsClientSettingsType {
     #[default]
     Default = 0,
     Custom = 1,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum TlsKeyExchangeGroup {
+    #[default]
+    X25519mlkem768 = 0,
+    Secp384r1 = 1,
+    X25519 = 2,
+    Secp256r1 = 3,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

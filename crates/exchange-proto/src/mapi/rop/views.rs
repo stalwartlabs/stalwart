@@ -342,7 +342,7 @@ impl<'a> ModifyRecipientRows<'a> {
         columns: PropTagArrayView<'_>,
         limits: &MapiLimits,
     ) -> Result<Self, RopDecodeError> {
-        let columns: SmallVec<[PropTag; 32]> = columns.iter().collect();
+        let columns: SmallVec<PropTag, 32> = columns.iter().collect();
         let start = r.remaining();
         let before = r.offset();
         for _ in 0..count {

@@ -29,8 +29,18 @@ impl Server {
         }
     }
 
-    async fn has_quota_for_growth(&self, account: &AccountCache, growth: u64) -> trc::Result<bool> {
+    pub async fn has_quota_for_growth(
+        &self,
+        account: &AccountCache,
+        growth: u64,
+    ) -> trc::Result<bool> {
         quota_outcome(self.has_available_quota(account, growth).await)
+    }
+}
+
+impl ContainerChange {
+    pub fn stored_len(&self) -> trc::Result<u64> {
+        self.next().map_or(Ok(0), stored_len)
     }
 }
 

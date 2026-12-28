@@ -32,7 +32,7 @@ use exchange_proto::eas::{
     types::{BodyPreference, BodyType, Class},
     wbxml::Decoder,
 };
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use types::keyword::DRAFT;
 
 const MAX_FIND_RESULTS: u32 = 1000;
@@ -222,12 +222,12 @@ async fn find_mail(
     );
     let sync_options = SyncOptions {
         class: Some(Class::Email),
-        body_preferences: smallvec![BodyPreference {
+        body_preferences: SmallVec::from([BodyPreference {
             body_type: BodyType::Plain,
             truncation_size: Some(0),
             all_or_none: false,
             preview: None,
-        }],
+        }]),
         ..Default::default()
     };
     let rows = load_page(server, ctx, &cache, &hits, range, &sync_options, usize::MAX).await?;

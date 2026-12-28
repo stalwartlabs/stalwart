@@ -29,7 +29,7 @@ pub struct Encoder {
     page: u8,
     pending: Option<usize>,
     inline_start: usize,
-    parts: SmallVec<[Part; 4]>,
+    parts: SmallVec<Part, 4>,
     version: ProtocolVersion,
     rejected: bool,
 }

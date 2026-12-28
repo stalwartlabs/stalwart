@@ -5,6 +5,7 @@
  */
 
 use mail_parser::decoders::html::html_to_text;
+use nlp::language::detect::LanguageDetector;
 use sieve::{Context, runtime::Variable};
 use std::borrow::Cow;
 use utils::text::contains_ignore_case;
@@ -298,8 +299,7 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
 }
 
 pub fn fn_detect_language<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'x> {
-    whatlang::detect_lang(v[0].to_string().as_ref())
-        .map(|l| l.code())
+    LanguageDetector::detect_code(v[0].to_string().as_ref())
         .unwrap_or("unknown")
         .into()
 }
@@ -307,3 +307,8 @@ pub fn fn_detect_language<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'
 pub fn fn_html_to_text<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'x> {
     html_to_text(v[0].to_string().as_ref()).into()
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/common/src/scripts/functions/text/tests.rs"]
+mod tests;

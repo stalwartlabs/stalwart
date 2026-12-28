@@ -293,6 +293,7 @@ impl CacheInvalidationBuilder {
                     || (matches!(current.dns_management, DnsManagement::Automatic(_))
                         != matches!(new.dns_management, DnsManagement::Automatic(_)))
                     || (current.enable != new.enable)
+                    || (current.web_key_directory != new.web_key_directory)
                 {
                     self.invalidate(CacheInvalidation::Domain(id));
                 }
@@ -562,22 +563,36 @@ impl Server {
             }
         }
 
+        let result = self.expand_linked_invalidations(&mut changes).await;
+
+        let changes = changes.changes;
+        if changes.is_empty() {
+            return result;
+        }
+
+        let changes = changes.into_iter().collect::<Vec<_>>();
+        self.invalidate_local_caches(&changes);
+        self.cluster_broadcast(BroadcastEvent::CacheInvalidate(changes))
+            .await;
+        result
+    }
+
+    async fn expand_linked_invalidations(
+        &self,
+        builder: &mut CacheInvalidationBuilder,
+    ) -> trc::Result<()> {
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        for tenant_id in std::mem::take(&mut changes.tenant_members) {
-            self.invalidate_tenant_members(tenant_id, &mut changes.changes)
+        for tenant_id in std::mem::take(&mut builder.tenant_members) {
+            self.invalidate_tenant_members(tenant_id, &mut builder.changes)
                 .await?;
         }
         // SPDX-SnippetEnd
 
-        let mut changes = changes.changes;
-        if changes.is_empty() {
-            return Ok(());
-        }
-
         // Invalidate objects linking roles
+        let changes = &mut builder.changes;
         let mut role_ids = changes
             .iter()
             .filter_map(|change| {
@@ -611,8 +626,7 @@ impl Server {
                             ObjectType::Tenant => {
                                 let tenant_id = linked_object.id().document_id();
                                 changes.insert(CacheInvalidation::Tenant(tenant_id));
-                                self.invalidate_tenant_members(tenant_id, &mut changes)
-                                    .await?;
+                                self.invalidate_tenant_members(tenant_id, changes).await?;
                             }
                             // SPDX-SnippetEnd
                             ObjectType::Role => {
@@ -629,10 +643,6 @@ impl Server {
             }
         }
 
-        let changes = changes.into_iter().collect::<Vec<_>>();
-        self.invalidate_local_caches(&changes);
-        self.cluster_broadcast(BroadcastEvent::CacheInvalidate(changes))
-            .await;
         Ok(())
     }
 
@@ -866,6 +876,12 @@ impl Server {
                 .domain_names
                 .inner()
                 .retain(|_, v| !domain_names.contains(*v));
+            cache.accounts.inner().retain(|_, account| {
+                account
+                    .addresses
+                    .first()
+                    .is_none_or(|address| !domain_names.contains(address.domain_id))
+            });
         }
 
         if !email_accounts.is_empty() || !email_lists.is_empty() {

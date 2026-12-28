@@ -6,11 +6,12 @@
 
 use super::{
     MAX_VALUE_SIZE,
+    known::KnownValues,
     window::{WindowLoad, read_keys},
 };
 use crate::{
     WITH_SUBSPACE,
-    write::{Advance, AssignedIds, Batch, BatchCursor, Operation, ValueOp},
+    write::{Advance, AssignedIds, Batch, BatchCursor, Operation, ValueOp, assert::AssertValue},
 };
 use ahash::AHashSet;
 use fdb::Transaction;
@@ -18,12 +19,20 @@ use std::ops::Range;
 use xxhash_rust::xxh3::xxh3_64;
 
 const MIN_PREREAD_MERGES: usize = 2;
+const MIN_PREREAD_ASSERTS: usize = 3;
 
 enum Slot {
     Sequential,
     Missing,
     Value(Range<usize>),
     Head(Range<usize>),
+    Checked(bool),
+}
+
+struct PlannedRead {
+    key: Range<usize>,
+    slot: usize,
+    check: Option<AssertValue>,
 }
 
 pub(super) enum Prefetched<'x> {
@@ -33,9 +42,9 @@ pub(super) enum Prefetched<'x> {
 }
 
 #[derive(Default)]
-pub(super) struct MergePreRead {
+pub(super) struct PreRead {
     keys: Vec<u8>,
-    reads: Vec<(Range<usize>, usize)>,
+    reads: Vec<PlannedRead>,
     values: Vec<u8>,
     slots: Vec<Slot>,
     next: usize,
@@ -43,55 +52,55 @@ pub(super) struct MergePreRead {
 
 fn window_reads<'k>(
     keys: &'k [u8],
-    reads: &'k [(Range<usize>, usize)],
+    reads: &'k [PlannedRead],
 ) -> impl Iterator<Item = (usize, &'k [u8])> + use<'k> {
     reads
         .iter()
         .enumerate()
-        .filter_map(move |(index, (range, _))| keys.get(range.clone()).map(|key| (index, key)))
+        .filter_map(move |(index, read)| keys.get(read.key.clone()).map(|key| (index, key)))
 }
 
-impl MergePreRead {
+impl PreRead {
     pub(super) fn plan(batch: &mut Batch<'_>, ids: &mut AssignedIds) -> Option<Self> {
-        let merges = batch
-            .ops
-            .iter()
-            .filter(|op| {
-                matches!(
-                    op,
-                    Operation::Value {
-                        op: ValueOp::MergeFnc(_),
-                        ..
-                    }
-                )
-            })
-            .take(MIN_PREREAD_MERGES)
-            .count();
-        if merges < MIN_PREREAD_MERGES {
+        let mut merges = 0;
+        let mut asserts = 0;
+        let is_worthwhile = batch.ops.iter().any(|op| {
+            match op {
+                Operation::Value {
+                    op: ValueOp::MergeFnc(_),
+                    ..
+                } => merges += 1,
+                Operation::AssertValue { .. } => asserts += 1,
+                _ => return false,
+            }
+            merges >= MIN_PREREAD_MERGES || asserts >= MIN_PREREAD_ASSERTS
+        });
+        if !is_worthwhile {
             return None;
         }
 
         let mark = ids.mark();
-        let mut plan = MergePreRead::default();
+        let mut plan = PreRead::default();
         let mut cursor = BatchCursor::new(batch);
-        let mut written = AHashSet::new();
+        let mut touched = AHashSet::with_capacity(batch.ops.len());
         let mut range_cleared = false;
         let mut key = Vec::with_capacity(64);
         for op in batch.ops.iter_mut() {
             match cursor.advance(op, ids) {
                 Advance::Value { class, op } => {
                     cursor.value_key(class, &mut key, WITH_SUBSPACE);
-                    let first_write = written.insert(xxh3_64(&key));
-                    match op {
-                        ValueOp::MergeFnc(_) if first_write && !range_cleared => {
-                            let start = plan.keys.len();
-                            plan.keys.extend_from_slice(&key);
-                            plan.reads.push((start..plan.keys.len(), plan.slots.len()));
-                            plan.slots.push(Slot::Missing);
-                        }
-                        ValueOp::MergeFnc(_) => plan.slots.push(Slot::Sequential),
-                        _ => {}
+                    let is_untouched = touched.insert(xxh3_64(&key)) && !range_cleared;
+                    if matches!(op, ValueOp::MergeFnc(_)) {
+                        plan.push(&key, is_untouched, None);
                     }
+                }
+                Advance::Assert {
+                    class,
+                    assert_value,
+                } => {
+                    cursor.value_key(class, &mut key, WITH_SUBSPACE);
+                    let is_untouched = touched.insert(xxh3_64(&key)) && !range_cleared;
+                    plan.push(&key, is_untouched, Some(*assert_value));
                 }
                 Advance::ClearRange { .. } => range_cleared = true,
                 _ => {}
@@ -101,12 +110,28 @@ impl MergePreRead {
         Some(plan)
     }
 
+    fn push(&mut self, key: &[u8], is_untouched: bool, check: Option<AssertValue>) {
+        if is_untouched {
+            let start = self.keys.len();
+            self.keys.extend_from_slice(key);
+            self.reads.push(PlannedRead {
+                key: start..self.keys.len(),
+                slot: self.slots.len(),
+                check,
+            });
+            self.slots.push(Slot::Missing);
+        } else {
+            self.slots.push(Slot::Sequential);
+        }
+    }
+
     pub(super) async fn read(
         &mut self,
         trx: &mut Transaction<'_>,
         load: &WindowLoad,
+        known: &mut KnownValues,
     ) -> fdb::Result<()> {
-        let MergePreRead {
+        let PreRead {
             keys,
             reads,
             values,
@@ -116,39 +141,61 @@ impl MergePreRead {
         } = self;
         *next = 0;
         values.clear();
-        for (_, slot) in reads.iter() {
-            if let Some(slot) = slots.get_mut(*slot) {
+        for read in reads.iter() {
+            if let Some(slot) = slots.get_mut(read.slot) {
                 *slot = Slot::Missing;
             }
         }
-        read_keys(trx, load, window_reads(keys, reads), |index, value| {
-            if let Some(slot) = reads.get(index).and_then(|(_, slot)| slots.get_mut(*slot)) {
-                let start = values.len();
-                values.extend_from_slice(value);
-                *slot = if value.len() < MAX_VALUE_SIZE {
-                    Slot::Value(start..values.len())
-                } else {
-                    Slot::Head(start..values.len())
+        let checked_key = |index: usize| {
+            reads
+                .get(index)
+                .filter(|read| read.check.is_some())
+                .and_then(|read| keys.get(read.key.clone()))
+        };
+        read_keys(
+            trx,
+            load,
+            window_reads(keys, reads),
+            checked_key,
+            |index, value| {
+                let Some(read) = reads.get(index) else {
+                    return;
                 };
-            }
-        })
+                let (Some(slot), Some(bytes)) = (slots.get_mut(read.slot), value.bytes()) else {
+                    return;
+                };
+                if let Some(check) = read.check {
+                    *slot = Slot::Checked(check.matches(bytes));
+                    if let Some(key) = keys.get(read.key.clone()) {
+                        known.update(known.slot(key), move || Some(value));
+                    }
+                } else {
+                    let start = values.len();
+                    values.extend_from_slice(bytes);
+                    *slot = if bytes.len() < MAX_VALUE_SIZE {
+                        Slot::Value(start..values.len())
+                    } else {
+                        Slot::Head(start..values.len())
+                    };
+                }
+            },
+        )
         .await
     }
 
     pub(super) fn prefetched(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
-        self.reads.iter().filter_map(|(key, slot)| {
-            let key = self.keys.get(key.clone())?;
-            match self.slots.get(*slot)? {
+        self.reads.iter().filter_map(|read| {
+            let key = self.keys.get(read.key.clone())?;
+            match self.slots.get(read.slot)? {
                 Slot::Value(value) => Some((key, Some(self.values.get(value.clone())?))),
                 Slot::Missing => Some((key, None)),
-                Slot::Head(_) | Slot::Sequential => None,
+                Slot::Head(_) | Slot::Checked(_) | Slot::Sequential => None,
             }
         })
     }
 
     pub(super) fn next_merge(&mut self) -> Prefetched<'_> {
-        let index = self.next;
-        self.next += 1;
+        let index = self.next_index();
         match self.slots.get(index) {
             Some(Slot::Value(range)) => self
                 .values
@@ -161,8 +208,23 @@ impl MergePreRead {
                 .get(range.clone())
                 .map_or(Prefetched::Sequential, Prefetched::Head),
             Some(Slot::Missing) => Prefetched::Value(None),
-            Some(Slot::Sequential) | None => Prefetched::Sequential,
+            Some(Slot::Checked(_) | Slot::Sequential) | None => Prefetched::Sequential,
         }
+    }
+
+    pub(super) fn next_assert(&mut self, assert_value: &AssertValue) -> Option<bool> {
+        let index = self.next_index();
+        match self.slots.get(index)? {
+            Slot::Checked(matches) => Some(*matches),
+            Slot::Missing => Some(assert_value.is_none()),
+            Slot::Value(_) | Slot::Head(_) | Slot::Sequential => None,
+        }
+    }
+
+    fn next_index(&mut self) -> usize {
+        let index = self.next;
+        self.next += 1;
+        index
     }
 }
 

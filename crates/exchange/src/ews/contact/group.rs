@@ -10,7 +10,7 @@ use crate::{
     ews::{
         directory::ROUTING_SMTP,
         groupware::{
-            change_id_of, contact_content,
+            StoredState, change_id_of, contact_content,
             items::{GroupwareRef, LoadedItem},
         },
         item::ItemError,
@@ -76,7 +76,9 @@ impl Contacts {
             loaded: LoadedItem {
                 item,
                 change_id: change_id_of(archive.version),
+                size: StoredState::of(Collection::ContactCard, &archive)?.size,
                 content: Some(content),
+                ownership: None,
                 occurrences: None,
                 mime: None,
                 files: Vec::new(),

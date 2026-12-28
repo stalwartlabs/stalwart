@@ -18,7 +18,7 @@ use jmap_proto::{
     object::sieve::{Sieve, SieveComparator, SieveFilter},
     request::capability::CapabilityIds,
 };
-use std::future::Future;
+use std::{future::Future, mem};
 use store::{
     IndexKeyPrefix, IterateParams, U32_LEN,
     roaring::RoaringBitmap,
@@ -51,6 +51,10 @@ impl SieveScriptQuery for Server {
         let object_metadata =
             ObjectMetadata::new(self, access_token, using, MetadataType::SieveScript);
         let sampled = object_metadata.viewer_change_id(self, account_id).await?;
+        let state = sampled.state(
+            self.get_state(account_id, SyncCollection::SieveScript)
+                .await?,
+        );
         let mut filters = Vec::with_capacity(request.filter.len());
         let active_script_id = if request
             .filter
@@ -88,7 +92,7 @@ impl SieveScriptQuery for Server {
                     names.push((
                         document_id,
                         key.get(IndexKeyPrefix::len()..key.len() - U32_LEN)
-                            .and_then(|v| std::str::from_utf8(v).ok())
+                            .and_then(|v| str::from_utf8(v).ok())
                             .unwrap_or_default()
                             .to_string(),
                     ));
@@ -111,7 +115,7 @@ impl SieveScriptQuery for Server {
             .await?
             .into_iter();
 
-        for cond in std::mem::take(&mut request.filter) {
+        for cond in mem::take(&mut request.filter) {
             match cond {
                 Filter::Property(cond) => match cond {
                     SieveFilter::Name(name) => {
@@ -120,8 +124,7 @@ impl SieveScriptQuery for Server {
                         filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
                             names
                                 .iter()
-                                .filter_map(|(id, n)| (n.contains(&name)).then_some(*id))
-                                .collect::<Vec<_>>(),
+                                .filter_map(|(id, n)| n.contains(&name).then_some(*id)),
                         )));
                     }
                     SieveFilter::IsActive(is_active) => {
@@ -164,8 +167,8 @@ impl SieveScriptQuery for Server {
             }
         }
 
-        // Parse sort criteria
-        let mut sort_by_active = None;
+        let mut name_ascending = None;
+        let mut active_ascending = None;
         for comparator in request
             .sort
             .take()
@@ -174,20 +177,23 @@ impl SieveScriptQuery for Server {
         {
             match comparator.property {
                 SieveComparator::Name => {
-                    if !comparator.is_ascending {
-                        names.reverse();
-                    }
+                    name_ascending.get_or_insert(comparator.is_ascending);
                 }
                 SieveComparator::IsActive => {
-                    sort_by_active = Some(comparator.is_ascending);
+                    if name_ascending.is_none() {
+                        active_ascending.get_or_insert(comparator.is_ascending);
+                    }
                 }
                 SieveComparator::_T(other) => {
                     return Err(trc::JmapEvent::UnsupportedSort.into_err().details(other));
                 }
             };
         }
+        if name_ascending == Some(false) {
+            names.reverse();
+        }
 
-        let mut results = SearchQuery::new(SearchIndex::InMemory)
+        let results = SearchQuery::new(SearchIndex::InMemory)
             .with_filters(filters)
             .with_mask(document_ids)
             .filter()
@@ -196,34 +202,24 @@ impl SieveScriptQuery for Server {
         let mut response = QueryResponseBuilder::new(
             results.len() as usize,
             self.core.jmap.query_max_results,
-            sampled.state(
-                self.get_state(account_id, SyncCollection::SieveScript)
-                    .await?,
-            ),
+            state,
             &request,
         );
 
-        if !results.is_empty() {
-            if matches!(sort_by_active, Some(true))
-                && results.remove(active_script_id.unwrap_or_default())
-                && !response.add(0, active_script_id.unwrap())
-            {
-                return response.build();
-            }
-
-            let mut last_id = None;
-            for (document_id, _) in names {
-                if results.contains(document_id) {
-                    if sort_by_active.is_some() && Some(document_id) == active_script_id {
-                        last_id = Some(document_id);
-                    } else if !response.add(0, document_id) {
-                        return response.build();
-                    }
-                }
-            }
-
-            if let Some(active_id) = last_id {
-                response.add(0, active_id);
+        let active = active_script_id
+            .filter(|active_id| active_ascending.is_some() && results.contains(*active_id));
+        let (first, last) = if active_ascending == Some(false) {
+            (active, None)
+        } else {
+            (None, active)
+        };
+        let by_name = names
+            .into_iter()
+            .map(|(document_id, _)| document_id)
+            .filter(|document_id| results.contains(*document_id) && Some(*document_id) != active);
+        for document_id in first.into_iter().chain(by_name).chain(last) {
+            if !response.add(0, document_id) {
+                break;
             }
         }
 

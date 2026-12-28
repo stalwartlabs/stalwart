@@ -5,7 +5,8 @@
  */
 
 use compact_str::CompactString;
-use std::{borrow::Cow, fmt};
+use std::fmt;
+use utils::text::CowStr;
 
 use crate::{
     object::{
@@ -290,8 +291,6 @@ pub struct FileNodeCapabilities {
     pub max_size_file_node_name: u64,
     #[serde(rename(serialize = "forbiddenNameChars"))]
     pub forbidden_name_chars: Option<String>,
-    #[serde(rename(serialize = "forbiddenNodeNames"))]
-    pub forbidden_node_names: Option<Vec<String>>,
     #[serde(rename(serialize = "fileNodeQuerySortOptions"))]
     pub file_node_query_sort_options: Vec<FileNodeComparator>,
     #[serde(rename(serialize = "supportedNodeTypes"))]
@@ -438,14 +437,6 @@ impl Session {
 
     pub fn set_state(&mut self, state: u32) {
         self.state = state;
-    }
-
-    pub fn api_url(&self) -> &str {
-        &self.api_url
-    }
-
-    pub fn base_url(&self) -> &str {
-        &self.base_url
     }
 }
 
@@ -612,7 +603,7 @@ impl<'de> Deserialize<'de> for RequestedCapabilities {
             {
                 let mut requested = RequestedCapabilities::default();
 
-                while let Some(capability_str) = seq.next_element::<Cow<str>>()? {
+                while let Some(CowStr(capability_str)) = seq.next_element()? {
                     match Capability::parse(capability_str.as_ref()) {
                         Some(capability) => requested.ids.0 |= capability as u32,
                         None => {

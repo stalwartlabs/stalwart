@@ -10,8 +10,8 @@ pub mod analysis;
 pub mod modules;
 mod texts;
 
-use analysis::ElementLocation;
 use analysis::url::UrlParts;
+use analysis::{ElementLocation, TrustAnswers};
 use common::expr::Bump;
 use compact_str::CompactString;
 use mail_auth::{
@@ -20,16 +20,23 @@ use mail_auth::{
 use mail_parser::{Message, PartId};
 use modules::html::HtmlToken;
 use nlp::tokenizers::types::TokenType;
-use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr};
+use std::ops::Deref;
+use std::slice;
 use store::ahash::AHashSet;
 use sync_wrapper::SyncWrapper;
 use texts::is_body_part;
 
 pub use texts::{MessageTexts, PartText};
 
-pub type ContextToken<'x> = TokenType<Cow<'x, str>, Box<Email>, Box<UrlParts<'x>>, IpParts>;
+pub type ContextToken<'x> = TokenType<&'x str, Box<Email>, Box<UrlParts<'x>>, IpParts>;
+
+#[derive(Debug, Default)]
+pub struct TextTokens<'x> {
+    tokens: Vec<ContextToken<'x>>,
+    addresses: Vec<u32>,
+}
 
 pub struct SpamFilterInput<'x> {
     pub message: &'x Message<'x>,
@@ -83,7 +90,7 @@ pub struct SpamFilterOutput<'x> {
     pub subject_lc: String,
     pub subject_thread: String,
     pub subject_thread_lc: String,
-    pub subject_tokens: Vec<ContextToken<'x>>,
+    pub subject_tokens: TextTokens<'x>,
 
     pub ips: AHashSet<ElementLocation<IpAddr>>,
     pub urls: AHashSet<ElementLocation<UrlParts<'x>>>,
@@ -101,12 +108,12 @@ pub struct IpParts {
 pub enum TextPart<'x> {
     Plain {
         text_body: &'x str,
-        tokens: Vec<ContextToken<'x>>,
+        tokens: TextTokens<'x>,
     },
     Html {
         html_tokens: Vec<HtmlToken<'x>>,
         text_body: &'x str,
-        tokens: Vec<ContextToken<'x>>,
+        tokens: TextTokens<'x>,
         hidden_tokens: Vec<ContextToken<'x>>,
     },
     None,
@@ -142,6 +149,52 @@ pub enum AiGate {
     Unavailable,
 }
 
+impl<'x> TextTokens<'x> {
+    fn with_capacity(capacity: usize) -> Self {
+        TextTokens {
+            tokens: Vec::with_capacity(capacity),
+            addresses: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, token: ContextToken<'x>) {
+        if is_address(&token) {
+            self.addresses.push(self.tokens.len() as u32);
+        }
+        self.tokens.push(token);
+    }
+
+    pub fn addresses(&self) -> impl Iterator<Item = &ContextToken<'x>> {
+        self.addresses
+            .iter()
+            .filter_map(|&pos| self.tokens.get(pos as usize))
+    }
+}
+
+impl<'x> Deref for TextTokens<'x> {
+    type Target = [ContextToken<'x>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.tokens
+    }
+}
+
+impl<'y, 'x> IntoIterator for &'y TextTokens<'x> {
+    type Item = &'y ContextToken<'x>;
+    type IntoIter = slice::Iter<'y, ContextToken<'x>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.tokens.iter()
+    }
+}
+
+fn is_address<T, E, U, I>(token: &TokenType<T, E, U, I>) -> bool {
+    matches!(
+        token,
+        TokenType::Url(_) | TokenType::UrlNoScheme(_) | TokenType::IpAddr(_) | TokenType::Email(_)
+    )
+}
+
 impl AiGate {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -159,6 +212,7 @@ pub struct SpamFilterContext<'x> {
     pub input: SpamFilterInput<'x>,
     pub output: SpamFilterOutput<'x>,
     pub result: SpamFilterResult,
+    pub trust_answers: TrustAnswers,
     pub arena: SyncWrapper<Bump>,
 }
 

@@ -188,7 +188,7 @@ async fn recipient_tips(
     }
     // SPDX-SnippetEnd
     #[cfg(not(feature = "enterprise"))]
-    let _ = access_token;
+    let _ = (access_token, domain);
     let found = server.rcpt_id_from_email(address).await?;
     let invalid_recipient = match found {
         _ if !tips.invalid_recipient => None,

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-use std::borrow::Cow;
+use std::{borrow::Cow, slice};
 
 use crate::json::key::Key;
 use crate::json::num::N;
@@ -278,7 +278,7 @@ impl<'de, P: Property, E: Element> Deserializer<'de> for &'de Value<'_, P, E> {
 
 // Helper struct to deserialize sequences (arrays).
 struct SeqDeserializer<'a, 'ctx, P: Property, E: Element> {
-    iter: std::slice::Iter<'a, Value<'ctx, P, E>>,
+    iter: slice::Iter<'a, Value<'ctx, P, E>>,
 }
 
 impl<'a, 'ctx, P: Property, E: Element> SeqDeserializer<'a, 'ctx, P, E> {
@@ -305,7 +305,7 @@ impl<'de, 'a: 'de, 'ctx: 'de, P: Property, E: Element> SeqAccess<'de>
 
 // Helper struct to deserialize maps (objects).
 struct MapDeserializer<'a, 'ctx, P: Property, E: Element> {
-    iter: std::slice::Iter<'a, (Key<'ctx, P>, Value<'ctx, P, E>)>,
+    iter: slice::Iter<'a, (Key<'ctx, P>, Value<'ctx, P, E>)>,
     value: Option<&'a Value<'ctx, P, E>>,
 }
 

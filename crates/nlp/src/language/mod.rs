@@ -30,11 +30,11 @@ impl Language {
     ) -> LanguageTokenizer<'x> {
         match self {
             Language::Japanese => Box::new(
-                JapaneseTokenizer::new(WordTokenizer::new(text, usize::MAX))
+                JapaneseTokenizer::new(text, WordTokenizer::new(text, usize::MAX))
                     .filter(move |t| t.word.len() <= max_token_length),
             ),
             Language::Mandarin => Box::new(
-                ChineseTokenizer::new(WordTokenizer::new(text, usize::MAX))
+                ChineseTokenizer::new(text, WordTokenizer::new(text, usize::MAX))
                     .filter(move |t| t.word.len() <= max_token_length),
             ),
             Language::None => {

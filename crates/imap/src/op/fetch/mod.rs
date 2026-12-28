@@ -24,9 +24,8 @@ use common::{
 use compact_str::{CompactString, format_compact};
 use email::{
     cache::{MessageCacheFetch, email::MessageCacheAccess},
-    message::{
-        messagedata::{EmailMessageData, KeywordDiff, MetadataForm, MetadataValue, merge_keywords},
-        metadata::HeaderMatcher,
+    message::messagedata::{
+        EmailMessageData, KeywordDiff, MetadataForm, MetadataValue, merge_keywords,
     },
 };
 use imap_proto::{
@@ -40,6 +39,7 @@ use imap_proto::{
     receiver::Request,
 };
 use registry::schema::enums::Permission;
+use section::HeaderFields;
 use source::DecodedSources;
 use std::{borrow::Cow, fmt::Write, iter, sync::Arc, time::Instant};
 use store::{query::log::Query, write::BatchBuilder};
@@ -301,15 +301,14 @@ impl<T: SessionStream> SessionData<T> {
                 arguments.attributes.insert(0, Attribute::Uid);
             }
         }
-        let matchers = arguments
-            .attributes
-            .iter()
-            .map(|attribute| {
-                attribute
-                    .header_fields()
-                    .map(|fields| HeaderMatcher::new(fields.iter().map(String::as_str)))
-            })
-            .collect::<Vec<_>>();
+        let header_sections = || {
+            arguments
+                .attributes
+                .iter()
+                .filter_map(Attribute::header_fields)
+        };
+        let mut header_fields = Vec::with_capacity(header_sections().count());
+        header_fields.extend(header_sections().filter_map(HeaderFields::new));
 
         // Process each message
         let mut batch = BatchBuilder::new();
@@ -472,7 +471,9 @@ impl<T: SessionStream> SessionData<T> {
                         is_uidonly,
                     );
 
-                    for (attribute, matcher) in arguments.attributes.iter().zip(&matchers) {
+                    let mut header_fields = header_fields.iter();
+                    for attribute in &arguments.attributes {
+                        let fields = attribute.header_fields().and_then(|_| header_fields.next());
                         match attribute {
                             Attribute::Flags => {
                                 separate(&mut output, &mut has_items);
@@ -576,22 +577,17 @@ impl<T: SessionStream> SessionData<T> {
                                 let Some(metadata) = metadata else {
                                     continue;
                                 };
-                                if let (Some(matcher), Some(headers), [section], None) =
-                                    (matcher, &headers, sections.as_slice(), partial)
+                                if let (Some(fields), Some(headers), [_], None) =
+                                    (fields, &headers, sections.as_slice(), partial)
                                 {
                                     separate(&mut output, &mut has_items);
-                                    metadata.write_header_fields(
-                                        &mut output,
-                                        headers,
-                                        section,
-                                        matcher,
-                                    );
+                                    metadata.write_header_fields(&mut output, headers, fields);
                                 } else if let Some(contents) = metadata.body_section(
                                     raw,
                                     &mut sources,
                                     sections,
                                     *partial,
-                                    matcher.as_ref(),
+                                    fields,
                                 ) {
                                     separate(&mut output, &mut has_items);
                                     DataItem::BodySection {

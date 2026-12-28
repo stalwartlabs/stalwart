@@ -39,7 +39,7 @@ use exchange_proto::{
         token::ObjectKind,
     },
 };
-use groupware::calendar::{CalendarEventContent, write::ItipMode};
+use groupware::calendar::event::writer::{AttendeeLimit, ItipMode};
 use http_proto::HttpResponse;
 use std::borrow::Cow;
 
@@ -158,8 +158,8 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             Err(err) => return Ok(Err(err)),
         };
         Ok(match self.load_archive(server, item).await? {
-            Ok((_, archive)) => match archive.deserialize::<CalendarEventContent>() {
-                Ok(content) => Ok(self.event_view(item.document_id).apply(content.data.event)),
+            Ok((_, archive)) => match self.event_reader(item.document_id).read_ical(&archive) {
+                Ok(ical) => ical.ok_or(ItemError::AttachmentNotFound),
                 Err(err) => Err(unreadable(err)),
             },
             Err(ItemError::NotFound) => Err(ItemError::AttachmentNotFound),
@@ -181,9 +181,13 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         let writer = CalendarWriter::new(server, caller, self);
         Ok(
             match writer
-                .commit_ical(item, None, ItipMode::Suppress, |ical| {
-                    remove_event_attachment(ical, file.reference).map_err(attach_error)
-                })
+                .commit_ical(
+                    item,
+                    None,
+                    ItipMode::Suppress,
+                    AttendeeLimit::Enforced,
+                    |ical| remove_event_attachment(ical, file.reference).map_err(attach_error),
+                )
                 .await?
             {
                 Ok(_) => Ok(self.item_id(item, writer.current_change(item).await?)),
@@ -302,18 +306,24 @@ async fn add_files<F: GroupwareFields>(
     let writer = CalendarWriter::new(server, caller, items);
     let mut references = Vec::new();
     let committed = writer
-        .commit_ical(item, None, ItipMode::Suppress, |ical| {
-            references = add_event_attachments(
-                ical,
-                staged.iter().map(|file| NewEventAttachment {
-                    name: file.name,
-                    content_type: file.content_type,
-                    data: file.data.to_vec(),
-                }),
-            )
-            .map_err(attach_error)?;
-            Ok(())
-        })
+        .commit_ical(
+            item,
+            None,
+            ItipMode::Suppress,
+            AttendeeLimit::Enforced,
+            |ical| {
+                references = add_event_attachments(
+                    ical,
+                    staged.iter().map(|file| NewEventAttachment {
+                        name: file.name,
+                        content_type: file.content_type,
+                        data: file.data.to_vec(),
+                    }),
+                )
+                .map_err(attach_error)?;
+                Ok(())
+            },
+        )
         .await?;
     Ok(match committed {
         Ok(_) => Ok((

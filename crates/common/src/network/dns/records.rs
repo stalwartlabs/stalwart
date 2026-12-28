@@ -202,6 +202,14 @@ impl Server {
                         record: DnsRecord::CNAME(format!("{default_host}.")),
                     });
                 }
+                DnsRecordType::OpenPgpKey => {
+                    if domain.web_key_directory {
+                        records.push(NamedDnsRecord {
+                            name: format!("openpgpkey.{domain_name}."),
+                            record: DnsRecord::CNAME(format!("{default_host}.")),
+                        });
+                    }
+                }
                 DnsRecordType::Srv => {
                     for (protocol, service) in &network.info.services {
                         let target =
@@ -368,7 +376,11 @@ impl Server {
                         ("autoconfig", DnsRecordType::AutoConfigLegacy),
                         ("autodiscover", DnsRecordType::AutoDiscover),
                         ("mta-sts", DnsRecordType::MtaSts),
+                        ("openpgpkey", DnsRecordType::OpenPgpKey),
                     ] {
+                        if record_type == DnsRecordType::OpenPgpKey && !domain.web_key_directory {
+                            continue;
+                        }
                         if matches!(&domain.dns_management, DnsManagement::Automatic(props) if props.publish_records.contains(&record_type))
                             || matches!(domain.dns_management, DnsManagement::Manual)
                         {
@@ -479,6 +491,12 @@ fn provider_domain(url: &Url) -> Option<&str> {
     url.host_str().and_then(psl::domain_str)
 }
 
+pub fn publishes_web_key_host(domain: &Domain) -> bool {
+    domain.web_key_directory
+        && (matches!(domain.dns_management, DnsManagement::Manual)
+            || domain.dns_management.publishes(DnsRecordType::OpenPgpKey))
+}
+
 const BIND_RECORD_TYPES: &[DnsRecordType] = &[
     DnsRecordType::Dkim,
     DnsRecordType::Tlsa,
@@ -492,5 +510,6 @@ const BIND_RECORD_TYPES: &[DnsRecordType] = &[
     DnsRecordType::AutoConfig,
     DnsRecordType::AutoConfigLegacy,
     DnsRecordType::AutoDiscover,
+    DnsRecordType::OpenPgpKey,
     DnsRecordType::Dkim2Policy,
 ];

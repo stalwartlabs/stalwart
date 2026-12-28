@@ -250,12 +250,14 @@ impl ResourceChunkBuilder {
                 preferences,
                 etag,
                 metadata,
+                components,
             } => GroupwareResourceMetadata::Calendar {
                 name: self.push_arena_bytes(src.chunk.bytes_at(*name)),
                 acls: self.push_acls(src.chunk.acls_at(*acls)),
                 preferences: self.push_prefs(src.chunk.prefs_at(*preferences)),
                 etag: *etag,
                 metadata: *metadata,
+                components: *components,
             },
             GroupwareResourceMetadata::AddressBook {
                 name,

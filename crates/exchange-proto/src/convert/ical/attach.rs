@@ -8,7 +8,7 @@ use calcard::icalendar::{
     ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameter,
     ICalendarParameterName, ICalendarParameterValue, ICalendarProperty, ICalendarValue, Uri,
 };
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 
 pub const MAX_EVENT_FILES: usize = 256;
@@ -160,7 +160,7 @@ fn attachment_entry(attachment: NewEventAttachment<'_>) -> (ICalendarEntry, u32)
         ICalendarEntry {
             name: ICalendarProperty::Attach,
             params,
-            values: smallvec![ICalendarValue::Binary(attachment.data)],
+            values: SmallVec::from([ICalendarValue::Binary(attachment.data)]),
         },
         fingerprint,
     )

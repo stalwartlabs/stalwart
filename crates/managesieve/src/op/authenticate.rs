@@ -173,9 +173,9 @@ impl<T: SessionStream> Session<T> {
         self.receiver.request = receiver::Request {
             tag: "".into(),
             command: Command::Authenticate,
-            tokens: vec![receiver::Token::Argument(
-                receiver::ArgumentBytes::from_slice(mechanism.as_bytes()),
-            )],
+            tokens: vec![receiver::Token::Argument(receiver::ArgumentBytes::from(
+                mechanism.as_bytes(),
+            ))],
         };
         self.receiver.state = receiver::State::Argument { last_ch: b' ' };
     }

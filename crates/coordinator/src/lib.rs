@@ -50,7 +50,7 @@ pub enum Subscription {
     #[cfg(feature = "keep")]
     Keep(store::backend::keep::keep_client::Subscription),
     #[cfg(feature = "nats")]
-    Nats(async_nats::Subscriber),
+    Nats(backend::nats::pubsub::NatsSubscription),
     #[cfg(feature = "zenoh")]
     Zenoh(backend::zenoh::pubsub::ZenohSubscription),
     #[cfg(feature = "kafka")]
@@ -64,7 +64,7 @@ pub enum PubSubStream<'x> {
     #[cfg(feature = "keep")]
     Keep(&'x mut store::backend::keep::keep_client::Subscription),
     #[cfg(feature = "nats")]
-    Nats(&'x mut async_nats::Subscriber),
+    Nats(&'x mut backend::nats::pubsub::NatsSubscription),
     #[cfg(feature = "zenoh")]
     Zenoh(&'x backend::zenoh::pubsub::ZenohSubscription),
     #[cfg(feature = "kafka")]
@@ -78,7 +78,7 @@ pub enum Msg<'x> {
     #[cfg(feature = "keep")]
     Keep(store::backend::keep::keep_client::Delivery<'x>),
     #[cfg(feature = "nats")]
-    Nats(async_nats::Message),
+    Nats(backend::nats::pubsub::NatsMsg),
     #[cfg(feature = "zenoh")]
     Zenoh(backend::zenoh::pubsub::ZenohMsg),
     #[cfg(feature = "kafka")]

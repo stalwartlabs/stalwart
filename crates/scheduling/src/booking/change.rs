@@ -22,7 +22,7 @@ use crate::{
     video::RoomTeardown,
 };
 use common::auth::link_token::{HoldClaim, HoldOrigin, LinkToken, PowAction};
-use groupware::calendar::write::ItipMode;
+use groupware::calendar::event::writer::ItipMode;
 use registry::{
     schema::{
         enums::{

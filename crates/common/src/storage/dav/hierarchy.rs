@@ -12,6 +12,7 @@ use crate::{
 use ahash::{AHashMap, AHashSet};
 use percent_encoding::utf8_percent_encode;
 use std::borrow::Cow;
+use store::roaring::RoaringBitmap;
 
 const MAX_HIERARCHY_DEPTH: usize = 128;
 const NESTED_SEGMENT_CAPACITY: usize = 16;
@@ -83,6 +84,11 @@ impl GroupwareResources {
 
         if removes.is_empty() && adds.is_empty() {
             PathUpdate::Shared
+        } else if !removes.is_empty()
+            && previous.unified_id_space
+            && self.paths.len() != previous.len()
+        {
+            PathUpdate::Rebuild
         } else {
             PathUpdate::Patched(self.paths.patch(&removes, adds))
         }
@@ -214,6 +220,45 @@ impl GroupwareResources {
             }
             _ => container.container_name().map(canonical_calcard_segment),
         }
+    }
+
+    pub fn has_shadowed_files(&self) -> bool {
+        self.resources.unified_id_space && self.paths.len() != self.resources.len()
+    }
+
+    pub fn shadowed_files(&self) -> Vec<u32> {
+        if !self.has_shadowed_files() {
+            return Vec::new();
+        }
+        let with_path = self
+            .paths
+            .iter()
+            .map(|(_, path)| path.document_id)
+            .collect::<RoaringBitmap>();
+        self.resources
+            .iter()
+            .map(|resource| resource.document_id())
+            .filter(|document_id| !with_path.contains(*document_id))
+            .collect()
+    }
+
+    pub fn holds_any_file(&self, folder_id: u32, document_ids: &[u32]) -> bool {
+        document_ids.iter().any(|&document_id| {
+            document_id != folder_id && self.is_file_inside(document_id, folder_id)
+        })
+    }
+
+    pub fn is_file_inside(&self, document_id: u32, folder_id: u32) -> bool {
+        document_id == folder_id
+            || self
+                .stored_ancestors(document_id)
+                .any(|ancestor_id| ancestor_id == folder_id)
+    }
+
+    pub fn file_path(&self, document_id: u32) -> Option<String> {
+        self.resources
+            .find_any(document_id)
+            .and_then(|resource| self.nested_path_of(&resource))
     }
 
     fn nested_path_of(&self, resource: &GroupwareResourceRef<'_>) -> Option<String> {

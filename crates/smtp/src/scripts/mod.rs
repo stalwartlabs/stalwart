@@ -26,6 +26,7 @@ use smtp_proto::{RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT
 pub mod envelope;
 pub mod event_loop;
 pub mod exec;
+mod reject;
 
 #[derive(Debug, serde::Serialize)]
 pub enum ScriptResult {
@@ -54,6 +55,7 @@ pub struct ScriptParameters<'x> {
     sign_domain: Option<String>,
     access_token: Option<&'x AccessToken>,
     spam_status: Option<SpamStatus>,
+    trusted_sender: bool,
     session_id: u64,
 }
 
@@ -71,6 +73,7 @@ impl<'x> ScriptParameters<'x> {
             sign_domain: Default::default(),
             access_token: None,
             spam_status: None,
+            trusted_sender: false,
             session_id: Default::default(),
         }
     }
@@ -125,6 +128,13 @@ impl<'x> ScriptParameters<'x> {
     pub fn with_spam_status(self, status: SpamStatus) -> Self {
         Self {
             spam_status: status.into(),
+            ..self
+        }
+    }
+
+    pub fn with_trusted_sender(self, trusted_sender: bool) -> Self {
+        Self {
+            trusted_sender,
             ..self
         }
     }

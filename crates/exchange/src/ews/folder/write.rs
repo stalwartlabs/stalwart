@@ -468,8 +468,7 @@ async fn empty_mailbox(
     mailbox_id: u32,
     trash_id: Option<u32>,
 ) -> trc::Result<Result<(), ItemError>> {
-    let account_id = ctx.account.account_id;
-    let committed = commit_edits(server, caller, account_id, &[mailbox_id], |round, _| {
+    let committed = commit_edits(server, ctx, caller, &[mailbox_id], |round, _| {
         let cache = round.cache;
         for message in cache.in_mailbox(mailbox_id) {
             let document_id = message.document_id();

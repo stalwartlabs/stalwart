@@ -5,15 +5,14 @@
  */
 
 use crate::{
-    common::{IanaType, jsprop::text::IntoAsciiLowercase},
+    common::{IanaType, jsprop::MAX_ID_LENGTH},
     jscontact::{
-        Context, Feature, JSContactId, JSContactKind, JSContactLevel, JSContactPhoneticSystem,
-        JSContactProperty, JSContactValue,
-        import::{ExtractedParams, Member, VCardParams},
+        Context, Feature, JSContactId, JSContactKind, JSContactProperty, JSContactValue,
+        import::{ExtractedParams, ImportedMember},
     },
     vcard::{
-        VCardLevel, VCardParameter, VCardParameterName, VCardParameterValue, VCardPhonetic,
-        VCardProperty, VCardType,
+        VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
+        VCardType,
     },
 };
 use jmap_tools::{Key, Map, Value};
@@ -75,30 +74,141 @@ impl VCardParameter {
 }
 
 impl ExtractedParams {
-    pub(super) fn prop_id(&mut self) -> Option<String> {
-        self.prop_id.take()
+    pub(super) fn extract(
+        &mut self,
+        entry: &mut VCardEntry,
+        names: &[VCardParameterName],
+        default_language: Option<&str>,
+    ) {
+        let property = &entry.name;
+        entry
+            .params
+            .retain_mut(|param| !self.take(param, property, names, default_language));
     }
 
-    pub(super) fn alt_id(&mut self) -> Option<String> {
-        self.alt_id.take()
+    fn take(
+        &mut self,
+        param: &mut VCardParameter,
+        property: &VCardProperty,
+        names: &[VCardParameterName],
+        default_language: Option<&str>,
+    ) -> bool {
+        match &param.name {
+            VCardParameterName::Language => {
+                let language = param.take_value().into_text().to_ascii_lowercase();
+                if self.language.is_none()
+                    && default_language != Some(language.as_str())
+                    && names.contains(&VCardParameterName::Language)
+                {
+                    self.language = Some(language);
+                    return true;
+                }
+                param.value = VCardParameterValue::Text(language);
+                return false;
+            }
+            VCardParameterName::Altid => {
+                if self.alt_id.is_none() {
+                    self.alt_id = param.value.as_text().map(str::to_string);
+                }
+                return false;
+            }
+            name if !names.contains(name) => return false,
+            VCardParameterName::Pref if self.pref.is_none() => {
+                self.pref = param.value.as_integer().and_then(IanaType::into_iana);
+            }
+            VCardParameterName::Index if self.index.is_none() => {
+                self.index = param.value.as_integer().and_then(IanaType::into_iana);
+            }
+            VCardParameterName::Created if self.created.is_none() => {
+                self.created = param
+                    .take_value()
+                    .into_timestamp()
+                    .and_then(IanaType::into_iana);
+            }
+            VCardParameterName::Calscale if self.calscale.is_none() => {
+                self.calscale = param.take_value().into_calscale();
+            }
+            VCardParameterName::Level if self.level.is_none() => {
+                self.level = param.take_value().into_level();
+            }
+            VCardParameterName::Phonetic if self.phonetic_system.is_none() => {
+                self.phonetic_system = param.take_value().into_phonetic();
+            }
+            VCardParameterName::PropId if self.prop_id.is_none() => {
+                let prop_id = param.take_value().into_text();
+                if prop_id.len() <= MAX_ID_LENGTH {
+                    self.prop_id = Some(prop_id.into_owned());
+                }
+            }
+            VCardParameterName::Jscomps => {
+                if let Some(jscomps) = param.take_value().into_jscomps() {
+                    self.jscomps = jscomps;
+                }
+            }
+            VCardParameterName::Type => return self.take_type(param, property, names),
+            name => {
+                let Some(text @ None) = self.text_mut(name) else {
+                    return false;
+                };
+                *text = Some(param.take_value().into_text().into_owned());
+            }
+        }
+        true
     }
 
-    pub(super) fn language(&mut self) -> Option<String> {
-        self.language.take()
+    fn text_mut(&mut self, name: &VCardParameterName) -> Option<&mut Option<String>> {
+        Some(match name {
+            VCardParameterName::Author => &mut self.author,
+            VCardParameterName::AuthorName => &mut self.author_name,
+            VCardParameterName::Mediatype => &mut self.media_type,
+            VCardParameterName::SortAs => &mut self.sort_as,
+            VCardParameterName::Geo => &mut self.geo,
+            VCardParameterName::Tz => &mut self.tz,
+            VCardParameterName::Cc => &mut self.country_code,
+            VCardParameterName::Label => &mut self.label,
+            VCardParameterName::Script => &mut self.phonetic_script,
+            VCardParameterName::ServiceType => &mut self.service_type,
+            VCardParameterName::Username => &mut self.username,
+            _ => return None,
+        })
     }
 
-    pub(super) fn types(&mut self) -> Vec<IanaType<VCardType, String>> {
-        std::mem::take(&mut self.types)
+    fn take_type(
+        &mut self,
+        param: &mut VCardParameter,
+        property: &VCardProperty,
+        names: &[VCardParameterName],
+    ) -> bool {
+        if matches!(property, VCardProperty::Related) {
+            self.types.extend(param.take_value().into_type());
+            return true;
+        }
+        match &param.value {
+            VCardParameterValue::Type(typ) => {
+                let conversion = TypeConversion::from_vcard_type(property, typ);
+                self.type_conversions.extend(conversion);
+                conversion.is_some()
+            }
+            VCardParameterValue::Text(text)
+                if self.pref.is_none()
+                    && names.contains(&VCardParameterName::Pref)
+                    && text.eq_ignore_ascii_case("pref") =>
+            {
+                self.pref = Some(1);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn members<I: JSContactId, B: JSContactId>(
         &mut self,
         property: &VCardProperty,
     ) -> ParamMembers<'_, I, B> {
-        let mut contexts: Option<Vec<Member<I, B>>> = None;
-        let mut features: Option<Vec<Member<I, B>>> = None;
+        let mut contexts: Option<Vec<ImportedMember<I, B>>> = None;
+        let mut features: Option<Vec<ImportedMember<I, B>>> = None;
 
-        for conversion in std::mem::take(&mut self.type_conversions) {
+        for conversion in mem::take(&mut self.type_conversions) {
             let (keys, key) = match conversion {
                 TypeConversion::Context(context) => (
                     contexts.get_or_insert_default(),
@@ -125,8 +235,8 @@ impl ExtractedParams {
 }
 
 pub(super) struct ParamMembers<'x, I: JSContactId, B: JSContactId> {
-    contexts: Option<Vec<Member<I, B>>>,
-    features: Option<Vec<Member<I, B>>>,
+    contexts: Option<Vec<ImportedMember<I, B>>>,
+    features: Option<Vec<ImportedMember<I, B>>>,
     is_name: bool,
     is_address: bool,
     params: &'x mut ExtractedParams,
@@ -165,7 +275,14 @@ impl<I: JSContactId, B: JSContactId> ParamMembers<'_, I, B> {
         self.len() == 0
     }
 
-    pub(super) fn append_to(self, members: &mut Vec<Member<I, B>>) {
+    fn sort_as_member(kind: JSContactKind, text: String) -> ImportedMember<I, B> {
+        (
+            Key::Property(JSContactProperty::SortAsKind(kind)),
+            Value::Str(text.into()),
+        )
+    }
+
+    pub(super) fn append_to(self, members: &mut Vec<ImportedMember<I, B>>) {
         self.for_each(|key, value| members.push((key, value)));
     }
 
@@ -236,12 +353,7 @@ impl<I: JSContactId, B: JSContactId> ParamMembers<'_, I, B> {
                 Key::Property(JSContactProperty::PhoneticSystem),
                 match phonetic_system {
                     IanaType::Iana(value) => {
-                        Value::Element(JSContactValue::PhoneticSystem(match value {
-                            VCardPhonetic::Ipa => JSContactPhoneticSystem::Ipa,
-                            VCardPhonetic::Jyut => JSContactPhoneticSystem::Jyut,
-                            VCardPhonetic::Piny => JSContactPhoneticSystem::Piny,
-                            VCardPhonetic::Script => JSContactPhoneticSystem::Script,
-                        }))
+                        Value::Element(JSContactValue::PhoneticSystem(value.into()))
                     }
                     IanaType::Other(value) => Value::Str(value.into()),
                 },
@@ -266,36 +378,17 @@ impl<I: JSContactId, B: JSContactId> ParamMembers<'_, I, B> {
             emit(
                 Key::Property(JSContactProperty::SortAs),
                 if self.is_name {
-                    if let Some((surname, given)) =
-                        sort_as.split_once(',').and_then(|(surname, given)| {
-                            let surname = surname.trim();
-                            let given = given.trim();
-
-                            if surname.is_empty() || given.is_empty() {
-                                None
-                            } else {
-                                Some((surname.to_string(), given.to_string()))
-                            }
-                        })
-                    {
-                        Value::Object(Map::from_iter(vec![
-                            (
-                                Key::Property(JSContactProperty::SortAsKind(
-                                    JSContactKind::Surname,
-                                )),
-                                Value::Str(surname.into()),
-                            ),
-                            (
-                                Key::Property(JSContactProperty::SortAsKind(JSContactKind::Given)),
-                                Value::Str(given.into()),
-                            ),
-                        ]))
-                    } else {
-                        Value::Object(Map::from_iter(vec![(
-                            Key::Property(JSContactProperty::SortAsKind(JSContactKind::Surname)),
-                            Value::Str(sort_as.into()),
-                        )]))
-                    }
+                    let names = sort_as
+                        .split_once(',')
+                        .map(|(surname, given)| (surname.trim(), given.trim()))
+                        .filter(|(surname, given)| !surname.is_empty() && !given.is_empty());
+                    Value::Object(Map::from(match names {
+                        Some((surname, given)) => vec![
+                            Self::sort_as_member(JSContactKind::Surname, surname.to_string()),
+                            Self::sort_as_member(JSContactKind::Given, given.to_string()),
+                        ],
+                        None => vec![Self::sort_as_member(JSContactKind::Surname, sort_as)],
+                    }))
                 } else {
                     Value::Str(sort_as.into())
                 },
@@ -323,11 +416,7 @@ impl<I: JSContactId, B: JSContactId> ParamMembers<'_, I, B> {
             emit(
                 Key::Property(JSContactProperty::Level),
                 match level {
-                    IanaType::Iana(value) => Value::Element(JSContactValue::Level(match value {
-                        VCardLevel::Beginner | VCardLevel::Low => JSContactLevel::Low,
-                        VCardLevel::Average | VCardLevel::Medium => JSContactLevel::Medium,
-                        VCardLevel::Expert | VCardLevel::High => JSContactLevel::High,
-                    })),
+                    IanaType::Iana(value) => Value::Element(JSContactValue::Level(value.into())),
                     IanaType::Other(value) => Value::Str(value.into()),
                 },
             );
@@ -365,30 +454,6 @@ impl<I: JSContactId, B: JSContactId> ParamMembers<'_, I, B> {
                 Key::Property(JSContactProperty::User),
                 Value::Str(username.into()),
             );
-        }
-    }
-}
-
-impl<I: JSContactId, B: JSContactId> VCardParams<I, B> {
-    pub(super) fn into_jscontact_value(
-        self,
-    ) -> Option<Map<'static, JSContactProperty<I>, JSContactValue<I, B>>> {
-        if !self.0.is_empty() {
-            let mut obj = Map::from(Vec::with_capacity(self.0.len()));
-
-            for (param, value) in self.0 {
-                let value = match <[_; 1]>::try_from(value) {
-                    Ok([value]) => value,
-                    Err(values) => Value::Array(values),
-                };
-                obj.insert_unchecked(
-                    Key::Owned(param.into_string().into_ascii_lowercase()),
-                    value,
-                );
-            }
-            Some(obj)
-        } else {
-            None
         }
     }
 }

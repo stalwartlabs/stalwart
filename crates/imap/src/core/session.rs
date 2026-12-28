@@ -12,7 +12,8 @@ use crate::{auth_capability, greeting};
 use common::{
     BuildServer,
     network::{
-        SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout, stream::NullIo,
+        CLOSE_TIMEOUT, SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout,
+        stream::NullIo,
     },
 };
 use compact_str::ToCompactString;
@@ -34,12 +35,15 @@ impl SessionManager for ImapSessionManager {
         session: SessionData<T>,
     ) -> impl std::future::Future<Output = ()> + Send {
         async move {
-            if let Ok(mut session) = Session::new(session, self).await
-                && session.handle_conn().await
-                && session.instance.acceptor.is_tls()
-                && let Ok(mut session) = session.into_tls().await
-            {
-                session.handle_conn().await;
+            if let Ok(mut session) = Session::new(session, self).await {
+                if session.handle_conn().await && session.instance.acceptor.is_tls() {
+                    if let Ok(mut session) = session.into_tls().await {
+                        session.handle_conn().await;
+                        session.close().await;
+                    }
+                } else {
+                    session.close().await;
+                }
             }
         }
     }
@@ -115,6 +119,14 @@ impl<T: SessionStream> Session<T> {
         }
 
         false
+    }
+
+    async fn close(&self) {
+        ready_or_timeout(CLOSE_TIMEOUT, async {
+            let _permit = self.acquire_write_permit().await;
+            self.stream_tx.lock().await.shutdown().await
+        })
+        .await;
     }
 
     pub async fn new(

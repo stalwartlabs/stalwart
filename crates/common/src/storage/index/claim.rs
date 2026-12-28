@@ -27,7 +27,7 @@ struct ClaimEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniqueClaim {
     property: u8,
-    entries: SmallVec<[ClaimEntry; 1]>,
+    entries: SmallVec<ClaimEntry, 1>,
 }
 
 impl UniqueClaim {
@@ -96,12 +96,6 @@ impl UniqueClaim {
             self.claim_new(batch, hash, slot, owner);
         }
         batch.with_pending_document(owner);
-    }
-
-    pub fn claim_by(&self, batch: &mut BatchBuilder, owner: u32) {
-        for entry in &self.entries {
-            self.claim_in(batch, entry, PendingId::Assigned(owner));
-        }
     }
 
     pub fn release_by(&self, batch: &mut BatchBuilder, owner: u32) {

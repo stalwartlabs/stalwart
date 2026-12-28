@@ -4,14 +4,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::object::email::{EmailProperty, HeaderForm, HeaderProperty};
-use crate::object::{AnyId, JmapObject, JmapObjectId};
-use crate::types::date::UTCDate;
-use jmap_tools::{Element, JsonPointer, JsonPointerItem};
-use jmap_tools::{Key, PointerDepth, Property};
+use crate::{
+    object::{
+        AnyId, JmapObject, JmapObjectId,
+        email::{EmailProperty, HeaderForm, HeaderProperty},
+        pointer::PointerProperty,
+    },
+    types::date::UTCDate,
+};
+use jmap_tools::{Element, JsonPointer, Key, PointerDepth, Property};
 use serde::{Serialize, Serializer};
-use std::borrow::Cow;
-use std::str::FromStr;
+use std::{borrow::Cow, str::FromStr};
 use types::{id::Id, text::Text, type_state::DataType};
 
 #[derive(Debug, Clone, Default)]
@@ -41,93 +44,23 @@ pub enum PushSubscriptionValue {
     Types(DataType),
 }
 
-impl Property for PushSubscriptionProperty {
-    fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        Self::try_parse_nested(key, value, PointerDepth::default())
+property_names!(PushSubscriptionProperty {
+    "id" => Id,
+    "deviceClientId" => DeviceClientId,
+    "url" => Url,
+    "keys" => Keys,
+    "p256dh" => P256dh,
+    "auth" => Auth,
+    "verificationCode" => VerificationCode,
+    "expires" => Expires,
+    "types" => Types,
+    "emailPush" => EmailPush,
+    dynamic {
+        Pointer(pointer) => Text::Display(pointer),
     }
+});
 
-    fn try_parse_nested(
-        key: Option<&Key<'_, Self>>,
-        value: &str,
-        depth: PointerDepth,
-    ) -> Option<Self> {
-        PushSubscriptionProperty::parse(value, key.is_none().then_some(depth))
-    }
-
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
-}
-
-impl PushSubscriptionProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            PushSubscriptionProperty::DeviceClientId => "deviceClientId",
-            PushSubscriptionProperty::Expires => "expires",
-            PushSubscriptionProperty::Id => "id",
-            PushSubscriptionProperty::Keys => "keys",
-            PushSubscriptionProperty::Types => "types",
-            PushSubscriptionProperty::Url => "url",
-            PushSubscriptionProperty::EmailPush => "emailPush",
-            PushSubscriptionProperty::VerificationCode => "verificationCode",
-            PushSubscriptionProperty::P256dh => "p256dh",
-            PushSubscriptionProperty::Auth => "auth",
-            PushSubscriptionProperty::Pointer(json_pointer) => return Text::Display(json_pointer),
-        })
-    }
-
-    fn has_dynamic_text(&self) -> bool {
-        matches!(self, PushSubscriptionProperty::Pointer(_))
-    }
-
-    fn parse(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        hashify::fnc_map!(value.as_bytes(),
-            b"id" => Some(PushSubscriptionProperty::Id),
-            b"deviceClientId" => Some(PushSubscriptionProperty::DeviceClientId),
-            b"url" => Some(PushSubscriptionProperty::Url),
-            b"keys" => Some(PushSubscriptionProperty::Keys),
-            b"p256dh" => Some(PushSubscriptionProperty::P256dh),
-            b"auth" => Some(PushSubscriptionProperty::Auth),
-            b"verificationCode" => Some(PushSubscriptionProperty::VerificationCode),
-            b"expires" => Some(PushSubscriptionProperty::Expires),
-            b"types" => Some(PushSubscriptionProperty::Types),
-            b"emailPush" => Some(PushSubscriptionProperty::EmailPush),
-            _ => None,
-        )
-        .or_else(|| {
-            patch_depth
-                .filter(|_| value.contains('/'))
-                .and_then(|depth| JsonPointer::parse_nested(value, depth))
-                .map(PushSubscriptionProperty::Pointer)
-        })
-    }
-
-    fn patch_or_prop(&self) -> &PushSubscriptionProperty {
-        if let PushSubscriptionProperty::Pointer(ptr) = self
-            && let Some(JsonPointerItem::Key(Key::Property(prop))) = ptr.last()
-        {
-            prop
-        } else {
-            self
-        }
-    }
-}
+patch_property!(PushSubscriptionProperty);
 
 impl Element for PushSubscriptionValue {
     type Property = PushSubscriptionProperty;
@@ -151,16 +84,7 @@ impl Element for PushSubscriptionValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            PushSubscriptionValue::Date(date) => date.serialize(serializer),
-            value => value.text().serialize(serializer),
-        }
-    }
+    value_text!(Date);
 }
 
 impl PushSubscriptionValue {
@@ -170,14 +94,6 @@ impl PushSubscriptionValue {
             PushSubscriptionValue::Date(utcdate) => Text::Display(utcdate),
             PushSubscriptionValue::Types(data_type) => Text::Static(data_type.as_str()),
         }
-    }
-}
-
-impl FromStr for PushSubscriptionProperty {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        PushSubscriptionProperty::parse(s, None).ok_or(())
     }
 }
 
@@ -426,49 +342,6 @@ impl From<Id> for PushSubscriptionValue {
     }
 }
 
-impl JmapObjectId for PushSubscriptionValue {
-    fn as_id(&self) -> Option<Id> {
-        match self {
-            PushSubscriptionValue::Id(id) => Some(*id),
-            _ => None,
-        }
-    }
+jmap_object_ids!(PushSubscriptionValue { id Id });
 
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            PushSubscriptionValue::Id(id) => Some(AnyId::Id(*id)),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            *self = PushSubscriptionValue::Id(id);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-impl JmapObjectId for PushSubscriptionProperty {
-    fn as_id(&self) -> Option<Id> {
-        None
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        None
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, _: AnyId) -> bool {
-        false
-    }
-}
+impl JmapObjectId for PushSubscriptionProperty {}

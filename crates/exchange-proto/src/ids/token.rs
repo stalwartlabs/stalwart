@@ -142,13 +142,13 @@ impl Alphabet {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenWriter {
-    buf: SmallVec<[u8; 64]>,
+    buf: SmallVec<u8, 64>,
 }
 
 impl TokenWriter {
     pub fn new(kind: u8) -> Self {
         let mut buf = SmallVec::new();
-        buf.extend_from_slice(&[TOKEN_VERSION, kind]);
+        buf.extend_from_slice_copy(&[TOKEN_VERSION, kind]);
         TokenWriter { buf }
     }
 
@@ -179,7 +179,7 @@ impl TokenWriter {
 
     pub fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
         self.u64(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        self.buf.extend_from_slice(bytes);
+        self.buf.extend_from_slice_copy(bytes);
         self
     }
 
@@ -250,7 +250,7 @@ fn encode(bytes: &[u8], alphabet: Alphabet) -> Option<TokenBuf> {
     (out.len() <= alphabet.limit()).then_some(out)
 }
 
-fn decode(text: &str, alphabet: Alphabet, out: &mut SmallVec<[u8; 64]>) -> Option<()> {
+fn decode(text: &str, alphabet: Alphabet, out: &mut SmallVec<u8, 64>) -> Option<()> {
     out.clear();
     let text = text.as_bytes();
     if text.is_empty() || text.len() > alphabet.limit() {
@@ -276,7 +276,7 @@ fn decode(text: &str, alphabet: Alphabet, out: &mut SmallVec<[u8; 64]>) -> Optio
         sextets = sextets.wrapping_add(1);
         if sextets == 4 {
             let [_, a, b, c] = acc.to_be_bytes();
-            out.extend_from_slice(&[a, b, c]);
+            out.extend_from_slice_copy(&[a, b, c]);
             acc = 0;
             sextets = 0;
         }
@@ -297,7 +297,7 @@ fn decode(text: &str, alphabet: Alphabet, out: &mut SmallVec<[u8; 64]>) -> Optio
         }
         3 => {
             let [_, _, a, b] = (acc >> 2).to_be_bytes();
-            out.extend_from_slice(&[a, b]);
+            out.extend_from_slice_copy(&[a, b]);
         }
         _ => {}
     }
@@ -310,12 +310,12 @@ pub struct TokenReader<'a> {
 }
 
 impl<'a> TokenReader<'a> {
-    pub fn decode_base64(text: &str, scratch: &'a mut SmallVec<[u8; 64]>) -> Option<(u8, Self)> {
+    pub fn decode_base64(text: &str, scratch: &'a mut SmallVec<u8, 64>) -> Option<(u8, Self)> {
         decode(text, Alphabet::Standard, scratch)?;
         Self::from_bytes(scratch)
     }
 
-    pub fn decode_eas(text: &str, scratch: &'a mut SmallVec<[u8; 64]>) -> Option<(u8, Self)> {
+    pub fn decode_eas(text: &str, scratch: &'a mut SmallVec<u8, 64>) -> Option<(u8, Self)> {
         decode(text, Alphabet::Eas, scratch)?;
         Self::from_bytes(scratch)
     }

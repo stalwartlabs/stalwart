@@ -36,14 +36,14 @@ use email::{
         },
     },
 };
-use filter::parse_filter;
+use filter::IntoQueryFilter;
 use jmap_proto::{
-    method::query::{Comparator, Filter, QueryRequest, QueryResponse},
+    method::query::{Filter, QueryRequest, QueryResponse},
     object::email::{Email, EmailComparator, EmailQueryFilter},
     request::capability::CapabilityIds,
     types::state::State,
 };
-use std::future::Future;
+use std::{future::Future, mem};
 use store::{
     roaring::RoaringBitmap,
     search::{SearchComparator, SearchQuery},
@@ -51,7 +51,7 @@ use store::{
 };
 use trc::AddContext;
 use types::acl::Acl;
-use window::{TextSource, TextWindow, WindowedWalk};
+use window::{TextScan, TextSource, TextWindow, WindowedWalk};
 
 const SPARSE_RESIDUAL_RATIO: u64 = 8;
 
@@ -62,6 +62,28 @@ pub trait EmailQuery: Sync + Send {
         access_token: &AccessToken,
         using: CapabilityIds,
     ) -> impl Future<Output = trc::Result<QueryResponse>> + Send;
+}
+
+trait MailComparator {
+    fn into_message_comparator(self, ascending: bool) -> trc::Result<MessageComparator>;
+}
+
+trait VisibleKeywords {
+    fn restrict_thread_keywords(
+        &mut self,
+        comparators: &mut [MessageComparator],
+        cache: &MessageStoreCache,
+    );
+}
+
+trait MatchMessages {
+    fn count<'x>(
+        &self,
+        messages: impl Iterator<Item = MessageRef<'x>>,
+        collapse_threads: bool,
+    ) -> usize;
+
+    fn document_ids<'x>(&self, messages: impl Iterator<Item = MessageRef<'x>>) -> RoaringBitmap;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,22 +157,34 @@ impl EmailQuery for Server {
                     .collect::<RoaringBitmap>()
             })
             .await?;
-        let filter = parse_filter(
-            std::mem::take(&mut request.filter),
+        let matches_nothing = request.matches_nothing();
+        let filter = mem::take(&mut request.filter).into_query_filter(
             &cache,
             access,
             metadata_matches.into_iter(),
             self.core.email.default_language,
         )?;
-        let mut comparators = sort_comparators(request.sort.take())?;
+        let mut comparators = request
+            .sort
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|comparator| {
+                comparator
+                    .property
+                    .into_message_comparator(comparator.is_ascending)
+            })
+            .collect::<trc::Result<Vec<_>>>()?;
         let query_state = sampled.state(cache.get_state(false));
         let max_results = self.core.jmap.query_max_results;
 
-        let Some(mut filter) = filter.filter(|query| !query.row.access.is_empty()) else {
+        let Some(mut filter) =
+            filter.filter(|query| !matches_nothing && !query.row.access.is_empty())
+        else {
             return Page::new(&request, max_results, query_state).finish();
         };
 
-        restrict_thread_keywords(&mut comparators, &cache, &mut filter);
+        filter.restrict_thread_keywords(&mut comparators, &cache);
         let windowed = if self.search_store().supports_windowed_walk() {
             let resolve_rows = self
                 .search_store()
@@ -201,11 +235,13 @@ impl EmailQuery for Server {
                 text,
             } => {
                 page.walk_windowed(
-                    TextSource::Store(self),
-                    &cache,
-                    &mut row,
-                    &candidates,
-                    order,
+                    TextScan {
+                        source: TextSource::Store(self),
+                        cache: &cache,
+                        filter: &mut row,
+                        candidates: &candidates,
+                        order,
+                    },
                     text,
                 )
                 .await?;
@@ -275,7 +311,8 @@ impl Pending {
             && let Some(position) = request.position.filter(|position| *position < 0)
             && !matches!(plan, Plan::Sorted(_))
         {
-            let total = candidates.count(&cache.emails, filter, collapse_threads(&request));
+            let total =
+                candidates.count(&cache.emails, filter, request.arguments.collapses_threads());
             let start = i64::try_from(total)
                 .unwrap_or(i64::MAX)
                 .saturating_add(i64::from(position))
@@ -303,26 +340,49 @@ impl Pending {
     }
 }
 
-fn restrict_thread_keywords(
-    comparators: &mut [MessageComparator],
-    cache: &MessageStoreCache,
-    filter: &mut QueryFilter,
-) {
-    for comparator in comparators {
-        if let MessageComparator::Cache {
-            field: MessageCacheField::ThreadKeyword { keyword, match_all },
-            ascending,
-        } = comparator
-            && let Some(visible) = filter.visible(cache)
-        {
-            let documents = thread_keywords(cache, keyword, *match_all, None, Some(visible));
-            *comparator = MessageComparator::Search(SearchComparator::set(documents, *ascending));
+impl VisibleKeywords for QueryFilter {
+    fn restrict_thread_keywords(
+        &mut self,
+        comparators: &mut [MessageComparator],
+        cache: &MessageStoreCache,
+    ) {
+        for comparator in comparators {
+            if let MessageComparator::Cache {
+                field: MessageCacheField::ThreadKeyword { keyword, match_all },
+                ascending,
+            } = comparator
+                && let Some(visible) = self.visible(cache)
+            {
+                let documents = thread_keywords(cache, keyword, *match_all, None, Some(visible));
+                *comparator =
+                    MessageComparator::Search(SearchComparator::set(documents, *ascending));
+            }
         }
     }
 }
 
-fn collapse_threads(request: &QueryRequest<Email>) -> bool {
-    request.arguments.collapse_threads.unwrap_or(false)
+impl MatchMessages for RowFilter {
+    fn count<'x>(
+        &self,
+        messages: impl Iterator<Item = MessageRef<'x>>,
+        collapse_threads: bool,
+    ) -> usize {
+        if collapse_threads {
+            let mut threads = RoaringBitmap::new();
+            messages
+                .filter(|message| self.matches(*message) && threads.insert(message.thread_id()))
+                .count()
+        } else {
+            messages.filter(|message| self.matches(*message)).count()
+        }
+    }
+
+    fn document_ids<'x>(&self, messages: impl Iterator<Item = MessageRef<'x>>) -> RoaringBitmap {
+        messages
+            .filter(|message| self.matches(*message))
+            .map(|message| message.document_id())
+            .collect()
+    }
 }
 
 impl Plan {
@@ -352,7 +412,7 @@ impl Plan {
             return Plan::Walk(order);
         }
         match comparators.as_slice() {
-            _ if !collapse_threads(request) && request.anchor.is_none() => {
+            _ if !request.arguments.collapses_threads() && request.anchor.is_none() => {
                 match CacheSorter::new(cache, comparators) {
                     Ok(sorter) => Plan::TopK(sorter),
                     Err(comparators) => Plan::Sorted(comparators),
@@ -417,10 +477,9 @@ impl Candidates {
 
     fn count(&self, cache: &MessagesCache, filter: &RowFilter, collapse_threads: bool) -> usize {
         match self {
-            Candidates::All => count_matches(cache.iter(), filter, collapse_threads),
-            Candidates::Positions(positions) => count_matches(
+            Candidates::All => filter.count(cache.iter(), collapse_threads),
+            Candidates::Positions(positions) => filter.count(
                 positions.iter().filter_map(|position| cache.at(*position)),
-                filter,
                 collapse_threads,
             ),
         }
@@ -428,45 +487,22 @@ impl Candidates {
 
     fn matches(&self, cache: &MessagesCache, filter: &RowFilter) -> RoaringBitmap {
         match self {
-            Candidates::All => matching_ids(cache.iter(), filter),
-            Candidates::Positions(positions) => matching_ids(
-                positions.iter().filter_map(|position| cache.at(*position)),
-                filter,
-            ),
+            Candidates::All => filter.document_ids(cache.iter()),
+            Candidates::Positions(positions) => {
+                filter.document_ids(positions.iter().filter_map(|position| cache.at(*position)))
+            }
         }
     }
-}
-
-fn count_matches<'x>(
-    messages: impl Iterator<Item = MessageRef<'x>>,
-    filter: &RowFilter,
-    collapse_threads: bool,
-) -> usize {
-    if collapse_threads {
-        let mut threads = RoaringBitmap::new();
-        messages
-            .filter(|message| filter.matches(*message) && threads.insert(message.thread_id()))
-            .count()
-    } else {
-        messages.filter(|message| filter.matches(*message)).count()
-    }
-}
-
-fn matching_ids<'x>(
-    messages: impl Iterator<Item = MessageRef<'x>>,
-    filter: &RowFilter,
-) -> RoaringBitmap {
-    messages
-        .filter(|message| filter.matches(*message))
-        .map(|message| message.document_id())
-        .collect()
 }
 
 impl Page {
     fn new(request: &QueryRequest<Email>, max_results: usize, query_state: State) -> Self {
         Page {
             builder: QueryResponseBuilder::new_streaming(max_results, query_state, request),
-            threads: collapse_threads(request).then(RoaringBitmap::new),
+            threads: request
+                .arguments
+                .collapses_threads()
+                .then(RoaringBitmap::new),
             total: 0,
         }
     }
@@ -615,14 +651,9 @@ impl Page {
     }
 }
 
-fn sort_comparators(
-    sort: Option<Vec<Comparator<EmailComparator>>>,
-) -> trc::Result<Vec<MessageComparator>> {
-    let sort = sort.filter(|sort| !sort.is_empty()).unwrap_or_default();
-    let mut comparators = Vec::with_capacity(sort.len());
-    for comparator in sort {
-        let ascending = comparator.is_ascending;
-        comparators.push(match comparator.property {
+impl MailComparator for EmailComparator {
+    fn into_message_comparator(self, ascending: bool) -> trc::Result<MessageComparator> {
+        Ok(match self {
             EmailComparator::ReceivedAt => MessageComparator::Cache {
                 field: MessageCacheField::ReceivedAt,
                 ascending,
@@ -670,7 +701,6 @@ fn sort_comparators(
                     .into_err()
                     .details(other.to_compact_string()));
             }
-        });
+        })
     }
-    Ok(comparators)
 }

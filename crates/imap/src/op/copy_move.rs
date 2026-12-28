@@ -46,7 +46,7 @@ use types::{
 
 const TOO_MANY_MAILBOXES: &str = "Message belongs to too many mailboxes.";
 const TOO_MANY_KEYWORDS: &str = "Message exceeds the keyword limits of the destination.";
-const MAX_MOVE_RETRIES: u32 = 3;
+const MAX_MOVE_RETRIES: u32 = 10;
 const MOVE_RETRY_BACKOFF_MS: RangeInclusive<u64> = 1..=15;
 
 impl<T: SessionStream> Session<T> {
@@ -212,8 +212,13 @@ impl<T: SessionStream> SessionData<T> {
         } else {
             None
         };
+        let access_token = self
+            .refresh_access_token()
+            .await
+            .imap_ctx(&arguments.tag, trc::location!())?;
         if !self
-            .check_mailbox_acl(
+            .check_mailbox_acl_as(
+                &access_token,
                 Some(dest_cache.as_deref().unwrap_or(&cache)),
                 dest_mailbox.account_id,
                 dest_mailbox_id,
@@ -509,11 +514,23 @@ impl<T: SessionStream> SessionData<T> {
                 }
                 let shared = if email.is_some_and(|email| !cache.metadata_kinds(email).is_empty()) {
                     if flagged_containers.is_none() {
-                        flagged_containers = Some(
+                        let may_set_metadata = self
+                            .check_mailbox_acl_as(
+                                &access_token,
+                                dest_cache.as_deref(),
+                                dest_account_id,
+                                dest_mailbox_id,
+                                Acl::ModifyMetadata,
+                            )
+                            .await
+                            .imap_ctx(&arguments.tag, trc::location!())?;
+                        flagged_containers = Some(if may_set_metadata {
                             self.flagged_containers(src_account_id, &cache, &ids)
                                 .await
-                                .imap_ctx(&arguments.tag, trc::location!())?,
-                        );
+                                .imap_ctx(&arguments.tag, trc::location!())?
+                        } else {
+                            Vec::new()
+                        });
                     }
                     flagged_containers
                         .as_mut()

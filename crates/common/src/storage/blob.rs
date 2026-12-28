@@ -63,6 +63,17 @@ impl FetchedBlob {
         Ok(())
     }
 
+    pub fn try_replace_with(
+        &mut self,
+        len: usize,
+        replace: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> trc::Result<()> {
+        self.try_reserve_extra(len)?;
+        self.bytes = replace(&self.bytes);
+        self.reservation.shrink_to(self.bytes.capacity() as u64);
+        Ok(())
+    }
+
     pub fn into_parts(self) -> (Vec<u8>, MemoryReservation) {
         (self.bytes, self.reservation)
     }

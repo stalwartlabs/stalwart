@@ -1661,6 +1661,14 @@ pub struct Calendar {
     pub max_booking_pages: Option<u64>,
     #[serde(rename = "maxPolls")]
     pub max_polls: Option<u64>,
+    #[serde(rename = "publishEnable")]
+    pub publish_enable: bool,
+    #[serde(rename = "maxCalendarLinks")]
+    pub max_calendar_links: Option<u64>,
+    #[serde(rename = "publishHistory")]
+    pub publish_history: Option<Duration>,
+    #[serde(rename = "publishRateLimit")]
+    pub publish_rate_limit: Option<Rate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1675,6 +1683,25 @@ pub struct CalendarAlarm {
     pub from_name: String,
     #[serde(rename = "minTriggerInterval")]
     pub min_trigger_interval: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalendarLink {
+    #[serde(rename = "accountId")]
+    pub account_id: Id,
+    #[serde(rename = "calendarId")]
+    pub calendar_id: Id,
+    pub label: Option<String>,
+    pub detail: CalendarLinkDetail,
+    pub enable: bool,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Option<UTCDateTime>,
+    pub secret: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: UTCDateTime,
+    #[serde(rename = "lastUsedAt")]
+    pub last_used_at: Option<UTCDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3907,6 +3934,8 @@ pub struct Domain {
     #[serde(rename = "allowScimProvisioning")]
     pub allow_scim_provisioning: bool,
     // SPDX-SnippetEnd
+    #[serde(rename = "webKeyDirectory")]
+    pub web_key_directory: bool,
     pub branding: Brand,
 }
 
@@ -5933,6 +5962,8 @@ pub struct NetworkListener {
     pub use_tls: bool,
     #[serde(rename = "tlsDisableCipherSuites")]
     pub tls_disable_cipher_suites: Map<TlsCipherSuite>,
+    #[serde(rename = "tlsDisableGroups")]
+    pub tls_disable_groups: Map<TlsKeyExchangeGroup>,
     #[serde(rename = "tlsDisableProtocols")]
     pub tls_disable_protocols: Map<TlsVersion>,
     #[serde(rename = "tlsIgnoreClientOrder")]
@@ -6487,6 +6518,7 @@ pub struct PublicKey {
     pub strict_key_wrap_encoding: bool,
     #[serde(rename = "authenticatedEncryption")]
     pub authenticated_encryption: bool,
+    pub publish: bool,
     #[serde(rename = "createdAt")]
     pub created_at: UTCDateTime,
     #[serde(rename = "expiresAt")]

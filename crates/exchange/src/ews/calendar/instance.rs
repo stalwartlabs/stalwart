@@ -7,7 +7,7 @@
 use super::{Events, event_mime, render_event, utc};
 use crate::ews::{
     groupware::{
-        GroupwareKind, archived_send_state, change_id_of, item_files,
+        GroupwareKind, StoredState, change_id_of, item_files,
         items::{GroupwareRef, LoadedItem},
         write::Scheduling,
     },
@@ -20,7 +20,7 @@ use exchange_proto::{
     convert::{
         context::NoDirectory,
         ical::{
-            IndexedInstance, RecurrenceId, SendState, event_instance_at, event_original_start,
+            IndexedInstance, RecurrenceId, event_instance_at, event_original_start,
             event_override_ical, event_parts_to_message, is_event_override,
         },
     },
@@ -37,7 +37,7 @@ use exchange_proto::{
         token::ObjectKind,
     },
 };
-use groupware::calendar::{CalendarEvent, CalendarEventContent};
+use groupware::calendar::{CalendarEvent, CalendarEventContent, identity::EventOwnership};
 use jiff::Timestamp;
 use store::write::{Archive, ArchiveBytes};
 use trc::AddContext;
@@ -108,6 +108,15 @@ pub(crate) struct LoadedInstance {
     pub kind: CalendarItemType,
 }
 
+type VersionedEvent = (ICalendar, u64, StoredState);
+
+impl LoadedInstance {
+    pub fn with_ownership(mut self, ownership: Option<EventOwnership>) -> Self {
+        self.loaded.ownership = ownership;
+        self
+    }
+}
+
 impl Events {
     pub async fn load_instance(
         &self,
@@ -116,14 +125,14 @@ impl Events {
         instance: i64,
         fields: CalendarFieldSet,
     ) -> trc::Result<Result<LoadedInstance, ItemError>> {
-        self.prepare(server, fields).await?;
-        Ok(self
-            .load_ical(server, item)
-            .await?
-            .and_then(|(ical, change_id, send)| {
-                self.instance(&ical, item, change_id, send, instance, fields)
+        self.prepare(server, fields, [item]).await?;
+        Ok(self.load_owned(server, item).await?.and_then(
+            |((ical, change_id, state), ownership)| {
+                self.instance(&ical, item, change_id, state, instance, fields)
+                    .map(|loaded| loaded.with_ownership(ownership))
                     .ok_or(ItemError::NotFound)
-            }))
+            },
+        ))
     }
 
     pub async fn load_indexed(
@@ -133,28 +142,46 @@ impl Events {
         index: usize,
         fields: CalendarFieldSet,
     ) -> trc::Result<Result<LoadedInstance, ItemError>> {
-        self.prepare(server, fields).await?;
-        Ok(self
-            .load_ical(server, item)
-            .await?
-            .and_then(|(ical, change_id, send)| {
+        self.prepare(server, fields, [item]).await?;
+        Ok(self.load_owned(server, item).await?.and_then(
+            |((ical, change_id, state), ownership)| {
                 let instance = indexed_instance(&ical, index)?;
-                self.instance(&ical, item, change_id, send, instance, fields)
+                self.instance(&ical, item, change_id, state, instance, fields)
+                    .map(|loaded| loaded.with_ownership(ownership))
                     .ok_or(ItemError::NotFound)
-            }))
+            },
+        ))
     }
 
     pub(crate) async fn load_ical(
         &self,
         server: &Server,
         item: GroupwareRef,
-    ) -> trc::Result<Result<(ICalendar, u64, SendState), ItemError>> {
+    ) -> trc::Result<Result<VersionedEvent, ItemError>> {
+        Ok(self.load_owned(server, item).await?.map(|(event, _)| event))
+    }
+
+    async fn load_owned(
+        &self,
+        server: &Server,
+        item: GroupwareRef,
+    ) -> trc::Result<Result<(VersionedEvent, Option<EventOwnership>), ItemError>> {
         match self.read_event(server, item).await? {
-            Ok((archive, ical)) => Ok(Ok((
-                self.event_view(item.document_id).apply(ical),
-                change_id_of(archive.version),
-                archived_send_state(Collection::CalendarEvent, &archive)?,
-            ))),
+            Ok((archive, content)) => {
+                let Some((ical, ownership)) = self
+                    .event_reader(item.document_id)
+                    .read(&content)
+                    .caused_by(trc::location!())?
+                else {
+                    return Ok(Err(ItemError::NotFound));
+                };
+                let event = (
+                    ical,
+                    change_id_of(archive.version),
+                    StoredState::of(Collection::CalendarEvent, &archive)?,
+                );
+                Ok(Ok((event, ownership)))
+            }
             Err(err) => Ok(Err(err)),
         }
     }
@@ -165,11 +192,14 @@ impl Events {
         item: GroupwareRef,
     ) -> trc::Result<Result<(ICalendar, Scheduling), ItemError>> {
         match self.read_event(server, item).await? {
-            Ok((archive, ical)) => {
+            Ok((archive, content)) => {
                 let event = archive
                     .unarchive::<CalendarEvent>()
                     .caused_by(trc::location!())?;
-                Ok(Ok((ical, Scheduling::of(event))))
+                let content = content
+                    .deserialize::<CalendarEventContent>()
+                    .caused_by(trc::location!())?;
+                Ok(Ok((content.into_unfiltered().event, Scheduling::of(event))))
             }
             Err(err) => Ok(Err(err)),
         }
@@ -179,7 +209,7 @@ impl Events {
         &self,
         server: &Server,
         item: GroupwareRef,
-    ) -> trc::Result<Result<(Archive<ArchiveBytes>, ICalendar), ItemError>> {
+    ) -> trc::Result<Result<(Archive<ArchiveBytes>, Archive<ArchiveBytes>), ItemError>> {
         let (archive, content) = server
             .archive_and_field(
                 self.account_id,
@@ -192,12 +222,7 @@ impl Events {
         let (Some(archive), Some(content)) = (archive, content) else {
             return Ok(Err(ItemError::NotFound));
         };
-        let ical = content
-            .deserialize::<CalendarEventContent>()
-            .caused_by(trc::location!())?
-            .data
-            .event;
-        Ok(Ok((archive, ical)))
+        Ok(Ok((archive, content)))
     }
 
     pub fn instance(
@@ -205,7 +230,7 @@ impl Events {
         ical: &ICalendar,
         item: GroupwareRef,
         change_id: u64,
-        send: SendState,
+        state: StoredState,
         instance: i64,
         fields: CalendarFieldSet,
     ) -> Option<LoadedInstance> {
@@ -214,7 +239,7 @@ impl Events {
             ical,
             Some(id),
             fields.event_parts(),
-            send,
+            state.send,
             &NoDirectory,
             &self.options(),
         )
@@ -223,7 +248,9 @@ impl Events {
             loaded: LoadedItem {
                 item,
                 change_id,
+                size: state.size,
                 content: Some(content),
+                ownership: None,
                 occurrences: None,
                 mime: fields
                     .has(CalendarFieldSet::MIME_CONTENT)
@@ -278,7 +305,16 @@ impl Events {
             item.item.parent_folder_id = Some(self.parent_id(&loaded.loaded));
         }
         if fields.has(CalendarFieldSet::EFFECTIVE_RIGHTS) {
-            item.item.effective_rights = Some(self.effective_rights(&loaded.loaded));
+            item.item.effective_rights = Some(self.occurrence_rights(&loaded.loaded));
+        }
+        if fields.has(CalendarFieldSet::SIZE) {
+            item.item.size = self.stored_size(&loaded.loaded);
+        }
+        if fields.has(CalendarFieldSet::CREATED) {
+            item.item.date_time_created = self.created_time(&loaded.loaded);
+        }
+        if fields.has(CalendarFieldSet::LAST_MODIFIED) {
+            item.item.last_modified_time = self.modified_time(&loaded.loaded);
         }
         Item::CalendarItem(Box::new(item))
     }

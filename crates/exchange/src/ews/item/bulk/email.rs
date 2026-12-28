@@ -136,13 +136,11 @@ pub(super) async fn update_email(
     server: &Server,
     ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    ids: &EmailIds,
     id: &ItemId<'_>,
     mailbox_id: u32,
     record: &EmailRecord<'_>,
 ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
-    let account_id = ids.account_id();
-    let cache = server.get_cached_messages(account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let item = match ids.resolve_item_id(ctx, &cache, id) {
         Ok(item) => MailItem {
             mailbox_id,
@@ -163,25 +161,27 @@ pub(super) async fn update_email(
     if record.raw.len() > server.core.email.mail_max_size {
         return Ok(Err(ItemError::TooLarge));
     }
-    if stored_blob_hash(server, account_id, item.document_id).await?
+    if stored_blob_hash(server, ids.account_id(), item.document_id).await?
         == Some(BlobHash::generate(record.raw))
     {
-        update_state(server, caller, ids, item, record).await
+        update_state(server, ctx, caller, &ids, item, record).await
     } else {
-        replace(server, ctx, caller, ids, item, record).await
+        replace(server, ctx, caller, &ids, item, record).await
     }
 }
 
 async fn update_state(
     server: &Server,
+    ctx: &EwsContext,
     caller: EwsCaller<'_>,
     ids: &EmailIds,
     item: MailItem,
     record: &EmailRecord<'_>,
 ) -> trc::Result<Result<ItemId<'static>, ItemError>> {
     let account_id = ids.account_id();
+    let identity = ids.placement(item);
     let limits = &server.core.email.limits;
-    let committed = commit_edits(server, caller, account_id, &[item], |round, item| {
+    let committed = commit_edits(server, ctx, caller, &[item], |round, item| {
         if let Err(err) = round.claim(item.document_id) {
             return Ok(Err(err));
         }
@@ -210,21 +210,29 @@ async fn update_state(
         None => None,
     };
     let carried = &record.carried;
-    let object_change = match write_object(server, caller, account_id, item, None, |object| {
-        if object.properties == *carried {
-            false
-        } else {
-            object.properties.clone_from(carried);
-            true
-        }
-    })
+    let object_change = match write_object(
+        server,
+        caller,
+        account_id,
+        identity,
+        keywords_change,
+        |object| {
+            if object.properties == *carried {
+                false
+            } else {
+                object.properties.clone_from(carried);
+                true
+            }
+        },
+    )
     .await?
     {
         Ok(change) => change,
         Err(err) => return Ok(Err(err)),
     };
-    Ok(Ok(ids.item_id(
-        item,
+    Ok(Ok(ids.identity_item_id(
+        identity.container,
+        identity.item,
         keywords_change.max(object_change).unwrap_or_default(),
     )))
 }
@@ -251,7 +259,7 @@ async fn replace(
         .iter()
         .filter(|keyword| keyword.id().is_err())
         .cloned()
-        .collect::<SmallVec<[Keyword; 4]>>();
+        .collect::<SmallVec<Keyword, 4>>();
     let wanted = record.system_bits() & !SERVER_SET_KEYWORDS;
     let count = wanted.count_ones() as usize + extra.len();
     for _ in 0..MAX_ATTEMPTS {

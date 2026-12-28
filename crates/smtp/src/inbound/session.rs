@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{auth::SaslToken, data::MessageOrigin};
+use super::{FilterResponse, auth::SaslToken, data::MessageOrigin};
 use crate::core::{DataFailure, Session, State};
 use common::{
     config::server::ServerProtocol,
@@ -31,6 +31,8 @@ const MAX_BATCHED_RESPONSE: usize = 4096;
 const MIN_DATA_BUFFER: usize = 1024;
 pub(crate) const INSUFFICIENT_STORAGE: &[u8] =
     b"452 4.3.1 Insufficient system storage, try again later.\r\n";
+const MESSAGE_TOO_BIG: &[u8] = b"552 5.3.4 Message too big for system.\r\n";
+const INVALID_CHUNK: &[u8] = b"501 5.5.2 Syntax error, expected: BDAT chunk-size [LAST]\r\n";
 
 impl<T: SessionStream> Session<T> {
     pub async fn ingest(&mut self, bytes: &[u8]) -> Result<bool, ()> {
@@ -74,6 +76,14 @@ impl<T: SessionStream> Session<T> {
                                 self.assert_session_access().await?;
                                 if let Some(response) = self.can_send_data().await {
                                     self.write(response).await?;
+                                } else if let Some(response) = self.bdat_required() {
+                                    trc::event!(
+                                        Smtp(SmtpEvent::InvalidCommand),
+                                        SpanId = self.data.session_id,
+                                        Details = "DATA used in a BDAT or BINARYMIME transaction",
+                                    );
+
+                                    self.write(response).await?;
                                 } else {
                                     self.write(b"354 Start mail input; end with <CRLF>.<CRLF>\r\n")
                                         .await?;
@@ -94,10 +104,22 @@ impl<T: SessionStream> Session<T> {
                                     State::SkipData(
                                         DummyDataReceiver::new_bdat(chunk_size),
                                         response,
-                                        DataFailure::Chunk,
+                                        DataFailure::Chunk { is_last },
+                                    )
+                                } else if !self.has_chunks() && !self.is_chunking_enabled().await {
+                                    trc::event!(
+                                        Smtp(SmtpEvent::CommandNotImplemented),
+                                        SpanId = self.data.session_id,
+                                        Details = "CHUNKING extension is disabled",
+                                    );
+
+                                    State::SkipData(
+                                        DummyDataReceiver::new_bdat(chunk_size),
+                                        b"501 5.5.4 CHUNKING extension has been disabled.\r\n",
+                                        DataFailure::Chunk { is_last },
                                     )
                                 } else if chunk_size.saturating_add(self.data.message.len())
-                                    < self.params.max_message_size
+                                    <= self.params.max_message_size
                                 {
                                     if self.data.message_memory.is_none() {
                                         self.data.message_memory = Some(
@@ -116,12 +138,12 @@ impl<T: SessionStream> Session<T> {
                                         Size = chunk_size.saturating_add(self.data.message.len()),
                                         Limit = self.params.max_message_size,
                                     );
-                                    self.reset();
+                                    self.fail_chunk();
 
                                     State::SkipData(
                                         DummyDataReceiver::new_bdat(chunk_size),
-                                        b"552 5.3.4 Message too big for system.\r\n",
-                                        DataFailure::Chunk,
+                                        MESSAGE_TOO_BIG,
+                                        DataFailure::Chunk { is_last },
                                     )
                                 };
                                 continue 'outer;
@@ -357,6 +379,22 @@ impl<T: SessionStream> Session<T> {
                                     .await?;
                                 }
                             }
+                            Error::InvalidChunk { chunk_size } => {
+                                trc::event!(
+                                    Smtp(SmtpEvent::SyntaxError),
+                                    SpanId = self.data.session_id,
+                                    Details = "BDAT chunk-size [LAST]",
+                                    Size = chunk_size,
+                                );
+
+                                self.fail_chunk();
+                                state = State::SkipData(
+                                    DummyDataReceiver::new_bdat(chunk_size.unwrap_or(0)),
+                                    INVALID_CHUNK,
+                                    DataFailure::Chunk { is_last: false },
+                                );
+                                continue 'outer;
+                            }
                             Error::InvalidParameter { param } => {
                                 trc::event!(
                                     Smtp(SmtpEvent::InvalidParameter),
@@ -391,39 +429,44 @@ impl<T: SessionStream> Session<T> {
                     }
                 },
                 State::Data(receiver) => {
-                    if self.data.message.len() + bytes.len() < self.params.max_message_size {
-                        if !self.grow_message_buffer(iter.len()) {
-                            state = State::SkipData(
-                                DummyDataReceiver::new_data(receiver),
-                                INSUFFICIENT_STORAGE,
-                                DataFailure::Transaction,
-                            );
-                        } else if receiver.ingest(&mut iter, &mut self.data.message) {
-                            let message = self.queue_message(MessageOrigin::Client).await;
-                            if !message.is_empty() {
-                                self.write_data_responses(message.as_ref()).await?;
-                                self.reset();
-                                state = State::default();
-                            } else {
-                                // Disconnect requested
-                                return Err(());
-                            }
-                        } else {
-                            break 'outer;
-                        }
-                    } else {
+                    if !self.grow_message_buffer(iter.len()) {
+                        state = State::SkipData(
+                            DummyDataReceiver::new_data(receiver),
+                            INSUFFICIENT_STORAGE,
+                            DataFailure::Transaction,
+                        );
+                        continue 'outer;
+                    }
+
+                    let completed = receiver.ingest(&mut iter, &mut self.data.message);
+                    let size = self.data.message.len()
+                        - usize::from(!completed && receiver.has_pending_cr());
+                    if size > self.params.max_message_size {
                         trc::event!(
                             Smtp(SmtpEvent::MessageTooLarge),
                             SpanId = self.data.session_id,
-                            Size = self.data.message.len() + bytes.len(),
+                            Size = size,
                             Limit = self.params.max_message_size,
                         );
 
-                        state = State::SkipData(
-                            DummyDataReceiver::new_data(receiver),
-                            b"552 5.3.4 Message too big for system.\r\n",
-                            DataFailure::Transaction,
-                        );
+                        if completed {
+                            self.write_data_responses(MESSAGE_TOO_BIG).await?;
+                            self.reset();
+                            state = State::default();
+                        } else {
+                            self.data.message = Vec::new();
+                            self.data.message_memory = None;
+                            state = State::SkipData(
+                                DummyDataReceiver::new_data(receiver),
+                                MESSAGE_TOO_BIG,
+                                DataFailure::Transaction,
+                            );
+                        }
+                    } else if completed {
+                        self.finish_message().await?;
+                        state = State::default();
+                    } else {
+                        break 'outer;
                     }
                 }
                 State::Bdat {
@@ -432,11 +475,12 @@ impl<T: SessionStream> Session<T> {
                 } => {
                     if !self.grow_message_buffer(iter.len().min(*bytes_left)) {
                         let bytes_left = *bytes_left;
-                        self.reset();
+                        let is_last = receiver.is_last;
+                        self.fail_chunk();
                         state = State::SkipData(
                             DummyDataReceiver::new_bdat(bytes_left),
                             INSUFFICIENT_STORAGE,
-                            DataFailure::Chunk,
+                            DataFailure::Chunk { is_last },
                         );
                         continue 'outer;
                     }
@@ -445,14 +489,7 @@ impl<T: SessionStream> Session<T> {
                     *bytes_left = bytes_left.saturating_sub(available - iter.len());
                     if completed {
                         if receiver.is_last {
-                            let message = self.queue_message(MessageOrigin::Client).await;
-                            if !message.is_empty() {
-                                self.write_data_responses(message.as_ref()).await?;
-                                self.reset();
-                            } else {
-                                // Disconnect requested
-                                return Err(());
-                            }
+                            self.finish_message().await?;
                         } else {
                             self.write(b"250 2.6.0 Chunk accepted.\r\n").await?;
                         }
@@ -491,10 +528,14 @@ impl<T: SessionStream> Session<T> {
                 State::SkipData(receiver, response, failure) => {
                     if receiver.ingest(&mut iter) {
                         match failure {
-                            DataFailure::Chunk => {
+                            DataFailure::Chunk { is_last } => {
                                 self.data.message = Vec::with_capacity(0);
                                 self.data.message_memory = None;
-                                self.write(response).await?;
+                                if *is_last {
+                                    self.write_data_responses(response).await?;
+                                } else {
+                                    self.write(response).await?;
+                                }
                             }
                             DataFailure::Transaction => {
                                 self.write_data_responses(response).await?;
@@ -525,6 +566,21 @@ impl<T: SessionStream> Session<T> {
         self.state = state;
 
         Ok(true)
+    }
+
+    fn bdat_required(&self) -> Option<&'static [u8]> {
+        if self.has_chunks() {
+            Some(b"503 5.5.1 DATA is not allowed after BDAT.\r\n")
+        } else if self
+            .data
+            .mail_from
+            .as_ref()
+            .is_some_and(|mail_from| mail_from.flags & MAIL_BODY_BINARYMIME != 0)
+        {
+            Some(b"503 5.5.1 BINARYMIME messages require BDAT.\r\n")
+        } else {
+            None
+        }
     }
 
     fn grow_message_buffer(&mut self, incoming: usize) -> bool {
@@ -563,6 +619,25 @@ impl<T: SessionStream> Session<T> {
         true
     }
 
+    async fn finish_message(&mut self) -> Result<(), ()> {
+        let response = self.queue_message(MessageOrigin::Client).await;
+        if !response.reply.is_empty() {
+            self.write_data_responses(&response.reply).await?;
+        }
+        if response.disconnect {
+            return Err(());
+        }
+        self.reset();
+        Ok(())
+    }
+
+    pub async fn write_filter_response(&mut self, response: FilterResponse) -> Result<(), ()> {
+        if !response.message.is_empty() {
+            self.write(response.message.as_bytes()).await?;
+        }
+        if response.disconnect { Err(()) } else { Ok(()) }
+    }
+
     async fn write_data_responses(&mut self, response: &[u8]) -> Result<(), ()> {
         let count = if self.instance.protocol == ServerProtocol::Smtp {
             1
@@ -589,6 +664,10 @@ impl<T: SessionStream> Session<T> {
 }
 
 impl<T: AsyncWrite + AsyncRead + Unpin> Session<T> {
+    pub fn has_chunks(&self) -> bool {
+        self.data.message_memory.is_some()
+    }
+
     pub fn reset(&mut self) {
         self.data.mail_from = None;
         self.data.spf_mail_from = None;
@@ -600,6 +679,12 @@ impl<T: AsyncWrite + AsyncRead + Unpin> Session<T> {
         self.data.delivery_by = 0;
         self.data.future_release = 0;
         self.data.rcpt_oks = 0;
+    }
+
+    fn fail_chunk(&mut self) {
+        let rcpt_oks = self.data.rcpt_oks;
+        self.reset();
+        self.data.rcpt_oks = rcpt_oks;
     }
 
     pub fn reset_tls(&mut self) {

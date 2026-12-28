@@ -25,7 +25,8 @@ pub fn fn_has_zwsp<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'x> {
         Variable::String(s) => s.chars().any(|c| c.is_zwsp()),
         Variable::Array(a) => a.iter().any(|v| match v {
             Variable::String(s) => s.chars().any(|c| c.is_zwsp()),
-            _ => true,
+            Variable::Array(_) => true,
+            Variable::Integer(_) | Variable::Float(_) => false,
         }),
         Variable::Integer(_) | Variable::Float(_) => false,
     }
@@ -37,7 +38,8 @@ pub fn fn_has_obscured<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<'x> 
         Variable::String(s) => s.chars().any(|c| c.is_obscured()),
         Variable::Array(a) => a.iter().any(|v| match v {
             Variable::String(s) => s.chars().any(|c| c.is_obscured()),
-            _ => true,
+            Variable::Array(_) => true,
+            Variable::Integer(_) | Variable::Float(_) => false,
         }),
         Variable::Integer(_) | Variable::Float(_) => false,
     }
@@ -90,3 +92,8 @@ pub fn fn_is_mixed_charset<'x>(_: &Context<'x>, v: &[Variable<'x>]) -> Variable<
     }
     .into()
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/common/src/scripts/functions/unicode/tests.rs"]
+mod tests;

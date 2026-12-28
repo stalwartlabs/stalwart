@@ -8,23 +8,19 @@ use crate::{
     common::{IanaParse, IanaType, jsprop::converted::ConvertedQuery},
     jscontact::{
         Context, Feature, JSContactId, JSContactProperty, JSContactValue,
-        export::{State, props::convert_value},
+        export::{State, props::JSContactValueExt},
     },
     vcard::{
-        VCard, VCardEntry, VCardParameter, VCardParameterName, VCardParameterValue, VCardProperty,
-        VCardType, VCardValueType, ValueType,
+        VCard, VCardEntry, VCardParameter, VCardProperty, VCardType, VCardValueType, ValueType,
     },
 };
 use jmap_tools::{Element, JsonPointer, Key, Property, Value};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::{borrow::Cow, mem, str::FromStr};
 
 impl<I: JSContactId> JSContactProperty<I> {
-    fn is_tz_geo(&self) -> bool {
-        matches!(
-            self,
-            JSContactProperty::TimeZone | JSContactProperty::Coordinates
-        )
+    fn is_label(&self) -> bool {
+        matches!(self, JSContactProperty::Label)
     }
 }
 
@@ -34,115 +30,28 @@ where
     B: JSContactId,
 {
     pub(super) fn insert_vcard(&mut self, path: &[JSContactProperty<I>], mut entry: VCardEntry) {
-        if self.converted_props_count < self.converted_props.len() {
-            // Obtain propId
-            let mut prop_id =
-                if matches!(entry.name, VCardProperty::Member | VCardProperty::Related) {
-                    entry.values.first().and_then(|v| v.as_text())
-                } else {
-                    entry.prop_id()
-                };
-
-            // Try mapping X-ABLabel
-            if let Some(prop_id_) = prop_id {
-                let mut remove_pos = None;
-                for (param_pos, param) in entry.params.iter().enumerate() {
-                    if let (VCardParameterName::Label, VCardParameterValue::Text(label)) =
-                        (&param.name, &param.value)
-                    {
-                        if self.has_converted(
-                            path[0].clone(),
-                            &Key::Borrowed(prop_id_),
-                            JSContactProperty::Label,
-                        ) {
-                            self.insert_vcard(
-                                &[path[0].clone(), JSContactProperty::Label],
-                                VCardEntry::new(VCardProperty::Other("X-ABLabel".into()))
-                                    .with_value(label.to_string()),
-                            );
-                            remove_pos = Some(param_pos);
-                        }
-                        break;
-                    }
-                }
-
-                if let Some(pos) = remove_pos {
-                    entry.params.swap_remove(pos);
-                    prop_id =
-                        if matches!(entry.name, VCardProperty::Member | VCardProperty::Related) {
-                            entry.values.first().and_then(|v| v.as_text())
-                        } else {
-                            entry.prop_id()
-                        };
-                }
-            }
-
-            let skip_tz_geo = matches!(entry.name, VCardProperty::Adr);
-            let mut matched_once = false;
-            let may_match = path
-                .first()
-                .is_none_or(|head| self.converted_heads.contains_key(head));
-
-            if may_match {
-                let candidates = self.converted_lookup.candidates(
-                    &self.converted_props,
-                    Some(&JSContactProperty::Localizations),
-                    ConvertedQuery {
-                        language: self.language.as_deref(),
-                        path,
-                        id: prop_id,
-                        excluded: skip_tz_geo.then_some(JSContactProperty::is_tz_geo),
-                    },
-                );
-                'outer: for (keys, value) in
-                    self.converted_props.get_mut(candidates).unwrap_or_default()
-                {
-                    let is_localized_key = keys.first().is_some_and(|k| {
-                        matches!(k, Key::Property(JSContactProperty::Localizations))
-                    });
-
-                    if let Some(lang) = &self.language {
-                        if !is_localized_key || keys.get(1).is_none_or(|k| *k != lang.as_str()) {
-                            continue;
-                        }
-                    } else if is_localized_key {
-                        continue;
-                    }
-                    if matches!(value, Value::Null) {
-                        continue;
-                    }
-
-                    for (pos, item) in path.iter().enumerate() {
-                        if !keys
-                            .iter()
-                            .any(|k| matches!(k, Key::Property(p) if p == item))
-                        {
-                            if pos == 0 && matched_once {
-                                break 'outer;
-                            } else {
-                                continue 'outer;
-                            }
-                        } else {
-                            matched_once = true;
-                        }
-                    }
-
-                    if prop_id
-                        .map(Key::Borrowed)
-                        .is_none_or(|prop_id| keys.iter().any(|k| k == &prop_id))
-                        && (!skip_tz_geo
-                            || !keys
-                                .iter()
-                                .any(|k| matches!(k, Key::Property(p) if p.is_tz_geo())))
-                    {
-                        entry.import_converted_properties(mem::take(value), &mut self.output);
-                        self.converted_props_count += 1;
-                        break;
-                    }
-                }
-            }
+        let id = if matches!(entry.name, VCardProperty::Member | VCardProperty::Related) {
+            entry.values.first().and_then(|value| value.as_text())
+        } else {
+            entry.prop_id()
+        };
+        if let Some(converted) = self.take_converted(path, id) {
+            entry.import_converted_properties(converted, &mut self.output);
         }
+        self.push_entry(entry);
+    }
 
+    pub(super) fn insert_member(&mut self, position: usize, mut entry: VCardEntry) {
+        if let Some((_, value)) = self.converted_props.get_mut(position)
+            && !matches!(value, Value::Null)
+        {
+            entry.import_converted_properties(mem::take(value), &mut self.output);
+            self.converted_props_count += 1;
+        }
+        self.push_entry(entry);
+    }
+
+    pub(super) fn push_entry(&mut self, mut entry: VCardEntry) {
         if let Some(lang) = &self.language {
             if !self.output.take(lang.len()) {
                 return;
@@ -153,16 +62,122 @@ where
         self.vcard.entries.push(entry);
     }
 
-    pub(super) fn has_converted(
+    fn take_converted(
+        &mut self,
+        path: &[JSContactProperty<I>],
+        id: Option<&str>,
+    ) -> Option<Value<'x, JSContactProperty<I>, JSContactValue<I, B>>> {
+        if self.converted_props_count >= self.converted_props.len()
+            || path
+                .first()
+                .is_some_and(|head| !self.converted_heads.contains_key(head))
+        {
+            return None;
+        }
+
+        let query = ConvertedQuery {
+            language: self.language.as_deref(),
+            path,
+            id,
+            id_position: match path.first() {
+                Some(JSContactProperty::SpeakToAs) => 2,
+                _ => 1,
+            },
+            excluded: Some(JSContactProperty::is_label),
+        };
+        let candidates = self.converted_lookup.candidates(
+            &self.converted_props,
+            Some(&JSContactProperty::Localizations),
+            &query,
+        );
+        let mut matched_once = false;
+        for (keys, value) in self.converted_props.get_mut(candidates).unwrap_or_default() {
+            let is_localized_key = keys
+                .first()
+                .is_some_and(|k| matches!(k, Key::Property(JSContactProperty::Localizations)));
+
+            if let Some(lang) = &self.language {
+                if !is_localized_key || keys.get(1).is_none_or(|k| *k != lang.as_str()) {
+                    continue;
+                }
+            } else if is_localized_key {
+                continue;
+            }
+            if matches!(value, Value::Null) {
+                continue;
+            }
+
+            if !query.has_head(keys) {
+                if matched_once {
+                    break;
+                }
+                continue;
+            }
+            matched_once = true;
+
+            if query.matches(keys) {
+                self.converted_props_count += 1;
+                return Some(mem::take(value));
+            }
+        }
+        None
+    }
+
+    pub(super) fn insert_unknown_member(
+        &mut self,
+        collection: &JSContactProperty<I>,
+        id: &Key<'_, JSContactProperty<I>>,
+        member: &Key<'_, JSContactProperty<I>>,
+        value: Value<'x, JSContactProperty<I>, JSContactValue<I, B>>,
+    ) {
+        let value = match (member, value) {
+            (Key::Property(JSContactProperty::Label), Value::Str(label)) => {
+                match self.insert_label(collection, id, label.into_owned()) {
+                    Ok(()) => return,
+                    Err(label) => Value::Str(label.into()),
+                }
+            }
+            (_, value) => value,
+        };
+        self.insert_jsprop(
+            &[
+                collection.to_string().as_ref(),
+                id.to_string().as_ref(),
+                member.to_string().as_ref(),
+            ],
+            value,
+        );
+    }
+
+    pub(super) fn insert_label(
+        &mut self,
+        collection: &JSContactProperty<I>,
+        id: &Key<'_, JSContactProperty<I>>,
+        label: String,
+    ) -> Result<(), String> {
+        let Some(position) = self
+            .converted_position(collection.clone(), id, JSContactProperty::Label)
+            .filter(|_| self.language.is_none())
+        else {
+            return Err(label);
+        };
+        self.insert_member(
+            position,
+            VCardEntry::new(VCardProperty::Other("X-ABLabel".into())).with_value(label),
+        );
+        Ok(())
+    }
+
+    pub(super) fn converted_position(
         &self,
         head: JSContactProperty<I>,
         id: &Key<'_, JSContactProperty<I>>,
         property: JSContactProperty<I>,
-    ) -> bool {
+    ) -> Option<usize> {
         let path = [Key::Property(head), id.clone(), Key::Property(property)];
         self.converted_props
             .binary_search_by(|(keys, _)| keys.as_slice().cmp(path.as_slice()))
-            .is_ok()
+            .ok()
     }
 
     pub(super) fn convert_types(
@@ -237,21 +252,11 @@ where
         if !self.output.take(path_len) {
             return;
         }
-        let path = if let Some(lang) = &self.language {
-            JsonPointer::<JSContactProperty<I>>::encode([
-                JSContactProperty::Localizations::<I>.to_string().as_ref(),
-                lang.as_str(),
-                JsonPointer::<JSContactProperty<I>>::encode(path).as_str(),
-            ])
-        } else {
-            JsonPointer::<JSContactProperty<I>>::encode(path)
-        };
-
-        self.vcard.entries.push(
-            VCardEntry::new(VCardProperty::Jsprop)
-                .with_param(VCardParameter::jsptr(path))
-                .with_value(serde_json::to_string(&value).unwrap_or_default()),
-        );
+        let pointer = JsonPointer::<JSContactProperty<I>>::encode(path);
+        match self.language.clone() {
+            Some(language) => self.insert_localized_jsprop(language, pointer, value),
+            None => self.vcard.entries.push(VCardEntry::jsprop(pointer, &value)),
+        }
     }
 
     pub(super) fn import_properties(
@@ -277,24 +282,32 @@ where
             let Some(params) = prop.next() else {
                 continue;
             };
-            let Some(value_type) = prop
-                .next()
-                .and_then(|v| v.into_string())
-                .map(|v| VCardValueType::parse(v.as_bytes()))
-            else {
+            let Some(value_type) = prop.next().and_then(|v| v.into_string()).map(|v| {
+                match VCardValueType::parse(v.as_bytes()) {
+                    Some(v) => (name.jcard_type() != Some(v)).then_some(IanaType::Iana(v)),
+                    None if v.eq_ignore_ascii_case("unknown") => None,
+                    None => Some(IanaType::Other(v.to_ascii_uppercase())),
+                }
+            }) else {
                 continue;
             };
 
-            let (default_type, _) = name.default_types();
-            let convert_type = value_type.map(ValueType::Vcard).unwrap_or(default_type);
+            let convert_type = match &value_type {
+                Some(IanaType::Iana(value_type)) => ValueType::Vcard(*value_type),
+                Some(IanaType::Other(_)) => ValueType::Vcard(VCardValueType::Text),
+                None => name.default_types().0,
+            };
 
             let Some(values) = prop.next().and_then(|v| match v {
                 Value::Array(arr) => Some(
                     arr.into_iter()
-                        .filter_map(|v| convert_value(v, &convert_type).ok())
-                        .collect::<SmallVec<_>>(),
+                        .filter_map(|v| v.into_vcard_value(&convert_type).ok())
+                        .collect::<SmallVec<_, 1>>(),
                 ),
-                v => convert_value(v, &convert_type).ok().map(|v| smallvec![v]),
+                v => v
+                    .into_vcard_value(&convert_type)
+                    .ok()
+                    .map(|v| SmallVec::from([v])),
             }) else {
                 continue;
             };
@@ -302,12 +315,8 @@ where
             let mut entry = VCardEntry::new(name);
             entry.import_jcard_params(params, &mut self.output);
             entry.values = values;
-            if convert_type != default_type
-                && let Some(value_type) = value_type
-            {
-                entry.params.push(VCardParameter::value(
-                    IanaType::<VCardValueType, String>::Iana(value_type),
-                ));
+            if let Some(value_type) = value_type {
+                entry.params.push(VCardParameter::value(value_type));
             }
             self.vcard.entries.push(entry);
         }
@@ -315,6 +324,17 @@ where
 
     pub(super) fn into_vcard(self) -> VCard {
         self.vcard
+    }
+}
+
+impl VCardEntry {
+    pub(super) fn jsprop<I: JSContactId, B: JSContactId>(
+        pointer: String,
+        value: &Value<'_, JSContactProperty<I>, JSContactValue<I, B>>,
+    ) -> Self {
+        VCardEntry::new(VCardProperty::Jsprop)
+            .with_param(VCardParameter::jsptr(pointer))
+            .with_value(serde_json::to_string(value).unwrap_or_default())
     }
 }
 

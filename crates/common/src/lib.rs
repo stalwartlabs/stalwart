@@ -433,6 +433,7 @@ impl Ipc {
 pub struct TlsConnectors {
     pub pki_verify: TlsConnector,
     pub dummy_verify: TlsConnector,
+    pub dane_verify: TlsConnector,
 }
 
 pub struct NameWrapper(pub String);
@@ -575,6 +576,7 @@ pub enum GroupwareResourceMetadata {
         preferences: ArenaRef,
         etag: u32,
         metadata: MetadataKinds,
+        components: CalendarComponents,
     },
     CalendarEvent {
         names: ArenaRef,
@@ -610,6 +612,17 @@ pub enum GroupwareResourceMetadata {
         etag: u32,
         flags: u16,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CalendarComponents {
+    #[default]
+    Other,
+    Any,
+    Events,
+    Tasks,
+    EventsAndTasks,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -6,21 +6,23 @@
 
 use crate::{
     object::{
-        AnyId, JmapObject, JmapObjectId, JmapRight, JmapSharedObject, MaybeReference,
-        metadata::{MetadataFilter, MetadataProperty, MetadataRoot, property_names},
+        AnyId, JmapObject, JmapObjectId, JmapRight, JmapSharedObject,
+        metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
         parse_ref,
+        pointer::PointerProperty,
     },
-    request::{
-        MaybeInvalid,
-        deserialize::{CowStr, DeserializeArguments},
-    },
+    request::{MaybeInvalid, deserialize::DeserializeArguments},
     types::date::UTCDate,
 };
-use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, PointerDepth, Property};
+use jmap_tools::{Element, JsonPointer, Key, PointerDepth, Property};
 use serde::{Serialize, Serializer};
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+    str::FromStr,
+};
 use types::{acl::Acl, blob::BlobId, id::Id, text::Text};
-use utils::glob::GlobPattern;
+use utils::{glob::GlobPattern, text::CowStr};
 
 #[derive(Debug, Clone, Default)]
 pub struct FileNode;
@@ -87,89 +89,54 @@ pub enum FileNodeRole {
 pub enum FileNodeValue {
     Id(Id),
     Date(UTCDate),
-    BlobId(BlobId),
+    BlobId(Box<BlobId>),
     IdReference(String),
 }
 
-impl Property for FileNodeProperty {
-    fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        Self::try_parse_nested(key, value, PointerDepth::default())
-    }
+const _: () = assert!(size_of::<FileNodeValue>() <= 24);
 
-    fn try_parse_nested(
-        key: Option<&Key<'_, Self>>,
-        value: &str,
-        depth: PointerDepth,
-    ) -> Option<Self> {
-        match key {
-            Some(Key::Property(key)) => match key.patch_or_prop() {
-                FileNodeProperty::ShareWith => {
-                    Id::from_str(value).ok().map(FileNodeProperty::IdValue)
-                }
-                _ => FileNodeProperty::parse_nested_name(value),
-            },
-            Some(_) => FileNodeProperty::parse_nested_name(value),
-            None => FileNodeProperty::parse(value, Some(depth)),
-        }
+property_names!(FileNodeProperty {
+    "id" => Id,
+    "parentId" => ParentId,
+    "blobId" => BlobId,
+    "size" => Size,
+    "name" => Name,
+    "@type" => Type,
+    "mediaType" => MediaType,
+    "target" => Target,
+    "created" => Created,
+    "modified" => Modified,
+    "accessed" => Accessed,
+    "changed" => Changed,
+    "executable" => Executable,
+    "role" => Role,
+    "myRights" => MyRights,
+    "shareWith" => ShareWith,
+    "isSubscribed" => IsSubscribed,
+    "metadata" => Metadata,
+    "privateMetadata" => PrivateMetadata,
+    rights FileNodeRight {
+        "mayRead" => MayRead,
+        "mayAddChildren" => MayAddChildren,
+        "mayRename" => MayRename,
+        "mayDelete" => MayDelete,
+        "mayModifyContent" => MayModifyContent,
+        "mayShare" => MayShare,
+        "maySetMetadata" => MaySetMetadata,
     }
+    dynamic {
+        IdValue(id) => Text::Id(*id),
+        Pointer(pointer) => Text::Display(pointer),
+    }
+});
 
-    fn is_opaque(&self) -> bool {
-        self.metadata_root().is_some()
-    }
+shared_property!(FileNodeProperty, FileNodeRight);
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
-}
-
-impl FileNodeRight {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FileNodeRight::MayRead => "mayRead",
-            FileNodeRight::MayAddChildren => "mayAddChildren",
-            FileNodeRight::MayRename => "mayRename",
-            FileNodeRight::MayDelete => "mayDelete",
-            FileNodeRight::MayModifyContent => "mayModifyContent",
-            FileNodeRight::MayShare => "mayShare",
-            FileNodeRight::MaySetMetadata => "maySetMetadata",
-        }
-    }
-}
-
-impl FileNodeNodeType {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FileNodeNodeType::File => "File",
-            FileNodeNodeType::Directory => "Directory",
-            FileNodeNodeType::SymLink => "SymLink",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map!(value.as_bytes(), FileNodeNodeType,
-            b"File" => FileNodeNodeType::File,
-            b"Directory" => FileNodeNodeType::Directory,
-            b"SymLink" => FileNodeNodeType::SymLink,
-        )
-        .copied()
-    }
-}
+static_names!(FileNodeNodeType {
+    "File" => File,
+    "Directory" => Directory,
+    "SymLink" => SymLink,
+});
 
 impl FromStr for FileNodeNodeType {
     type Err = ();
@@ -180,7 +147,7 @@ impl FromStr for FileNodeNodeType {
 }
 
 impl Display for FileNodeNodeType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -191,36 +158,17 @@ impl Serialize for FileNodeNodeType {
     }
 }
 
-impl FileNodeRole {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            FileNodeRole::Root => "root",
-            FileNodeRole::Home => "home",
-            FileNodeRole::Temp => "temp",
-            FileNodeRole::Trash => "trash",
-            FileNodeRole::Documents => "documents",
-            FileNodeRole::Downloads => "downloads",
-            FileNodeRole::Music => "music",
-            FileNodeRole::Pictures => "pictures",
-            FileNodeRole::Videos => "videos",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map!(value.as_bytes(), FileNodeRole,
-            b"root" => FileNodeRole::Root,
-            b"home" => FileNodeRole::Home,
-            b"temp" => FileNodeRole::Temp,
-            b"trash" => FileNodeRole::Trash,
-            b"documents" => FileNodeRole::Documents,
-            b"downloads" => FileNodeRole::Downloads,
-            b"music" => FileNodeRole::Music,
-            b"pictures" => FileNodeRole::Pictures,
-            b"videos" => FileNodeRole::Videos,
-        )
-        .copied()
-    }
-}
+static_names!(FileNodeRole {
+    "root" => Root,
+    "home" => Home,
+    "temp" => Temp,
+    "trash" => Trash,
+    "documents" => Documents,
+    "downloads" => Downloads,
+    "music" => Music,
+    "pictures" => Pictures,
+    "videos" => Videos,
+});
 
 impl FromStr for FileNodeRole {
     type Err = ();
@@ -231,7 +179,7 @@ impl FromStr for FileNodeRole {
 }
 
 impl Display for FileNodeRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -242,16 +190,14 @@ impl Element for FileNodeValue {
     fn try_parse<P>(key: &Key<'_, Self::Property>, value: &str) -> Option<Self> {
         if let Key::Property(prop) = key {
             match prop.patch_or_prop() {
-                FileNodeProperty::Id | FileNodeProperty::ParentId => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(FileNodeValue::Id(v)),
-                    MaybeReference::Reference(v) => Some(FileNodeValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
-                FileNodeProperty::BlobId => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(FileNodeValue::BlobId(v)),
-                    MaybeReference::Reference(v) => Some(FileNodeValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
+                FileNodeProperty::Id | FileNodeProperty::ParentId => {
+                    parse_ref(value, FileNodeValue::Id, FileNodeValue::IdReference)
+                }
+                FileNodeProperty::BlobId => parse_ref(
+                    value,
+                    |id| FileNodeValue::BlobId(Box::new(id)),
+                    FileNodeValue::IdReference,
+                ),
                 FileNodeProperty::Created
                 | FileNodeProperty::Modified
                 | FileNodeProperty::Accessed
@@ -265,16 +211,7 @@ impl Element for FileNodeValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            FileNodeValue::Date(date) => date.serialize(serializer),
-            value => value.text().serialize(serializer),
-        }
-    }
+    value_text!(Date);
 }
 
 impl FileNodeValue {
@@ -284,113 +221,6 @@ impl FileNodeValue {
             FileNodeValue::Date(utcdate) => Text::Display(utcdate),
             FileNodeValue::BlobId(blob_id) => Text::Display(blob_id),
             FileNodeValue::IdReference(r) => Text::Reference(r),
-        }
-    }
-}
-
-impl FileNodeProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            FileNodeProperty::Id => "id",
-            FileNodeProperty::ParentId => "parentId",
-            FileNodeProperty::BlobId => "blobId",
-            FileNodeProperty::Size => "size",
-            FileNodeProperty::Name => "name",
-            FileNodeProperty::Type => "@type",
-            FileNodeProperty::MediaType => "mediaType",
-            FileNodeProperty::Target => "target",
-            FileNodeProperty::Created => "created",
-            FileNodeProperty::Modified => "modified",
-            FileNodeProperty::Accessed => "accessed",
-            FileNodeProperty::Changed => "changed",
-            FileNodeProperty::Executable => "executable",
-            FileNodeProperty::Role => "role",
-            FileNodeProperty::MyRights => "myRights",
-            FileNodeProperty::ShareWith => "shareWith",
-            FileNodeProperty::IsSubscribed => "isSubscribed",
-            FileNodeProperty::Metadata => "metadata",
-            FileNodeProperty::PrivateMetadata => "privateMetadata",
-            FileNodeProperty::Rights(file_right) => file_right.as_str(),
-            FileNodeProperty::Pointer(json_pointer) => return Text::Display(json_pointer),
-            FileNodeProperty::IdValue(id) => return Text::Id(*id),
-        })
-    }
-
-    fn has_dynamic_text(&self) -> bool {
-        matches!(
-            self,
-            FileNodeProperty::Pointer(_) | FileNodeProperty::IdValue(_)
-        )
-    }
-
-    property_names!(
-        FileNodeProperty,
-        "id" => FileNodeProperty::Id,
-        "parentId" => FileNodeProperty::ParentId,
-        "blobId" => FileNodeProperty::BlobId,
-        "size" => FileNodeProperty::Size,
-        "name" => FileNodeProperty::Name,
-        "@type" => FileNodeProperty::Type,
-        "mediaType" => FileNodeProperty::MediaType,
-        "target" => FileNodeProperty::Target,
-        "created" => FileNodeProperty::Created,
-        "modified" => FileNodeProperty::Modified,
-        "accessed" => FileNodeProperty::Accessed,
-        "changed" => FileNodeProperty::Changed,
-        "executable" => FileNodeProperty::Executable,
-        "role" => FileNodeProperty::Role,
-        "myRights" => FileNodeProperty::MyRights,
-        "shareWith" => FileNodeProperty::ShareWith,
-        "isSubscribed" => FileNodeProperty::IsSubscribed,
-        "mayRead" => FileNodeProperty::Rights(FileNodeRight::MayRead),
-        "mayAddChildren" => FileNodeProperty::Rights(FileNodeRight::MayAddChildren),
-        "mayRename" => FileNodeProperty::Rights(FileNodeRight::MayRename),
-        "mayDelete" => FileNodeProperty::Rights(FileNodeRight::MayDelete),
-        "mayModifyContent" => FileNodeProperty::Rights(FileNodeRight::MayModifyContent),
-        "mayShare" => FileNodeProperty::Rights(FileNodeRight::MayShare),
-        "maySetMetadata" => FileNodeProperty::Rights(FileNodeRight::MaySetMetadata),
-    );
-
-    fn parse(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        FileNodeProperty::parse_name(value).or_else(|| {
-            patch_depth
-                .filter(|_| value.contains('/'))
-                .and_then(|depth| JsonPointer::parse_nested(value, depth))
-                .map(FileNodeProperty::Pointer)
-        })
-    }
-
-    fn patch_or_prop(&self) -> &FileNodeProperty {
-        if let FileNodeProperty::Pointer(ptr) = self
-            && let Some(JsonPointerItem::Key(Key::Property(prop))) = ptr.last()
-        {
-            prop
-        } else {
-            self
-        }
-    }
-}
-
-impl MetadataProperty for FileNodeProperty {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            FileNodeProperty::Metadata => Some(MetadataRoot::Shared),
-            FileNodeProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
-
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            FileNodeProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => FileNodeProperty::Metadata,
-            MetadataRoot::Private => FileNodeProperty::PrivateMetadata,
         }
     }
 }
@@ -410,7 +240,6 @@ pub enum OnExists {
     Reject,
     Replace,
     Rename,
-    Newest,
 }
 
 impl<'de> serde::Deserialize<'de> for OnExists {
@@ -418,18 +247,12 @@ impl<'de> serde::Deserialize<'de> for OnExists {
     where
         D: serde::Deserializer<'de>,
     {
-        let Some(value) =
-            Option::<CowStr<'_>>::deserialize(deserializer)?.filter(|value| !value.0.is_empty())
-        else {
+        let Some(value) = Option::<CowStr<'_>>::deserialize(deserializer)? else {
             return Ok(OnExists::Reject);
         };
         hashify::fnc_map!(value.0.as_bytes(),
             b"replace" => Ok(OnExists::Replace),
             b"rename" => Ok(OnExists::Rename),
-            b"newest" => Ok(OnExists::Newest),
-            b"unchanged" => Err(serde::de::Error::custom(
-                "onExists \"unchanged\" requires JMAP Conditional Set, which is not supported",
-            )),
             _ => Err(serde::de::Error::custom(format!(
                 "Invalid onExists value: {:?}",
                 value.0
@@ -502,19 +325,6 @@ impl<'x> DeserializeArguments<'x> for FileNodeQueryArguments {
     }
 }
 
-impl FromStr for FileNodeProperty {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        FileNodeProperty::parse(s, None)
-            .or_else(|| {
-                MetadataRoot::from_selector(s)
-                    .map(|_| FileNodeProperty::Pointer(JsonPointer::parse(s)))
-            })
-            .ok_or(())
-    }
-}
-
 impl JmapObject for FileNode {
     type Property = FileNodeProperty;
 
@@ -537,18 +347,13 @@ impl JmapObject for FileNode {
     type ParseArguments = ();
 
     const ID_PROPERTY: Self::Property = FileNodeProperty::Id;
+    const HAS_PARENT: bool = true;
 }
 
 impl JmapSharedObject for FileNode {
     type Right = FileNodeRight;
 
     const SHARE_WITH_PROPERTY: Self::Property = FileNodeProperty::ShareWith;
-}
-
-impl From<Id> for FileNodeProperty {
-    fn from(id: Id) -> Self {
-        FileNodeProperty::IdValue(id)
-    }
 }
 
 impl JmapRight for FileNodeRight {
@@ -565,21 +370,7 @@ impl JmapRight for FileNodeRight {
     }
 
     fn all_rights() -> &'static [Self] {
-        &[
-            FileNodeRight::MayRead,
-            FileNodeRight::MayAddChildren,
-            FileNodeRight::MayRename,
-            FileNodeRight::MayDelete,
-            FileNodeRight::MayModifyContent,
-            FileNodeRight::MayShare,
-            FileNodeRight::MaySetMetadata,
-        ]
-    }
-}
-
-impl From<FileNodeRight> for FileNodeProperty {
-    fn from(right: FileNodeRight) -> Self {
-        FileNodeProperty::Rights(right)
+        Self::ALL
     }
 }
 
@@ -614,6 +405,7 @@ pub enum FileNodeFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileNodeComparator {
+    Id,
     Name,
     Size,
     Created,
@@ -685,13 +477,13 @@ impl<'de> DeserializeArguments<'de> for FileNodeFilter {
                 *self = FileNodeFilter::Name(map.next_value()?);
             },
             b"nameMatch" => {
-                *self = FileNodeFilter::NameMatch(map.next_value()?);
+                *self = FileNodeFilter::NameMatch(next_pattern(map)?);
             },
             b"mediaType" => {
                 *self = FileNodeFilter::MediaType(map.next_value()?);
             },
             b"mediaTypeMatch" => {
-                *self = FileNodeFilter::MediaTypeMatch(map.next_value()?);
+                *self = FileNodeFilter::MediaTypeMatch(next_pattern(map)?);
             },
             b"body" => {
                 *self = FileNodeFilter::Body(map.next_value()?);
@@ -714,6 +506,14 @@ impl<'de> DeserializeArguments<'de> for FileNodeFilter {
     }
 }
 
+fn next_pattern<'de, A>(map: &mut A) -> Result<GlobPattern, A::Error>
+where
+    A: serde::de::MapAccess<'de>,
+{
+    map.next_value::<CowStr<'_>>()
+        .map(|pattern| GlobPattern::wildcards(&pattern.0))
+}
+
 impl<'de> DeserializeArguments<'de> for FileNodeComparator {
     fn deserialize_argument<A>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error>
     where
@@ -722,6 +522,9 @@ impl<'de> DeserializeArguments<'de> for FileNodeComparator {
         if key == "property" {
             let value = map.next_value::<CowStr>()?.0;
             hashify::fnc_map!(value.as_bytes(),
+                b"id" => {
+                    *self = FileNodeComparator::Id;
+                },
                 b"name" => {
                     *self = FileNodeComparator::Name;
                 },
@@ -773,42 +576,7 @@ impl From<Id> for FileNodeValue {
     }
 }
 
-impl JmapObjectId for FileNodeValue {
-    fn as_id(&self) -> Option<Id> {
-        match self {
-            FileNodeValue::Id(id) => Some(*id),
-            _ => None,
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            FileNodeValue::Id(id) => Some(AnyId::Id(*id)),
-            FileNodeValue::BlobId(blob_id) => Some(AnyId::BlobId(blob_id.clone())),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        if let FileNodeValue::IdReference(r) = self {
-            Some(r)
-        } else {
-            None
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        match new_id {
-            AnyId::Id(id) => {
-                *self = FileNodeValue::Id(id);
-            }
-            AnyId::BlobId(blob_id) => {
-                *self = FileNodeValue::BlobId(blob_id);
-            }
-        }
-        true
-    }
-}
+jmap_object_ids!(FileNodeValue { id Id blob BlobId reference IdReference });
 
 impl FileNodeFilter {
     pub fn into_string(self) -> Cow<'static, str> {
@@ -846,6 +614,7 @@ impl FileNodeFilter {
 impl FileNodeComparator {
     pub fn as_str(&self) -> &str {
         match self {
+            FileNodeComparator::Id => "id",
             FileNodeComparator::Name => "name",
             FileNodeComparator::Size => "size",
             FileNodeComparator::Created => "created",
@@ -855,20 +624,6 @@ impl FileNodeComparator {
             FileNodeComparator::Tree => "tree",
             FileNodeComparator::_T(s) => s.as_ref(),
         }
-    }
-
-    pub fn into_string(self) -> Cow<'static, str> {
-        match self {
-            FileNodeComparator::Name => "name",
-            FileNodeComparator::Size => "size",
-            FileNodeComparator::Created => "created",
-            FileNodeComparator::Modified => "modified",
-            FileNodeComparator::MediaType => "mediaType",
-            FileNodeComparator::NodeType => "nodeType",
-            FileNodeComparator::Tree => "tree",
-            FileNodeComparator::_T(s) => return s.into(),
-        }
-        .into()
     }
 }
 
@@ -881,63 +636,8 @@ impl serde::Serialize for FileNodeComparator {
     }
 }
 
-impl TryFrom<FileNodeProperty> for Id {
-    type Error = ();
-
-    fn try_from(value: FileNodeProperty) -> Result<Self, Self::Error> {
-        if let FileNodeProperty::IdValue(id) = value {
-            Ok(id)
-        } else {
-            Err(())
-        }
-    }
-}
-
-impl TryFrom<FileNodeProperty> for FileNodeRight {
-    type Error = ();
-
-    fn try_from(value: FileNodeProperty) -> Result<Self, Self::Error> {
-        if let FileNodeProperty::Rights(right) = value {
-            Ok(right)
-        } else {
-            Err(())
-        }
-    }
-}
-
-impl JmapObjectId for FileNodeProperty {
-    fn as_id(&self) -> Option<Id> {
-        if let FileNodeProperty::IdValue(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let FileNodeProperty::IdValue(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            *self = FileNodeProperty::IdValue(id);
-            true
-        } else {
-            false
-        }
-    }
-}
-
 impl Display for FileNodeProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.to_cow())
     }
 }

@@ -9,7 +9,7 @@
  */
 
 use crate::{BlobStore, Store, backend::fs::FsStore, registry::bootstrap::Bootstrap};
-#[cfg(feature = "foundation")]
+#[cfg(feature = "foundationdb")]
 use registry::schema::prelude::ObjectType;
 use registry::schema::structs::BlobStoreBase;
 
@@ -21,7 +21,7 @@ pub mod sharded_lookup;
 
 #[allow(unreachable_patterns)]
 impl BlobStore {
-    #[cfg_attr(not(feature = "foundation"), allow(unused_variables))]
+    #[cfg_attr(not(feature = "foundationdb"), allow(unused_variables))]
     pub(crate) async fn open_base(
         config: BlobStoreBase,
         bp: &mut Bootstrap,
@@ -34,7 +34,7 @@ impl BlobStore {
                 crate::backend::azure::AzureStore::open(azure_store).await
             }
             BlobStoreBase::FileSystem(file_system_store) => FsStore::open(file_system_store).await,
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             BlobStoreBase::FoundationDb(foundation_db_store) => {
                 crate::backend::foundationdb::FdbStore::open_shared(
                     foundation_db_store,
@@ -70,7 +70,7 @@ impl BlobStore {
             BlobStore::S3(_) => true,
             #[cfg(feature = "azure")]
             BlobStore::Azure(_) => true,
-            BlobStore::Sharded(_) | BlobStore::Mirrored(_) => true,
+            BlobStore::Fs(_) | BlobStore::Sharded(_) | BlobStore::Mirrored(_) => true,
             _ => false,
         }
     }
@@ -78,7 +78,7 @@ impl BlobStore {
     pub(crate) fn may_leave_partial(&self, mode: SideWrite) -> bool {
         match self {
             BlobStore::Fs(_) => matches!(mode, SideWrite::Put),
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             BlobStore::Store(Store::FoundationDb(_)) => true,
             _ => false,
         }
@@ -91,7 +91,7 @@ impl BlobStore {
         mode: SideWrite,
     ) -> trc::Result<()> {
         match self {
-            BlobStore::Fs(store) => mode.write_fs(store, key, &data).await,
+            BlobStore::Fs(store) => mode.write_fs(store, key, data).await,
             store => store.put_raw_blob(key, data).await,
         }
     }
@@ -104,7 +104,7 @@ impl BlobStore {
     ) -> trc::Result<()> {
         match self {
             BlobStore::Store(store) => match store {
-                #[cfg(feature = "foundation")]
+                #[cfg(feature = "foundationdb")]
                 Store::FoundationDb(store) => store.put_blob(key, data).await,
                 #[cfg(feature = "postgres")]
                 Store::PostgreSQL(store) => store.put_blob(key, data).await,
@@ -116,7 +116,6 @@ impl BlobStore {
                 Store::None => Err(trc::StoreEvent::NotConfigured.into()),
                 _ => self.side_write_owned(key, data.to_vec(), mode).await,
             },
-            BlobStore::Fs(store) => mode.write_fs(store, key, data).await,
             _ => self.side_write_owned(key, data.to_vec(), mode).await,
         }
     }
@@ -130,17 +129,10 @@ pub(crate) enum SideWrite {
 }
 
 impl SideWrite {
-    async fn write_fs(self, store: &FsStore, key: &[u8], data: &[u8]) -> trc::Result<()> {
+    async fn write_fs(self, store: &FsStore, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
         match self {
             SideWrite::Put => store.put_blob(key, data).await,
-            SideWrite::Replace => store.replace_blob(key, data).await,
-            SideWrite::Copy => match store.replace_blob(key, data).await {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    store.put_blob(key, &[]).await?;
-                    store.replace_blob(key, data).await
-                }
-            },
+            SideWrite::Replace | SideWrite::Copy => store.replace_blob(key, data).await,
         }
     }
 }

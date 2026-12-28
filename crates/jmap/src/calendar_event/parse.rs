@@ -54,7 +54,6 @@ impl CalendarEventParse for Server {
 
         let mut budget = GetBudget::new(reservation);
         for blob_id in request.blob_ids.into_valid() {
-            // Fetch raw message to parse
             let raw_ical = match self.blob_download(&blob_id, access_token).await? {
                 Some(raw_ical) => raw_ical,
                 None => {
@@ -83,7 +82,7 @@ impl CalendarEventParse for Server {
                     .sum(),
             )?;
             let Some(Value::Array(mut js_calendar_entries)) = ical
-                .into_jscalendar_with::<Id, BlobId, _>(ImportOptions::new())
+                .into_jscalendar_with::<Id, BlobId, _>(ImportOptions::new().copy_prod_id(true))
                 .ok()
                 .map(JSCalendar::into_inner)
                 .and_then(Value::into_object)

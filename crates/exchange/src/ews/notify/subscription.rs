@@ -53,8 +53,8 @@ pub(crate) struct Watch {
     pub mail: bool,
 }
 
-pub(crate) type Watches = SmallVec<[Watch; 1]>;
-pub(crate) type Cursors = SmallVec<[Cursor; 1]>;
+pub(crate) type Watches = SmallVec<Watch, 1>;
+pub(crate) type Cursors = SmallVec<Cursor, 1>;
 
 struct SubscriptionState {
     seq: u64,

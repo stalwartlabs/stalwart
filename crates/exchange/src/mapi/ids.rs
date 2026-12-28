@@ -19,6 +19,7 @@ use types::collection::SyncCollection;
 const SPACE_SHIFT: u32 = 44;
 const SPACE_MASK: u64 = 0xF;
 const ID_MASK: u64 = 0xFFFF_FFFF;
+const UNSAVED_ATTACHMENT_SPACE: u64 = 13;
 const RESERVED_MASK: u64 = ((1 << SPACE_SHIFT) - 1) & !ID_MASK;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -122,6 +123,13 @@ impl MapiId {
                 replid: eid.replid.0,
                 item: id.id,
             })
+    }
+
+    pub const fn unsaved_attachment_eid(number: u32) -> Eid {
+        Eid::new(
+            ReplId::LOCAL,
+            low_globcnt((UNSAVED_ATTACHMENT_SPACE << SPACE_SHIFT) | number as u64),
+        )
     }
 
     pub const fn item_eid(key: ItemKey) -> Eid {

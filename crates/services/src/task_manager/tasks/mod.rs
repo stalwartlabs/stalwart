@@ -12,6 +12,7 @@ pub mod dkim;
 pub mod dns;
 pub mod external_public_keys;
 pub mod grantee_cleanup;
+pub mod imap_uids;
 pub mod imip;
 pub mod maintenance;
 pub mod merge_threads;

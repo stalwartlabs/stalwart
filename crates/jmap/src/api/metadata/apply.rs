@@ -5,10 +5,10 @@
  */
 
 use super::{
-    MetadataSupport, metadata_scope,
-    patch::{InvalidValue, Patch, PatchKey, PatchValue, value_depth},
+    MetadataSupport,
+    patch::{EncodeValue, InvalidValue, Patch, PatchKey, PatchValue},
     validate::ValidatedPatches,
-    violation::{Rule, Violation, Violations, limit_description, namespace_path},
+    violation::{DescribeViolation, Rule, Violation, Violations},
     write::MetadataUpdate,
 };
 use common::storage::metadata::ContainerChange;
@@ -23,6 +23,14 @@ use types::metadata::{
     EncodedJson, JsonError, JsonKind, JsonView, LimitViolation, MetadataBuilder, MetadataEdit,
     MetadataView, Namespace,
 };
+
+trait EquivalentJson {
+    fn equivalent_to(self, other: Self) -> bool;
+
+    fn as_integer(&self) -> Option<i128>;
+
+    fn is_float_of(&self, integer: i128) -> bool;
+}
 
 struct RootContext<'x> {
     support: &'x MetadataSupport,
@@ -66,7 +74,18 @@ impl RootContext<'_> {
             return None;
         }
 
-        let mut patches = expand(patches);
+        let mut patches = if patches
+            .iter()
+            .any(|patch| matches!(patch.value, PatchValue::Replace(_)))
+        {
+            let mut expanded = Vec::with_capacity(patches.len());
+            for patch in patches {
+                patch.expand_into(&mut expanded);
+            }
+            expanded
+        } else {
+            patches
+        };
         let edit = if patches.iter().all(|patch| patch.value.is_removal()) {
             MetadataEdit::RemovalOnly
         } else {
@@ -104,7 +123,7 @@ impl RootContext<'_> {
                     }) {
                         group.push(item);
                     }
-                    self.patch_namespace(&mut builder, name, &group, violations);
+                    self.patch_namespace(&mut builder, name, &group, view.as_ref(), violations);
                 }
                 (Some(name), PatchValue::Remove) => {
                     removals = removals.saturating_sub(1);
@@ -145,7 +164,7 @@ impl RootContext<'_> {
         let namespace = self.namespace(name, violations)?;
         if self.support.is_supported(&namespace, self.root) {
             return self
-                .check_value(name, value, violations)
+                .check_value(&namespace, name, value, stored, violations)
                 .map(|value| (namespace, value));
         }
 
@@ -153,7 +172,7 @@ impl RootContext<'_> {
             value,
             stored.and_then(|stored| stored.jmap_namespace(&namespace)),
         ) {
-            (Ok(value), Some(stored)) if same_json(value.view(), stored) => {
+            (Ok(value), Some(stored)) if value.view().equivalent_to(stored) => {
                 let kept = if value.as_bytes() == stored.as_bytes() {
                     value
                 } else {
@@ -184,6 +203,7 @@ impl RootContext<'_> {
         builder: &mut MetadataBuilder<'x>,
         name: &'x str,
         group: &[(&PatchKey, PatchValue)],
+        stored: Option<&MetadataView<'_>>,
         violations: &mut Violations,
     ) {
         let Some(namespace) = self.namespace(name, violations) else {
@@ -223,11 +243,11 @@ impl RootContext<'_> {
 
             EncodedJson::encode_namespace(&value).map_err(|error| InvalidValue {
                 error,
-                depth: value_depth(&value, 0),
+                depth: value.depth(),
             })
         };
 
-        if let Some(value) = self.check_value(name, patched, violations) {
+        if let Some(value) = self.check_value(&namespace, name, patched, stored, violations) {
             builder.set_jmap(namespace, value);
         }
     }
@@ -242,18 +262,28 @@ impl RootContext<'_> {
 
     fn check_value(
         &self,
+        namespace: &Namespace<'_>,
         name: &str,
         value: Result<EncodedJson, InvalidValue>,
+        stored: Option<&MetadataView<'_>>,
         violations: &mut Violations,
     ) -> Option<EncodedJson> {
         match value {
             Ok(value) => {
                 let limits = &self.support.limits;
-                if let Err(violation) = limits.check_depth(value.depth()) {
-                    self.report_limit(Rule::Depth, name, violation, violations);
-                }
-                if let Err(violation) = limits.check_entry_size(value.len()) {
-                    self.report_limit(Rule::EntrySize, name, violation, violations);
+                let depth = limits.check_depth(value.depth()).err();
+                let size = limits.check_entry_size(value.len()).err();
+                if (depth.is_some() || size.is_some())
+                    && !stored
+                        .and_then(|stored| stored.jmap_namespace(namespace))
+                        .is_some_and(|stored| value.view().equivalent_to(stored))
+                {
+                    if let Some(violation) = depth {
+                        self.report_limit(Rule::Depth, name, violation, violations);
+                    }
+                    if let Some(violation) = size {
+                        self.report_limit(Rule::EntrySize, name, violation, violations);
+                    }
                 }
                 Some(value)
             }
@@ -278,7 +308,7 @@ impl RootContext<'_> {
                 .as_ref()
                 .map_or((0, 0), |view| (view.as_bytes().len(), view.len()));
             if let Err(violation) = self.support.limits.check_edit(
-                metadata_scope(self.root),
+                self.root.into(),
                 previous_len,
                 previous_entries,
                 next,
@@ -297,7 +327,7 @@ impl RootContext<'_> {
         violations.report(Rule::Namespace, || Violation {
             rule: Rule::Namespace,
             root: self.root,
-            path: Some(namespace_path(self.root, name)),
+            path: Some(self.root.namespace_path(name)),
             description: description.into(),
         });
     }
@@ -326,8 +356,8 @@ impl RootContext<'_> {
         violations.report(rule, || Violation {
             rule,
             root: self.root,
-            path: Some(namespace_path(self.root, name)),
-            description: limit_description(violation).into(),
+            path: Some(self.root.namespace_path(name)),
+            description: violation.describe().into(),
         });
     }
 
@@ -336,7 +366,7 @@ impl RootContext<'_> {
             rule,
             root: self.root,
             path: None,
-            description: limit_description(violation).into(),
+            description: violation.describe().into(),
         });
     }
 
@@ -355,80 +385,80 @@ impl RootContext<'_> {
         violations.report(rule, || Violation {
             rule,
             root: self.root,
-            path: Some(namespace_path(self.root, name)),
+            path: Some(self.root.namespace_path(name)),
             description: description.into(),
         });
     }
 }
 
-fn same_json(left: JsonView<'_>, right: JsonView<'_>) -> bool {
-    if left.as_bytes() == right.as_bytes() {
-        return true;
-    }
-    match (left.kind(), right.kind()) {
-        (JsonKind::Object, JsonKind::Object) => {
-            let mut left = left.members().collect::<Vec<_>>();
-            let mut right = right.members().collect::<Vec<_>>();
-            left.len() == right.len() && {
-                left.sort_by_key(|(key, _)| *key);
-                right.sort_by_key(|(key, _)| *key);
-                left.into_iter()
-                    .zip(right)
-                    .all(|((left_key, left), (right_key, right))| {
-                        left_key == right_key && same_json(left, right)
-                    })
+impl EquivalentJson for JsonView<'_> {
+    fn equivalent_to(self, other: Self) -> bool {
+        if self.as_bytes() == other.as_bytes() {
+            return true;
+        }
+        match (self.kind(), other.kind()) {
+            (JsonKind::Object, JsonKind::Object) => {
+                let mut left = self.members().collect::<Vec<_>>();
+                let mut right = other.members().collect::<Vec<_>>();
+                left.len() == right.len() && {
+                    left.sort_by_key(|(key, _)| *key);
+                    right.sort_by_key(|(key, _)| *key);
+                    left.into_iter()
+                        .zip(right)
+                        .all(|((left_key, left), (right_key, right))| {
+                            left_key == right_key && left.equivalent_to(right)
+                        })
+                }
             }
-        }
-        (JsonKind::Array, JsonKind::Array) => {
-            left.len() == right.len()
-                && left
-                    .items()
-                    .zip(right.items())
-                    .all(|(left, right)| same_json(left, right))
-        }
-        (JsonKind::Number, JsonKind::Number) => match (left.as_i64(), right.as_i64()) {
-            (Some(left), Some(right)) => left == right,
-            _ => match (left.as_u64(), right.as_u64()) {
+            (JsonKind::Array, JsonKind::Array) => {
+                self.len() == other.len()
+                    && self
+                        .items()
+                        .zip(other.items())
+                        .all(|(left, right)| left.equivalent_to(right))
+            }
+            (JsonKind::Number, JsonKind::Number) => match (self.as_integer(), other.as_integer()) {
                 (Some(left), Some(right)) => left == right,
-                _ => left.as_f64() == right.as_f64(),
+                (None, None) => self.as_f64() == other.as_f64(),
+                (Some(integer), None) => other.is_float_of(integer),
+                (None, Some(integer)) => self.is_float_of(integer),
             },
-        },
-        (JsonKind::String, JsonKind::String) => left.as_str() == right.as_str(),
-        _ => false,
+            (JsonKind::String, JsonKind::String) => self.as_str() == other.as_str(),
+            _ => false,
+        }
+    }
+
+    fn as_integer(&self) -> Option<i128> {
+        self.as_i64()
+            .map(i128::from)
+            .or_else(|| self.as_u64().map(i128::from))
+    }
+
+    fn is_float_of(&self, integer: i128) -> bool {
+        self.as_f64()
+            .is_some_and(|float| float.fract() == 0.0 && float as i128 == integer)
     }
 }
 
-fn expand(patches: Vec<Patch>) -> Vec<Patch> {
-    if !patches
-        .iter()
-        .any(|patch| matches!(patch.value, PatchValue::Replace(_)))
-    {
-        return patches;
+impl Patch {
+    fn expand_into(self, expanded: &mut Vec<Patch>) {
+        let PatchValue::Replace(members) = self.value else {
+            expanded.push(self);
+            return;
+        };
+        let root = self.key.root;
+        expanded.reserve(members.len() + 1);
+        expanded.push(Patch {
+            key: self.key,
+            value: PatchValue::Clear,
+        });
+        expanded.extend(members.into_iter().map(|member| Patch {
+            key: PatchKey {
+                root,
+                namespace: Some(member.namespace),
+                pointer: JsonPointer::new(Vec::new()),
+            },
+            value: PatchValue::Set(member.value),
+        }));
     }
-    let mut expanded = Vec::with_capacity(patches.len());
-    for patch in patches {
-        match patch.value {
-            PatchValue::Replace(members) => {
-                let root = patch.key.root;
-                expanded.reserve(members.len() + 1);
-                expanded.push(Patch {
-                    key: patch.key,
-                    value: PatchValue::Clear,
-                });
-                expanded.extend(members.into_iter().map(|member| Patch {
-                    key: PatchKey {
-                        root,
-                        namespace: Some(member.namespace),
-                        pointer: JsonPointer::new(Vec::new()),
-                    },
-                    value: PatchValue::Set(member.value),
-                }));
-            }
-            value => expanded.push(Patch {
-                key: patch.key,
-                value,
-            }),
-        }
-    }
-    expanded
 }

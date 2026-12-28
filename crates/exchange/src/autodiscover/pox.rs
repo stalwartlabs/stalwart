@@ -89,7 +89,7 @@ impl PoxAutodiscover for Server {
         session: &HttpSessionData,
     ) -> trc::Result<HttpResponse> {
         let access_token = access_token.ok_or_else(|| {
-            trc::AuthEvent::Failed
+            trc::AuthEvent::CredentialsRequired
                 .into_err()
                 .details("Autodiscover requires authentication.")
         })?;

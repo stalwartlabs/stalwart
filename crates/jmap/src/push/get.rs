@@ -4,27 +4,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use common::{Server, auth::AccessToken, ipc::PushEvent};
-use email::push::{PushSubscriptions, Urgency};
+use super::{email_push::EmailPushConfig, store::StoredPushSubscriptions};
+use common::{Server, auth::AccessToken};
+use email::push::PushSubscriptions;
 use jmap_proto::{
-    method::{
-        get::{GetRequest, GetResponse, all_ids},
-        query::ArchivedFilter,
-    },
-    object::{
-        email::{ArchivedEmailFilter, EmailFilter, EmailProperty},
-        push_subscription::{self, PushSubscriptionProperty, PushSubscriptionValue},
-    },
+    method::get::{GetRequest, GetResponse, all_ids},
+    object::push_subscription::{self, PushSubscriptionProperty, PushSubscriptionValue},
     types::date::UTCDate,
 };
-use jmap_tools::{Key, Map, Property, Value};
+use jmap_tools::{Key, Map, Value};
 use std::future::Future;
-use store::{
-    Serialize, ValueKey,
-    write::{Archive, ArchiveBytes, Archiver, BatchBuilder, now},
-};
-use trc::{AddContext, ServerEvent};
-use types::{collection::Collection, field::PrincipalField, id::Id};
+use store::write::now;
+use trc::AddContext;
+use types::id::Id;
 use utils::map::bitmap::Bitmap;
 
 pub trait PushSubscriptionFetch: Sync + Send {
@@ -59,22 +51,13 @@ impl PushSubscriptionFetch for Server {
             not_found: not_found_ids,
         };
 
-        let Some(subscriptions_) = self
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-                account_id,
-                Collection::Principal,
-                0,
-                PrincipalField::PushSubscriptions,
-            ))
-            .await?
-        else {
+        let Some(archive) = PushSubscriptions::archive(self, account_id).await? else {
             for id in ids.unwrap_or_default() {
                 response.push_not_found(id);
             }
             return Ok(response);
         };
-        let subscriptions = subscriptions_
+        let subscriptions = archive
             .to_unarchived::<PushSubscriptions>()
             .caused_by(trc::location!())?;
 
@@ -155,43 +138,19 @@ impl PushSubscriptionFetch for Server {
                         }
                     }
                     PushSubscriptionProperty::EmailPush => {
-                        if push.email_push.is_empty() {
-                            result
-                                .insert_unchecked(PushSubscriptionProperty::EmailPush, Value::Null);
+                        let value = if push.email_push.is_empty() {
+                            Value::Null
                         } else {
                             let mut configs = Map::with_capacity(push.email_push.len());
                             for config in push.email_push.iter() {
-                                let properties = config
-                                    .properties
-                                    .iter()
-                                    .map(|property| {
-                                        Value::Str(EmailProperty::from(property).to_cow())
-                                    })
-                                    .collect();
-                                let obj = Map::with_capacity(3)
-                                    .with_key_value(
-                                        Key::Borrowed("filter"),
-                                        archived_filter_node(&mut config.filter.iter().peekable())
-                                            .unwrap_or(Value::Null),
-                                    )
-                                    .with_key_value(
-                                        Key::Borrowed("properties"),
-                                        Value::Array(properties),
-                                    )
-                                    .with_key_value(
-                                        Key::Borrowed("urgency"),
-                                        Value::Str(Urgency::from(&config.urgency).as_str().into()),
-                                    );
                                 configs.insert_unchecked(
                                     Key::Owned(Id::from(config.account_id.to_native()).as_string()),
-                                    Value::Object(obj),
+                                    config.to_value(),
                                 );
                             }
-                            result.insert_unchecked(
-                                PushSubscriptionProperty::EmailPush,
-                                Value::Object(configs),
-                            );
-                        }
+                            Value::Object(configs)
+                        };
+                        result.insert_unchecked(PushSubscriptionProperty::EmailPush, value);
                     }
                     property => {
                         result.insert_unchecked(property.clone(), Value::Null);
@@ -201,7 +160,6 @@ impl PushSubscriptionFetch for Server {
             response.list.push(result.into());
         }
 
-        // Purge old subscriptions
         let current_time = now();
         if subscriptions
             .inner
@@ -209,164 +167,13 @@ impl PushSubscriptionFetch for Server {
             .iter()
             .any(|s| s.expires.to_native() < current_time)
         {
-            let mut updated_subscriptions = subscriptions.deserialize::<PushSubscriptions>()?;
-            updated_subscriptions
-                .subscriptions
-                .retain(|s| s.expires >= current_time);
-            let mut batch = BatchBuilder::new();
-
-            if updated_subscriptions.subscriptions.is_empty() {
-                batch
-                    .with_account_id(u32::MAX)
-                    .with_collection(Collection::Principal)
-                    .with_document(account_id)
-                    .untag(PrincipalField::PushSubscriptions);
-            }
-
-            batch
-                .with_account_id(account_id)
-                .with_collection(Collection::Principal)
-                .with_document(0)
-                .assert_value(PrincipalField::PushSubscriptions, subscriptions);
-
-            if !updated_subscriptions.subscriptions.is_empty() {
-                batch.set(
-                    PrincipalField::PushSubscriptions,
-                    Archiver::new(updated_subscriptions)
-                        .serialize()
-                        .caused_by(trc::location!())?,
-                );
-            } else {
-                batch.clear(PrincipalField::PushSubscriptions);
-            }
-
-            self.commit_batch(batch).await.caused_by(trc::location!())?;
-
-            // Update push servers
-            if self
-                .inner
-                .ipc
-                .push_tx
-                .send(PushEvent::PushServerUpdate {
-                    account_id,
-                    broadcast: true,
-                })
-                .await
-                .is_err()
-            {
-                trc::event!(
-                    Server(ServerEvent::ThreadError),
-                    Details = "Error sending push updates.",
-                    CausedBy = trc::location!()
-                );
-            }
+            let mut current = subscriptions.deserialize::<PushSubscriptions>()?;
+            current.subscriptions.retain(|s| s.expires >= current_time);
+            current.replace(self, account_id, Some(archive)).await?;
         }
 
         Ok(response)
     }
-}
-
-fn archived_filter_node<'a, I>(
-    tokens: &mut std::iter::Peekable<I>,
-) -> Option<Value<'static, PushSubscriptionProperty, PushSubscriptionValue>>
-where
-    I: Iterator<Item = &'a ArchivedFilter<EmailFilter>>,
-{
-    match tokens.next()? {
-        operator @ (ArchivedFilter::And | ArchivedFilter::Or | ArchivedFilter::Not) => {
-            let operator = match operator {
-                ArchivedFilter::And => "AND",
-                ArchivedFilter::Or => "OR",
-                ArchivedFilter::Not => "NOT",
-                _ => unreachable!(),
-            };
-            let mut conditions = Vec::new();
-            while let Some(token) = tokens.peek() {
-                if matches!(token, ArchivedFilter::Close) {
-                    tokens.next();
-                    break;
-                }
-                if let Some(condition) = archived_filter_node(tokens) {
-                    conditions.push(condition);
-                }
-            }
-            Some(Value::Object(
-                Map::with_capacity(2)
-                    .with_key_value(Key::Borrowed("operator"), Value::Str(operator.into()))
-                    .with_key_value(Key::Borrowed("conditions"), Value::Array(conditions)),
-            ))
-        }
-        ArchivedFilter::Property(filter) => Some(archived_condition_to_value(filter)),
-        ArchivedFilter::Close => None,
-    }
-}
-
-fn archived_condition_to_value(
-    filter: &ArchivedEmailFilter,
-) -> Value<'static, PushSubscriptionProperty, PushSubscriptionValue> {
-    let (key, value): (
-        &'static str,
-        Value<'static, PushSubscriptionProperty, PushSubscriptionValue>,
-    ) = match filter {
-        ArchivedEmailFilter::InMailbox(id) => ("inMailbox", Id::from(id).as_string().into()),
-        ArchivedEmailFilter::InMailboxOtherThan(ids) => (
-            "inMailboxOtherThan",
-            Value::Array(
-                ids.iter()
-                    .map(|id| Id::from(id).as_string().into())
-                    .collect(),
-            ),
-        ),
-        ArchivedEmailFilter::Before(date) => ("before", UTCDate::from(date).to_string().into()),
-        ArchivedEmailFilter::After(date) => ("after", UTCDate::from(date).to_string().into()),
-        ArchivedEmailFilter::MinSize(size) => ("minSize", (size.to_native() as u64).into()),
-        ArchivedEmailFilter::MaxSize(size) => ("maxSize", (size.to_native() as u64).into()),
-        ArchivedEmailFilter::AllInThreadHaveKeyword(keyword) => {
-            ("allInThreadHaveKeyword", keyword.to_string().into())
-        }
-        ArchivedEmailFilter::SomeInThreadHaveKeyword(keyword) => {
-            ("someInThreadHaveKeyword", keyword.to_string().into())
-        }
-        ArchivedEmailFilter::NoneInThreadHaveKeyword(keyword) => {
-            ("noneInThreadHaveKeyword", keyword.to_string().into())
-        }
-        ArchivedEmailFilter::HasKeyword(keyword) => ("hasKeyword", keyword.to_string().into()),
-        ArchivedEmailFilter::NotKeyword(keyword) => ("notKeyword", keyword.to_string().into()),
-        ArchivedEmailFilter::HasAttachment(value) => ("hasAttachment", (*value).into()),
-        ArchivedEmailFilter::From(value) => ("from", value.as_str().to_string().into()),
-        ArchivedEmailFilter::To(value) => ("to", value.as_str().to_string().into()),
-        ArchivedEmailFilter::Cc(value) => ("cc", value.as_str().to_string().into()),
-        ArchivedEmailFilter::Bcc(value) => ("bcc", value.as_str().to_string().into()),
-        ArchivedEmailFilter::Subject(value) => ("subject", value.as_str().to_string().into()),
-        ArchivedEmailFilter::Body(value) => ("body", value.as_str().to_string().into()),
-        ArchivedEmailFilter::Header(values) => (
-            "header",
-            Value::Array(
-                values
-                    .iter()
-                    .map(|value| value.as_str().to_string().into())
-                    .collect(),
-            ),
-        ),
-        ArchivedEmailFilter::Text(value) => ("text", value.as_str().to_string().into()),
-        ArchivedEmailFilter::SentBefore(date) => {
-            ("sentBefore", UTCDate::from(date).to_string().into())
-        }
-        ArchivedEmailFilter::SentAfter(date) => {
-            ("sentAfter", UTCDate::from(date).to_string().into())
-        }
-        ArchivedEmailFilter::InThread(id) => ("inThread", Id::from(id).as_string().into()),
-        ArchivedEmailFilter::Id(ids) => (
-            "id",
-            Value::Array(
-                ids.iter()
-                    .map(|id| Id::from(id).as_string().into())
-                    .collect(),
-            ),
-        ),
-        ArchivedEmailFilter::_T(_) => return Value::Object(Map::with_capacity(0)),
-    };
-    Value::Object(Map::with_capacity(1).with_key_value(Key::Borrowed(key), value))
 }
 
 #[cfg(all(test, stalwart_tests))]

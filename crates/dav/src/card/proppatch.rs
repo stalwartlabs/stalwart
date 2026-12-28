@@ -8,32 +8,25 @@ use crate::{
     DavError, DavMethod, PropStatBuilder,
     common::{
         ETag, ExtractETag,
-        dead::{DeadPatch, DeadTarget, DisplayName},
-        lock::{LockRequestHandler, ResourceState},
-        uri::DavUriResource,
+        dead::{DeadTarget, DisplayName},
+        precondition::ResourceState,
+        proppatch::{ClearProperty, PropertyPatch},
+        quoted_etag,
     },
+    request::DavRequest,
 };
-use common::{
-    Server,
-    auth::AccessToken,
-    storage::index::{PresenceFlags, RewritePresence},
-};
-use dav_proto::{
-    RequestHeaders, Return,
-    schema::{
-        Namespace,
-        property::{CardDavProperty, DavProperty, DavValue, ResourceType, WebDavProperty},
-        request::{DavPropertyValue, PropertyUpdate, PropertyUpdateOp},
-        response::{BaseCondition, MultiStatus, Response},
-    },
+use common::storage::index::{PresenceFlags, RewritePresence};
+use dav_proto::schema::{
+    property::{CardDavProperty, DavProperty, DavValue, ResourceType, WebDavProperty},
+    request::{DavPropertyValue, PropertyUpdate},
+    response::BaseCondition,
 };
 use groupware::{
-    cache::GroupwareCache,
     contact::{AddressBook, ContactCard},
+    write::ItemWrite,
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
-use store::write::BatchBuilder;
 use store::{
     ValueKey,
     write::{Archive, ArchiveBytes},
@@ -44,55 +37,22 @@ use types::{
     collection::{Collection, SyncCollection},
 };
 
-pub(crate) trait CardPropPatchRequestHandler: Sync + Send {
-    fn handle_card_proppatch_request(
+impl DavRequest<'_> {
+    pub(crate) async fn handle_card_proppatch_request(
         &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
         request: PropertyUpdate,
-    ) -> impl Future<Output = crate::Result<HttpResponse>> + Send;
-
-    fn apply_addressbook_properties(
-        &self,
-        personal_id: u32,
-        address_book: &mut AddressBook,
-        properties: impl IntoIterator<Item = DavPropertyValue>,
-        items: &mut PropStatBuilder,
-    );
-
-    fn apply_card_properties(
-        &self,
-        card: &mut ContactCard,
-        properties: impl IntoIterator<Item = DavPropertyValue>,
-        items: &mut PropStatBuilder,
-    );
-}
-
-impl CardPropPatchRequestHandler for Server {
-    async fn handle_card_proppatch_request(
-        &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
-        mut request: PropertyUpdate,
     ) -> crate::Result<HttpResponse> {
-        // Validate URI
-        let resource_ = self
-            .validate_uri(access_token, headers.uri)
-            .await?
-            .into_owned_uri()?;
-        let uri = headers.uri;
+        let resource_ = self.request_uri().await?;
+        let uri = self.headers.uri;
         let account_id = resource_.account_id;
         let resources = self
-            .fetch_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::AddressBook,
-            )
-            .await
-            .caused_by(trc::location!())?;
-        let resource = resource_
+            .groupware_resources(account_id, SyncCollection::AddressBook)
+            .await?;
+        let path = resource_
             .resource
-            .and_then(|r| resources.by_path(r))
+            .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
+        let resource = resources
+            .by_path(path)
             .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
         let document_id = resource.document_id();
         let collection = if resource.is_container() {
@@ -101,25 +61,36 @@ impl CardPropPatchRequestHandler for Server {
             Collection::ContactCard
         };
 
-        if !request.has_changes() {
-            return Ok(HttpResponse::new(StatusCode::NO_CONTENT));
-        }
-
-        // Verify ACL
-        if !access_token.is_member(account_id) {
-            let (acl, document_id) = if resource.is_container() {
-                (Acl::Modify, resource.document_id())
-            } else {
-                (Acl::ModifyItems, resource.parent_id().unwrap())
+        if !self.access_token.is_member(account_id) {
+            let (acl, document_id) = match resource.parent_id().filter(|_| !resource.is_container())
+            {
+                Some(addressbook_id) => (Acl::ModifyItems, addressbook_id),
+                None => {
+                    let is_personal = request.changes_only(|property| {
+                        matches!(
+                            property,
+                            DavProperty::WebDav(WebDavProperty::DisplayName)
+                                | DavProperty::CardDav(CardDavProperty::AddressbookDescription)
+                        )
+                    });
+                    (
+                        if is_personal { Acl::Read } else { Acl::Modify },
+                        document_id,
+                    )
+                }
             };
 
-            if !resources.has_access_to_container(access_token, document_id, acl) {
+            if !resources.has_access_to_container(self.access_token, document_id, acl) {
                 return Err(DavError::Code(StatusCode::FORBIDDEN));
             }
         }
 
-        // Fetch archive
+        if !request.has_changes() {
+            return Ok(HttpResponse::new(StatusCode::NO_CONTENT));
+        }
+
         let archive = self
+            .server
             .store()
             .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
                 account_id,
@@ -132,235 +103,181 @@ impl CardPropPatchRequestHandler for Server {
         let etag = if resource.is_container() {
             archive.etag()
         } else {
-            format!(
-                "\"{}\"",
+            quoted_etag(
                 archive
                     .unarchive::<ContactCard>()
                     .caused_by(trc::location!())?
                     .etag
                     .to_native()
+                    .into(),
             )
         };
 
-        // Validate headers
         self.validate_headers(
-            access_token,
-            headers,
-            vec![ResourceState {
-                account_id,
-                collection,
-                document_id: document_id.into(),
-                etag: etag.clone().into(),
-                path: resource_.resource.unwrap(),
-                ..Default::default()
-            }],
-            Default::default(),
             DavMethod::PROPPATCH,
+            &mut [
+                ResourceState::existing(account_id, collection, document_id, path).with_etag(&etag),
+            ],
         )
         .await?;
 
-        let dead = DeadPatch::take(&mut request.ops, DisplayName::Live);
-        let has_live_changes = !request.ops.is_empty();
-        let mut batch = BatchBuilder::new();
-        let mut items = PropStatBuilder::default();
-
-        let (is_success, etag) = if resource.is_container() {
-            // Deserialize
-            let book = archive
-                .to_unarchived::<AddressBook>()
-                .caused_by(trc::location!())?;
-            let personal_id = access_token.personal_id(account_id, Collection::AddressBook);
-            let is_member = access_token.is_member(account_id);
-
-            // Apply live properties
-            let new_book = if has_live_changes {
-                let mut new_book = archive
-                    .deserialize::<AddressBook>()
-                    .caused_by(trc::location!())?;
-                if is_member {
-                    new_book.inherit_owner_preferences(account_id, personal_id);
-                }
-                for op in request.ops {
-                    match op {
-                        PropertyUpdateOp::Set(value) => self.apply_addressbook_properties(
-                            personal_id,
-                            &mut new_book,
-                            [value],
-                            &mut items,
-                        ),
-                        PropertyUpdateOp::Remove(property) => remove_addressbook_properties(
-                            personal_id,
-                            &mut new_book,
-                            [property],
-                            &mut items,
-                        ),
-                    }
-                }
-                Some(new_book)
-            } else {
-                None
-            };
-
-            // Apply dead properties
-            let mut dead_write = dead
-                .apply(
-                    self,
-                    DeadTarget::container(
-                        account_id,
-                        Collection::AddressBook,
-                        document_id,
-                        book.inner.metadata_kinds(),
-                    ),
-                    &mut items,
-                )
-                .await
-                .caused_by(trc::location!())?;
-
-            if items.has_errors() {
-                (false, etag)
-            } else {
-                if let Some(write) = dead_write
-                    .as_mut()
-                    .and_then(|dead_write| dead_write.write.take())
-                {
-                    write
-                        .build(document_id.into(), &mut batch)
-                        .caused_by(trc::location!())?;
-                }
-                if let Some(mut new_book) = new_book {
-                    if is_member {
-                        new_book.sync_owner_preferences(account_id, personal_id);
-                    }
-                    if let Some(dead_write) = &dead_write {
-                        new_book.set_metadata_kinds(dead_write.kinds);
-                    }
-                    new_book
-                        .update(
-                            access_token.changed_by(),
-                            book,
-                            account_id,
-                            document_id,
-                            &mut batch,
-                        )
-                        .caused_by(trc::location!())?;
-                } else if let Some(dead_write) = &dead_write {
-                    AddressBook::rewrite_presence(
-                        &book,
-                        dead_write.kinds,
-                        account_id,
-                        document_id,
-                        &mut batch,
-                    )
-                    .caused_by(trc::location!())?;
-                }
-                (true, batch.etag().unwrap_or(etag))
-            }
+        let mut patch = PropertyPatch::new(account_id, document_id, request, DisplayName::Live);
+        let new_etag = if resource.is_container() {
+            self.patch_address_book(&archive, &mut patch).await?
         } else {
-            // Deserialize
-            let card = archive
-                .to_unarchived::<ContactCard>()
+            self.patch_card(&archive, &mut patch).await?
+        };
+        self.commit_property_patch(patch, collection, uri, new_etag.unwrap_or(etag))
+            .await
+    }
+
+    async fn patch_address_book(
+        &self,
+        archive: &Archive<ArchiveBytes>,
+        patch: &mut PropertyPatch,
+    ) -> crate::Result<Option<String>> {
+        let book = archive
+            .to_unarchived::<AddressBook>()
+            .caused_by(trc::location!())?;
+        let PropertyPatch {
+            account_id,
+            document_id,
+            ..
+        } = *patch;
+        let personal_id = self
+            .access_token
+            .personal_id(account_id, Collection::AddressBook);
+        let is_member = self.access_token.is_member(account_id);
+
+        let new_book = if patch.has_live_changes() {
+            let mut new_book = book
+                .deserialize::<AddressBook>()
                 .caused_by(trc::location!())?;
-
-            // Apply live properties
-            let new_card = if has_live_changes {
-                let mut new_card = archive
-                    .deserialize::<ContactCard>()
-                    .caused_by(trc::location!())?;
-                for op in request.ops {
-                    match op {
-                        PropertyUpdateOp::Set(value) => {
-                            self.apply_card_properties(&mut new_card, [value], &mut items)
-                        }
-                        PropertyUpdateOp::Remove(property) => {
-                            remove_card_properties(&mut new_card, [property], &mut items)
-                        }
-                    }
-                }
-                Some(new_card)
-            } else {
-                None
-            };
-
-            // Apply dead properties
-            let mut dead_write = dead
-                .apply(
-                    self,
-                    DeadTarget::item(
-                        account_id,
-                        Collection::ContactCard,
-                        document_id,
-                        card.inner.metadata_kinds(),
-                    ),
-                    &mut items,
-                )
-                .await
-                .caused_by(trc::location!())?;
-
-            if items.has_errors() {
-                (false, etag)
-            } else {
-                let mut new_etag = None;
-                if let Some(write) = dead_write
-                    .as_mut()
-                    .and_then(|dead_write| dead_write.write.take())
-                {
-                    write
-                        .build(document_id.into(), &mut batch)
-                        .caused_by(trc::location!())?;
-                }
-                if let Some(mut new_card) = new_card {
-                    if let Some(dead_write) = &dead_write {
-                        new_card.set_metadata_kinds(dead_write.kinds);
-                    }
-                    new_etag = new_card
-                        .update_meta(
-                            access_token.changed_by(),
-                            card,
-                            account_id,
-                            document_id,
-                            None,
-                            &mut batch,
-                        )
-                        .caused_by(trc::location!())?
-                        .into();
-                } else if let Some(dead_write) = &dead_write {
-                    ContactCard::rewrite_presence(
-                        &card,
-                        dead_write.kinds,
-                        account_id,
-                        document_id,
-                        &mut batch,
-                    )
-                    .caused_by(trc::location!())?;
-                }
-                (true, new_etag.unwrap_or(etag))
+            if is_member {
+                new_book.inherit_owner_preferences(account_id, personal_id);
             }
+            patch.apply_live(&mut new_book, personal_id, |book, value, items| {
+                self.apply_addressbook_properties(personal_id, book, [value], items)
+            });
+            Some(new_book)
+        } else {
+            None
         };
 
-        if is_success {
-            if !batch.is_empty() {
-                self.commit_batch(batch).await.caused_by(trc::location!())?;
-            }
-        } else {
-            items.fail_dependencies();
+        let dead_write = patch
+            .apply_dead(
+                self.server,
+                DeadTarget::container(
+                    account_id,
+                    Collection::AddressBook,
+                    document_id,
+                    book.inner.metadata_kinds(),
+                ),
+            )
+            .await?;
+        if patch.has_errors() {
+            return Ok(None);
         }
 
-        if headers.ret != Return::Minimal || !is_success {
-            let namespaces = items.namespaces();
-            Ok(HttpResponse::new(StatusCode::MULTI_STATUS)
-                .with_xml_body(
-                    MultiStatus::new(vec![Response::new_propstat(uri, items.build())])
-                        .with_namespace(Namespace::CardDav)
-                        .with_namespaces(namespaces)
-                        .to_string(),
+        if let Some(mut new_book) = new_book {
+            if is_member {
+                new_book.sync_owner_preferences(account_id, personal_id);
+            }
+            if let Some(dead_write) = &dead_write {
+                new_book.set_metadata_kinds(dead_write.kinds);
+            }
+            new_book
+                .update(
+                    self.changed_by(account_id).await?,
+                    book,
+                    account_id,
+                    document_id,
+                    &mut patch.batch,
                 )
-                .with_etag(etag))
+                .caused_by(trc::location!())?;
+        } else if let Some(dead_write) = &dead_write {
+            AddressBook::rewrite_presence(
+                &book,
+                dead_write.kinds,
+                account_id,
+                document_id,
+                &mut patch.batch,
+            )
+            .caused_by(trc::location!())?;
+        }
+        Ok(patch.batch.etag())
+    }
+
+    async fn patch_card(
+        &self,
+        archive: &Archive<ArchiveBytes>,
+        patch: &mut PropertyPatch,
+    ) -> crate::Result<Option<String>> {
+        let card = archive
+            .to_unarchived::<ContactCard>()
+            .caused_by(trc::location!())?;
+        let PropertyPatch {
+            account_id,
+            document_id,
+            ..
+        } = *patch;
+
+        let new_card = if patch.has_live_changes() {
+            let mut new_card = card
+                .deserialize::<ContactCard>()
+                .caused_by(trc::location!())?;
+            patch.apply_live(&mut new_card, account_id, |card, value, items| {
+                self.apply_card_properties(card, [value], items)
+            });
+            Some(new_card)
         } else {
-            Ok(HttpResponse::new(StatusCode::NO_CONTENT).with_etag(etag))
+            None
+        };
+
+        let dead_write = patch
+            .apply_dead(
+                self.server,
+                DeadTarget::item(
+                    account_id,
+                    Collection::ContactCard,
+                    document_id,
+                    card.inner.metadata_kinds(),
+                ),
+            )
+            .await?;
+        if patch.has_errors() {
+            return Ok(None);
+        }
+
+        if let Some(mut new_card) = new_card {
+            if let Some(dead_write) = &dead_write {
+                new_card.set_metadata_kinds(dead_write.kinds);
+            }
+            new_card
+                .update_meta(
+                    ItemWrite::new(self.changed_by(account_id).await?, account_id, document_id),
+                    card,
+                    &mut patch.batch,
+                )
+                .caused_by(trc::location!())
+                .map(Some)
+                .map_err(Into::into)
+        } else {
+            if let Some(dead_write) = &dead_write {
+                ContactCard::rewrite_presence(
+                    &card,
+                    dead_write.kinds,
+                    account_id,
+                    document_id,
+                    &mut patch.batch,
+                )
+                .caused_by(trc::location!())?;
+            }
+            Ok(None)
         }
     }
 
-    fn apply_addressbook_properties(
+    pub(crate) fn apply_addressbook_properties(
         &self,
         personal_id: u32,
         address_book: &mut AddressBook,
@@ -370,7 +287,7 @@ impl CardPropPatchRequestHandler for Server {
         for property in properties {
             match (&property.property, property.value) {
                 (DavProperty::WebDav(WebDavProperty::DisplayName), DavValue::String(name)) => {
-                    if name.len() <= self.core.groupware.live_property_size {
+                    if name.len() <= self.server.core.groupware.live_property_size {
                         address_book.preferences_mut(personal_id).name = name;
                         items.insert_ok(property.property);
                     } else {
@@ -385,7 +302,7 @@ impl CardPropPatchRequestHandler for Server {
                     DavProperty::CardDav(CardDavProperty::AddressbookDescription),
                     DavValue::String(name),
                 ) => {
-                    if name.len() <= self.core.groupware.live_property_size {
+                    if name.len() <= self.server.core.groupware.live_property_size {
                         address_book.preferences_mut(personal_id).description = Some(name);
                         items.insert_ok(property.property);
                     } else {
@@ -430,7 +347,7 @@ impl CardPropPatchRequestHandler for Server {
         }
     }
 
-    fn apply_card_properties(
+    pub(crate) fn apply_card_properties(
         &self,
         card: &mut ContactCard,
         properties: impl IntoIterator<Item = DavPropertyValue>,
@@ -439,7 +356,7 @@ impl CardPropPatchRequestHandler for Server {
         for property in properties {
             match (&property.property, property.value) {
                 (DavProperty::WebDav(WebDavProperty::DisplayName), DavValue::String(name)) => {
-                    if name.len() <= self.core.groupware.live_property_size {
+                    if name.len() <= self.server.core.groupware.live_property_size {
                         card.display_name = Some(name);
                         items.insert_ok(property.property);
                     } else {
@@ -469,51 +386,27 @@ impl CardPropPatchRequestHandler for Server {
     }
 }
 
-fn remove_card_properties(
-    card: &mut ContactCard,
-    properties: impl IntoIterator<Item = DavProperty>,
-    items: &mut PropStatBuilder,
-) {
-    for property in properties {
-        match &property {
+impl ClearProperty for AddressBook {
+    fn clear_property(&mut self, personal_id: u32, property: &DavProperty) -> bool {
+        match property {
+            DavProperty::CardDav(CardDavProperty::AddressbookDescription) => {
+                self.preferences_mut(personal_id).description = None;
+            }
             DavProperty::WebDav(WebDavProperty::DisplayName) => {
-                card.display_name = None;
-                items.insert_ok(property);
+                self.preferences_mut(personal_id).name.clear();
             }
-            _ => {
-                items.insert_error_with_description(
-                    property,
-                    StatusCode::CONFLICT,
-                    "Property cannot be deleted",
-                );
-            }
+            _ => return false,
         }
+        true
     }
 }
 
-fn remove_addressbook_properties(
-    personal_id: u32,
-    book: &mut AddressBook,
-    properties: impl IntoIterator<Item = DavProperty>,
-    items: &mut PropStatBuilder,
-) {
-    for property in properties {
-        match &property {
-            DavProperty::CardDav(CardDavProperty::AddressbookDescription) => {
-                book.preferences_mut(personal_id).description = None;
-                items.insert_ok(property);
-            }
-            DavProperty::WebDav(WebDavProperty::DisplayName) => {
-                book.preferences_mut(personal_id).name.clear();
-                items.insert_ok(property);
-            }
-            _ => {
-                items.insert_error_with_description(
-                    property,
-                    StatusCode::CONFLICT,
-                    "Property cannot be deleted",
-                );
-            }
+impl ClearProperty for ContactCard {
+    fn clear_property(&mut self, _: u32, property: &DavProperty) -> bool {
+        let is_name = matches!(property, DavProperty::WebDav(WebDavProperty::DisplayName));
+        if is_name {
+            self.display_name = None;
         }
+        is_name
     }
 }

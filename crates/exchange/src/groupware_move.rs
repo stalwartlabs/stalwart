@@ -12,10 +12,7 @@ use crate::{
         event_failure, event_name, ical_size, new_uid, set_event_uid, store_failure,
     },
 };
-use calcard::{
-    icalendar::{ArchivedICalendar, ArchivedICalendarComponentType, ICalendar},
-    vcard::{VCard, VCardEntry, VCardProperty, VCardValue},
-};
+use calcard::vcard::{VCard, VCardEntry, VCardProperty, VCardValue};
 use common::{
     DavName, GroupwareResources, Server,
     auth::{AccessToken, AccountInfo},
@@ -24,26 +21,30 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         CalendarEvent, CalendarEventContent, SupportedComponent,
-        alerts::DefaultAlertsResolver,
-        attendee_view::{AttendeeView, AttendeeViewResolver, AttendeeViewTarget},
-        privacy::EventViewer,
-        schedule::{AlarmTasks, EventAlarmScheduler},
-        storage::{DirectChangeNotification, NotificationQuota},
-        write::{
-            EventCreate, EventWriter, ItipMode, SupportedComponents, assert_privacy_access,
-            assert_unique_uid as assert_unique_event_uid,
+        alarm::planner::EventAlarmPlanner,
+        attendee_view::AttendeeView,
+        event::{
+            validate::EventUids,
+            view::{EventAudience, SharedEvent, ViewRules},
+            writer::{
+                AttendeeLimit, CreateOptions, EventCreate, EventWriter, ItipMode,
+                SupportedComponents,
+            },
         },
+        notification::change::{ChangeNotifier, NotifiedEvent},
+        privacy::EventViewer,
     },
     contact::{
         ContactCard, ContactCardContent,
-        write::{CardCreate, CardWriter, assert_unique_uid as assert_unique_card_uid},
+        writer::{CardCreate, CardUids, CardWriter},
     },
+    write::{ItemWrite, WriteContext},
 };
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::sync::Arc;
 use store::{
     ValueKey,
-    write::{Archive, ArchiveBytes, BatchBuilder, PendingId, serialize::rkyv_deserialize},
+    write::{Archive, ArchiveBytes, BatchBuilder},
 };
 use tokio::sync::OnceCell;
 use trc::AddContext;
@@ -162,7 +163,7 @@ impl<'x> GroupwareMover<'x> {
         }
         let restricted = match (route, transfer) {
             (GroupwareRoute::Events { .. }, Transfer::Move) => {
-                Some(SupportedComponents::fetch(server, account_id, to).await?)
+                Some(SupportedComponents::fetch(server, &resources, account_id, to).await?)
                     .filter(SupportedComponents::is_restricted)
             }
             _ => None,
@@ -293,11 +294,9 @@ impl<'x> GroupwareMover<'x> {
             .iter()
             .any(|name| name.parent_id == self.to);
         if !filed
-            && let Err(err) = assert_unique_card_uid(
-                resources,
-                self.to,
-                Some(card.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
-            )
+            && !card.inner.uid.is_empty()
+            && let Err(err) =
+                resources.assert_unique_card_uid(self.to, card.inner.uid.as_str(), None)
         {
             return card_failure(err).map(GroupwareMove::Refused);
         }
@@ -314,11 +313,15 @@ impl<'x> GroupwareMover<'x> {
         let mut batch = BatchBuilder::new();
         moved
             .update_meta(
-                self.access_token.changed_by(),
+                ItemWrite::new(
+                    self.server
+                        .charged_to(self.access_token.changed_by(), self.account_id)
+                        .await
+                        .caused_by(trc::location!())?,
+                    self.account_id,
+                    document_id,
+                ),
                 card,
-                self.account_id,
-                document_id,
-                None,
                 &mut batch,
             )
             .caused_by(trc::location!())?;
@@ -342,7 +345,7 @@ impl<'x> GroupwareMover<'x> {
             .caused_by(trc::location!())?;
         let flags = event.inner.flags.to_native();
         let is_owner = self.access_token.is_member(self.account_id);
-        if let Err(err) = assert_privacy_access(Some(flags), EventViewer::new(is_owner)) {
+        if let Err(err) = EventViewer::new(is_owner).assert_access(Some(event.inner.privacy())) {
             return event_failure(err).map(GroupwareMove::Refused);
         }
         let Some(index) = event
@@ -373,12 +376,12 @@ impl<'x> GroupwareMover<'x> {
             return Ok(GroupwareMove::Refused(WriteFailure::Forbidden));
         }
         if !filed
-            && let Err(err) = assert_unique_event_uid(
-                resources,
-                self.access_token,
-                self.account_id,
+            && !event.inner.uid.is_empty()
+            && let Err(err) = resources.assert_unique_event_uid(
                 self.to,
-                Some(event.inner.uid.as_str()).filter(|uid| !uid.is_empty()),
+                event.inner.uid.as_str(),
+                EventViewer::new(is_owner),
+                None,
             )
         {
             return event_failure(err).map(GroupwareMove::Refused);
@@ -391,19 +394,20 @@ impl<'x> GroupwareMover<'x> {
         }
 
         let mut batch = BatchBuilder::new();
-        let mut quota = NotificationQuota::default();
-        self.server
-            .notify_calendar_removal(
-                self.access_token,
-                self.account_id,
-                document_id,
-                self.from,
-                flags,
-                &mut quota,
+        let mut content = None;
+        let mut notifier = ChangeNotifier::new(self.server, self.access_token, self.account_id)
+            .with_calendars(resources);
+        notifier
+            .removed(
+                NotifiedEvent {
+                    id: document_id.into(),
+                    flags,
+                    calendar_ids: &[self.from],
+                },
+                &mut content,
                 &mut batch,
             )
-            .await
-            .caused_by(trc::location!())?;
+            .await?;
         let mut moved = event
             .deserialize::<CalendarEvent>()
             .caused_by(trc::location!())?;
@@ -413,45 +417,38 @@ impl<'x> GroupwareMover<'x> {
                 self.target_name(resources, source.name, || event_name(&new_uid())),
                 self.to,
             ));
-            self.server
-                .notify_calendar_addition(
-                    self.access_token,
-                    self.account_id,
-                    PendingId::Assigned(document_id),
-                    self.to,
-                    flags,
-                    (self.account_id, document_id),
-                    &mut quota,
+            notifier
+                .added(
+                    NotifiedEvent {
+                        id: document_id.into(),
+                        flags,
+                        calendar_ids: &[self.to],
+                    },
+                    &mut content,
                     &mut batch,
                 )
-                .await
-                .caused_by(trc::location!())?;
+                .await?;
         }
         let calendars = moved
             .names
             .iter()
             .map(DavName::parent_id)
             .collect::<Vec<_>>();
-        self.server
-            .reschedule_event_alarms(
-                self.account_id,
-                document_id,
-                event.inner,
-                None,
-                &calendars,
-                &mut AlarmTasks::None,
-                &mut DefaultAlertsResolver::default(),
-                &mut batch,
-            )
+        EventAlarmPlanner::new(self.server, self.account_id)
+            .reschedule(document_id, event.inner, content, &calendars, &mut batch)
             .await
             .caused_by(trc::location!())?;
         moved
             .update_meta(
-                self.access_token.changed_by(),
+                ItemWrite::new(
+                    self.server
+                        .charged_to(self.access_token.changed_by(), self.account_id)
+                        .await
+                        .caused_by(trc::location!())?,
+                    self.account_id,
+                    document_id,
+                ),
                 event,
-                self.account_id,
-                document_id,
-                None,
                 &mut batch,
             )
             .caused_by(trc::location!())?;
@@ -478,11 +475,11 @@ impl<'x> GroupwareMover<'x> {
         else {
             return Ok(Some(GroupwareMove::Refused(WriteFailure::NotFound)));
         };
-        let component = object_component(
+        let component = SupportedComponent::of_object(
             &content
                 .unarchive::<CalendarEventContent>()
                 .caused_by(trc::location!())?
-                .data
+                .unfiltered()
                 .event,
         );
         match supported.assert_supports(component) {
@@ -578,34 +575,23 @@ impl<'x> GroupwareMover<'x> {
         if !event.names.iter().any(|name| name.parent_id == self.from) {
             return Ok(GroupwareCopy::Refused(WriteFailure::NotFound));
         }
-        let is_owner = self.access_token.is_member(self.account_id);
-        if let Err(err) =
-            assert_privacy_access(Some(event.flags.to_native()), EventViewer::new(is_owner))
-        {
+        let viewer = EventViewer::of(self.access_token, self.account_id);
+        if let Err(err) = viewer.assert_access(Some(event.privacy())) {
             return event_failure(err).map(GroupwareCopy::Refused);
         }
-        let mut ical = rkyv_deserialize::<_, ICalendar>(
-            &content
-                .unarchive::<CalendarEventContent>()
-                .caused_by(trc::location!())?
-                .data
-                .event,
-        )
-        .caused_by(trc::location!())?;
-        AttendeeViewResolver::default()
-            .apply(
-                self.server,
-                self.access_token,
-                AttendeeViewTarget {
-                    resources: Some(&self.resources),
-                    account_id: self.account_id,
-                    flags: event.flags.to_native(),
-                    calendar_ids: event.names.iter().map(|name| name.parent_id.to_native()),
-                },
-                &mut ical,
-            )
-            .await
+        let content = content
+            .unarchive::<CalendarEventContent>()
             .caused_by(trc::location!())?;
+        let mut audience = EventAudience::new(self.server, self.access_token, ViewRules::EXCHANGE);
+        audience.set_resources(self.account_id, self.resources.clone());
+        let Some(view) = audience
+            .view(SharedEvent::of(self.account_id, event, content))
+            .await
+            .caused_by(trc::location!())?
+        else {
+            return Ok(GroupwareCopy::Refused(WriteFailure::NotFound));
+        };
+        let mut ical = view.into_ical().caused_by(trc::location!())?;
         let uid = new_uid();
         set_event_uid(&mut ical, &uid);
         let Some(size) = ical_size(self.server, &ical) else {
@@ -620,23 +606,27 @@ impl<'x> GroupwareMover<'x> {
             .account_info
             .get_or_try_init(|| self.server.account_info(self.account_id))
             .await?;
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server: self.server,
             access_token: self.access_token,
             account_id: self.account_id,
             resources: &self.resources,
             account_info,
-        };
+        });
         let written = match writer.prepare_create(self.to, &ical).await {
             Ok(new) => {
                 writer
-                    .create(
-                        new,
+                    .create_with(
+                        new.with_flags_of(event),
                         EventCreate {
                             name: event_name(&uid),
                             ical,
                             size: Some(size),
                             itip: ItipMode::Suppress,
+                        },
+                        CreateOptions {
+                            attendee_limit: AttendeeLimit::Ignored,
+                            ..Default::default()
                         },
                     )
                     .await
@@ -654,7 +644,7 @@ impl<'x> GroupwareMover<'x> {
 }
 
 pub(crate) fn replace_card_uid(vcard: &mut VCard, uid: &str) {
-    let value = smallvec![VCardValue::Text(uid.to_string())];
+    let value = SmallVec::from([VCardValue::Text(uid.to_string())]);
     match vcard
         .entries
         .iter_mut()
@@ -668,22 +658,6 @@ pub(crate) fn replace_card_uid(vcard: &mut VCard, uid: &str) {
             values: value,
         }),
     }
-}
-
-fn object_component(ical: &ArchivedICalendar) -> SupportedComponent {
-    ical.components
-        .iter()
-        .find_map(|component| match component.component_type {
-            ArchivedICalendarComponentType::VEvent => Some(SupportedComponent::VEvent),
-            ArchivedICalendarComponentType::VTodo => Some(SupportedComponent::VTodo),
-            ArchivedICalendarComponentType::VJournal => Some(SupportedComponent::VJournal),
-            ArchivedICalendarComponentType::VFreebusy => Some(SupportedComponent::VFreebusy),
-            ArchivedICalendarComponentType::VAvailability => {
-                Some(SupportedComponent::VAvailability)
-            }
-            _ => None,
-        })
-        .unwrap_or(SupportedComponent::Other)
 }
 
 #[cfg(all(test, stalwart_tests))]

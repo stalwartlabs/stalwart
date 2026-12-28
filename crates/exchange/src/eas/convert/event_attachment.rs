@@ -184,7 +184,7 @@ impl AttachmentEdits {
         let mut edits = 0usize;
         let mut total = 0usize;
         let mut added = 0usize;
-        let mut deleted = SmallVec::<[u16; 8]>::new();
+        let mut deleted = SmallVec::<u16, 8>::new();
         for entry in entries {
             match entry {
                 AttachmentEntry::Add(add) => {

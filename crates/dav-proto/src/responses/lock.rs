@@ -6,117 +6,100 @@
 
 use crate::{
     Depth, Timeout,
+    responses::WriteXml,
     schema::{
         Namespace,
-        property::{ActiveLock, LockDiscovery, LockEntry, LockScope, LockType, SupportedLock},
-        request::LockInfo,
+        property::{ActiveLock, LockEntry, LockScope, LockType, SupportedLock},
         response::{Href, List},
     },
 };
-use std::fmt::{self, Display};
-use types::metadata::{DavValueView, EncodedDavValue, XmlName};
+use types::metadata::{EncodedDavValue, XmlName};
 
 const OWNER: XmlName<'static> = XmlName::borrowed(Some("DAV:"), "owner");
 
-fn write_owner(owner: DavValueView<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    owner.write_property_prefixed(&OWNER, Namespace::Dav.prefix(), f)
-}
-
-impl Display for SupportedLock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:supportedlock>{}</D:supportedlock>", self.0)
-    }
-}
-
-impl Display for LockDiscovery {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:lockdiscovery>{}</D:lockdiscovery>", self.0)
-    }
-}
-
-impl Display for ActiveLock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "<D:activelock>{}{}{}",
-            self.lock_scope, self.lock_type, self.depth
-        )?;
-
-        if let Some(owner) = &self.owner {
-            write_owner(owner.view(), f)?;
+impl ActiveLock {
+    fn write_owner(&self, out: &mut String) {
+        let start = out.len();
+        if let Some(owner) = &self.owner
+            && owner
+                .view()
+                .write_property_prefixed(&OWNER, Namespace::Dav.prefix(), out)
+                .is_err()
+        {
+            out.truncate(start);
         }
+    }
+}
 
-        write!(f, "{}", self.timeout)?;
+impl WriteXml for ActiveLock {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:activelock>");
+        self.lock_scope.write_xml(out);
+        self.lock_type.write_xml(out);
+        self.depth.write_xml(out);
+        self.write_owner(out);
+        self.timeout.write_xml(out);
 
         if let Some(lock_token) = &self.lock_token {
-            write!(f, "<D:locktoken>{}</D:locktoken>", lock_token)?;
+            out.push_str("<D:locktoken>");
+            lock_token.write_xml(out);
+            out.push_str("</D:locktoken>");
         }
 
-        write!(
-            f,
-            "<D:lockroot>{}</D:lockroot></D:activelock>",
-            self.lock_root
-        )
+        out.push_str("<D:lockroot>");
+        self.lock_root.write_xml(out);
+        out.push_str("</D:lockroot></D:activelock>");
     }
 }
 
-impl Display for Depth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for Depth {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            Depth::Zero => write!(f, "<D:depth>0</D:depth>"),
-            Depth::One => write!(f, "<D:depth>1</D:depth>"),
-            Depth::Infinity => write!(f, "<D:depth>infinity</D:depth>"),
-            Depth::None => write!(f, "<D:depth/>"),
+            Depth::Zero => out.push_str("<D:depth>0</D:depth>"),
+            Depth::One => out.push_str("<D:depth>1</D:depth>"),
+            Depth::Infinity => out.push_str("<D:depth>infinity</D:depth>"),
+            Depth::None => out.push_str("<D:depth/>"),
         }
     }
 }
 
-impl Display for Timeout {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for Timeout {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            Timeout::Infinite => write!(f, "<D:timeout>Infinite</D:timeout>"),
-            Timeout::Second(s) => write!(f, "<D:timeout>Second-{}</D:timeout>", s),
-            Timeout::None => Ok(()),
+            Timeout::Infinite => out.push_str("<D:timeout>Infinite</D:timeout>"),
+            Timeout::Second(s) => {
+                out.push_str("<D:timeout>Second-");
+                s.write_xml(out);
+                out.push_str("</D:timeout>");
+            }
+            Timeout::None => {}
         }
     }
 }
 
-impl Display for LockInfo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:lockinfo>{}{}", self.lock_scope, self.lock_type)?;
-
-        if let Some(owner) = &self.owner {
-            write_owner(owner.to_encoded().map_err(|_| fmt::Error)?.view(), f)?;
-        }
-
-        write!(f, "</D:lockinfo>",)
+impl WriteXml for LockEntry {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:lockentry>");
+        self.lock_scope.write_xml(out);
+        self.lock_type.write_xml(out);
+        out.push_str("</D:lockentry>");
     }
 }
 
-impl Display for LockEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "<D:lockentry>{}{}</D:lockentry>",
-            self.lock_scope, self.lock_type
-        )
-    }
-}
-
-impl Display for LockScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for LockScope {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            LockScope::Exclusive => write!(f, "<D:lockscope><D:exclusive/></D:lockscope>"),
-            LockScope::Shared => write!(f, "<D:lockscope><D:shared/></D:lockscope>"),
+            LockScope::Exclusive => out.push_str("<D:lockscope><D:exclusive/></D:lockscope>"),
+            LockScope::Shared => out.push_str("<D:lockscope><D:shared/></D:lockscope>"),
         }
     }
 }
 
-impl Display for LockType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for LockType {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            LockType::Write => write!(f, "<D:locktype><D:write/></D:locktype>"),
-            LockType::Other => write!(f, "<D:locktype><D:other/></D:locktype>"),
+            LockType::Write => out.push_str("<D:locktype><D:write/></D:locktype>"),
+            LockType::Other => out.push_str("<D:locktype><D:other/></D:locktype>"),
         }
     }
 }

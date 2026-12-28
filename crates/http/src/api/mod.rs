@@ -418,6 +418,7 @@ impl ToManageHttpResponse for &trc::Error {
         match self.as_ref() {
             trc::EventType::Auth(
                 trc::AuthEvent::Failed
+                | trc::AuthEvent::CredentialsRequired
                 | trc::AuthEvent::Error
                 | trc::AuthEvent::TokenExpired
                 | trc::AuthEvent::CredentialExpired,

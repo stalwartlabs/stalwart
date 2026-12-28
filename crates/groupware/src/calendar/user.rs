@@ -10,11 +10,14 @@ use super::{
     MAX_USER_KEYWORD_LEN, MAX_USER_KEYWORDS, PREF_FREE_BUSY_FREE, PREF_HAS_ALERTS, PREF_HAS_COLOR,
     PREF_HAS_FREE_BUSY, PREF_HAS_KEYWORDS, PREF_HAS_USE_DEFAULT_ALERTS, PREF_USE_DEFAULT_ALERTS,
     alarm::CalendarView,
+    attendee_view::VisibleAttendees,
     color::CssColor,
     compare::{
-        ComparisonScope, EntryList, NaiveDateTime, RecurrenceComponents, RedundantOverrides,
+        ComparedCalendar, ComparisonScope, EntryList, LocationNames, NaiveDateTime,
+        RecurrenceComponents, RedundantOverrides, ScopedCalendar,
     },
     expand::{ComponentRecurrenceId, RecurrenceKey},
+    identity::CalendarAddresses,
 };
 use ahash::AHashSet;
 use calcard::{
@@ -25,6 +28,9 @@ use calcard::{
         timezone::TzResolver,
     },
 };
+use common::auth::AccessToken;
+use store::write::serialize::rkyv_deserialize;
+use trc::AddContext;
 
 pub const BASE_INSTANCE: u32 = 0;
 
@@ -110,15 +116,127 @@ impl CalendarEventContent {
             self.preferences.push(preferences);
         }
     }
+
+    pub fn retain_preferences(&mut self, mut is_kept: impl FnMut(u32) -> bool) {
+        self.preferences
+            .retain(|preferences| is_kept(preferences.account_id));
+    }
+
+    fn apply_alerts(&mut self, personal_id: u32) {
+        let preferences = self
+            .preferences
+            .iter()
+            .find(|p| p.account_id == personal_id);
+        self.data
+            .event
+            .apply_user_data(preferences, UserDataView::AlertsOnly);
+        self.data.event.drop_unreachable_components();
+    }
+
+    pub fn transfer_alerts(
+        &mut self,
+        access_token: &AccessToken,
+        from_account_id: u32,
+        to_account_id: u32,
+    ) -> Result<bool, UserDataError> {
+        let personal_id = access_token.account_id();
+        self.preferences.retain(|p| p.account_id == personal_id);
+        let is_from_owner = access_token.is_member(from_account_id);
+        let is_to_owner = access_token.is_member(to_account_id);
+        if is_from_owner && is_to_owner {
+            return Ok(false);
+        }
+
+        let had_alarms = self.data.event.has_alarms();
+        if is_to_owner {
+            self.apply_alerts(personal_id);
+            let mut preferences = EventPreferences {
+                account_id: personal_id,
+                ..Default::default()
+            };
+            preferences.inherit_default_alerts(self.preferences(personal_id))?;
+            self.set_preferences(preferences);
+        } else {
+            if is_from_owner {
+                let preferences =
+                    self.data
+                        .event
+                        .extract_alerts(self.preferences.pop().unwrap_or_else(|| {
+                            EventPreferences {
+                                account_id: personal_id,
+                                ..Default::default()
+                            }
+                        }))?;
+                self.set_preferences(preferences);
+            }
+            self.data
+                .event
+                .apply_user_data(None, UserDataView::AlertsOnly);
+            self.data.event.drop_unreachable_components();
+        }
+        Ok(had_alarms || self.data.event.has_alarms())
+    }
+
+    pub(super) fn remove_hidden_attendees(&mut self, identities: &CalendarAddresses) -> bool {
+        let hides_dates = self.data.event.hide_attendees(identities);
+        if hides_dates {
+            self.data.event.drop_unreachable_components();
+        }
+        hides_dates
+    }
 }
 
 impl ArchivedCalendarEventContent {
     pub fn preferences(&self, account_id: u32) -> Option<&ArchivedEventPreferences> {
         self.preferences.iter().find(|p| p.account_id == account_id)
     }
+
+    pub fn accounts_with_preferences(&self) -> impl Iterator<Item = u32> {
+        self.preferences
+            .iter()
+            .map(|preferences| preferences.account_id.to_native())
+    }
+
+    pub(super) fn alerts_view(&self, personal_id: u32) -> trc::Result<ICalendar> {
+        let preferences = self
+            .preferences(personal_id)
+            .map(rkyv_deserialize::<_, EventPreferences>)
+            .transpose()
+            .caused_by(trc::location!())?;
+        let mut event =
+            rkyv_deserialize::<_, ICalendar>(&self.data.event).caused_by(trc::location!())?;
+        event.apply_user_data(preferences.as_ref(), UserDataView::AlertsOnly);
+        event.drop_unreachable_components();
+        Ok(event)
+    }
+
+    pub(super) fn is_alerts_view(&self, personal_id: u32, ical: &ICalendar) -> trc::Result<bool> {
+        let has_alarms = self
+            .data
+            .event
+            .components
+            .iter()
+            .any(|component| component.component_type.is_alarm())
+            || self.preferences(personal_id).is_some_and(|preferences| {
+                preferences
+                    .instances
+                    .iter()
+                    .any(|instance| instance.flags & PREF_HAS_ALERTS != 0)
+            });
+        if has_alarms {
+            self.alerts_view(personal_id).map(|view| view == *ical)
+        } else {
+            Ok(*ical == self.data.event)
+        }
+    }
 }
 
 impl CalendarEventData {
+    pub(super) fn into_reachable(mut self) -> ICalendar {
+        self.event.drop_unreachable_components();
+        self.event
+    }
+
     pub fn apply_user_data(&mut self, preferences: Option<&EventPreferences>, view: UserDataView) {
         if let Some(overrides) = self.user_data_overrides(preferences, view) {
             overrides.append_to(&mut self.event);
@@ -179,20 +297,20 @@ impl CalendarEventData {
             .iter()
             .filter(|expansion| expansion.comp_id == base_id)
         {
-            overrides.push(expansion.start_naive);
+            overrides.push(expansion.start_naive, OccurrenceAlarms::Skip);
         }
         Some(overrides.into_personal_overrides(root_id))
     }
 }
 
-struct PersonalOverrides {
+pub(super) struct PersonalOverrides {
     root_id: usize,
     override_ids: Vec<u32>,
     components: Vec<ICalendarComponent>,
 }
 
 impl PersonalOverrides {
-    fn append_to(self, event: &mut ICalendar) {
+    pub(super) fn append_to(self, event: &mut ICalendar) {
         event.components.extend(self.components);
         if let Some(root) = event.components.get_mut(self.root_id) {
             root.component_ids.extend(self.override_ids);
@@ -428,6 +546,7 @@ impl UserDataEntry for ICalendarEntry {
             ICalendarProperty::Jsprop => self
                 .parameter(&ICalendarParameterName::Jsptr)
                 .and_then(|pointer| pointer.as_text())
+                .map(|pointer| pointer.strip_prefix('/').unwrap_or(pointer))
                 .and_then(|pointer| pointer.split('/').next())
                 .is_some_and(|property| {
                     hashify::set!(
@@ -450,6 +569,10 @@ pub trait ICalendarUserData {
     fn validate_user_data_changes(&self, stored: &ICalendar) -> Result<(), UserDataError>;
 
     fn apply_user_data(&mut self, preferences: Option<&EventPreferences>, view: UserDataView);
+
+    fn strip_user_data(&mut self);
+
+    fn has_same_shared_data(&self, other: &ICalendar) -> bool;
 
     fn extract_user_data(&self, account_id: u32) -> Result<EventPreferences, UserDataError>;
 
@@ -565,6 +688,15 @@ impl ICalendarUserData for ICalendar {
         }
     }
 
+    fn strip_user_data(&mut self) {
+        self.apply_user_data(None, UserDataView::Full);
+        self.prune_user_data_overrides(None);
+    }
+
+    fn has_same_shared_data(&self, other: &ICalendar) -> bool {
+        SharedCalendar::new(self).component_eq(0, &SharedCalendar::new(other), 0)
+    }
+
     fn extract_user_data(&self, account_id: u32) -> Result<EventPreferences, UserDataError> {
         let mut preferences = EventPreferences {
             account_id,
@@ -663,11 +795,12 @@ impl ICalendarUserData for ICalendar {
         let preferences = self.extract_user_preferences(stored, update)?;
         let stored_components = UserDataComponents::new(stored);
         self.restore_user_data(&stored_components, update.view, UserDataLookup::Inherited);
-        self.prune_user_data_overrides(&stored_components);
+        self.prune_user_data_overrides(Some(&stored_components));
 
         let split = if ComparisonScope::SharedData.component_eq(self, 0, stored, 0) {
             UserDataSplit::UserDataOnly
         } else {
+            self.drop_unreachable_components();
             UserDataSplit::SharedDataChanged
         };
 
@@ -746,6 +879,8 @@ impl UserDataComponent for ICalendarComponent {
 }
 
 trait UserDataTree {
+    fn has_alarms(&self) -> bool;
+
     fn user_data_component_ids(&self) -> Vec<(u32, u32)>;
 
     fn alarms<'x>(
@@ -770,9 +905,7 @@ trait UserDataTree {
         lookup: UserDataLookup,
     );
 
-    fn drop_unreachable_components(&mut self);
-
-    fn prune_user_data_overrides(&mut self, stored: &UserDataComponents<'_>);
+    fn prune_user_data_overrides(&mut self, stored: Option<&UserDataComponents<'_>>);
 
     fn replace_user_data(
         &mut self,
@@ -784,7 +917,47 @@ trait UserDataTree {
     fn base_updated(&self) -> Option<i64>;
 }
 
+pub(super) trait ReachableComponents {
+    fn drop_unreachable_components(&mut self);
+}
+
+impl ReachableComponents for ICalendar {
+    fn drop_unreachable_components(&mut self) {
+        let mut is_reachable = vec![false; self.components.len()];
+        let mut pending = vec![0u32];
+        while let Some(comp_id) = pending.pop() {
+            match is_reachable.get_mut(comp_id as usize) {
+                Some(is_reachable) if !*is_reachable => *is_reachable = true,
+                _ => continue,
+            }
+            if let Some(component) = self.components.get(comp_id as usize) {
+                pending.extend_from_slice(&component.component_ids);
+            }
+        }
+
+        let unreachable = is_reachable
+            .into_iter()
+            .enumerate()
+            .filter(|(_, is_reachable)| !*is_reachable)
+            .map(|(comp_id, _)| comp_id as u32)
+            .collect::<Vec<_>>();
+        if !unreachable.is_empty() && !self.remove_component_ids(&unreachable) {
+            for component in &mut self.components {
+                component
+                    .component_ids
+                    .retain(|id| !unreachable.contains(id));
+            }
+        }
+    }
+}
+
 impl UserDataTree for ICalendar {
+    fn has_alarms(&self) -> bool {
+        self.components
+            .iter()
+            .any(|component| component.component_type.is_alarm())
+    }
+
     fn user_data_component_ids(&self) -> Vec<(u32, u32)> {
         let mut instance_keys = InstanceKeys::new(self);
         self.components
@@ -949,43 +1122,18 @@ impl UserDataTree for ICalendar {
         }
     }
 
-    fn drop_unreachable_components(&mut self) {
-        let mut is_reachable = vec![false; self.components.len()];
-        let mut pending = vec![0u32];
-        while let Some(comp_id) = pending.pop() {
-            match is_reachable.get_mut(comp_id as usize) {
-                Some(is_reachable) if !*is_reachable => *is_reachable = true,
-                _ => continue,
-            }
-            if let Some(component) = self.components.get(comp_id as usize) {
-                pending.extend_from_slice(&component.component_ids);
-            }
-        }
-
-        let unreachable = is_reachable
-            .into_iter()
-            .enumerate()
-            .filter(|(_, is_reachable)| !*is_reachable)
-            .map(|(comp_id, _)| comp_id as u32)
-            .collect::<Vec<_>>();
-        if !unreachable.is_empty() && !self.remove_component_ids(&unreachable) {
-            for component in &mut self.components {
-                component
-                    .component_ids
-                    .retain(|id| !unreachable.contains(id));
-            }
-        }
-    }
-
-    fn prune_user_data_overrides(&mut self, stored: &UserDataComponents<'_>) {
-        let Some(overrides) = RedundantOverrides::new(self) else {
+    fn prune_user_data_overrides(&mut self, stored: Option<&UserDataComponents<'_>>) {
+        let calendar = ScopedCalendar::shared_data(self);
+        let Some(overrides) = RedundantOverrides::new(&calendar) else {
             return;
         };
         let redundant = self
             .user_data_component_ids()
             .into_iter()
             .filter(|(comp_id, key)| {
-                *key != BASE_INSTANCE && !stored.contains(*key) && overrides.is_redundant(*comp_id)
+                *key != BASE_INSTANCE
+                    && stored.is_none_or(|stored| !stored.contains(*key))
+                    && overrides.is_redundant(*comp_id)
             })
             .map(|(comp_id, _)| comp_id)
             .collect::<Vec<_>>();
@@ -1032,6 +1180,72 @@ impl UserDataTree for ICalendar {
             .and_then(|entry| entry.values.first())
             .and_then(|value| value.as_partial_date_time())
             .and_then(|value| value.to_timestamp())
+    }
+}
+
+struct SharedCalendar<'x> {
+    ical: &'x ICalendar,
+    user_data_ids: Vec<(u32, u32)>,
+    redundant_ids: Vec<u32>,
+}
+
+impl<'x> SharedCalendar<'x> {
+    fn new(ical: &'x ICalendar) -> Self {
+        let mut calendar = SharedCalendar {
+            ical,
+            user_data_ids: ical.user_data_component_ids(),
+            redundant_ids: Vec::new(),
+        };
+        if let Some(overrides) = RedundantOverrides::new(&calendar) {
+            calendar.redundant_ids = calendar
+                .user_data_ids
+                .iter()
+                .filter(|(comp_id, key)| *key != BASE_INSTANCE && overrides.is_redundant(*comp_id))
+                .map(|(comp_id, _)| *comp_id)
+                .collect();
+        }
+        calendar
+    }
+
+    fn has_user_data(&self, comp_id: u32) -> bool {
+        self.user_data_ids
+            .binary_search_by_key(&comp_id, |(id, _)| *id)
+            .is_ok()
+    }
+}
+
+impl ComparedCalendar for SharedCalendar<'_> {
+    fn ical(&self) -> &ICalendar {
+        self.ical
+    }
+
+    fn entries<'x>(
+        &self,
+        comp_id: u32,
+        component: &'x ICalendarComponent,
+    ) -> Vec<&'x ICalendarEntry> {
+        let mut entries = ScopedCalendar::shared_data(self.ical).entries(comp_id, component);
+        let has_user_data = self.has_user_data(comp_id);
+        entries.retain(|entry| {
+            entry.name != ICalendarProperty::Prodid && !(has_user_data && entry.is_user_data())
+        });
+        self.ical.remove_location_names(component, &mut entries);
+        entries
+    }
+
+    fn children(&self, comp_id: u32, component: &ICalendarComponent) -> Vec<u32> {
+        let mut children = ScopedCalendar::shared_data(self.ical).children(comp_id, component);
+        if self.has_user_data(comp_id) {
+            children.retain(|id| {
+                self.ical
+                    .component_by_id(*id)
+                    .is_none_or(|child| child.component_type != ICalendarComponentType::VAlarm)
+            });
+        }
+        if !self.redundant_ids.is_empty() {
+            children.retain(|id| self.redundant_ids.binary_search(id).is_err());
+        }
+        children
     }
 }
 
@@ -1100,14 +1314,14 @@ impl<'x> UserDataUsage<'x> {
     }
 }
 
-struct InstanceKeys<'x> {
+pub(super) struct InstanceKeys<'x> {
     ical: &'x ICalendar,
     resolver: Option<TzResolver<&'x str>>,
     series_tz: Option<Option<Tz>>,
 }
 
 impl<'x> InstanceKeys<'x> {
-    fn new(ical: &'x ICalendar) -> Self {
+    pub(super) fn new(ical: &'x ICalendar) -> Self {
         InstanceKeys {
             ical,
             resolver: None,
@@ -1115,7 +1329,7 @@ impl<'x> InstanceKeys<'x> {
         }
     }
 
-    fn of(&mut self, component: &ICalendarComponent) -> Option<u32> {
+    pub(super) fn of(&mut self, component: &ICalendarComponent) -> Option<u32> {
         match self.recurrence_id(component) {
             Some(recurrence_id) => {
                 RecurrenceKey::from_recurrence_id(recurrence_id).map(RecurrenceKey::prefix)
@@ -1125,7 +1339,7 @@ impl<'x> InstanceKeys<'x> {
         }
     }
 
-    fn recurrence_id(&mut self, component: &ICalendarComponent) -> Option<i64> {
+    pub(super) fn recurrence_id(&mut self, component: &ICalendarComponent) -> Option<i64> {
         if !component.is_recurrence_override() {
             return None;
         }
@@ -1197,14 +1411,14 @@ impl<'x> UserDataComponents<'x> {
     }
 }
 
-struct ComponentAppender<'x> {
+pub(super) struct ComponentAppender<'x> {
     source: &'x ICalendar,
     first_id: u32,
     components: Vec<ICalendarComponent>,
 }
 
 impl<'x> ComponentAppender<'x> {
-    fn new(source: &'x ICalendar, first_id: u32) -> Self {
+    pub(super) fn new(source: &'x ICalendar, first_id: u32) -> Self {
         ComponentAppender {
             source,
             first_id,
@@ -1218,7 +1432,7 @@ impl<'x> ComponentAppender<'x> {
         id
     }
 
-    fn copy_tree(&mut self, id: u32) -> Option<u32> {
+    pub(super) fn copy_tree(&mut self, id: u32) -> Option<u32> {
         self.copy_subtree(id, 0)
     }
 
@@ -1239,20 +1453,26 @@ impl<'x> ComponentAppender<'x> {
         Some(copy_id)
     }
 
-    fn into_components(self) -> Vec<ICalendarComponent> {
+    pub(super) fn into_components(self) -> Vec<ICalendarComponent> {
         self.components
     }
 }
 
-struct OccurrenceOverrides<'x> {
+pub(super) struct OccurrenceOverrides<'x> {
     appender: ComponentAppender<'x>,
     base: &'x ICalendarComponent,
     base_start: i64,
     override_ids: Vec<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OccurrenceAlarms {
+    Skip,
+    Copy,
+}
+
 impl<'x> OccurrenceOverrides<'x> {
-    fn new(ical: &'x ICalendar, base_id: u32) -> Option<Self> {
+    pub(super) fn new(ical: &'x ICalendar, base_id: u32) -> Option<Self> {
         let base = ical.component_by_id(base_id)?;
         let base_start = base
             .property(&ICalendarProperty::Dtstart)?
@@ -1268,7 +1488,7 @@ impl<'x> OccurrenceOverrides<'x> {
         })
     }
 
-    fn push(&mut self, start: i64) {
+    pub(super) fn push(&mut self, start: i64, alarms: OccurrenceAlarms) -> Option<u32> {
         let (base, source) = (self.base, self.appender.source);
         let shift = start - self.base_start;
         let mut entries = Vec::with_capacity(base.entries.len() + 1);
@@ -1279,9 +1499,7 @@ impl<'x> OccurrenceOverrides<'x> {
                 | ICalendarProperty::Exrule
                 | ICalendarProperty::Exdate => {}
                 ICalendarProperty::Dtstart => {
-                    let Some(start) = entry.shifted(shift) else {
-                        return;
-                    };
+                    let start = entry.shifted(shift)?;
                     entries.push(ICalendarEntry {
                         name: ICalendarProperty::RecurrenceId,
                         params: start
@@ -1310,9 +1528,10 @@ impl<'x> OccurrenceOverrides<'x> {
             .component_ids
             .iter()
             .filter(|id| {
-                source
-                    .component_by_id(**id)
-                    .is_some_and(|child| child.component_type != ICalendarComponentType::VAlarm)
+                source.component_by_id(**id).is_some_and(|child| {
+                    alarms == OccurrenceAlarms::Copy
+                        || child.component_type != ICalendarComponentType::VAlarm
+                })
             })
             .filter_map(|id| self.appender.copy_tree(*id))
             .collect();
@@ -1322,9 +1541,10 @@ impl<'x> OccurrenceOverrides<'x> {
             component_ids: children,
         });
         self.override_ids.push(override_id);
+        Some(override_id)
     }
 
-    fn into_personal_overrides(self, root_id: usize) -> PersonalOverrides {
+    pub(super) fn into_personal_overrides(self, root_id: usize) -> PersonalOverrides {
         PersonalOverrides {
             root_id,
             override_ids: self.override_ids,

@@ -101,6 +101,7 @@ impl<'x> Context<'x> {
             message_size,
             edits: Edits::default(),
             body_cache: RefCell::new(Vec::new()),
+            kept_container_bytes: Cell::new(0),
             final_action: Some(Action::Keep {
                 flags: &[],
                 message_id: 0,
@@ -108,8 +109,10 @@ impl<'x> Context<'x> {
             flags: Vec::new(),
             actions: Vec::new(),
             has_changes: false,
+            is_enclosed: false,
             oom: Cell::new(false),
             dynamic_regexes: RefCell::new(AHashMap::new()),
+            paid_group_tables: RefCell::new(Vec::new()),
             user_address: "".into(),
             reply_address: "".into(),
             user_full_name: "".into(),

@@ -7,9 +7,10 @@
 use super::{
     RuntimeError,
     handler::{Handler, Mailbox, Reply},
+    message::headers::HeaderRef,
 };
 use crate::{Context, Sieve, bytecode::ops, compiler::grammar::Capability};
-use mail_parser::MessagePart;
+use mail_parser::{HeaderName, MessagePart};
 use smallvec::SmallVec;
 
 pub mod comparator;
@@ -34,6 +35,11 @@ pub mod test_string;
 const MAX_SCAN_BYTES: usize = 192 << 20;
 const PART_VISIT_BYTES: usize = 512;
 const REGEX_COMPILE_BYTES: usize = 256;
+const HEADER_LOOKUP_BYTES: usize = 4;
+const COMPARISON_BYTES: usize = 4;
+const NAME_BYTES_PER_LOOKUP_BYTE: usize = 16;
+
+pub(crate) const MAX_COMPILE_WEIGHT: usize = MAX_SCAN_BYTES / REGEX_COMPILE_BYTES;
 
 pub(crate) struct ScanMeter {
     budget: usize,
@@ -64,9 +70,36 @@ impl ScanMeter {
     }
 
     pub(crate) fn charge_headers(&mut self, part: MessagePart<'_>) -> bool {
-        let headers = part.offset_body().saturating_sub(part.offset_header()) as usize;
-        self.charge_visit() && self.charge(headers)
+        self.charge_visit() && self.charge(header_bytes(part))
     }
+
+    pub(crate) fn charge_lookups(&mut self, lookup_bytes: usize, headers: usize) -> bool {
+        self.spent = headers
+            .saturating_add(1)
+            .saturating_mul(lookup_bytes)
+            .saturating_add(self.spent);
+        self.spent <= self.budget
+    }
+
+    pub(crate) fn charge_revisit(&mut self, prepaid: &mut usize, header: HeaderRef<'_>) -> bool {
+        match prepaid.checked_sub(header.len()) {
+            Some(rest) => {
+                *prepaid = rest;
+                true
+            }
+            None => self.charge(header.len()),
+        }
+    }
+}
+
+pub(crate) fn lookup_bytes<'y, 'x: 'y>(names: impl Iterator<Item = &'y HeaderName<'x>>) -> usize {
+    names
+        .map(|name| HEADER_LOOKUP_BYTES + name.as_str().len() / NAME_BYTES_PER_LOOKUP_BYTE)
+        .sum()
+}
+
+pub(crate) fn header_bytes(part: MessagePart<'_>) -> usize {
+    part.offset_body().saturating_sub(part.offset_header()) as usize
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +138,7 @@ impl<'x> Context<'x> {
         }
     }
 
-    pub(crate) fn charge_scan(&mut self, keys: usize, bytes: usize) -> Result<(), RuntimeError> {
+    pub(crate) fn charge_scan(&self, keys: usize, bytes: usize) -> Result<(), RuntimeError> {
         let mut meter = self.scan_meter(keys);
         meter.charge(bytes);
         self.settle_scan(meter)
@@ -136,7 +169,7 @@ impl<'x> Context<'x> {
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
         let names = self.eval_strings(script, test.mailbox_names)?;
-        let mailboxes: SmallVec<[Mailbox<'_>; 4]> =
+        let mailboxes: SmallVec<Mailbox<'_>, 4> =
             names.iter().map(|name| Mailbox::Name(name)).collect();
         TestResult::from_reply(handler.mailbox_exists(self, &mailboxes, &[]), test.is_not)
     }
@@ -148,7 +181,7 @@ impl<'x> Context<'x> {
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
         let ids = self.eval_strings(script, test.mailbox_ids)?;
-        let mailboxes: SmallVec<[Mailbox<'_>; 4]> = ids.iter().map(|id| Mailbox::Id(id)).collect();
+        let mailboxes: SmallVec<Mailbox<'_>, 4> = ids.iter().map(|id| Mailbox::Id(id)).collect();
         TestResult::from_reply(handler.mailbox_exists(self, &mailboxes, &[]), test.is_not)
     }
 
@@ -160,8 +193,7 @@ impl<'x> Context<'x> {
     ) -> Result<TestResult, RuntimeError> {
         let mailbox = self.eval_opt_str(script, test.mailbox)?;
         let attributes = self.eval_strings(script, test.attributes)?;
-        let mailboxes: SmallVec<[Mailbox<'_>; 1]> =
-            mailbox.map(Mailbox::Name).into_iter().collect();
+        let mailboxes: SmallVec<Mailbox<'_>, 1> = mailbox.map(Mailbox::Name).into_iter().collect();
         TestResult::from_reply(
             handler.mailbox_exists(self, &mailboxes, &attributes),
             test.is_not,

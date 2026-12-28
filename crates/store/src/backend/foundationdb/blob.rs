@@ -7,13 +7,12 @@
 use super::{FdbStore, MAX_VALUE_SIZE, into_error};
 use crate::{
     Subspace,
-    write::{commit_backoff, key::KeySerializer},
+    write::{CommitRetry, key::KeySerializer},
 };
 use fdb::{KeyValue, RangeCursor, RangeOptions, Readahead, Snapshot, TransactionOptions};
 use std::{
     cmp::min,
     ops::{Bound, Range},
-    time::Instant,
 };
 
 const BLOB_CHUNK_LEN: usize = std::mem::size_of::<u16>();
@@ -53,8 +52,7 @@ impl FdbStore {
         let begin = Self::blob_chunk_key(key, first_block);
         let end = Self::blob_chunk_key(key, last_block);
         let chunk_key_len = begin.len();
-        let mut retry_count = 0;
-        let start = Instant::now();
+        let mut retry = CommitRetry::new();
         let mut blob_data: Option<Vec<u8>> = None;
         let mut last_key: Vec<u8> = Vec::new();
         let mut trx = self.read_trx().await?;
@@ -74,8 +72,7 @@ impl FdbStore {
             {
                 Ok(()) => return Ok(blob_data),
                 Err(err) => {
-                    self.on_read_error(&mut trx, err, &mut retry_count, start)
-                        .await?;
+                    self.on_read_error(&mut trx, err, &mut retry).await?;
                 }
             }
         }
@@ -201,8 +198,7 @@ impl FdbStore {
         first_chunk: usize,
         chunks: &[&[u8]],
     ) -> trc::Result<()> {
-        let start = Instant::now();
-        let mut retry_count = 0;
+        let mut retry = CommitRetry::new();
 
         loop {
             let mut trx = self.db.transaction(TransactionOptions::default());
@@ -218,14 +214,9 @@ impl FdbStore {
                 .map_err(into_error)?;
             }
 
-            if self.commit_attempt(trx, retry_count, start).await? {
+            if self.commit_or_wait(trx, &mut retry).await? {
                 return Ok(());
             }
-
-            #[cfg(stalwart_tests)]
-            crate::write::record_retry(retry_count);
-            tokio::time::sleep(commit_backoff(retry_count)).await;
-            retry_count += 1;
         }
     }
 
@@ -235,21 +226,15 @@ impl FdbStore {
         }
 
         let (begin, end) = Self::blob_chunk_range(key);
-        let start = Instant::now();
-        let mut retry_count = 0;
+        let mut retry = CommitRetry::new();
 
         loop {
             let mut trx = self.db.transaction(TransactionOptions::default());
             trx.clear_range(&begin, &end).map_err(into_error)?;
 
-            if self.commit_attempt(trx, retry_count, start).await? {
+            if self.commit_or_wait(trx, &mut retry).await? {
                 return Ok(true);
             }
-
-            #[cfg(stalwart_tests)]
-            crate::write::record_retry(retry_count);
-            tokio::time::sleep(commit_backoff(retry_count)).await;
-            retry_count += 1;
         }
     }
 }

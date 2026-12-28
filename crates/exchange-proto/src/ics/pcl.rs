@@ -18,7 +18,7 @@ const NORMALIZE_AT: usize = MAX_PCL_ENTRIES * 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pcl {
-    xids: SmallVec<[Xid; 2]>,
+    xids: SmallVec<Xid, 2>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

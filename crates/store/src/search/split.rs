@@ -74,6 +74,7 @@ pub(crate) fn split_filters(filters_in: Vec<SearchFilter>) -> Option<Vec<SplitFi
     }
 
     let mut split: Vec<SplitFilter> = Vec::new();
+    let mut parents = Vec::new();
     let mut i = 0;
 
     'outer: while i < filters.len() {
@@ -91,6 +92,7 @@ pub(crate) fn split_filters(filters_in: Vec<SearchFilter>) -> Option<Vec<SplitFi
                         if j > i {
                             break;
                         } else {
+                            parents.pop();
                             split.push(SplitFilter::Internal(SearchFilter::End));
                             i += 1;
                             continue 'outer;
@@ -104,7 +106,11 @@ pub(crate) fn split_filters(filters_in: Vec<SearchFilter>) -> Option<Vec<SplitFi
                     if depth == 0 && j > i {
                         break;
                     } else {
-                        split.push(SplitFilter::Internal(std::mem::take(&mut filters[i])));
+                        let filter = std::mem::take(&mut filters[i]);
+                        if !matches!(filter, SearchFilter::DocumentSet(_)) {
+                            parents.push(matches!(filter, SearchFilter::Or | SearchFilter::Not));
+                        }
+                        split.push(SplitFilter::Internal(filter));
                         i += 1;
                         continue 'outer;
                     }
@@ -118,10 +124,7 @@ pub(crate) fn split_filters(filters_in: Vec<SearchFilter>) -> Option<Vec<SplitFi
             op: Ordering::Equal,
             value: account_id,
         }];
-        let add_or = matches!(
-            split.last(),
-            Some(SplitFilter::Internal(SearchFilter::Or | SearchFilter::Not))
-        ) && j > i + 1;
+        let add_or = parents.last().copied().unwrap_or_default() && j > i + 1;
         if add_or {
             external_filters.push(SearchFilter::Or);
         }

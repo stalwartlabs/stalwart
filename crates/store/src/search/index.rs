@@ -159,19 +159,18 @@ impl Store {
         index: SearchIndex,
         partition: u32,
     ) -> trc::Result<()> {
-        let (from_class, to_class) = SearchIndexClass::queue_range(index, partition);
-        self.delete_range(ValueKey::from(from_class), ValueKey::from(to_class))
-            .await
-            .caused_by(trc::location!())?;
-
         let mut batch = BatchBuilder::new();
         batch
             .clear(SearchIndexClass::QueueIndex { index, partition })
             .clear(SearchIndexClass::QueueStatus { index, partition });
         self.write_batch(&mut batch)
             .await
+            .caused_by(trc::location!())?;
+
+        let (from_class, to_class) = SearchIndexClass::queue_range(index, partition);
+        self.delete_range(ValueKey::from(from_class), ValueKey::from(to_class))
+            .await
             .caused_by(trc::location!())
-            .map(|_| ())
     }
 
     pub async fn unindex_traces(&self, before_id: u64) -> trc::Result<()> {

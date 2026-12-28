@@ -29,12 +29,15 @@ pub struct MetadataGet {
     pub(super) private: Selection,
 }
 
-type Outputs<P, E> = Vec<(u32, Value<'static, P, E>)>;
+#[derive(Debug)]
+pub(super) struct MetadataOutputs<P: MetadataProperty, E: Element<Property = P>>(
+    pub(super) Vec<(u32, Value<'static, P, E>)>,
+);
 
 #[derive(Debug)]
 pub struct MetadataValues<P: MetadataProperty, E: Element<Property = P>> {
-    shared: Option<Outputs<P, E>>,
-    private: Option<Outputs<P, E>>,
+    shared: Option<MetadataOutputs<P, E>>,
+    private: Option<MetadataOutputs<P, E>>,
     repeated: Vec<u32>,
 }
 
@@ -62,9 +65,9 @@ impl MetadataGet {
         let support = support?;
         let get = MetadataGet {
             collection: support.object_type().collection(),
-            shared: storable(selection.shared),
+            shared: selection.shared.storable(),
             private: if support.supports_private() {
-                storable(selection.private)
+                selection.private.storable()
             } else {
                 Selection::None
             },
@@ -92,7 +95,7 @@ impl MetadataGet {
         E: Element<Property = P> + Send + Sync,
     {
         let shared = if self.wants_shared() {
-            let mut outputs = Vec::new();
+            let mut outputs = MetadataOutputs::default();
             if !documents.shared.is_empty() {
                 server
                     .metadata_containers(
@@ -100,7 +103,7 @@ impl MetadataGet {
                         self.collection,
                         &documents.shared,
                         |document_id, view, _| {
-                            push_output(&self.shared, document_id, &view, &mut outputs);
+                            outputs.collect(&self.shared, document_id, &view);
                             Ok(true)
                         },
                     )
@@ -113,7 +116,7 @@ impl MetadataGet {
 
         let private = match private_viewer {
             Some(viewer_id) if self.wants_private() && !documents.requested.is_empty() => {
-                let mut outputs = Vec::new();
+                let mut outputs = MetadataOutputs::default();
                 server
                     .private_metadata_containers(
                         account_id,
@@ -121,14 +124,14 @@ impl MetadataGet {
                         self.collection,
                         &documents.requested,
                         |document_id, view, _| {
-                            push_output(&self.private, document_id, &view, &mut outputs);
+                            outputs.collect(&self.private, document_id, &view);
                             Ok(true)
                         },
                     )
                     .await?;
                 Some(outputs)
             }
-            _ => self.wants_private().then(Vec::new),
+            _ => self.wants_private().then(MetadataOutputs::default),
         };
 
         Ok(MetadataValues::new(
@@ -139,36 +142,55 @@ impl MetadataGet {
     }
 }
 
-fn storable(mut selection: Selection) -> Selection {
-    if let Selection::Namespaces(names) = &mut selection {
-        names.retain(|name| Namespace::parse(name).is_ok());
+impl<P: MetadataProperty, E: Element<Property = P>> Default for MetadataOutputs<P, E> {
+    fn default() -> Self {
+        MetadataOutputs(Vec::new())
     }
-    selection
 }
 
-pub(super) fn push_output<P, E>(
-    selection: &Selection,
-    document_id: u32,
-    view: &MetadataView<'_>,
-    outputs: &mut Outputs<P, E>,
-) where
-    P: MetadataProperty,
-    E: Element<Property = P>,
-{
-    let mut output = Map::new();
-    for (namespace, value) in view.jmap() {
-        if selection.contains(namespace.name())
-            && let Some(value) = value.to_value::<P, E>()
-        {
-            let key = match namespace {
-                Namespace::Registered(namespace) => Key::Borrowed(namespace.name),
-                Namespace::Vendor(name) => Key::Owned(name.to_string()),
-            };
-            output.insert_unchecked(key, value.into_owned());
+impl<P: MetadataProperty, E: Element<Property = P>> MetadataOutputs<P, E> {
+    pub(super) fn collect(
+        &mut self,
+        selection: &Selection,
+        document_id: u32,
+        view: &MetadataView<'_>,
+    ) {
+        let mut output = Map::new();
+        for (namespace, value) in view.jmap() {
+            if selection.contains(namespace.name())
+                && let Some(value) = value.to_value::<P, E>()
+            {
+                let key = match namespace {
+                    Namespace::Registered(namespace) => Key::Borrowed(namespace.name),
+                    Namespace::Vendor(name) => Key::Owned(name.to_string()),
+                };
+                output.insert_unchecked(key, value.into_owned());
+            }
+        }
+        if !output.is_empty() {
+            self.0.push((document_id, Value::Object(output)));
         }
     }
-    if !output.is_empty() {
-        outputs.push((document_id, Value::Object(output)));
+
+    fn sorted(mut self) -> Self {
+        if !self.0.is_sorted_by_key(|(document_id, _)| *document_id) {
+            self.0.sort_unstable_by_key(|(document_id, _)| *document_id);
+        }
+        self
+    }
+
+    fn take(&mut self, document_id: u32, is_repeated: bool) -> Value<'static, P, E> {
+        let output = self
+            .0
+            .binary_search_by_key(&document_id, |(document_id, _)| *document_id)
+            .ok()
+            .and_then(|position| self.0.get_mut(position))
+            .map(|(_, output)| output);
+        match output {
+            Some(output) if is_repeated => output.clone(),
+            Some(output) => mem::replace(output, Value::Object(Map::new())),
+            None => Value::Object(Map::new()),
+        }
     }
 }
 
@@ -178,15 +200,15 @@ where
     E: Element<Property = P>,
 {
     pub(super) fn new(
-        shared: Option<Outputs<P, E>>,
-        private: Option<Outputs<P, E>>,
+        shared: Option<MetadataOutputs<P, E>>,
+        private: Option<MetadataOutputs<P, E>>,
         mut repeated: Vec<u32>,
     ) -> Self {
         repeated.sort_unstable();
         repeated.dedup();
         MetadataValues {
-            shared: shared.map(sorted),
-            private: private.map(sorted),
+            shared: shared.map(MetadataOutputs::sorted),
+            private: private.map(MetadataOutputs::sorted),
             repeated,
         }
     }
@@ -200,37 +222,9 @@ where
             if let Some(outputs) = outputs {
                 object.insert_unchecked(
                     P::from_metadata_root(root),
-                    take_output(outputs, document_id, is_repeated),
+                    outputs.take(document_id, is_repeated),
                 );
             }
         }
-    }
-}
-
-fn sorted<T>(mut outputs: Vec<(u32, T)>) -> Vec<(u32, T)> {
-    if !outputs.is_sorted_by_key(|(document_id, _)| *document_id) {
-        outputs.sort_unstable_by_key(|(document_id, _)| *document_id);
-    }
-    outputs
-}
-
-fn take_output<P, E>(
-    outputs: &mut [(u32, Value<'static, P, E>)],
-    document_id: u32,
-    is_repeated: bool,
-) -> Value<'static, P, E>
-where
-    P: MetadataProperty,
-    E: Element<Property = P>,
-{
-    let output = outputs
-        .binary_search_by_key(&document_id, |(document_id, _)| *document_id)
-        .ok()
-        .and_then(|position| outputs.get_mut(position))
-        .map(|(_, output)| output);
-    match output {
-        Some(output) if is_repeated => output.clone(),
-        Some(output) => mem::replace(output, Value::Object(Map::new())),
-        None => Value::Object(Map::new()),
     }
 }

@@ -29,7 +29,7 @@ use exchange_proto::{
     },
     ews::{bulk::BulkRecord, types::ids::ItemId},
 };
-use groupware::calendar::write::ItipMode;
+use groupware::calendar::event::writer::{AttendeeLimit, ItipMode};
 use mail_parser::MessageParser;
 
 pub(super) fn native_content(
@@ -113,7 +113,13 @@ pub(super) async fn create_calendar<F: GroupwareFields>(
         return Ok(Err(ItemError::Forbidden));
     }
     match writer
-        .create_ical(container, &new_uid(), ical, ItipMode::Suppress)
+        .create_ical(
+            container,
+            &new_uid(),
+            ical,
+            ItipMode::Suppress,
+            AttendeeLimit::Ignored,
+        )
         .await?
     {
         Err(ItemError::UidConflict) => {}
@@ -125,7 +131,13 @@ pub(super) async fn create_calendar<F: GroupwareFields>(
     };
     set_event_uid(&mut ical, &new_uid());
     Ok(writer
-        .create_ical(container, &new_uid(), ical, ItipMode::Suppress)
+        .create_ical(
+            container,
+            &new_uid(),
+            ical,
+            ItipMode::Suppress,
+            AttendeeLimit::Ignored,
+        )
         .await?
         .map(|(id, _)| id))
 }
@@ -148,13 +160,19 @@ pub(super) async fn update_calendar<F: GroupwareFields>(
         Err(err) => return Ok(Err(err)),
     };
     Ok(writer
-        .update_ical(item, None, ItipMode::Suppress, |stored| {
-            *stored = match next.take() {
-                Some(ical) => ical,
-                None => parse_ical(text, component)?,
-            };
-            Ok(())
-        })
+        .update_ical(
+            item,
+            None,
+            ItipMode::Suppress,
+            AttendeeLimit::Ignored,
+            |stored| {
+                *stored = match next.take() {
+                    Some(ical) => ical,
+                    None => parse_ical(text, component)?,
+                };
+                Ok(())
+            },
+        )
         .await?
         .map(|(change_id, _)| writer.items.item_id(item, change_id)))
 }

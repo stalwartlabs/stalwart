@@ -14,7 +14,7 @@ use calcard::{
     },
 };
 use jiff::Timestamp;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
     props::*,
@@ -297,7 +297,7 @@ struct Patcher<'c> {
     removed: Vec<usize>,
     created_addresses: [Option<usize>; ADDRESS_SLOTS],
     keywords_changed: bool,
-    organizations: SmallVec<[usize; 2]>,
+    organizations: SmallVec<usize, 2>,
 }
 
 pub(super) fn contact(card: &mut VCard, changes: &PropBag) -> Result<PatchReport, ConvertError> {
@@ -589,7 +589,7 @@ impl Patcher<'_> {
                         group: None,
                         name: VCardProperty::Url,
                         params,
-                        values: smallvec![VCardValue::Text(address.into())],
+                        values: SmallVec::from([VCardValue::Text(address.into())]),
                     });
                 }
                 true
@@ -628,7 +628,7 @@ impl Patcher<'_> {
                                 group: None,
                                 name: VCardProperty::Other(COMPANIES_PROPERTY.into()),
                                 params: Vec::new(),
-                                values: smallvec![VCardValue::Text(value.to_string())],
+                                values: SmallVec::from([VCardValue::Text(value.to_string())]),
                             }),
                     );
                 true
@@ -731,7 +731,7 @@ impl Patcher<'_> {
                             Some(VCardValue::Text(_)) => VCardValue::Text(date_text(&date)),
                             _ => VCardValue::PartialDateTime(date),
                         };
-                        entry.values = smallvec![value];
+                        entry.values = SmallVec::from([value]);
                     }
                     None => {
                         let value = match create {
@@ -770,7 +770,7 @@ impl Patcher<'_> {
             group: None,
             name,
             params,
-            values: smallvec![value],
+            values: SmallVec::from([value]),
         });
         self.card.entries.len().saturating_sub(1)
     }
@@ -995,7 +995,7 @@ pub(super) fn set_photo(card: &mut VCard, photo: Option<Box<Data>>) {
             group: None,
             name: VCardProperty::Photo,
             params: Vec::new(),
-            values: smallvec![VCardValue::Binary(data)],
+            values: SmallVec::from([VCardValue::Binary(data)]),
         });
     }
 }

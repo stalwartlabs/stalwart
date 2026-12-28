@@ -26,6 +26,18 @@ pub struct PreloadedContainers {
     pub private: MetadataContainers,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MetadataCharge {
+    pub owner: u64,
+    pub viewer: u64,
+}
+
+impl MetadataCharge {
+    pub fn is_empty(self) -> bool {
+        self.owner == 0 && self.viewer == 0
+    }
+}
+
 impl MetadataPreload {
     pub(super) fn from_updates<P, E>(
         updates: Option<&VecMap<MaybeInvalid<Id>, Value<'_, P, E>>>,

@@ -5,13 +5,13 @@
  */
 
 use crate::{
-    object::{AnyId, JmapObject, JmapObjectId, MaybeReference, parse_ref},
+    object::{AnyId, JmapObject, JmapObjectId, parse_ref},
     request::deserialize::DeserializeArguments,
 };
 use jmap_tools::{Element, Key, Property};
 use serde::{Serialize, Serializer};
 use std::{borrow::Cow, str::FromStr};
-use types::{blob::BlobId, id::Id, text::Text};
+use types::{blob::BlobId, text::Text};
 
 #[derive(Debug, Clone, Default)]
 pub struct Blob;
@@ -44,41 +44,26 @@ pub enum DataProperty {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BlobValue {
-    BlobId(BlobId),
+    BlobId(Box<BlobId>),
     IdReference(String),
 }
 
-impl Property for BlobProperty {
-    fn try_parse(_: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        BlobProperty::parse(value)
-    }
+const _: () = assert!(size_of::<BlobValue>() <= 24);
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        match self {
-            BlobProperty::BlobId => "blobId",
-            BlobProperty::Id => "id",
-            BlobProperty::Size => "size",
-            BlobProperty::Type => "type",
-            BlobProperty::IsEncodingProblem => "isEncodingProblem",
-            BlobProperty::IsTruncated => "isTruncated",
-            BlobProperty::Data(data) => match data {
-                DataProperty::AsText => "data:asText",
-                DataProperty::AsBase64 => "data:asBase64",
-                DataProperty::Default => "data",
-            },
-            BlobProperty::Digest(digest) => match digest {
-                DigestProperty::Sha => "digest:sha",
-                DigestProperty::Sha256 => "digest:sha-256",
-                DigestProperty::Sha512 => "digest:sha-512",
-            },
-        }
-        .into()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+static_property!(BlobProperty {
+    "id" => Id,
+    "blobId" => BlobId,
+    "type" => Type,
+    "size" => Size,
+    "digest:sha" => Digest(DigestProperty::Sha),
+    "digest:sha-256" => Digest(DigestProperty::Sha256),
+    "digest:sha-512" => Digest(DigestProperty::Sha512),
+    "data:asText" => Data(DataProperty::AsText),
+    "data:asBase64" => Data(DataProperty::AsBase64),
+    "data" => Data(DataProperty::Default),
+    "isEncodingProblem" => IsEncodingProblem,
+    "isTruncated" => IsTruncated,
+});
 
 impl Element for BlobValue {
     type Property = BlobProperty;
@@ -86,11 +71,11 @@ impl Element for BlobValue {
     fn try_parse<P>(key: &Key<'_, Self::Property>, value: &str) -> Option<Self> {
         if let Key::Property(prop) = key {
             match prop {
-                BlobProperty::BlobId => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(BlobValue::BlobId(v)),
-                    MaybeReference::Reference(v) => Some(BlobValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
+                BlobProperty::BlobId => parse_ref(
+                    value,
+                    |id| BlobValue::BlobId(Box::new(id)),
+                    BlobValue::IdReference,
+                ),
                 _ => None,
             }
         } else {
@@ -98,13 +83,7 @@ impl Element for BlobValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    value_text!();
 }
 
 impl BlobValue {
@@ -113,34 +92,6 @@ impl BlobValue {
             BlobValue::BlobId(blob_id) => Text::Display(blob_id),
             BlobValue::IdReference(r) => Text::Reference(r),
         }
-    }
-}
-
-impl BlobProperty {
-    fn parse(value: &str) -> Option<Self> {
-        hashify::fnc_map!(value.as_bytes(),
-            b"blobId" => Some(BlobProperty::BlobId),
-            b"id" => Some(BlobProperty::Id),
-            b"size" => Some(BlobProperty::Size),
-            b"type" => Some(BlobProperty::Type),
-            b"isEncodingProblem" => Some(BlobProperty::IsEncodingProblem),
-            b"isTruncated" => Some(BlobProperty::IsTruncated),
-            b"data:asText" => Some(BlobProperty::Data(DataProperty::AsText)),
-            b"data:asBase64" => Some(BlobProperty::Data(DataProperty::AsBase64)),
-            b"data" => Some(BlobProperty::Data(DataProperty::Default)),
-            b"digest:sha" => Some(BlobProperty::Digest(DigestProperty::Sha)),
-            b"digest:sha-256" => Some(BlobProperty::Digest(DigestProperty::Sha256)),
-            b"digest:sha-512" => Some(BlobProperty::Digest(DigestProperty::Sha512)),
-            _ => None,
-        )
-    }
-}
-
-impl FromStr for BlobProperty {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        BlobProperty::parse(s).ok_or(())
     }
 }
 
@@ -197,53 +148,10 @@ impl JmapObject for Blob {
 
 impl From<BlobId> for BlobValue {
     fn from(id: BlobId) -> Self {
-        BlobValue::BlobId(id)
+        BlobValue::BlobId(id.into())
     }
 }
 
-impl JmapObjectId for BlobValue {
-    fn as_id(&self) -> Option<Id> {
-        None
-    }
+jmap_object_ids!(BlobValue { blob BlobId reference IdReference });
 
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            BlobValue::BlobId(id) => Some(AnyId::BlobId(id.clone())),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        if let BlobValue::IdReference(r) = self {
-            Some(r)
-        } else {
-            None
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::BlobId(id) = new_id {
-            *self = BlobValue::BlobId(id);
-            return true;
-        }
-        false
-    }
-}
-
-impl JmapObjectId for BlobProperty {
-    fn as_id(&self) -> Option<Id> {
-        None
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        None
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, _: AnyId) -> bool {
-        false
-    }
-}
+impl JmapObjectId for BlobProperty {}

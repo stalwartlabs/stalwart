@@ -4,99 +4,48 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::api::access::AccountAccess;
 use common::auth::AccessToken;
 use jmap_proto::{
-    method::set::SetRequest,
-    object::JmapObject,
+    method::set::SetOperations,
     request::{
         CopyRequestMethod, GetRequestMethod, ParseRequestMethod, QueryChangesRequestMethod,
-        QueryRequestMethod, RequestMethod, SetRequestMethod, method::MethodObject,
-        reference::MaybeResultReference,
+        QueryRequestMethod, RequestMethod, SetRequestMethod,
+        method::{MethodName, MethodObject},
     },
 };
 use registry::schema::{
     enums::Permission,
     prelude::{OBJ_NO_CREATE, OBJ_NO_DESTROY, OBJ_NO_UPDATE, ObjectType},
 };
-use scheduling::registry::{
-    RegistryMethod, admits_calendar_delegate, defers_to_object_access, may_manage_bookings,
-};
-use types::{collection::Collection, id::Id};
+use types::id::Id;
 
 pub trait JmapAuthorization {
     fn assert_is_member(&self, account_id: Id) -> trc::Result<&Self>;
-    fn assert_registry_access(
-        &self,
-        account_id: Id,
-        object_type: ObjectType,
-        method: RegistryMethod,
-    ) -> trc::Result<&Self>;
     fn assert_has_jmap_permission(
         &self,
         request: &RequestMethod,
         object: MethodObject,
     ) -> trc::Result<()>;
-    fn assert_has_access(&self, to_account_id: Id, to_collection: Collection)
-    -> trc::Result<&Self>;
-    fn assert_has_source_access(
-        &self,
-        from_account_id: Id,
-        from_collection: Collection,
-    ) -> trc::Result<&Self>;
+    fn resolve_accounts(&self, request: &mut RequestMethod, name: MethodName) -> trc::Result<()>;
 }
 
 impl JmapAuthorization for AccessToken {
     fn assert_is_member(&self, account_id: Id) -> trc::Result<&Self> {
-        let document_id = account_id.document_id();
-        if self.is_member(document_id) {
-            Ok(self)
-        } else {
-            Err(account_error(self, document_id))
-        }
+        AccountAccess::Member
+            .assert_admits(self, account_id)
+            .map(|_| self)
     }
 
-    fn assert_registry_access(
-        &self,
-        account_id: Id,
-        object_type: ObjectType,
-        method: RegistryMethod,
-    ) -> trc::Result<&Self> {
-        let document_id = account_id.document_id();
-        if self.is_member(document_id)
-            || defers_to_object_access(object_type, method)
-            || (admits_calendar_delegate(object_type, method)
-                && may_manage_bookings(self, document_id))
-        {
-            Ok(self)
-        } else {
-            Err(account_error(self, document_id))
+    fn resolve_accounts(&self, request: &mut RequestMethod, name: MethodName) -> trc::Result<()> {
+        let access = AccountAccess::from(name);
+        if let Some(account_id) = request.account_id_mut() {
+            access.resolve(self, account_id)?;
         }
-    }
-
-    fn assert_has_access(
-        &self,
-        to_account_id: Id,
-        to_collection: Collection,
-    ) -> trc::Result<&Self> {
-        let document_id = to_account_id.document_id();
-        if self.has_access(document_id, to_collection) {
-            Ok(self)
-        } else {
-            Err(account_error(self, document_id))
+        if let RequestMethod::Copy(request) = request {
+            access.resolve_source(self, request.from_account_id_mut())?;
         }
-    }
-
-    fn assert_has_source_access(
-        &self,
-        from_account_id: Id,
-        from_collection: Collection,
-    ) -> trc::Result<&Self> {
-        let document_id = from_account_id.document_id();
-        if self.has_access(document_id, from_collection) {
-            Ok(self)
-        } else {
-            Err(source_account_error(self, document_id))
-        }
+        Ok(())
     }
 
     fn assert_has_jmap_permission(
@@ -130,127 +79,120 @@ impl JmapAuthorization for AccessToken {
                 }
                 GetRequestMethod::ParticipantIdentity(_) => Permission::JmapParticipantIdentityGet,
                 GetRequestMethod::ShareNotification(_) => Permission::JmapShareNotificationGet,
-                GetRequestMethod::Registry(_) => {
-                    let MethodObject::Registry(object_type) = object else {
-                        unreachable!()
-                    };
-                    object_type.get_permission()
-                }
+                GetRequestMethod::Registry(_) => object.registry_object()?.get_permission(),
             },
             RequestMethod::Set(m) => {
                 return match &m {
-                    SetRequestMethod::Email(s) => validate_set(
-                        s,
+                    SetRequestMethod::Email(s) => SetRights::new(
                         self,
                         Permission::JmapEmailCreate,
                         Permission::JmapEmailUpdate,
                         Permission::JmapEmailDestroy,
-                    ),
-                    SetRequestMethod::Mailbox(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::Mailbox(s) => SetRights::new(
                         self,
                         Permission::JmapMailboxCreate,
                         Permission::JmapMailboxUpdate,
                         Permission::JmapMailboxDestroy,
-                    ),
-                    SetRequestMethod::Identity(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::Identity(s) => SetRights::new(
                         self,
                         Permission::JmapIdentityCreate,
                         Permission::JmapIdentityUpdate,
                         Permission::JmapIdentityDestroy,
-                    ),
-                    SetRequestMethod::EmailSubmission(s) => check_set(
-                        s,
-                        self.has_permissions(&[
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::EmailSubmission(s) => SetRights {
+                        create: self.has_permissions(&[
                             Permission::JmapEmailSubmissionCreate,
                             Permission::EmailSend,
                         ]),
-                        self.has_permission(Permission::JmapEmailSubmissionUpdate),
-                        self.has_permission(Permission::JmapEmailSubmissionDestroy),
-                    ),
-                    SetRequestMethod::PushSubscription(s) => validate_set(
-                        s,
+                        update: self.has_permission(Permission::JmapEmailSubmissionUpdate),
+                        destroy: self.has_permission(Permission::JmapEmailSubmissionDestroy),
+                    }
+                    .authorize(s.operations()),
+                    SetRequestMethod::PushSubscription(s) => SetRights::new(
                         self,
                         Permission::JmapPushSubscriptionCreate,
                         Permission::JmapPushSubscriptionUpdate,
                         Permission::JmapPushSubscriptionDestroy,
-                    ),
-                    SetRequestMethod::Sieve(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::Sieve(s) => SetRights::new(
                         self,
                         Permission::JmapSieveScriptCreate,
                         Permission::JmapSieveScriptUpdate,
                         Permission::JmapSieveScriptDestroy,
-                    ),
-                    SetRequestMethod::VacationResponse(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::VacationResponse(s) => SetRights::new(
                         self,
                         Permission::JmapVacationResponseCreate,
                         Permission::JmapVacationResponseUpdate,
                         Permission::JmapVacationResponseDestroy,
-                    ),
-                    SetRequestMethod::AddressBook(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::AddressBook(s) => SetRights::new(
                         self,
                         Permission::JmapAddressBookCreate,
                         Permission::JmapAddressBookUpdate,
                         Permission::JmapAddressBookDestroy,
-                    ),
-                    SetRequestMethod::ContactCard(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::ContactCard(s) => SetRights::new(
                         self,
                         Permission::JmapContactCardCreate,
                         Permission::JmapContactCardUpdate,
                         Permission::JmapContactCardDestroy,
-                    ),
-                    SetRequestMethod::FileNode(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::FileNode(s) => SetRights::new(
                         self,
                         Permission::JmapFileNodeCreate,
                         Permission::JmapFileNodeUpdate,
                         Permission::JmapFileNodeDestroy,
-                    ),
-                    SetRequestMethod::ShareNotification(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::ShareNotification(s) => SetRights::new(
                         self,
                         Permission::JmapShareNotificationCreate,
                         Permission::JmapShareNotificationUpdate,
                         Permission::JmapShareNotificationDestroy,
-                    ),
-                    SetRequestMethod::Calendar(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::Calendar(s) => SetRights::new(
                         self,
                         Permission::JmapCalendarCreate,
                         Permission::JmapCalendarUpdate,
                         Permission::JmapCalendarDestroy,
-                    ),
-                    SetRequestMethod::CalendarEvent(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::CalendarEvent(s) => SetRights::new(
                         self,
                         Permission::JmapCalendarEventCreate,
                         Permission::JmapCalendarEventUpdate,
                         Permission::JmapCalendarEventDestroy,
-                    ),
-                    SetRequestMethod::CalendarEventNotification(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::CalendarEventNotification(s) => SetRights::new(
                         self,
                         Permission::JmapCalendarEventNotificationCreate,
                         Permission::JmapCalendarEventNotificationUpdate,
                         Permission::JmapCalendarEventNotificationDestroy,
-                    ),
-                    SetRequestMethod::ParticipantIdentity(s) => validate_set(
-                        s,
+                    )
+                    .authorize(s.operations()),
+                    SetRequestMethod::ParticipantIdentity(s) => SetRights::new(
                         self,
                         Permission::JmapParticipantIdentityCreate,
                         Permission::JmapParticipantIdentityUpdate,
                         Permission::JmapParticipantIdentityDestroy,
-                    ),
+                    )
+                    .authorize(s.operations()),
                     SetRequestMethod::Registry(s) => {
-                        let MethodObject::Registry(object_type) = object else {
-                            unreachable!()
-                        };
-                        validate_registry_set(s, self, object_type)
+                        SetRights::for_registry(self, object.registry_object()?)
+                            .authorize(s.operations())
                     }
                 };
             }
@@ -334,12 +276,7 @@ impl JmapAuthorization for AccessToken {
                     Permission::JmapCalendarEventNotificationQuery
                 }
                 QueryRequestMethod::ShareNotification(_) => Permission::JmapShareNotificationQuery,
-                QueryRequestMethod::Registry(_) => {
-                    let MethodObject::Registry(object_type) = object else {
-                        unreachable!()
-                    };
-                    object_type.query_permission()
-                }
+                QueryRequestMethod::Registry(_) => object.registry_object()?.query_permission(),
             },
             RequestMethod::SearchSnippet(_) => Permission::JmapSearchSnippetGet,
             RequestMethod::ValidateScript(_) => Permission::JmapSieveScriptValidate,
@@ -360,83 +297,51 @@ impl JmapAuthorization for AccessToken {
     }
 }
 
-fn account_error(access_token: &AccessToken, account_id: u32) -> trc::Error {
-    if access_token.has_account_access(account_id) {
-        trc::JmapEvent::AccountNotSupportedByMethod.into_err()
-    } else {
-        trc::JmapEvent::AccountNotFound.into_err()
+struct SetRights {
+    create: bool,
+    update: bool,
+    destroy: bool,
+}
+
+impl SetRights {
+    fn new(
+        access_token: &AccessToken,
+        create: Permission,
+        update: Permission,
+        destroy: Permission,
+    ) -> Self {
+        Self {
+            create: access_token.has_permission(create),
+            update: access_token.has_permission(update),
+            destroy: access_token.has_permission(destroy),
+        }
     }
-}
 
-fn source_account_error(access_token: &AccessToken, account_id: u32) -> trc::Error {
-    if access_token.has_account_access(account_id) {
-        trc::JmapEvent::FromAccountNotSupportedByMethod.into_err()
-    } else {
-        trc::JmapEvent::FromAccountNotFound.into_err()
+    fn for_registry(access_token: &AccessToken, object_type: ObjectType) -> Self {
+        let flags = object_type.flags();
+        Self {
+            create: flags & OBJ_NO_CREATE == 0
+                && access_token.has_permission(object_type.create_permission()),
+            update: flags & OBJ_NO_UPDATE == 0
+                && access_token.has_permission(object_type.update_permission()),
+            destroy: flags & OBJ_NO_DESTROY == 0
+                && access_token.has_permission(object_type.destroy_permission()),
+        }
     }
-}
 
-fn validate_set<T: JmapObject>(
-    set: &SetRequest<'_, T>,
-    access_token: &AccessToken,
-    create_permission: Permission,
-    update_permission: Permission,
-    destroy_permission: Permission,
-) -> trc::Result<()> {
-    check_set(
-        set,
-        access_token.has_permission(create_permission),
-        access_token.has_permission(update_permission),
-        access_token.has_permission(destroy_permission),
-    )
-}
+    fn authorize(self, requested: SetOperations) -> trc::Result<()> {
+        let refused = if !self.create && !self.update && !self.destroy {
+            "You are not authorized to create, update or destroy objects of this type"
+        } else if !self.create && requested.create {
+            "You are not authorized to create objects of this type"
+        } else if !self.update && requested.update {
+            "You are not authorized to update objects of this type"
+        } else if !self.destroy && requested.destroy {
+            "You are not authorized to destroy objects of this type"
+        } else {
+            return Ok(());
+        };
 
-fn validate_registry_set<T: JmapObject>(
-    set: &SetRequest<'_, T>,
-    access_token: &AccessToken,
-    object_type: ObjectType,
-) -> trc::Result<()> {
-    let flags = object_type.flags();
-    let can_create =
-        flags & OBJ_NO_CREATE == 0 && access_token.has_permission(object_type.create_permission());
-    let can_update =
-        flags & OBJ_NO_UPDATE == 0 && access_token.has_permission(object_type.update_permission());
-    let can_destroy = flags & OBJ_NO_DESTROY == 0
-        && access_token.has_permission(object_type.destroy_permission());
-
-    check_set(set, can_create, can_update, can_destroy)
-}
-
-fn check_set<T: JmapObject>(
-    set: &SetRequest<'_, T>,
-    can_create: bool,
-    can_update: bool,
-    can_destroy: bool,
-) -> trc::Result<()> {
-    if can_create && can_update && can_destroy {
-        Ok(())
-    } else if !can_create && !can_update && !can_destroy {
-        Err(trc::JmapEvent::Forbidden
-            .into_err()
-            .details("You are not authorized to create, update or destroy objects of this type"))
-    } else if !can_create && set.create.as_ref().is_some_and(|objs| !objs.is_empty()) {
-        Err(trc::JmapEvent::Forbidden
-            .into_err()
-            .details("You are not authorized to create objects of this type"))
-    } else if !can_update && set.update.as_ref().is_some_and(|objs| !objs.is_empty()) {
-        Err(trc::JmapEvent::Forbidden
-            .into_err()
-            .details("You are not authorized to update objects of this type"))
-    } else if !can_destroy
-        && set.destroy.as_ref().is_some_and(|objs| match objs {
-            MaybeResultReference::Value(v) => !v.is_empty(),
-            MaybeResultReference::Reference(_) => true,
-        })
-    {
-        Err(trc::JmapEvent::Forbidden
-            .into_err()
-            .details("You are not authorized to destroy objects of this type"))
-    } else {
-        Ok(())
+        Err(trc::JmapEvent::Forbidden.into_err().details(refused))
     }
 }

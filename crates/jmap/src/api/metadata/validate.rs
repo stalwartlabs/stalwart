@@ -7,7 +7,7 @@
 use super::{
     MetadataSupport,
     patch::{MetadataPatches, Patch, PatchValue},
-    violation::{Rule, Violation, Violations, namespace_path},
+    violation::{Rule, Violation, Violations},
     write::MetadataUpdate,
 };
 use jmap_proto::{
@@ -60,6 +60,7 @@ impl MetadataPatches {
         support: &MetadataSupport,
         access: MetadataAccess,
     ) -> Result<ValidatedPatches, SetError<P>> {
+        let is_empty_create = self.creates_without_shared();
         let mut patches = self.patches;
         patches.sort_unstable_by(|a, b| a.key.cmp_path(&b.key));
 
@@ -90,7 +91,7 @@ impl MetadataPatches {
             (
                 MetadataRoot::Shared,
                 &shared,
-                support.writable && access.may_write_shared,
+                is_empty_create || (support.writable && access.may_write_shared),
             ),
             (MetadataRoot::Private, &private, access.may_read),
         ] {
@@ -112,7 +113,7 @@ impl MetadataPatches {
             });
         }
         for patch in shared.iter().chain(&private) {
-            check_namespaces(support, patch, &mut violations);
+            patch.check_namespaces(support, &mut violations);
         }
 
         if violations.is_empty() {
@@ -147,41 +148,43 @@ impl ValidatedPatches {
     }
 }
 
-fn check_namespaces(support: &MetadataSupport, patch: &Patch, violations: &mut Violations) {
-    let root = patch.key.root;
-    let mut report = |name: &str, description: &'static str| {
-        violations.report(Rule::Namespace, || Violation {
-            rule: Rule::Namespace,
-            root,
-            path: Some(namespace_path(root, name)),
-            description: description.into(),
-        })
-    };
+impl Patch {
+    fn check_namespaces(&self, support: &MetadataSupport, violations: &mut Violations) {
+        let root = self.key.root;
+        let mut report = |name: &str, description: &'static str| {
+            violations.report(Rule::Namespace, || Violation {
+                rule: Rule::Namespace,
+                root,
+                path: Some(root.namespace_path(name)),
+                description: description.into(),
+            })
+        };
 
-    match (patch.key.namespace.as_deref(), &patch.value) {
-        (None, PatchValue::Replace(members)) => {
-            for member in members {
-                match Namespace::parse(&member.namespace) {
-                    Ok(_) => {}
-                    Err(NamespaceError::Unregistered) => {
-                        report(&member.namespace, "Unsupported namespace.")
-                    }
-                    Err(NamespaceError::Invalid) => {
-                        report(&member.namespace, "Invalid namespace name.")
+        match (self.key.namespace.as_deref(), &self.value) {
+            (None, PatchValue::Replace(members)) => {
+                for member in members {
+                    match Namespace::parse(&member.namespace) {
+                        Ok(_) => {}
+                        Err(NamespaceError::Unregistered) => {
+                            report(&member.namespace, "Unsupported namespace.")
+                        }
+                        Err(NamespaceError::Invalid) => {
+                            report(&member.namespace, "Invalid namespace name.")
+                        }
                     }
                 }
             }
-        }
-        (Some(name), PatchValue::Remove) if !patch.key.is_deep() => {
-            if let Err(NamespaceError::Invalid) = Namespace::parse(name) {
-                report(name, "Invalid namespace name.");
+            (Some(name), PatchValue::Remove) if !self.key.is_deep() => {
+                if let Err(NamespaceError::Invalid) = Namespace::parse(name) {
+                    report(name, "Invalid namespace name.");
+                }
             }
+            (Some(name), _) => match Namespace::parse(name) {
+                Ok(namespace) if support.is_supported(&namespace, root) => {}
+                Ok(_) | Err(NamespaceError::Unregistered) => report(name, "Unsupported namespace."),
+                Err(NamespaceError::Invalid) => report(name, "Invalid namespace name."),
+            },
+            (None, _) => {}
         }
-        (Some(name), _) => match Namespace::parse(name) {
-            Ok(namespace) if support.is_supported(&namespace, root) => {}
-            Ok(_) | Err(NamespaceError::Unregistered) => report(name, "Unsupported namespace."),
-            Err(NamespaceError::Invalid) => report(name, "Invalid namespace name."),
-        },
-        (None, _) => {}
     }
 }

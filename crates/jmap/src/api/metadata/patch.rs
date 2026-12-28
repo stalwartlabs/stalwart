@@ -4,21 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::violation::namespace_path;
-use crate::matches_id;
 use jmap_proto::{
     error::set::SetError,
-    object::{
-        JmapObject,
-        metadata::{MetadataProperty, MetadataRoot},
-    },
+    object::metadata::{MetadataProperty, MetadataRoot},
 };
-use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, Map, Null, Property, Value};
+use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, Null, Property, Value};
 use std::{cmp::Ordering, mem};
-use types::{
-    id::Id,
-    metadata::{EncodedJson, JsonError},
-};
+use types::metadata::{EncodedJson, JsonError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum PatchMode {
@@ -66,6 +58,26 @@ pub(super) struct InvalidValue {
     pub depth: u32,
 }
 
+pub(super) trait EncodeValue {
+    fn encode_json(&self) -> Result<EncodedJson, InvalidValue>;
+
+    fn nested_depth(&self, nesting: u32) -> u32;
+
+    fn depth(&self) -> u32 {
+        self.nested_depth(0)
+    }
+}
+
+trait RootError {
+    fn error<P: MetadataProperty>(self, description: &'static str) -> SetError<P>;
+
+    fn namespace_error<P: MetadataProperty>(
+        self,
+        namespace: &str,
+        description: &'static str,
+    ) -> SetError<P>;
+}
+
 const MAX_VALUE_NESTING: u32 = 128;
 const UNSUPPORTED: &str = "Metadata is not supported on this object.";
 
@@ -94,6 +106,14 @@ impl MetadataPatches {
 
     pub fn has_private(&self) -> bool {
         self.has_root(MetadataRoot::Private)
+    }
+
+    pub(super) fn creates_without_shared(&self) -> bool {
+        self.mode == PatchMode::Create
+            && self
+                .patches
+                .iter()
+                .all(|patch| patch.key.root != MetadataRoot::Shared || patch.value.is_removal())
     }
 
     fn has_root(&self, root: MetadataRoot) -> bool {
@@ -167,7 +187,7 @@ impl MetadataPatches {
 
         let value = match (key.namespace.as_deref(), value) {
             (None, Value::Null) if self.mode == PatchMode::Create => {
-                return Err(root_error(root, "Metadata must be an object on create."));
+                return Err(root.error("Metadata must be an object on create."));
             }
             (None, Value::Null) => PatchValue::Replace(Vec::new()),
             (None, Value::Object(members)) => {
@@ -175,35 +195,26 @@ impl MetadataPatches {
                 for (namespace, value) in members.into_vec() {
                     let namespace = namespace.to_string().into_owned();
                     if !value.is_object() {
-                        return Err(namespace_error(
-                            root,
-                            &namespace,
-                            "Namespace values must be objects.",
-                        ));
+                        return Err(
+                            root.namespace_error(&namespace, "Namespace values must be objects.")
+                        );
                     }
                     namespaces.push(Member {
-                        value: encode(&value),
+                        value: value.encode_json(),
                         namespace,
                     });
                 }
                 PatchValue::Replace(namespaces)
             }
-            (None, _) => return Err(root_error(root, "Metadata must be an object.")),
+            (None, _) => return Err(root.error("Metadata must be an object.")),
             (Some(_), _) if self.mode == PatchMode::Create => {
-                return Err(root_error(
-                    root,
-                    "Metadata patches are not allowed on create.",
-                ));
+                return Err(root.error("Metadata patches are not allowed on create."));
             }
             (Some(_), Value::Null) => PatchValue::Remove,
             (Some(namespace), value) if key.pointer.is_empty() && !value.is_object() => {
-                return Err(namespace_error(
-                    root,
-                    namespace,
-                    "Namespace values must be objects.",
-                ));
+                return Err(root.namespace_error(namespace, "Namespace values must be objects."));
             }
-            (Some(_), value) => PatchValue::Set(encode(&value)),
+            (Some(_), value) => PatchValue::Set(value.encode_json()),
         };
 
         self.patches.push(Patch { key, value });
@@ -256,8 +267,8 @@ impl PatchKey {
     }
 
     pub fn cmp_path(&self, other: &Self) -> Ordering {
-        root_rank(self.root)
-            .cmp(&root_rank(other.root))
+        self.root
+            .cmp(&other.root)
             .then_with(|| self.namespace.cmp(&other.namespace))
             .then_with(|| self.pointer.cmp(&other.pointer))
     }
@@ -295,65 +306,50 @@ impl PatchKey {
     }
 }
 
-fn encode<P: Property, E: Element<Property = P>>(
-    value: &Value<'_, P, E>,
-) -> Result<EncodedJson, InvalidValue> {
-    EncodedJson::encode(value).map_err(|error| InvalidValue {
-        error,
-        depth: value_depth(value, 0),
-    })
-}
-
-pub(super) fn value_depth<P: Property, E: Element<Property = P>>(
-    value: &Value<'_, P, E>,
-    nesting: u32,
-) -> u32 {
-    if nesting >= MAX_VALUE_NESTING {
-        return nesting;
+impl<P: Property, E: Element<Property = P>> EncodeValue for Value<'_, P, E> {
+    fn encode_json(&self) -> Result<EncodedJson, InvalidValue> {
+        EncodedJson::encode(self).map_err(|error| InvalidValue {
+            error,
+            depth: self.depth(),
+        })
     }
-    match value {
-        Value::Object(object) => {
-            1 + object
-                .values()
-                .map(|value| value_depth(value, nesting + 1))
-                .max()
-                .unwrap_or_default()
+
+    fn nested_depth(&self, nesting: u32) -> u32 {
+        if nesting >= MAX_VALUE_NESTING {
+            return nesting;
         }
-        Value::Array(items) => items
-            .iter()
-            .map(|value| value_depth(value, nesting + 1))
-            .max()
-            .unwrap_or_default(),
-        _ => 0,
+        match self {
+            Value::Object(object) => {
+                1 + object
+                    .values()
+                    .map(|value| value.nested_depth(nesting + 1))
+                    .max()
+                    .unwrap_or_default()
+            }
+            Value::Array(items) => items
+                .iter()
+                .map(|value| value.nested_depth(nesting + 1))
+                .max()
+                .unwrap_or_default(),
+            _ => 0,
+        }
     }
 }
 
-pub fn is_empty_update<T: JmapObject>(object: &Map<'_, T::Property, T::Element>, id: Id) -> bool {
-    object.iter().all(|(key, value)| {
-        matches!(key, Key::Property(property) if *property == T::ID_PROPERTY)
-            && matches_id(value, id)
-    })
-}
-
-fn root_rank(root: MetadataRoot) -> u8 {
-    match root {
-        MetadataRoot::Shared => 0,
-        MetadataRoot::Private => 1,
+impl RootError for MetadataRoot {
+    fn error<P: MetadataProperty>(self, description: &'static str) -> SetError<P> {
+        SetError::invalid_properties()
+            .with_property(P::from_metadata_root(self))
+            .with_description(description)
     }
-}
 
-fn root_error<P: MetadataProperty>(root: MetadataRoot, description: &'static str) -> SetError<P> {
-    SetError::invalid_properties()
-        .with_property(P::from_metadata_root(root))
-        .with_description(description)
-}
-
-fn namespace_error<P: MetadataProperty>(
-    root: MetadataRoot,
-    namespace: &str,
-    description: &'static str,
-) -> SetError<P> {
-    SetError::invalid_properties()
-        .with_property(Key::Owned(namespace_path(root, namespace)))
-        .with_description(description)
+    fn namespace_error<P: MetadataProperty>(
+        self,
+        namespace: &str,
+        description: &'static str,
+    ) -> SetError<P> {
+        SetError::invalid_properties()
+            .with_property(Key::Owned(self.namespace_path(namespace)))
+            .with_description(description)
+    }
 }

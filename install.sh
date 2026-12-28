@@ -12,7 +12,7 @@
 set -e
 set -u
 
-readonly BASE_URL="https://github.com/stalwartlabs/stalwart/releases/latest/download"
+readonly BASE_URL="https://github.com/stalwartlabs/stalwart/releases"
 
 main() {
     local _arg
@@ -72,12 +72,24 @@ main() {
     fi
 
     # Parse arguments
-    local _prefix=""
+    local _prefix="" _version=""
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help)
                 print_usage
                 exit 0
+                ;;
+            --version)
+                if [ $# -lt 2 ]; then
+                    err "❌ --version needs a release, for example --version 1.3.2"
+                fi
+                parse_version "$2"
+                _version="$RETVAL"
+                shift
+                ;;
+            --version=*)
+                parse_version "${1#--version=}"
+                _version="$RETVAL"
                 ;;
             --*|-*)
                 err "❌ Unknown flag: $1 (try --help)"
@@ -119,6 +131,9 @@ main() {
     local _upgrade=""
     if [ -e "$_config_file" ]; then
         _upgrade="1"
+        if [ -n "$_version" ]; then
+            say "⚠️  Installing ${_version} over the existing installation. Downgrades are not supported: a newer release may have written data that an older one cannot read."
+        fi
     fi
 
     # Detect architecture
@@ -127,12 +142,19 @@ main() {
     assert_nz "$_arch" "arch"
 
     # Download and install the binary
-    say "⏳ Downloading stalwart for ${_arch}..."
-    local _tmp _tar
+    local _tmp _tar _url _not_found=""
+    if [ -n "$_version" ]; then
+        say "⏳ Downloading stalwart ${_version} for ${_arch}..."
+        _url="${BASE_URL}/download/v${_version}"
+        _not_found="❌ Install failed: release ${_version} does not exist or has no binary for platform '${_arch}'."
+    else
+        say "⏳ Downloading stalwart for ${_arch}..."
+        _url="${BASE_URL}/latest/download"
+    fi
     _tmp="$(mktemp -d)"
     _tar="${_tmp}/stalwart.tar.gz"
-    ensure downloader "${BASE_URL}/stalwart-${_arch}.tar.gz" "$_tar" "$_arch"
-    ensure downloader "${BASE_URL}/stalwart-${_arch}.tar.gz.sha256" "${_tar}.sha256" "$_arch" \
+    ensure downloader "${_url}/stalwart-${_arch}.tar.gz" "$_tar" "$_arch" "$_not_found"
+    ensure downloader "${_url}/stalwart-${_arch}.tar.gz.sha256" "${_tar}.sha256" "$_arch" \
         "❌ Install failed: checksum file for stalwart-${_arch}.tar.gz is missing from the release."
     if ! verify_sha256 "$_tar" "${_tar}.sha256" "stalwart-${_arch}.tar.gz"; then
         ignore rm -rf "$_tmp"
@@ -235,12 +257,16 @@ main() {
 
 print_usage() {
     cat <<'EOF'
-Usage: install.sh [PREFIX]
+Usage: install.sh [--version VERSION] [PREFIX]
 
 Install Stalwart into standard FHS paths or under a custom prefix.
 
 Options:
-  -h, --help  Show this help.
+  --version VERSION  Install this release, for example 1.3.2, instead of the
+                     latest one. The oldest release it can install is 1.3.2.
+                     Do not install a release older than the one that is
+                     already installed: downgrades are not supported.
+  -h, --help         Show this help.
 
 With no PREFIX, Stalwart is installed under standard FHS paths:
   binary   /usr/local/bin/stalwart
@@ -256,6 +282,28 @@ When PREFIX is provided, a self-contained layout is used instead:
   logs     $PREFIX/logs/
   data     $PREFIX/data/
 EOF
+}
+
+parse_version() {
+    local _parsed="${1#v}" _major _minor _patch
+    _major="${_parsed%%.*}"
+    _patch="${_parsed##*.}"
+    _minor="${_parsed#*.}"
+    _minor="${_minor%.*}"
+    if [ "$_parsed" != "${_major}.${_minor}.${_patch}" ]; then
+        err "❌ Invalid version: $1 (expected a release such as 1.3.2)"
+    fi
+    for _parsed in "$_major" "$_minor" "$_patch"; do
+        case "$_parsed" in
+            ''|*[!0-9]*|0?*|?????*)
+                err "❌ Invalid version: $1 (expected a release such as 1.3.2)"
+                ;;
+        esac
+    done
+    if [ $((_major * 100000000 + _minor * 10000 + _patch)) -lt 100030002 ]; then
+        err "❌ Release ${1#v} cannot be installed with this script: releases before 1.3.2 have no checksum files."
+    fi
+    RETVAL="${_major}.${_minor}.${_patch}"
 }
 
 write_env_file() {

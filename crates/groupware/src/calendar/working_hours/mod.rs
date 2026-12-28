@@ -6,6 +6,7 @@
 
 pub mod ical;
 
+use self::ical::VAvailabilityFormat;
 use calcard::common::timezone::Tz;
 use common::{Server, auth::AccountCache};
 use jiff::{
@@ -102,6 +103,18 @@ pub trait WorkingHoursHandler: Sync + Send {
     ) -> impl Future<Output = trc::Result<WorkingHoursUpdate>> + Send;
 }
 
+pub trait WorkingHoursState {
+    fn is_active(&self) -> bool;
+}
+
+pub trait ResolveTz {
+    fn resolve_tz(self) -> Tz;
+}
+
+pub trait WeekdayIndex {
+    fn weekday_index(self) -> u8;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkingHoursChange {
     Replace(WorkingHours),
@@ -192,7 +205,7 @@ impl WorkingHoursHandler for Server {
             .await?
             .settings
             .working_hours;
-        if !is_active(&hours) {
+        if !hours.is_active() {
             return Ok(None);
         }
         let account_tz = if hours.time_zone.is_none() {
@@ -222,7 +235,7 @@ impl WorkingHoursHandler for Server {
             .await?
             .filter(|(hours, time_zone)| WorkingSchedule::parse(hours, *time_zone).is_ok())
             .and_then(|(hours, time_zone)| {
-                ical::generate_vavailability(&hours, time_zone, account.id, now() as i64)
+                hours.to_vavailability(time_zone, account.id, now() as i64)
             }))
     }
 
@@ -247,8 +260,8 @@ impl WorkingHoursHandler for Server {
                 if let Some(zone) = hours.time_zone
                     && old_hours.time_zone.is_none()
                 {
-                    let posted = resolve_tz(Some(zone));
-                    let effective = resolve_tz(self.account_time_zone(account_id).await?);
+                    let posted = zone.resolve_tz();
+                    let effective = self.account_time_zone(account_id).await?.resolve_tz();
                     if posted == effective || (posted.is_utc() && effective.is_utc()) {
                         hours.time_zone = None;
                     }
@@ -273,8 +286,10 @@ impl WorkingHoursHandler for Server {
     }
 }
 
-pub fn is_active(hours: &WorkingHours) -> bool {
-    hours.enable && !hours.slots.is_empty()
+impl WorkingHoursState for WorkingHours {
+    fn is_active(&self) -> bool {
+        self.enable && !self.slots.is_empty()
+    }
 }
 
 impl WorkingSchedule {
@@ -304,7 +319,7 @@ impl WorkingSchedule {
             }
             let mut seen = 0u8;
             for day in slot.days.iter() {
-                let index = weekday_index(*day);
+                let index = day.weekday_index();
                 let bit = 1u8 << index;
                 if seen & bit != 0 {
                     return Err(WorkingHoursError::DuplicateDay { slot: slot_id });
@@ -324,7 +339,7 @@ impl WorkingSchedule {
         });
 
         Ok(WorkingSchedule {
-            tz: resolve_tz(hours.time_zone.or(account_tz)),
+            tz: hours.time_zone.or(account_tz).resolve_tz(),
             intervals,
         })
     }
@@ -437,21 +452,29 @@ impl Iterator for Unavailable<'_> {
     }
 }
 
-pub fn resolve_tz(time_zone: Option<TimeZone>) -> Tz {
-    time_zone
-        .and_then(|time_zone| Tz::iana(time_zone.as_str()))
-        .unwrap_or(Tz::UTC)
+impl ResolveTz for TimeZone {
+    fn resolve_tz(self) -> Tz {
+        Tz::iana(self.as_str()).unwrap_or(Tz::UTC)
+    }
 }
 
-pub fn weekday_index(day: Weekday) -> u8 {
-    match day {
-        Weekday::Monday => 0,
-        Weekday::Tuesday => 1,
-        Weekday::Wednesday => 2,
-        Weekday::Thursday => 3,
-        Weekday::Friday => 4,
-        Weekday::Saturday => 5,
-        Weekday::Sunday => 6,
+impl ResolveTz for Option<TimeZone> {
+    fn resolve_tz(self) -> Tz {
+        self.map_or(Tz::UTC, ResolveTz::resolve_tz)
+    }
+}
+
+impl WeekdayIndex for Weekday {
+    fn weekday_index(self) -> u8 {
+        match self {
+            Weekday::Monday => 0,
+            Weekday::Tuesday => 1,
+            Weekday::Wednesday => 2,
+            Weekday::Thursday => 3,
+            Weekday::Friday => 4,
+            Weekday::Saturday => 5,
+            Weekday::Sunday => 6,
+        }
     }
 }
 

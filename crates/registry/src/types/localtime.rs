@@ -12,6 +12,7 @@ use crate::{
     types::error::PatchError,
 };
 use std::{fmt::Display, str::FromStr};
+use utils::text::CowStr;
 
 const MINUTES_PER_DAY: u16 = 24 * 60;
 const DAYS_FROM_CIVIL_EPOCH: i64 = 719_468;
@@ -171,7 +172,7 @@ impl<'de> serde::Deserialize<'de> for LocalTime {
     where
         D: serde::Deserializer<'de>,
     {
-        LocalTime::from_str(<&str>::deserialize(deserializer)?)
+        LocalTime::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid LocalTime"))
     }
 }
@@ -181,7 +182,7 @@ impl<'de> serde::Deserialize<'de> for LocalDate {
     where
         D: serde::Deserializer<'de>,
     {
-        LocalDate::from_str(<&str>::deserialize(deserializer)?)
+        LocalDate::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid LocalDate"))
     }
 }

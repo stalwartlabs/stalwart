@@ -6,7 +6,7 @@
 
 use super::{ApiError, ApiResult, Ctx};
 use crate::Scheduler;
-use groupware::calendar::itip::{ItipIngest, RsvpError, RsvpReply, RsvpRequest};
+use groupware::scheduling::rsvp::{RsvpError, RsvpPage, RsvpReply, RsvpRequest};
 
 impl Scheduler<'_> {
     pub(crate) async fn rsvp(&self, ctx: &Ctx<'_>, request: RsvpRequest) -> ApiResult<RsvpReply> {

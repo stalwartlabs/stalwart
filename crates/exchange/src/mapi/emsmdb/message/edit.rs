@@ -7,7 +7,7 @@
 use super::{
     fai::{FaiRowFilter, holds_normal_fai_rows},
     groupware_move::{GroupwareMove, GroupwareRoute},
-    meeting_copy::deleted_occurrences,
+    meeting_copy::deleted_meeting,
     save::{Delivery, MailContainer},
 };
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
             ics::kept::KeptSeries,
             state::{ServerObject, mail_container},
         },
-        ids::{IdSpace, MapiId},
+        ids::{ChangeSpace, IdSpace, MapiId},
     },
     store::{FolderKind, FolderRef, folder::FaiClientKey, object::ObjectVersion},
 };
@@ -47,8 +47,9 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{EventWriter, ItipMode},
-    contact::write::CardWriter,
+    calendar::event::writer::{EventWriter, ItipMode},
+    contact::writer::CardWriter,
+    write::WriteContext,
 };
 use smallvec::SmallVec;
 use std::mem;
@@ -389,7 +390,7 @@ impl RopContext<'_, '_> {
         mailbox_id: u32,
         counter: u64,
         message_ids: &[Eid],
-        kept: Option<&mut KeptSeries>,
+        kept: Option<(u32, &mut KeptSeries)>,
     ) -> Result<bool, RopError> {
         self.remove_selected(
             SourceFolder {
@@ -406,7 +407,7 @@ impl RopContext<'_, '_> {
         &mut self,
         source: SourceFolder,
         message_ids: impl Iterator<Item = Eid>,
-        kept: Option<&mut KeptSeries>,
+        kept: Option<(u32, &mut KeptSeries)>,
     ) -> Result<bool, RopError> {
         let mut selection = self.select(source, message_ids).await?;
         let mut partial = selection.partial;
@@ -587,7 +588,7 @@ impl RopContext<'_, '_> {
         if partial && container.is_none() && !associated_allowed {
             return Ok(true);
         }
-        let mut children = SmallVec::<[FolderNode; 8]>::new();
+        let mut children = SmallVec::<FolderNode, 8>::new();
         if subfolders && delete_allowed {
             for entry in tree.children(node) {
                 if entry.special.is_none()
@@ -753,7 +754,7 @@ impl RopContext<'_, '_> {
         &mut self,
         source: SourceFolder,
         documents: &mut Vec<u32>,
-        mut kept: Option<&mut KeptSeries>,
+        mut kept: Option<(u32, &mut KeptSeries)>,
     ) -> Result<bool, RopError> {
         let Some(container) = GroupwareContainer::of(source.counter) else {
             return Ok(true);
@@ -822,14 +823,15 @@ impl RopContext<'_, '_> {
                     .account_info(account_id)
                     .await
                     .caused_by(trc::location!())?;
-                let writer = EventWriter {
+                let writer = EventWriter::new(WriteContext {
                     server,
                     access_token,
                     account_id,
                     resources: &resources,
                     account_info: &account_info,
-                };
+                });
                 let sees_all = matches!(rights, ViewRights::Owner | ViewRights::Member);
+                let replica = self.store_guids(account_id).await?.replica;
                 for &document_id in documents.iter() {
                     let Some(path) =
                         resources.format_resource_path_by_parent(document_id, calendar)
@@ -839,18 +841,32 @@ impl RopContext<'_, '_> {
                     };
                     let mut done = false;
                     for _ in 0..MAX_STATE_ATTEMPTS {
-                        let mut occurrences = None;
+                        let mut meeting = None;
                         let deleted = match writer.prepare_delete(calendar, document_id).await {
                             Ok(mut deletion) => {
-                                if kept.is_some() {
-                                    occurrences = match deleted_occurrences(
+                                if let Some((collector, _)) = &kept {
+                                    let unseen = match deletion
+                                        .event()
+                                        .caused_by(trc::location!())?
+                                        .version
+                                        .change_id()
+                                        .and_then(|change_id| {
+                                            ChangeSpace::Calendar.cn(change_id.max(1))
+                                        }) {
+                                        Some(cn) => {
+                                            !self.collector_seen(*collector, replica, cn)?
+                                        }
+                                        None => false,
+                                    };
+                                    meeting = match deleted_meeting(
                                         &writer,
                                         document_id,
                                         &mut deletion,
+                                        unseen,
                                     )
                                     .await
                                     {
-                                        Ok(occurrences) => occurrences,
+                                        Ok(meeting) => meeting,
                                         Err(err) => {
                                             trc::error!(
                                                 err.account_id(account_id)
@@ -870,10 +886,8 @@ impl RopContext<'_, '_> {
                         let failure = match deleted {
                             Ok(()) => {
                                 done = true;
-                                if let (Some(kept), Some(occurrences)) =
-                                    (kept.as_deref_mut(), occurrences)
-                                {
-                                    kept.insert(occurrences);
+                                if let (Some((_, kept)), Some(meeting)) = (&mut kept, meeting) {
+                                    kept.insert(meeting);
                                 }
                                 break;
                             }

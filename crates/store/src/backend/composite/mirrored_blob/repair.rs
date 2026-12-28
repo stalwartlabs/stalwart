@@ -253,22 +253,18 @@ impl MirroredBlob {
             Liveness::Committed if stamp.is_copied() => Ok(Resolution::Clear),
             Liveness::Committed | Liveness::Untracked => {
                 match self
-                    .try_call(
-                        source,
-                        self.read_timeout,
-                        self.side(source).get_raw_blob(blob_key),
-                    )
+                    .try_call(source, self.read_timeout, || {
+                        self.side(source).get_raw_blob(blob_key)
+                    })
                     .await?
                     .filter(|data| !data.is_empty())
                 {
                     Some(data) => {
                         if let Err(err) = self
-                            .call(
-                                side,
-                                self.write_timeout_for(data.len()),
+                            .call(side, self.write_timeout_for(data.len()), || {
                                 self.side(side)
-                                    .side_write_owned(blob_key, data, SideWrite::Copy),
-                            )
+                                    .side_write_owned(blob_key, data, SideWrite::Copy)
+                            })
                             .await
                         {
                             if self.left_partial(side, SideWrite::Copy, &err) {
@@ -287,11 +283,9 @@ impl MirroredBlob {
                     }
                     None => {
                         let on_side = self
-                            .try_call(
-                                side,
-                                self.read_timeout,
-                                self.side(side).get_raw_blob(blob_key),
-                            )
+                            .try_call(side, self.read_timeout, || {
+                                self.side(side).get_raw_blob(blob_key)
+                            })
                             .await?
                             .is_some_and(|data| !data.is_empty());
                         if !matches!(self.liveness(blob_key).await?, Liveness::Committed) {
@@ -340,11 +334,9 @@ impl MirroredBlob {
     }
 
     async fn delete_on(&self, side: Side, blob_key: &[u8]) -> trc::Result<Resolution> {
-        self.try_call(
-            side,
-            self.write_timeout,
-            self.side(side).delete_raw_blob(blob_key),
-        )
+        self.try_call(side, self.write_timeout, || {
+            self.side(side).delete_raw_blob(blob_key)
+        })
         .await
         .map(|_| Resolution::Clear)
     }

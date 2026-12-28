@@ -64,7 +64,7 @@ use exchange_proto::{
         prop::row::RowValues,
         prop::{
             CodePage, NamedPropMap, OwnedPropValue, PropId, PropKey, PropKeyRef, PropTag, PropType,
-            PropValue, tags,
+            PropValue, sets::PSETID_COMMON, tags,
         },
         recipient::{RecipientKind, RecipientRow, flags},
         rop::{
@@ -101,6 +101,10 @@ const MEETING_CLASS_PREFIX: &[u8] = b"IPM.Schedule.Meeting.";
 const MAX_OPEN_RECIPIENTS: usize = 255;
 const MAX_READ_RECIPIENTS: usize = 254;
 const OPEN_MODE_CREATE: u8 = 0x02;
+const SMART_NO_ATTACH: PropKeyRef<'static> = PropKeyRef::Lid {
+    set: PSETID_COMMON,
+    lid: 0x8514,
+};
 const BODY_SOURCES: [PropId; 3] = [
     tags::BODY.id(),
     tags::BODY_HTML.id(),
@@ -516,7 +520,7 @@ impl RopContext<'_, '_> {
         request: &ReadRecipients,
     ) -> RopResult {
         let handle = self.input(rop.header.input_handle)?;
-        let (message, columns): (MessageObject, SmallVec<[PropTag; 32]>) = match self
+        let (message, columns): (MessageObject, SmallVec<PropTag, 32>) = match self
             .state
             .get(handle)
         {
@@ -526,7 +530,7 @@ impl RopContext<'_, '_> {
                     RecipientColumns::Unannounced => {
                         return Err(RopError::Code(ErrorCode::NOT_FOUND));
                     }
-                    RecipientColumns::Fixed => SmallVec::from_slice(&RECIPIENT_COLUMNS),
+                    RecipientColumns::Fixed => SmallVec::from(&RECIPIENT_COLUMNS),
                     RecipientColumns::Client(tags) => tags.iter().copied().map(PropTag).collect(),
                 },
             ),
@@ -615,6 +619,14 @@ pub fn message_bag(
     let mut bag = PropBag::with_capacity(1024);
     let mut email = None;
     let mut search_key = None;
+    let has_attachments = !content.attachments.is_empty();
+    let with_attachments = |flags: i32| {
+        if has_attachments {
+            flags | message_flags::HAS_ATTACH
+        } else {
+            flags & !message_flags::HAS_ATTACH
+        }
+    };
     if let (true, Some(id), Some(folder)) = (
         message.path.is_empty(),
         message.id(),
@@ -639,39 +651,27 @@ pub fn message_bag(
                     Some(OwnedPropValue::Bool(true))
                 );
             let resend = object_row::is_resend(&content.props);
-            if notify_read || resend {
-                let mut flags = email_message_flags(item, &mailbox.exchange);
-                if notify_read {
-                    flags |= message_flags::NOTIFY_READ;
-                }
-                if resend {
-                    flags |= message_flags::RESEND;
-                }
-                bag.remove(tags::MESSAGE_FLAGS);
-                bag.push_i32(tags::MESSAGE_FLAGS, flags);
+            let mut flags = with_attachments(email_message_flags(item, &mailbox.exchange));
+            if notify_read {
+                flags |= message_flags::NOTIFY_READ;
             }
-        } else {
-            bag.push_bool(tags::HAS_ATTACHMENTS, !content.attachments.is_empty());
+            if resend {
+                flags |= message_flags::RESEND;
+            }
+            bag.remove(tags::MESSAGE_FLAGS);
+            bag.push_i32(tags::MESSAGE_FLAGS, flags);
+            bag.remove(tags::HAS_ATTACHMENTS);
         }
     } else {
-        let has_attachments = !content.attachments.is_empty();
         bag.push_i32(tags::OBJECT_TYPE, MAPI_MESSAGE);
-        bag.push_bool(tags::HAS_ATTACHMENTS, has_attachments);
         if let Some(OwnedPropValue::I32(flags)) = content
             .props
             .get(PropKeyRef::Tag(tags::MESSAGE_FLAGS.id()), PropType::I32)
         {
-            let flags = *flags & !message_flags::HAS_ATTACH;
-            bag.push_i32(
-                tags::MESSAGE_FLAGS,
-                if has_attachments {
-                    flags | message_flags::HAS_ATTACH
-                } else {
-                    flags
-                },
-            );
+            bag.push_i32(tags::MESSAGE_FLAGS, with_attachments(*flags));
         }
     }
+    bag.push_bool(tags::HAS_ATTACHMENTS, has_attachments);
     if !bag.contains(tags::MESSAGE_FLAGS)
         && content
             .props
@@ -693,6 +693,13 @@ pub fn message_bag(
     }
     if email.is_some() {
         normalize_follow_up(&mut bag);
+        if let Some(tag) = AccountNamedProps::new(&mailbox.exchange)
+            .id(SMART_NO_ATTACH)
+            .map(|id| PropTag::new(id, PropType::Bool))
+            .filter(|tag| !bag.contains(*tag))
+        {
+            bag.push_bool(tag, content.attachments.iter().all(is_hidden));
+        }
     }
     if let (Some(item), CategorySource::Stored) = (email, categories) {
         push_categories(&mut bag, mailbox, item);
@@ -769,6 +776,15 @@ fn push_display_recipients(bag: &mut PropBag, recipients: &[ContentBag]) {
         bag.remove(tag);
         bag.push_text(tag, &names);
     }
+}
+
+fn is_hidden(attachment: &Attachment) -> bool {
+    matches!(
+        attachment
+            .props
+            .get_any(PropKeyRef::Tag(tags::ATTACHMENT_HIDDEN.id())),
+        Some(OwnedPropValue::Bool(true))
+    )
 }
 
 const CONVERSATION_GUID: Range<usize> = 6..22;

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::TestResult;
+use super::{COMPARISON_BYTES, TestResult};
 use crate::{
     Context, Sieve,
     bytecode::ops,
@@ -12,9 +12,14 @@ use crate::{
         Number,
         grammar::{Comparator, MatchType},
     },
-    runtime::{RuntimeError, handler::Handler},
+    runtime::{RuntimeError, Variable, handler::Handler},
 };
+use ahash::AHashSet;
 use smallvec::SmallVec;
+
+const MAX_LINEAR_VALUES: usize = 16;
+
+type ListValues<'x> = SmallVec<&'x str, 4>;
 
 impl<'x> Context<'x> {
     pub(crate) fn test_environment<H: Handler<'x>>(
@@ -59,13 +64,18 @@ impl<'x> Context<'x> {
             }
             MatchType::List => {
                 let sources = self.eval_values(script, test.source)?;
-                let mut values: SmallVec<[&str; 4]> = SmallVec::with_capacity(sources.len());
-                for source in &sources {
-                    let value = self.intern_cow(source.clone().into_string());
-                    if !value.is_empty() && !values.contains(&value) {
-                        values.push(value);
+                let values = if sources.len() <= MAX_LINEAR_VALUES {
+                    let mut values: ListValues<'x> = SmallVec::with_capacity(sources.len());
+                    for source in &sources {
+                        let value = self.intern_cow(source.clone().into_string());
+                        if !value.is_empty() && !values.contains(&value) {
+                            values.push(value);
+                        }
                     }
-                }
+                    values
+                } else {
+                    self.distinct_values(&sources)
+                };
                 if !values.is_empty() {
                     let lists = self.eval_strings(script, test.key_list)?;
                     return TestResult::from_reply(
@@ -78,7 +88,13 @@ impl<'x> Context<'x> {
                 let mut captured_values = Vec::new();
                 let sources = self.eval_values(script, test.source)?;
                 let keys = self.eval_keys(script, test.key_list)?;
-                self.charge_scan(keys.len(), sources.iter().map(|source| source.len()).sum())?;
+                self.charge_scan(
+                    keys.len(),
+                    sources
+                        .iter()
+                        .map(|source| source.len() + COMPARISON_BYTES)
+                        .sum(),
+                )?;
 
                 'outer: for key in &keys {
                     for source in &sources {
@@ -117,12 +133,24 @@ impl<'x> Context<'x> {
                     }
                 }
 
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
             }
         }
 
         Ok(TestResult::Bool(result ^ test.is_not))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn distinct_values(&self, sources: &[Variable<'x>]) -> ListValues<'x> {
+        let mut values = SmallVec::with_capacity(sources.len());
+        let mut seen = AHashSet::with_capacity(sources.len());
+        for source in sources {
+            let value = self.intern_cow(source.clone().into_string());
+            if !value.is_empty() && seen.insert(value) {
+                values.push(value);
+            }
+        }
+        values
     }
 }

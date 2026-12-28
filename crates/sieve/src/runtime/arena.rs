@@ -16,6 +16,7 @@ pub struct Arena {
     pub(crate) bump: Bump,
     texts: RefCell<Vec<String>>,
     text_bytes: Cell<usize>,
+    uncharged_text_bytes: Cell<usize>,
     messages: Vec<NonNull<Message<'static>>>,
     message_bytes: usize,
     charged: Cell<usize>,
@@ -34,6 +35,7 @@ impl Arena {
             bump: Bump::with_capacity(bytes),
             texts: RefCell::default(),
             text_bytes: Cell::new(0),
+            uncharged_text_bytes: Cell::new(0),
             messages: Vec::new(),
             message_bytes: 0,
             charged: Cell::new(0),
@@ -72,6 +74,16 @@ impl Arena {
     }
 
     pub(crate) fn keep_text<'x>(&self, text: String) -> &'x str {
+        self.uncharged_text_bytes
+            .set(self.uncharged_text_bytes.get() + text.len());
+        self.push_text(text)
+    }
+
+    pub(crate) fn take_uncharged_text_bytes(&self) -> usize {
+        self.uncharged_text_bytes.take()
+    }
+
+    fn push_text<'x>(&self, text: String) -> &'x str {
         self.text_bytes.set(self.text_bytes.get() + text.len());
         let mut texts = self.texts.borrow_mut();
         texts.push(text);
@@ -80,7 +92,7 @@ impl Arena {
     }
 
     pub(crate) fn keep_charged_text<'x>(&self, text: String) -> Option<&'x str> {
-        self.charge(text.len()).then(|| self.keep_text(text))
+        self.charge(text.len()).then(|| self.push_text(text))
     }
 
     pub(crate) fn keep_message<'x>(&mut self, message: Message<'static>) -> &'x Message<'x> {
@@ -93,6 +105,7 @@ impl Arena {
     fn release(&mut self) {
         self.texts.get_mut().clear();
         self.text_bytes.set(0);
+        self.uncharged_text_bytes.set(0);
         self.charged.set(0);
         self.message_bytes = 0;
         for message in self.messages.drain(..) {

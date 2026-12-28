@@ -16,6 +16,7 @@ use runtime::{
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
+    thread::ThreadId,
 };
 
 pub mod bytecode;
@@ -58,7 +59,7 @@ pub type Function = for<'x> fn(&Context<'x>, &[Variable<'x>]) -> Variable<'x>;
 #[derive(Default, Clone)]
 pub struct FunctionMap {
     pub(crate) map: AHashMap<String, (u32, u32)>,
-    pub(crate) functions: Vec<Function>,
+    pub(crate) functions: Vec<(Function, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +72,7 @@ pub struct Runtime {
     pub(crate) metadata: Vec<(Metadata<String>, Cow<'static, str>)>,
     pub(crate) include_scripts: AHashMap<String, Sieve<'static>>,
     pub(crate) local_hostname: Cow<'static, str>,
-    pub(crate) functions: Vec<Function>,
+    pub(crate) functions: Vec<(Function, u32)>,
 
     pub(crate) max_nested_includes: usize,
     pub(crate) cpu_limit: usize,
@@ -104,6 +105,7 @@ pub struct Context<'x> {
     pub(crate) message_size: usize,
     pub(crate) edits: Edits<'x>,
     pub(crate) body_cache: RefCell<BodyCache<'x>>,
+    pub(crate) kept_container_bytes: Cell<usize>,
     pub(crate) envelope: Vec<(Envelope, Variable<'x>)>,
     pub(crate) metadata: Vec<(Metadata<String>, Cow<'x, str>)>,
 
@@ -139,8 +141,10 @@ pub struct Context<'x> {
     pub(crate) main_message_id: usize,
 
     pub(crate) has_changes: bool,
+    pub(crate) is_enclosed: bool,
     pub(crate) oom: Cell<bool>,
-    pub(crate) dynamic_regexes: RefCell<AHashMap<&'x str, Option<regex::CompiledRegex>>>,
+    pub(crate) dynamic_regexes: RefCell<AHashMap<&'x str, regex::ScriptRegex>>,
+    pub(crate) paid_group_tables: RefCell<Vec<(usize, ThreadId)>>,
     pub(crate) num_redirects: usize,
     pub(crate) num_instructions: usize,
     pub(crate) num_scanned_bytes: Cell<usize>,

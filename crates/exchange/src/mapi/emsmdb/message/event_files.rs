@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+use super::is_hidden;
 use bytes::Bytes;
 use calcard::icalendar::ICalendar;
 use exchange_proto::{
@@ -80,10 +81,8 @@ impl<'x> FileRow<'x> {
         if !matches!(
             props.get_any(PropKeyRef::Tag(tags::ATTACH_METHOD.id())),
             Some(OwnedPropValue::I32(attach_method::BY_VALUE))
-        ) || matches!(
-            props.get_any(PropKeyRef::Tag(tags::ATTACHMENT_HIDDEN.id())),
-            Some(OwnedPropValue::Bool(true))
-        ) || props.text(tags::ATTACH_CONTENT_ID.id()).is_some()
+        ) || is_hidden(attachment)
+            || props.text(tags::ATTACH_CONTENT_ID.id()).is_some()
         {
             return None;
         }

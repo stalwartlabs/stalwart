@@ -170,12 +170,12 @@ async fn delegator_for(
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .collect::<SmallVec<[&str; 4]>>();
+        .collect::<SmallVec<&str, 4>>();
     if markers.is_empty() {
         return Ok(Delegator::Refused);
     }
     let secret = server.core.oauth.oauth_key.as_bytes();
-    let mut checked = SmallVec::<[u32; 8]>::new();
+    let mut checked = SmallVec::<u32, 8>::new();
     let mut outcome = Delegator::Unknown;
     for address in candidates {
         let Some(delegator) = server.account_id_from_email(address, true).await? else {

@@ -4,12 +4,18 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::request::deserialize::DeserializeArguments;
-use jmap_tools::{Element, Null, Property};
+use crate::request::{deserialize::DeserializeArguments, reference::MaybeIdReference};
+use jmap_tools::{Element, Key, Map, Null, Property, Value};
 use serde::Serialize;
-use std::{fmt::Debug, str::FromStr};
+use std::{
+    fmt::{self, Debug},
+    str::FromStr,
+};
 use types::{acl::Acl, blob::BlobId, id::Id};
-use utils::map::bitmap::Bitmap;
+use utils::{map::bitmap::Bitmap, text::CowStr};
+
+#[macro_use]
+mod macros;
 
 pub mod addressbook;
 pub mod blob;
@@ -29,6 +35,7 @@ pub mod mailbox;
 pub mod mdn;
 pub mod metadata;
 pub mod participant_identity;
+pub mod pointer;
 pub mod principal;
 pub mod push_subscription;
 pub mod quota;
@@ -39,7 +46,7 @@ pub mod sieve;
 pub mod thread;
 pub mod vacation_response;
 
-pub trait JmapObject: std::fmt::Debug {
+pub trait JmapObject: fmt::Debug {
     type Property: Property + JmapObjectId + FromStr + Debug + Sync + Send;
     type Element: Element<Property = Self::Property> + JmapObjectId + Debug + Sync + Send;
     type Id: FromStr + TryFrom<AnyId> + Into<Self::Element> + Serialize + Debug + Sync + Send;
@@ -54,7 +61,26 @@ pub trait JmapObject: std::fmt::Debug {
     type ParseArguments: Default + for<'de> DeserializeArguments<'de> + Debug + Sync + Send;
 
     const ID_PROPERTY: Self::Property;
+    const SET_REFERENCE_DEPTH: usize = 1;
+    const COPY_REFERENCE_DEPTH: usize = 2;
+    const HAS_PARENT: bool = false;
+    const REFERENCES_IN_STRINGS: bool = false;
+
+    fn success_reference<'x>(
+        _: &'x mut Self::SetArguments<'_>,
+    ) -> Option<&'x mut MaybeIdReference<Id>> {
+        None
+    }
+
+    fn is_empty_update(object: &Map<'_, Self::Property, Self::Element>, id: Id) -> bool {
+        object.iter().all(|(key, value)| {
+            matches!(key, Key::Property(property) if *property == Self::ID_PROPERTY)
+                && value.is_id(id)
+        })
+    }
 }
+
+const EMBEDDED_BLOB_REFERENCE_DEPTH: usize = 8;
 
 pub trait JmapSharedObject: JmapObject {
     type Right: JmapRight + Into<Self::Property> + Debug + Clone + Copy + Sync + Send;
@@ -83,26 +109,46 @@ pub enum AnyId {
 }
 
 pub trait JmapObjectId {
-    fn as_id(&self) -> Option<Id>;
-    fn as_any_id(&self) -> Option<AnyId>;
-    fn as_id_ref(&self) -> Option<&str>;
-    fn try_set_id(&mut self, new_id: AnyId) -> bool;
+    fn as_id(&self) -> Option<Id> {
+        None
+    }
+
+    fn as_any_id(&self) -> Option<AnyId> {
+        self.as_id().map(AnyId::Id)
+    }
+
+    fn as_id_ref(&self) -> Option<&str> {
+        None
+    }
+
+    fn try_set_id(&mut self, _: AnyId) -> bool {
+        false
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum MaybeReference<T: FromStr> {
-    Value(T),
-    Reference(String),
-    ParseError,
+pub trait IdValue {
+    fn is_id(&self, id: Id) -> bool;
 }
 
-fn parse_ref<T: FromStr>(value: &str) -> MaybeReference<T> {
-    if let Some(reference) = value.strip_prefix('#') {
-        MaybeReference::Reference(reference.to_string())
+impl<P: Property, E: Element + JmapObjectId> IdValue for Value<'_, P, E> {
+    fn is_id(&self, id: Id) -> bool {
+        match self {
+            Value::Element(element) => element.as_id() == Some(id),
+            Value::Str(value) => Id::from_str(value).is_ok_and(|value| value == id),
+            _ => false,
+        }
+    }
+}
+
+fn parse_ref<T: FromStr, V>(
+    value: &str,
+    id: impl FnOnce(T) -> V,
+    reference: impl FnOnce(String) -> V,
+) -> Option<V> {
+    if let Some(name) = value.strip_prefix('#') {
+        Some(reference(name.to_string()))
     } else {
-        T::from_str(value)
-            .map(MaybeReference::Value)
-            .unwrap_or(MaybeReference::ParseError)
+        T::from_str(value).ok().map(id)
     }
 }
 
@@ -147,10 +193,10 @@ impl<'de> serde::Deserialize<'de> for AnyId {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = <&str>::deserialize(deserializer)?;
-        if let Some(blob_id) = BlobId::from_base32(value) {
+        let CowStr(value) = CowStr::deserialize(deserializer)?;
+        if let Some(blob_id) = BlobId::from_base32(value.as_bytes()) {
             Ok(AnyId::BlobId(blob_id))
-        } else if let Ok(id) = Id::from_str(value) {
+        } else if let Ok(id) = Id::from_str(&value) {
             Ok(AnyId::Id(id))
         } else {
             Err(serde::de::Error::custom(format!(
@@ -183,11 +229,11 @@ impl JmapObject for NullObject {
 
 impl JmapRight for Null {
     fn all_rights() -> &'static [Self] {
-        unreachable!()
+        &[]
     }
 
     fn to_acl(&self) -> &'static [Acl] {
-        unreachable!()
+        &[]
     }
 }
 
@@ -195,32 +241,16 @@ impl FromStr for NullObject {
     type Err = ();
 
     fn from_str(_: &str) -> Result<Self, Self::Err> {
-        unreachable!()
+        Err(())
     }
 }
 
-impl JmapObjectId for Null {
-    fn as_id(&self) -> Option<Id> {
-        unreachable!()
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        unreachable!()
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        unreachable!()
-    }
-
-    fn try_set_id(&mut self, _: AnyId) -> bool {
-        unreachable!()
-    }
-}
+impl JmapObjectId for Null {}
 
 impl TryFrom<AnyId> for Null {
     type Error = ();
 
     fn try_from(_: AnyId) -> Result<Self, Self::Error> {
-        unreachable!()
+        Err(())
     }
 }

@@ -44,13 +44,7 @@ pub trait JmapCacheState: Sync + Send {
     fn get_state(&self, is_container: bool) -> State;
 
     fn assert_state(&self, is_container: bool, if_in_state: &Option<State>) -> trc::Result<State> {
-        let old_state: State = self.get_state(is_container);
-        if let Some(if_in_state) = if_in_state
-            && &old_state != if_in_state
-        {
-            return Err(trc::JmapEvent::StateMismatch.into_err());
-        }
-        Ok(old_state)
+        self.get_state(is_container).assert_matches(if_in_state)
     }
 }
 
@@ -71,30 +65,19 @@ impl StateManager for Server {
         collection: SyncCollection,
         if_in_state: &Option<State>,
     ) -> trc::Result<State> {
-        let old_state: State = self.get_state(account_id, collection).await?;
-        if let Some(if_in_state) = if_in_state
-            && &old_state != if_in_state
-        {
-            return Err(trc::JmapEvent::StateMismatch.into_err());
-        }
-
-        Ok(old_state)
+        self.get_state(account_id, collection)
+            .await?
+            .assert_matches(if_in_state)
     }
 }
 
 impl ViewerChangeId {
     pub fn state(self, shared: State) -> State {
-        max_state(shared, self.0)
+        shared.at_least(self.0)
     }
 
     pub fn assert_state(self, shared: State, if_in_state: &Option<State>) -> trc::Result<State> {
-        let old_state = self.state(shared);
-        if let Some(if_in_state) = if_in_state
-            && &old_state != if_in_state
-        {
-            return Err(trc::JmapEvent::StateMismatch.into_err());
-        }
-        Ok(old_state)
+        self.state(shared).assert_matches(if_in_state)
     }
 }
 
@@ -116,22 +99,9 @@ impl MetadataStateManager for Server {
     }
 }
 
-pub(crate) fn max_state(state: State, change_id: ChangeId) -> State {
-    match state {
-        State::Initial if change_id != 0 => State::Exact(change_id),
-        State::Exact(current) => State::Exact(current.max(change_id)),
-        state => state,
-    }
-}
-
-#[inline(always)]
-fn cache_state(change_id: ChangeId) -> State {
-    (change_id != 0).then_some(change_id).into()
-}
-
 impl JmapCacheState for MessageStoreCache {
     fn get_state(&self, is_container: bool) -> State {
-        cache_state(if is_container {
+        State::from_change_id(if is_container {
             self.mailboxes.change_id
         } else {
             self.emails.change_id
@@ -141,7 +111,7 @@ impl JmapCacheState for MessageStoreCache {
 
 impl JmapCacheState for GroupwareResources {
     fn get_state(&self, is_container: bool) -> State {
-        cache_state(if is_container {
+        State::from_change_id(if is_container {
             self.container_change_id
         } else {
             self.item_change_id

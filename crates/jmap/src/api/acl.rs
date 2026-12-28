@@ -122,7 +122,7 @@ impl JmapRights {
                 } else {
                     acl_item.grants.remove_many(acl);
                     if right.is_implied_by(&acl_item.grants) {
-                        return Err(implied_right::<T>(right));
+                        return Err(right.implied_error::<T>());
                     }
                     if acl_item.grants.is_empty() {
                         grants.retain(|item| item.account_id != account_id);
@@ -194,7 +194,7 @@ impl JmapRights {
         }
 
         match denied.into_iter().find(|right| right.is_implied_by(&acls)) {
-            Some(right) => Err(implied_right::<T>(right)),
+            Some(right) => Err(right.implied_error::<T>()),
             None => Ok(acls),
         }
     }
@@ -290,6 +290,13 @@ pub trait JmapAcl {
         grants: &[AclGrant],
         current: &G,
     ) -> impl Future<Output = Result<(), ShareValidationError>> + Send;
+
+    fn validate_sharing<T: JmapSharedObject, G: AclGrantLookup + Sync + ?Sized>(
+        &self,
+        access_token: &AccessToken,
+        update: ShareUpdate<'_, G>,
+        grants: &[AclGrant],
+    ) -> impl Future<Output = Result<(), SetError<T::Property>>> + Send;
 }
 
 pub enum ShareValidationError {
@@ -366,10 +373,29 @@ impl JmapAcl for Server {
 
         Ok(())
     }
+
+    async fn validate_sharing<T: JmapSharedObject, G: AclGrantLookup + Sync + ?Sized>(
+        &self,
+        access_token: &AccessToken,
+        update: ShareUpdate<'_, G>,
+        grants: &[AclGrant],
+    ) -> Result<(), SetError<T::Property>> {
+        let ShareUpdate {
+            owner_id, current, ..
+        } = update;
+        JmapRights::validate_shares::<T, _>(update, grants)?;
+        self.acl_validate(access_token, owner_id, grants, current)
+            .await
+            .map_err(SetError::from)
+    }
 }
 
 trait ImpliedRight {
     fn is_implied_by(&self, acls: &Bitmap<Acl>) -> bool;
+
+    fn implied_error<T: JmapSharedObject>(self) -> SetError<T::Property>
+    where
+        Self: Into<T::Property>;
 }
 
 impl<R: JmapRight> ImpliedRight for R {
@@ -377,15 +403,18 @@ impl<R: JmapRight> ImpliedRight for R {
         let implied_by = self.implied_by_acl();
         !implied_by.is_empty() && implied_by.iter().all(|acl| acls.contains(*acl))
     }
-}
 
-fn implied_right<T: JmapSharedObject>(right: T::Right) -> SetError<T::Property> {
-    SetError::invalid_properties()
-        .with_property(T::SHARE_WITH_PROPERTY)
-        .with_description(format!(
-            "Permission {} cannot be removed while other permissions imply it.",
-            Key::Property(right.into()).to_string()
-        ))
+    fn implied_error<T: JmapSharedObject>(self) -> SetError<T::Property>
+    where
+        Self: Into<T::Property>,
+    {
+        SetError::invalid_properties()
+            .with_property(T::SHARE_WITH_PROPERTY)
+            .with_description(format!(
+                "Permission {} cannot be removed while other permissions imply it.",
+                Key::<T::Property>::Property(self.into()).to_string()
+            ))
+    }
 }
 
 impl<T: Property> From<ShareValidationError> for SetError<T> {

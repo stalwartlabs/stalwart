@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    api::metadata::{MetadataDocuments, MetadataType, ObjectMetadata, select_properties},
+    api::metadata::{MetadataDocuments, MetadataType, ObjectMetadata},
     changes::state::StateManager,
 };
 use common::{Server, auth::AccessToken};
@@ -45,8 +45,7 @@ impl SieveScriptGet for Server {
         using: CapabilityIds,
     ) -> trc::Result<GetResponse<Sieve>> {
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
-        let (properties, selection) = select_properties(
-            &mut request,
+        let (properties, selection) = request.select_properties(
             &[
                 SieveProperty::Id,
                 SieveProperty::Name,
@@ -65,6 +64,10 @@ impl SieveScriptGet for Server {
         let mut listed = Vec::new();
         let account_id = request.account_id.document_id();
         let sampled = object_metadata.viewer_change_id(self, account_id).await?;
+        let state = sampled.state(
+            self.get_state(account_id, SyncCollection::SieveScript)
+                .await?,
+        );
         let script_ids = self
             .document_ids(account_id, Collection::SieveScript, SieveField::Name)
             .await?;
@@ -78,12 +81,7 @@ impl SieveScriptGet for Server {
         };
         let mut response = GetResponse {
             account_id: request.account_id.into(),
-            state: sampled
-                .state(
-                    self.get_state(account_id, SyncCollection::SieveScript)
-                        .await?,
-                )
-                .into(),
+            state: state.into(),
             list: Vec::with_capacity(ids.len()),
             not_found: not_found_ids,
         };
@@ -141,12 +139,12 @@ impl SieveScriptGet for Server {
 
                         result.insert_unchecked(
                             SieveProperty::BlobId,
-                            Value::Element(SieveValue::BlobId(blob_id)),
+                            Value::Element(SieveValue::BlobId(Box::new(blob_id))),
                         );
                     }
                     SieveProperty::Metadata
                     | SieveProperty::PrivateMetadata
-                    | SieveProperty::Pointer(_) => unreachable!(),
+                    | SieveProperty::Pointer(_) => {}
                 }
             }
             if metadata.is_some() {

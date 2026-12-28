@@ -151,7 +151,7 @@ impl MailSearch {
             .by_ref()
             .take(MAX_TEXT_TOKENS.saturating_sub(self.tokens))
             .peekable();
-        let mut terms = SmallVec::<[TextTerm<'_>; MAX_TEXT_TOKENS]>::new();
+        let mut terms = SmallVec::<TextTerm<'_>, MAX_TEXT_TOKENS>::new();
         while let Some(token) = taken.next() {
             self.tokens += 1;
             let position = match taken.peek() {

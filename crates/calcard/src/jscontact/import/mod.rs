@@ -16,24 +16,37 @@ use crate::{
         Jscomp, VCardEntry, VCardLevel, VCardParameterName, VCardPhonetic, VCardProperty, VCardType,
     },
 };
+use ahash::AHashSet;
 use jmap_tools::{Element, JsonPointer, Key, Map, Property, Value};
 use params::TypeConversion;
 use std::mem::Discriminant;
 
-pub mod convert;
-pub mod entry;
-pub mod params;
-pub mod props;
+mod addresses;
+mod card;
+mod conversion;
+mod convert;
+mod entry;
+mod keys;
+mod languages;
+mod members;
+mod named;
+mod names;
+mod params;
+mod patch;
+mod places;
+mod structured;
 
-type JSValue<I, B> = Value<'static, JSContactProperty<I>, JSContactValue<I, B>>;
+type ImportedMap<I, B> = Map<'static, JSContactProperty<I>, JSContactValue<I, B>>;
 
-type Member<I, B> = (Key<'static, JSContactProperty<I>>, JSValue<I, B>);
+type ImportedValue<I, B> = Value<'static, JSContactProperty<I>, JSContactValue<I, B>>;
 
-type PatchObject<I, B> = (JsonPointer<JSContactProperty<I>>, JSValue<I, B>);
+type ImportedMember<I, B> = (Key<'static, JSContactProperty<I>>, ImportedValue<I, B>);
 
-type Localization<I, B> = Vec<(String, JSValue<I, B>)>;
+type ImportedPatch<I, B> = (JsonPointer<JSContactProperty<I>>, ImportedValue<I, B>);
 
-struct CardProperties<I, B>(Vec<Member<I, B>>)
+type Localization<I, B> = Vec<(String, ImportedValue<I, B>)>;
+
+struct CardProperties<I, B>(Vec<ImportedMember<I, B>>)
 where
     I: JSContactId,
     B: JSContactId;
@@ -45,12 +58,14 @@ where
 {
     entries: CardProperties<I, B>,
     vcard_converted_properties: OrderedMap<String, VCardConvertedProperty<I, B>>,
-    vcard_properties: Vec<JSValue<I, B>>,
-    patch_objects: Vec<PatchObject<I, B>>,
+    vcard_properties: Vec<ImportedValue<I, B>>,
+    patch_objects: Vec<ImportedPatch<I, B>>,
     localizations: OrderedMap<String, Localization<I, B>>,
+    translated: AHashSet<(String, String)>,
     default_language: Option<String>,
     prop_ids: PropIds<I>,
     named_keys: NamedKeys<I>,
+    next_places: NextPlaces,
     copy_budget: CopyBudget,
     name_alt_id: Option<String>,
     has_fn: bool,
@@ -78,6 +93,7 @@ where
     group: Option<String>,
     alt_id: Option<String>,
     prop_id: String,
+    is_own_id: bool,
 }
 
 struct PropIds<I>
@@ -88,12 +104,29 @@ where
     is_enabled: bool,
 }
 
+#[derive(Default)]
+struct NextPlaces {
+    birth: usize,
+    death: usize,
+}
+
 struct NamedKeys<I>
 where
     I: JSContactId,
 {
-    indexes: PositionIndexes<Discriminant<JSContactProperty<I>>>,
+    indexes: PositionIndexes<IndexedList<I>>,
     has_explicit: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum IndexedList<I>
+where
+    I: JSContactId,
+{
+    Members(Discriminant<JSContactProperty<I>>),
+    PropIdsByEntry,
+    PropIdsByGroup,
+    PropIdsById,
 }
 
 #[derive(Debug, Default)]
@@ -107,7 +140,7 @@ where
 }
 
 #[derive(Debug, Default)]
-struct VCardParams<I, B>(OrderedMap<VCardParameterName, Vec<JSValue<I, B>>>)
+struct VCardParams<I, B>(OrderedMap<VCardParameterName, Vec<ImportedValue<I, B>>>)
 where
     I: JSContactId,
     B: JSContactId;
@@ -158,13 +191,13 @@ where
         self.position(property).is_some()
     }
 
-    fn get_mut(&mut self, property: &JSContactProperty<I>) -> Option<&mut JSValue<I, B>> {
+    fn get_mut(&mut self, property: &JSContactProperty<I>) -> Option<&mut ImportedValue<I, B>> {
         self.0.iter_mut().find_map(|(key, value)| {
             matches!(key, Key::Property(existing) if existing == property).then_some(value)
         })
     }
 
-    fn insert(&mut self, property: JSContactProperty<I>, value: JSValue<I, B>) {
+    fn insert(&mut self, property: JSContactProperty<I>, value: ImportedValue<I, B>) {
         match self.get_mut(&property) {
             Some(existing) => *existing = value,
             None => self.0.push((Key::Property(property), value)),
@@ -174,7 +207,7 @@ where
     fn get_mut_object_or_insert(
         &mut self,
         property: JSContactProperty<I>,
-    ) -> &mut Map<'static, JSContactProperty<I>, JSContactValue<I, B>> {
+    ) -> &mut ImportedMap<I, B> {
         let index = self.position(&property).unwrap_or_else(|| {
             self.0.push((
                 Key::Property(property),
@@ -185,25 +218,8 @@ where
         self.0[index].1.object_or_replace()
     }
 
-    fn into_map(self) -> Map<'static, JSContactProperty<I>, JSContactValue<I, B>> {
+    fn into_map(self) -> ImportedMap<I, B> {
         Map::from(self.0)
-    }
-}
-
-impl<I, B> VCardParams<I, B>
-where
-    I: JSContactId,
-    B: JSContactId,
-{
-    fn push(&mut self, name: VCardParameterName, value: JSValue<I, B>) {
-        match self.0.get_mut(&name) {
-            Some(values) => values.push(value),
-            None => self.0.push(name, vec![value]),
-        }
-    }
-
-    fn set(&mut self, name: VCardParameterName, values: Vec<JSValue<I, B>>) {
-        self.0.insert(name, values);
     }
 }
 

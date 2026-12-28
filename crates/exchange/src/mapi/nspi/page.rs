@@ -240,7 +240,7 @@ fn sort_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().flat_map(sort_letters)
 }
 
-fn sort_letters(ch: char) -> SmallVec<[char; 4]> {
+fn sort_letters(ch: char) -> SmallVec<char, 4> {
     let mut letters = SmallVec::new();
     if ch.is_ascii() {
         letters.push(ch.to_ascii_lowercase());

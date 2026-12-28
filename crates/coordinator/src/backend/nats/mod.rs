@@ -7,8 +7,9 @@
 use std::sync::Arc;
 
 use crate::Coordinator;
-use async_nats::Client;
+use async_nats::{Client, Event};
 use registry::schema::structs::NatsCoordinator;
+use tokio::sync::watch;
 use utils::tls::rustls_client_config;
 
 pub mod pubsub;
@@ -16,6 +17,7 @@ pub mod pubsub;
 #[derive(Debug)]
 pub struct NatsPubSub {
     client: Client,
+    reconnects: watch::Receiver<bool>,
 }
 
 impl NatsPubSub {
@@ -24,7 +26,23 @@ impl NatsPubSub {
             return Err("No Nats hosts specified".to_string());
         }
 
+        let (is_lost, reconnects) = watch::channel(false);
         let mut opts = async_nats::ConnectOptions::new()
+            .event_callback(move |event| {
+                match event {
+                    Event::Disconnected => {
+                        is_lost.send_if_modified(|is_lost| {
+                            *is_lost = true;
+                            false
+                        });
+                    }
+                    Event::Connected => {
+                        is_lost.send_if_modified(std::mem::take);
+                    }
+                    _ => {}
+                }
+                std::future::ready(())
+            })
             .max_reconnects(config.max_reconnects.map(|v| v as usize))
             .connection_timeout(config.connect_timeout.into_inner())
             .request_timeout(config.request_timeout.into_inner().into())
@@ -54,7 +72,7 @@ impl NatsPubSub {
 
         async_nats::connect_with_options(config.hosts.into_inner(), opts)
             .await
-            .map(|client| Coordinator::Nats(Arc::new(NatsPubSub { client })))
+            .map(|client| Coordinator::Nats(Arc::new(NatsPubSub { client, reconnects })))
             .map_err(|err| format!("Failed to connect to Nats: {}", err))
     }
 }

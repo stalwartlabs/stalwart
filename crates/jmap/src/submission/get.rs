@@ -17,7 +17,7 @@ use jmap_proto::{
 };
 use jmap_tools::{Key, Map, Value};
 use smtp::queue::{Message, spool::SmtpSpool};
-use std::future::Future;
+use std::{future::Future, mem};
 use store::{
     IterateParams, U32_LEN, ValueKey,
     rkyv::option::ArchivedOption,
@@ -64,6 +64,9 @@ impl EmailSubmissionGet for Server {
             EmailSubmissionProperty::MdnBlobIds,
         ]);
         let account_id = request.account_id.document_id();
+        let state = self
+            .get_state(account_id, SyncCollection::EmailSubmission)
+            .await?;
         let ids = if let Some(ids) = ids {
             ids
         } else {
@@ -110,10 +113,7 @@ impl EmailSubmissionGet for Server {
         };
         let mut response = GetResponse {
             account_id: request.account_id.into(),
-            state: self
-                .get_state(account_id, SyncCollection::EmailSubmission)
-                .await?
-                .into(),
+            state: state.into(),
             list: Vec::with_capacity(ids.len()),
             not_found: not_found_ids,
         };
@@ -197,7 +197,7 @@ impl EmailSubmissionGet for Server {
                     EmailSubmissionProperty::DeliveryStatus => {
                         let mut status = Map::with_capacity(delivery_status.len());
 
-                        for (rcpt, delivery_status) in std::mem::take(&mut delivery_status) {
+                        for (rcpt, delivery_status) in mem::take(&mut delivery_status) {
                             status.insert_unchecked(
                                 Key::Owned(rcpt),
                                 Map::with_capacity(3)
@@ -247,7 +247,7 @@ impl EmailSubmissionGet for Server {
                     EmailSubmissionProperty::ThreadId => {
                         Value::Element(Id::from(u32::from(submission.thread_id)).into())
                     }
-                    EmailSubmissionProperty::Envelope => build_envelope(&submission.envelope),
+                    EmailSubmissionProperty::Envelope => submission.envelope.to_value(),
                     EmailSubmissionProperty::SendAt => Value::Element(EmailSubmissionValue::Date(
                         UTCDate::from_timestamp(u64::from(submission.send_at) as i64),
                     )),
@@ -291,40 +291,41 @@ impl EmailSubmissionGet for Server {
     }
 }
 
-fn build_envelope(
-    envelope: &ArchivedEnvelope,
-) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue> {
-    Map::with_capacity(2)
-        .with_key_value(
-            EmailSubmissionProperty::MailFrom,
-            build_address(&envelope.mail_from),
-        )
-        .with_key_value(
-            EmailSubmissionProperty::RcptTo,
-            Value::Array(envelope.rcpt_to.iter().map(build_address).collect()),
-        )
-        .into()
+trait EnvelopeValue {
+    fn to_value(&self) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue>;
 }
 
-fn build_address(
-    envelope: &ArchivedAddress,
-) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue> {
-    Map::with_capacity(2)
-        .with_key_value(
-            EmailSubmissionProperty::Email,
-            Value::Str(envelope.email.to_string().into()),
-        )
-        .with_key_value(
-            EmailSubmissionProperty::Parameters,
-            if let ArchivedOption::Some(params) = &envelope.parameters {
-                Value::Object(Map::from_iter(
-                    params
-                        .iter()
-                        .map(|(k, v)| (Key::Owned(k.to_string()), v.into())),
-                ))
-            } else {
-                Value::Null
-            },
-        )
-        .into()
+impl EnvelopeValue for ArchivedEnvelope {
+    fn to_value(&self) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue> {
+        Map::with_capacity(2)
+            .with_key_value(EmailSubmissionProperty::MailFrom, self.mail_from.to_value())
+            .with_key_value(
+                EmailSubmissionProperty::RcptTo,
+                Value::Array(self.rcpt_to.iter().map(EnvelopeValue::to_value).collect()),
+            )
+            .into()
+    }
+}
+
+impl EnvelopeValue for ArchivedAddress {
+    fn to_value(&self) -> Value<'static, EmailSubmissionProperty, EmailSubmissionValue> {
+        Map::with_capacity(2)
+            .with_key_value(
+                EmailSubmissionProperty::Email,
+                Value::Str(self.email.to_string().into()),
+            )
+            .with_key_value(
+                EmailSubmissionProperty::Parameters,
+                if let ArchivedOption::Some(params) = &self.parameters {
+                    Value::Object(Map::from_iter(
+                        params
+                            .iter()
+                            .map(|(k, v)| (Key::Owned(k.to_string()), v.into())),
+                    ))
+                } else {
+                    Value::Null
+                },
+            )
+            .into()
+    }
 }

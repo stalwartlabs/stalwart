@@ -15,6 +15,7 @@ pub mod mail;
 pub mod objects;
 pub mod poll;
 pub mod pow;
+pub mod publish;
 pub mod registry;
 pub mod resolve;
 pub mod schedule;

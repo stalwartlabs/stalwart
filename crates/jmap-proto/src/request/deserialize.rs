@@ -5,43 +5,11 @@
  */
 
 use serde::{
-    Deserialize, Deserializer,
+    Deserializer,
     de::{self, MapAccess, Visitor},
 };
-use std::{borrow::Cow, fmt, marker::PhantomData};
-
-pub(crate) struct CowStr<'x>(pub Cow<'x, str>);
-
-impl<'de> Deserialize<'de> for CowStr<'de> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct CowStrVisitor;
-
-        impl<'de> Visitor<'de> for CowStrVisitor {
-            type Value = CowStr<'de>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a string")
-            }
-
-            fn visit_borrowed_str<E: de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
-                Ok(CowStr(Cow::Borrowed(value)))
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(CowStr(Cow::Owned(value.to_owned())))
-            }
-
-            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-                Ok(CowStr(Cow::Owned(value)))
-            }
-        }
-
-        deserializer.deserialize_str(CowStrVisitor)
-    }
-}
+use std::{fmt, marker::PhantomData};
+use utils::text::CowStr;
 
 pub(crate) fn next_lowercase_value<'de, A>(map: &mut A) -> Result<String, A::Error>
 where
@@ -133,14 +101,14 @@ where
             let mut target = T::default();
             let mut forms = ArgumentForms::default();
 
-            while let Some(key) = map.next_key::<&str>()? {
-                if !forms.insert(key) {
+            while let Some(CowStr(key)) = map.next_key()? {
+                if !forms.insert(&key) {
                     return Err(de::Error::custom(format_args!(
                         "Argument {key:?} cannot be given in both normal and referenced form."
                     )));
                 }
                 target
-                    .deserialize_argument(key, &mut map)
+                    .deserialize_argument(&key, &mut map)
                     .map_err(de::Error::custom)?;
             }
 

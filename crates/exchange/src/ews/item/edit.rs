@@ -4,20 +4,23 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{ItemError, MailItem, create::ingest_error};
+use super::{EmailIds, ItemError, MailItem, create::ingest_error};
 use crate::{
     cache::ExchangeCacheFetch,
-    ews::context::EwsCaller,
+    ews::context::{EwsCaller, EwsContext},
     mail::{CommitOutcome, MailEdits},
     store::{
         account::ExchangeAccountStore,
         object::{
             ExchangeObject, ExchangeObjectStore, ExchangeObjectWrite, ObjectVersion, OwnerStamp,
+            StoredPlacement,
         },
     },
 };
 use common::{MessageStoreCache, Server};
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
+use exchange_proto::ews::types::ids::{BaseItemId, ItemId};
+use std::mem;
 use store::{
     roaring::RoaringBitmap,
     write::{BatchBuilder, PendingId},
@@ -42,12 +45,13 @@ pub(crate) enum Edited {
 
 pub(crate) struct EditRound<'c> {
     pub edits: MailEdits,
+    pub ids: &'c EmailIds,
     pub cache: &'c MessageStoreCache,
     pub attempt: Attempt,
     pub receipts: Vec<u32>,
-    account_id: u32,
     planned: RoaringBitmap,
     previous: &'c RoaringBitmap,
+    earlier: &'c [EmailIds],
 }
 
 #[derive(Debug)]
@@ -57,6 +61,7 @@ pub(crate) struct CarriedEdit {
 }
 
 pub(crate) struct Committed {
+    pub ids: EmailIds,
     pub outcomes: Vec<Result<Edited, ItemError>>,
     pub change_id: Option<u64>,
     pub receipts: Vec<u32>,
@@ -64,20 +69,45 @@ pub(crate) struct Committed {
 
 impl<'c> EditRound<'c> {
     pub fn new(
+        ids: &'c EmailIds,
         cache: &'c MessageStoreCache,
         attempt: Attempt,
-        account_id: u32,
         previous: &'c RoaringBitmap,
+        earlier: &'c [EmailIds],
     ) -> Self {
         EditRound {
-            edits: MailEdits::new(account_id),
+            edits: MailEdits::new(ids.account_id()),
+            ids,
             cache,
             attempt,
             receipts: Vec::new(),
-            account_id,
             planned: RoaringBitmap::new(),
             previous,
+            earlier,
         }
+    }
+
+    pub fn decode(&self, ctx: &EwsContext, id: &BaseItemId<'_>) -> Result<MailItem, ItemError> {
+        self.ids.decode(ctx, id).map(|item| self.settled(item))
+    }
+
+    pub fn current(&self, identity: StoredPlacement) -> MailItem {
+        self.settled(self.ids.current(identity.container, identity.item))
+    }
+
+    fn settled(&self, item: MailItem) -> MailItem {
+        if self.earlier.is_empty() || self.cache.email_by_id(&item.document_id).is_some() {
+            return item;
+        }
+        let identity = self.ids.placement(item);
+        if identity.item != item.document_id {
+            return item;
+        }
+        self.earlier
+            .iter()
+            .map(|ids| ids.current(identity.container, identity.item))
+            .find(|item| self.previous.contains(item.document_id))
+            .unwrap_or(item)
     }
 
     pub fn claim(&mut self, document_id: u32) -> Result<(), ItemError> {
@@ -93,11 +123,16 @@ impl<'c> EditRound<'c> {
     }
 
     pub fn scratch_edits(&self) -> MailEdits {
-        MailEdits::new(self.account_id)
+        MailEdits::new(self.ids.account_id())
     }
 }
 
 impl Committed {
+    pub fn item_id_of(&self, edited: Edited) -> Option<ItemId<'static>> {
+        self.change_id_of(edited)
+            .map(|(item, change_id)| self.ids.item_id(item, change_id))
+    }
+
     pub fn change_id_of(&self, edited: Edited) -> Option<(MailItem, u64)> {
         match edited {
             Edited::Written(item) => Some((item, self.change_id.unwrap_or_default())),
@@ -109,17 +144,18 @@ impl Committed {
 
 pub(crate) async fn commit_edits<T>(
     server: &Server,
+    ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    account_id: u32,
     items: &[T],
     mut plan: impl FnMut(&mut EditRound<'_>, &T) -> trc::Result<Result<Edited, ItemError>>,
 ) -> trc::Result<Committed> {
-    let mut cache = server.get_cached_messages(account_id).await?;
+    let (mut ids, mut cache) = EmailIds::load_with_messages(server, ctx).await?;
+    let mut earlier = Vec::new();
     let mut attempt = Attempt::First;
     let mut previous = RoaringBitmap::new();
     let mut outcomes = Vec::with_capacity(items.len());
     for _ in 0..MAX_ATTEMPTS {
-        let mut round = EditRound::new(&cache, attempt, account_id, &previous);
+        let mut round = EditRound::new(&ids, &cache, attempt, &previous, &earlier);
         outcomes.clear();
         for item in items {
             outcomes.push(plan(&mut round, item)?);
@@ -136,6 +172,7 @@ pub(crate) async fn commit_edits<T>(
         {
             CommitOutcome::Committed(change_id) => {
                 return Ok(Committed {
+                    ids,
                     outcomes,
                     change_id,
                     receipts,
@@ -144,11 +181,14 @@ pub(crate) async fn commit_edits<T>(
             CommitOutcome::Conflict => {
                 previous |= touched;
                 attempt = Attempt::Retry;
-                cache = server.get_cached_messages(account_id).await?;
+                let current = EmailIds::load_with_messages(server, ctx).await?;
+                earlier.push(mem::replace(&mut ids, current.0));
+                cache = current.1;
             }
         }
     }
     Ok(Committed {
+        ids,
         outcomes: outcomes
             .into_iter()
             .map(|outcome| outcome.and(Err(ItemError::Conflict)))
@@ -162,7 +202,7 @@ pub(crate) async fn write_carried(
     server: &Server,
     caller: EwsCaller<'_>,
     account_id: u32,
-    item: MailItem,
+    identity: StoredPlacement,
     expected_change: Option<u64>,
     edits: &[CarriedEdit],
 ) -> trc::Result<Result<Option<u64>, ItemError>> {
@@ -170,7 +210,7 @@ pub(crate) async fn write_carried(
         server,
         caller,
         account_id,
-        item,
+        identity,
         expected_change,
         |object| apply_carried(object, edits),
     )
@@ -181,27 +221,26 @@ pub(crate) async fn write_object(
     server: &Server,
     caller: EwsCaller<'_>,
     account_id: u32,
-    item: MailItem,
+    identity: StoredPlacement,
     expected_change: Option<u64>,
     apply: impl Fn(&mut ExchangeObject) -> bool,
 ) -> trc::Result<Result<Option<u64>, ItemError>> {
-    let document_id = item.document_id;
     let owner = server
         .exchange_quota_owner(caller.access_token, account_id)
         .await?;
     let max_size = server.core.exchange.max_object_size;
     for _ in 0..MAX_ATTEMPTS {
-        let cache = server.get_cached_messages(account_id).await?;
+        let (exchange, cache) = server.get_cached_mail(account_id).await?;
+        let document_id = exchange.email_document(identity.container, identity.item);
         let Some(data) = cache
             .message_data(document_id)
-            .filter(|data| data.has_mailbox_id(item.mailbox_id))
+            .filter(|data| data.has_mailbox_id(identity.container))
         else {
             return Ok(Err(ItemError::NotFound));
         };
         if expected_change.is_some_and(|change_id| change_id != data.change_id) {
             return Ok(Err(ItemError::Stale));
         }
-        let exchange = server.get_cached_exchange(account_id).await?;
         let previous = if exchange.has_object(Collection::Email, document_id) {
             server
                 .exchange_object(account_id, Collection::Email, document_id)

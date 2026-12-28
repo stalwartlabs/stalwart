@@ -10,6 +10,7 @@
 mod tests;
 
 use common::network::memory::{MEMORY_STEP, MemoryReservation, ReservationScope};
+use jmap_proto::request::memory::ParseMemory;
 use std::mem::take;
 use trc::AddContext;
 
@@ -29,6 +30,28 @@ pub struct GetBudget<'x> {
 pub struct ParsedFile {
     reserved: u64,
     used: u64,
+}
+
+pub trait ReserveParse {
+    fn reserve_parse(&mut self, json: &[u8]) -> trc::Result<u64>;
+}
+
+impl ReserveParse for MemoryReservation {
+    fn reserve_parse(&mut self, json: &[u8]) -> trc::Result<u64> {
+        if (json.len() as u64) < MEMORY_STEP / ParseMemory::MAX_PEAK_PER_BYTE {
+            return Ok(0);
+        }
+        if ParseMemory::upper_bound(json).peak < MEMORY_STEP {
+            return Ok(0);
+        }
+        let memory = ParseMemory::estimate(json);
+        if memory.peak < MEMORY_STEP {
+            return Ok(0);
+        }
+        self.try_reserve_within_limit(memory.peak)
+            .caused_by(trc::location!())?;
+        Ok(memory.kept)
+    }
 }
 
 impl<'x> GetBudget<'x> {

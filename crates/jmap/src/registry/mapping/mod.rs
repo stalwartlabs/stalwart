@@ -6,7 +6,6 @@
 
 use common::{Server, auth::AccessToken};
 use jmap_proto::{
-    error::set::{SetError, SetErrorType},
     method::{get::GetResponse, query::QueryRequest, set::SetResponse},
     object::registry::Registry,
 };
@@ -14,19 +13,25 @@ use jmap_tools::Map;
 use registry::{
     jmap::{JmapValue, RegistryValue},
     schema::prelude::{ObjectType, Property},
-    types::error::Error,
+    types::EnumImpl,
 };
 use std::net::IpAddr;
-use store::ahash::AHashSet;
+use store::{
+    Deserialize, ValueKey,
+    ahash::AHashSet,
+    write::{RegistryClass, ValueClass},
+};
 use types::id::Id;
 use utils::map::vec_map::VecMap;
 
 pub mod account;
 pub mod action;
+pub mod application;
 pub mod booking_profile;
 pub mod booking_slot;
 pub mod bootstrap;
 pub mod branding;
+pub mod calendar_link;
 pub mod calendar_settings;
 pub mod cluster;
 pub mod dkim;
@@ -35,9 +40,9 @@ pub mod external_public_key;
 pub mod index_queue;
 pub mod log;
 pub mod mail_rule;
+mod managed_script;
 pub mod masked_email;
 pub mod oauth_client;
-pub mod passkey;
 pub mod principal;
 pub mod public_key;
 pub mod queued_message;
@@ -107,7 +112,28 @@ pub(crate) struct RegistryQueryResponse<'x> {
     pub request: QueryRequest<Registry>,
 }
 
-pub type ValidationResult = trc::Result<Result<ObjectResponse, SetError<Property>>>;
+trait RegistryItems: Sync + Send {
+    fn registry_item<T: Deserialize + 'static>(
+        &self,
+        object_type: ObjectType,
+        id: Id,
+    ) -> impl Future<Output = trc::Result<Option<T>>> + Send;
+}
+
+impl RegistryItems for Server {
+    async fn registry_item<T: Deserialize + 'static>(
+        &self,
+        object_type: ObjectType,
+        id: Id,
+    ) -> trc::Result<Option<T>> {
+        self.store()
+            .get_value(ValueKey::from(ValueClass::Registry(RegistryClass::Item {
+                object_id: object_type.to_id(),
+                item_id: id.id(),
+            })))
+            .await
+    }
+}
 
 pub struct ObjectResponse {
     pub id: Option<Id>,
@@ -128,23 +154,6 @@ impl Default for ObjectResponse {
         Self {
             id: None,
             object: Map::with_capacity(1),
-        }
-    }
-}
-
-pub(crate) fn map_bootstrap_error(error: Vec<Error>) -> SetError<Property> {
-    match error.into_iter().next().unwrap() {
-        Error::Validation { object_id, errors } => SetError::new(SetErrorType::ValidationFailed)
-            .with_validation_errors(errors)
-            .with_object_id(object_id),
-        Error::Build { object_id, message } => SetError::new(SetErrorType::ValidationFailed)
-            .with_description(message)
-            .with_object_id(object_id),
-        Error::Internal { object_id, error } => SetError::new(SetErrorType::Forbidden)
-            .with_description(error.to_string())
-            .with_object_id_opt(object_id),
-        Error::NotFound { object_id } => {
-            SetError::new(SetErrorType::NotFound).with_object_id(object_id)
         }
     }
 }

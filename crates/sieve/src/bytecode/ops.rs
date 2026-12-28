@@ -6,12 +6,12 @@
 
 use super::{
     Corrupt, Decoded,
-    cursor::{Code, Cursor},
+    cursor::{Code, Cursor, Visitor},
     rec::{Range, Rec, Str},
 };
 
 pub(crate) trait Field: Sized {
-    fn read(c: &mut Cursor<'_>) -> Decoded<Self>;
+    fn read<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self>;
     fn write(&self, w: &mut Code);
 }
 
@@ -20,7 +20,7 @@ macro_rules! primitive_field {
         $(
             impl Field for $ty {
                 #[inline(always)]
-                fn read(c: &mut Cursor<'_>) -> Decoded<Self> {
+                fn read<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self> {
                     c.$read()
                 }
 
@@ -54,7 +54,7 @@ pub(crate) struct Jump(pub u32);
 
 impl Field for Jump {
     #[inline(always)]
-    fn read(c: &mut Cursor<'_>) -> Decoded<Self> {
+    fn read<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self> {
         c.jump().map(Jump)
     }
 
@@ -73,7 +73,7 @@ macro_rules! composite_field {
 
             impl Field for $name {
                 #[inline(always)]
-                fn read(c: &mut Cursor<'_>) -> Decoded<Self> {
+                fn read<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self> {
                     Ok(Self {
                         $( $field: <$ty as Field>::read(c)?, )*
                     })
@@ -95,7 +95,7 @@ pub(crate) struct Match {
 
 impl Field for Match {
     #[inline(always)]
-    fn read(c: &mut Cursor<'_>) -> Decoded<Self> {
+    fn read<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self> {
         let kind = c.u8()?;
         let arg = if matches!(kind, match_kind::MATCHES | match_kind::REGEX) {
             c.mask()?
@@ -145,7 +145,7 @@ macro_rules! ops {
                 pub(crate) const OP: u8 = $code;
 
                 #[inline(always)]
-                pub(crate) fn decode(c: &mut Cursor<'_>) -> Decoded<Self> {
+                pub(crate) fn decode<V: Visitor>(c: &mut Cursor<'_, V>) -> Decoded<Self> {
                     let _ = &c;
                     Ok(Self {
                         $( $field: <$ty as Field>::read(c)?, )*
@@ -159,7 +159,7 @@ macro_rules! ops {
             }
         )*
 
-        pub(crate) fn skip_op(op: u8, c: &mut Cursor<'_>) -> Decoded<()> {
+        pub(crate) fn skip_op<V: Visitor>(op: u8, c: &mut Cursor<'_, V>) -> Decoded<()> {
             match op {
                 $( $code => $name::decode(c).map(|_| ()), )*
                 _ => Err(Corrupt),

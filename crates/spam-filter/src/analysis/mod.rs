@@ -15,6 +15,7 @@ use std::{
     borrow::Cow,
     hash::{Hash, Hasher},
 };
+use store::ahash::{AHashMap, AHashSet};
 
 pub mod classifier;
 pub mod date;
@@ -45,6 +46,11 @@ pub mod url;
 #[cfg(feature = "enterprise")]
 pub mod ai;
 // SPDX-SnippetEnd
+
+const MAX_SCANNED_ITEMS: usize = 16;
+const MAX_LIST_SCANS: usize = 8;
+const MAX_TRUST_ANSWERS: usize = 4096;
+const MAX_TRUST_ANSWER_LENGTH: usize = 255;
 
 impl SpamFilterInput<'_> {
     pub fn header_as_address(&self, header: &Header<'_>) -> Option<String> {
@@ -130,6 +136,12 @@ impl std::borrow::Borrow<crate::Email> for ElementLocation<Recipient> {
     }
 }
 
+impl std::borrow::Borrow<crate::Email> for &Recipient {
+    fn borrow(&self) -> &crate::Email {
+        &self.email
+    }
+}
+
 impl std::borrow::Borrow<str> for ElementLocation<crate::analysis::url::UrlParts<'_>> {
     fn borrow(&self) -> &str {
         self.element.url.as_str()
@@ -145,45 +157,114 @@ impl<T> ElementLocation<T> {
     }
 }
 
+pub(crate) struct RepeatedLookup<'x, T: ?Sized> {
+    scans: usize,
+    index: Option<AHashSet<&'x T>>,
+}
+
+impl<'x, T: Hash + Eq + ?Sized> RepeatedLookup<'x, T> {
+    pub fn new() -> Self {
+        RepeatedLookup {
+            scans: 0,
+            index: None,
+        }
+    }
+
+    pub fn contains(&mut self, mut items: impl Iterator<Item = &'x T>, value: &T) -> bool {
+        if let Some(index) = &self.index {
+            index.contains(value)
+        } else if self.scans < MAX_LIST_SCANS || items.size_hint().0 <= MAX_SCANNED_ITEMS {
+            self.scans += 1;
+            items.any(|item| item == value)
+        } else {
+            self.index.insert(items.collect()).contains(value)
+        }
+    }
+}
+
 pub(crate) async fn is_trusted_domain(server: &Server, domain: &str, span_id: u64) -> bool {
+    lookup_trusted_domain(server, domain, span_id)
+        .await
+        .unwrap_or(false)
+}
+
+async fn lookup_trusted_domain(server: &Server, domain: &str, span_id: u64) -> Option<bool> {
+    let mut is_untrusted = Some(false);
     if let Some(store) = server.get_lookup_store("trusted-domains") {
         match store.key_exists(domain).await {
-            Ok(true) => return true,
+            Ok(true) => return Some(true),
             Ok(false) => (),
             Err(err) => {
                 trc::error!(err.span_id(span_id).caused_by(trc::location!()));
+                is_untrusted = None;
             }
         }
     }
 
     match server.domain(domain).await {
-        Ok(result) => result.is_some(),
+        Ok(Some(_)) => Some(true),
+        Ok(None) => is_untrusted,
         Err(err) => {
             trc::error!(err.span_id(span_id).caused_by(trc::location!()));
-            false
+            None
         }
     }
 }
 
+#[derive(Default)]
+pub struct TrustAnswers(AHashMap<String, bool>);
+
+impl TrustAnswers {
+    pub fn get(&self, domain: &str) -> Option<bool> {
+        self.0.get(domain).copied()
+    }
+
+    pub(crate) async fn is_trusted(&mut self, server: &Server, domain: &str, span_id: u64) -> bool {
+        if let Some(is_trusted) = self.get(domain) {
+            return is_trusted;
+        }
+        let answer = lookup_trusted_domain(server, domain, span_id).await;
+        if let Some(is_trusted) = answer
+            && self.0.len() < MAX_TRUST_ANSWERS
+            && domain.len() <= MAX_TRUST_ANSWER_LENGTH
+        {
+            self.0.insert(domain.to_string(), is_trusted);
+        }
+        answer.unwrap_or(false)
+    }
+}
+
 pub(crate) async fn is_url_redirector(server: &Server, url: &str, span_id: u64) -> bool {
-    is_listed(server, "url-redirectors", url, span_id).await
+    lookup_url_redirector(server, url, span_id)
+        .await
+        .unwrap_or(false)
+}
+
+pub(crate) async fn lookup_url_redirector(
+    server: &Server,
+    url: &str,
+    span_id: u64,
+) -> Option<bool> {
+    lookup_list(server, "url-redirectors", url, span_id).await
 }
 
 pub(crate) async fn is_url_rewriter(server: &Server, rewriter: &str, span_id: u64) -> bool {
-    is_listed(server, "url-rewriters", rewriter, span_id).await
+    lookup_list(server, "url-rewriters", rewriter, span_id)
+        .await
+        .unwrap_or(false)
 }
 
-async fn is_listed(server: &Server, list: &str, key: &str, span_id: u64) -> bool {
+async fn lookup_list(server: &Server, list: &str, key: &str, span_id: u64) -> Option<bool> {
     if let Some(store) = server.get_lookup_store(list) {
         match store.key_exists(key).await {
-            Ok(result) => result,
+            Ok(result) => Some(result),
             Err(err) => {
                 trc::error!(err.span_id(span_id).caused_by(trc::location!()));
-                false
+                None
             }
         }
     } else {
-        false
+        Some(false)
     }
 }
 

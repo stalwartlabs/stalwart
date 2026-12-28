@@ -7,6 +7,7 @@
 use super::*;
 use crate::Server;
 use bumpalo::collections::{String as BumpString, Vec as BumpVec};
+use futures::FutureExt;
 use mail_auth::{
     IpLookupStrategy,
     dns::{Mx, RecordSet},
@@ -17,7 +18,7 @@ use std::{
     fmt::{Display, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
-use store::{Deserialize, Rows, Value, dispatch::lookup::KeyValue};
+use store::{Deserialize, InMemoryStore, Rows, Value, dispatch::lookup::KeyValue};
 use trc::AddContext;
 
 const MAX_DNS_IP_RESULTS: usize = 10;
@@ -119,16 +120,7 @@ impl Server {
                 store
                     .key_get::<StoredValue>(call.str(1))
                     .await
-                    .map(|value| match value {
-                        Some(StoredValue::Integer(value)) => {
-                            AsyncResult::Value(Variable::Integer(value))
-                        }
-                        Some(StoredValue::Float(value)) => {
-                            AsyncResult::Value(Variable::Float(value))
-                        }
-                        Some(StoredValue::Text(text)) => AsyncResult::Text(text),
-                        None => AsyncResult::Value(Variable::default()),
-                    })
+                    .map(AsyncResult::from)
                     .caused_by(trc::location!())
             }
             F_KEY_EXISTS => {
@@ -172,6 +164,32 @@ impl Server {
             F_DNS_QUERY => self.dns_query(&call).await,
             F_SQL_QUERY => self.sql_query(&call, session_id).await,
             _ => Ok(AsyncResult::Value(Variable::default())),
+        }
+    }
+
+    pub(crate) fn eval_in_process(&self, call: &AsyncCall<'_>) -> Option<AsyncResult> {
+        let id = u32::from(call.id);
+        if !matches!(id, F_KEY_GET | F_KEY_EXISTS) {
+            return None;
+        }
+        let store = match self.get_lookup_store(call.str(0)) {
+            Some(
+                store @ (InMemoryStore::Static(_)
+                | InMemoryStore::Http(_)
+                | InMemoryStore::Local(_)),
+            ) => store,
+            Some(_) => return None,
+            None => return Some(AsyncResult::Value(Variable::default())),
+        };
+        if id == F_KEY_EXISTS {
+            let exists = store.key_exists(call.str(1)).now_or_never()?.ok()?;
+            Some(AsyncResult::Value(exists.into()))
+        } else {
+            store
+                .key_get::<StoredValue>(call.str(1))
+                .now_or_never()?
+                .ok()
+                .map(AsyncResult::from)
         }
     }
 
@@ -355,6 +373,17 @@ fn rows_to_variable(mut rows: Rows, arena: &Bump) -> Variable<'_> {
                     ))
                 })),
             )
+        }
+    }
+}
+
+impl From<Option<StoredValue>> for AsyncResult {
+    fn from(value: Option<StoredValue>) -> Self {
+        match value {
+            Some(StoredValue::Integer(value)) => AsyncResult::Value(Variable::Integer(value)),
+            Some(StoredValue::Float(value)) => AsyncResult::Value(Variable::Float(value)),
+            Some(StoredValue::Text(text)) => AsyncResult::Text(text),
+            None => AsyncResult::Value(Variable::default()),
         }
     }
 }

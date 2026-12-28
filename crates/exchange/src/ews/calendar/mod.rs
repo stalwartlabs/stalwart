@@ -63,6 +63,10 @@ impl GroupwareFields for CalendarFieldSet {
         CalendarFieldSet::needs_content(self)
     }
 
+    fn shows_rights(self) -> bool {
+        self.has(CalendarFieldSet::EFFECTIVE_RIGHTS)
+    }
+
     fn needs_owner(self) -> bool {
         self.needs_attendance()
     }
@@ -90,6 +94,15 @@ impl GroupwareFields for CalendarFieldSet {
         }
         if self.has(CalendarFieldSet::EFFECTIVE_RIGHTS) {
             item.item.effective_rights = Some(events.effective_rights(loaded));
+        }
+        if self.has(CalendarFieldSet::SIZE) {
+            item.item.size = events.stored_size(loaded);
+        }
+        if self.has(CalendarFieldSet::CREATED) {
+            item.item.date_time_created = events.created_time(loaded);
+        }
+        if self.has(CalendarFieldSet::LAST_MODIFIED) {
+            item.item.last_modified_time = events.modified_time(loaded);
         }
         if self.has(CalendarFieldSet::HAS_ATTACHMENTS) {
             item.item.has_attachments = Some(!loaded.files.is_empty());

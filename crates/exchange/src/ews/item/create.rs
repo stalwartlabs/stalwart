@@ -65,7 +65,6 @@ use crate::{
 use calcard::common::timezone::Tz;
 use common::{Server, auth::AccountInfo, ipc::PushNotification};
 use email::{
-    cache::MessageCacheFetch,
     mailbox::JUNK_ID,
     message::ingest::{IngestEmail, IngestSource},
 };
@@ -475,10 +474,7 @@ pub(crate) async fn create_item(
         .flatten()
         .any(|response| matches!(response.target, ResponseTarget::Invitation))
     {
-        Some((
-            EmailIds::load(server, ctx).await?,
-            server.get_cached_messages(account_id).await?,
-        ))
+        Some(EmailIds::load_with_messages(server, ctx).await?)
     } else {
         None
     };
@@ -533,7 +529,7 @@ pub(crate) async fn create_item(
                                         .await?
                                     {
                                         Ok(mail) => {
-                                            invitation = Some(mail.item());
+                                            invitation = Some(ids.placement(mail.item()));
                                             writer.invited(ctx, &mail).await?
                                         }
                                         Err(err) => Err(err),
@@ -564,9 +560,9 @@ pub(crate) async fn create_item(
                                         .respond(event, scope, answer, &note, proposal, send)
                                         .await?;
                                     if answered.is_ok()
-                                        && let Some(item) = invitation
+                                        && let Some(identity) = invitation
                                     {
-                                        file_answered_request(server, ctx, caller, item, send)
+                                        file_answered_request(server, ctx, caller, identity, send)
                                             .await;
                                     }
                                     answered.map(|copies| (copies, None))
@@ -1189,7 +1185,7 @@ fn with_overrides(
         .parse_headers(raw.as_ref())
         .ok_or(ItemError::MimeInvalid)?;
     let mut out = Vec::with_capacity(raw.len().saturating_add(RECIPIENT_HEADERS_CAPACITY));
-    let mut replaced: SmallVec<[Range<usize>; 5]> = SmallVec::new();
+    let mut replaced: SmallVec<Range<usize>, 5> = SmallVec::new();
     for (name, field, list) in overrides {
         let Some(list) = address_list(list)? else {
             continue;
