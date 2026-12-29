@@ -5,6 +5,7 @@
  */
 
 use super::{context::EasContext, folder_sync::ROOT_PARENT_ID, sync::estimate::mail_folder};
+use crate::folders::shared::FolderOwner;
 use ::email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use common::{MessageStoreCache, Server, cache::email::MessageRef};
 use exchange_proto::eas::kql::{FreeText, KqlNode, KqlProperty};
@@ -66,6 +67,7 @@ pub struct MailHits {
 #[derive(Default)]
 pub struct MailSearch {
     pub scope: Option<RoaringBitmap>,
+    pub all_folders: bool,
     pub text: Vec<SearchFilter>,
     pub tokens: usize,
     pub after: Option<u64>,
@@ -116,6 +118,21 @@ impl TextFields {
     }
 }
 
+impl EasContext<'_> {
+    pub fn search_owner_of(&self, collection_id: &str) -> Option<FolderOwner> {
+        if collection_id == ROOT_PARENT_ID {
+            Some(FolderOwner::Own)
+        } else {
+            self.resolve_collection(collection_id)
+                .map(|scoped| scoped.owner)
+        }
+    }
+
+    pub fn is_search_root(&self, collection_id: &str) -> bool {
+        collection_id == ROOT_PARENT_ID && self.owner() == FolderOwner::Own
+    }
+}
+
 impl MailSearch {
     pub fn add_folder(
         &mut self,
@@ -124,8 +141,9 @@ impl MailSearch {
         collection_id: &str,
         deep: bool,
     ) -> Result<(), ScopeError> {
-        if collection_id == ROOT_PARENT_ID {
-            self.add_root(cache, deep);
+        if ctx.is_search_root(collection_id) {
+            self.all_folders |= deep;
+            self.scope.get_or_insert_default();
             return Ok(());
         }
         let node = ctx
@@ -138,14 +156,6 @@ impl MailSearch {
         }
         self.add_mailbox(cache, folder.id, deep);
         Ok(())
-    }
-
-    /// The root folder holds no mail of its own, so only a deep traversal finds any.
-    fn add_root(&mut self, cache: &MessageStoreCache, deep: bool) {
-        let scope = self.scope.get_or_insert_default();
-        if deep {
-            scope.extend(cache.mailboxes.items.iter().map(|m| m.document_id));
-        }
     }
 
     pub fn add_mailbox(&mut self, cache: &MessageStoreCache, mailbox_id: u32, deep: bool) {
@@ -295,6 +305,9 @@ impl MailSearch {
     ) -> trc::Result<MailHits> {
         if self.empty {
             return Ok(MailHits::default());
+        }
+        if self.all_folders {
+            self.scope = None;
         }
         let mut matches = cache
             .emails
