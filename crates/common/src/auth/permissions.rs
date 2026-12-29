@@ -407,6 +407,7 @@ impl Default for DefaultPermissions {
                         || name.starts_with("sysSafeSender")
                         || name.starts_with("sysBooking")
                         || name.starts_with("sysPoll")
+                        || name.starts_with("sysCalendarLink")
                         || (name.starts_with("sysSpamTrainingSample") && !name.contains("Create"))
                     {
                         default.user.push(permission);

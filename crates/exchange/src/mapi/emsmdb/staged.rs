@@ -74,7 +74,7 @@ pub struct StagedMessage {
     pub base: Option<MapiId>,
     pub associated: bool,
     pub next_attachment: u32,
-    pub unsaved: SmallVec<[u32; 4]>,
+    pub unsaved: SmallVec<u32, 4>,
     pub unsaved_embedded: UnsavedEmbedded,
     pub touched: Touched,
     pub flags_touched: TouchedFlags,
@@ -83,7 +83,7 @@ pub struct StagedMessage {
     pub origin: Option<u64>,
     pub change: Option<u64>,
     pub row: RowBaseline,
-    pub failed: SmallVec<[FailedCommit; 1]>,
+    pub failed: SmallVec<FailedCommit, 1>,
     pub import: Option<Box<MessageImport>>,
     pub acknowledged: Option<ConflictState>,
 }
@@ -106,13 +106,6 @@ pub enum ImportResolution {
 }
 
 impl ImportResolution {
-    pub fn completed(self) -> Self {
-        match self {
-            ImportResolution::Newer | ImportResolution::Merged => ImportResolution::Merged,
-            ImportResolution::ForeignKey => ImportResolution::ForeignKey,
-        }
-    }
-
     pub fn recorded(self, change: Option<u64>, id: MapiId) -> (Option<u64>, Option<MapiId>) {
         match self {
             ImportResolution::Newer => (change, Some(id)),
@@ -224,8 +217,8 @@ pub enum EmbeddedDiscard<'p> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Touched {
-    Keys(SmallVec<[PropKey; INLINE_TOUCHED_KEYS]>),
-    Recipients(SmallVec<[PropKey; INLINE_TOUCHED_KEYS]>),
+    Keys(SmallVec<PropKey, INLINE_TOUCHED_KEYS>),
+    Recipients(SmallVec<PropKey, INLINE_TOUCHED_KEYS>),
     Structure,
 }
 
@@ -541,7 +534,7 @@ impl StagedContent {
         if self.objects.is_empty() {
             return;
         }
-        let mut held: SmallVec<[u32; INLINE_HELD]> = state.held_staged().collect();
+        let mut held: SmallVec<u32, INLINE_HELD> = state.held_staged().collect();
         held.sort_unstable();
         let mut released = 0u64;
         self.objects.retain(|entry| {

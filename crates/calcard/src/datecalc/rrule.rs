@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0 OR MIT
  */
 
-//! Turns a parsed `RRULE` property into an expandable recurrence rule.
-
 use super::{
     error::{RRuleError, ValidationError},
-    recurrence::{ByWeekday, RecurrenceIter, RecurrenceRule},
+    recurrence::{ByWeekday, RecurrenceDates, RecurrenceIter, RecurrenceRule},
 };
 use crate::{
     common::{
@@ -21,22 +19,17 @@ use jiff::{Unit, civil::Time};
 
 const END_OF_DAY: Time = Time::constant(23, 59, 0, 0);
 
-/// A recurrence rule bound to the start of its series.
 #[derive(Clone, Debug)]
 pub struct RRule {
     rule: RecurrenceRule,
 }
 
 impl RRule {
-    /// Builds a rule from a parsed `RRULE` and the start of its series.
     pub fn from_ical(
         rule: &ICalendarRecurrenceRule,
         dt_start: ZonedDateTime,
         is_date: bool,
     ) -> Result<Self, RRuleError> {
-        // A non-Gregorian calendar scale puts instances on entirely different
-        // dates, so expanding the rule as though the scale were absent would
-        // silently produce the wrong ones.
         if let Some(rscale) = rule
             .rscale
             .as_ref()
@@ -140,12 +133,14 @@ impl RRule {
         })
     }
 
-    /// Returns an iterator over the instances this rule generates.
     pub fn iter(&self) -> RecurrenceIter<'_> {
         self.rule.iter()
     }
 
-    /// Returns the time zone instances are generated in.
+    pub(crate) fn dates(&self, max_work: usize) -> RecurrenceDates<'_> {
+        self.rule.dates(max_work)
+    }
+
     pub fn tz(&self) -> Tz {
         self.rule.tz()
     }

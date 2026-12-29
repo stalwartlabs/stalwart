@@ -199,6 +199,8 @@ impl ContactFieldSet {
     pub const URLS: u64 = 1 << 51;
     pub const EXTENDED: u64 = 1 << 52;
     pub const EFFECTIVE_RIGHTS: u64 = 1 << 53;
+    pub const SIZE: u64 = 1 << 54;
+    pub const CREATED: u64 = 1 << 55;
 
     const LAST: u64 = Self::FILE_AS_MAPPING;
     const ALL: u64 = ((Self::LAST << 1) - 1)
@@ -209,7 +211,9 @@ impl ContactFieldSet {
         | Self::PHONETIC_NAMES
         | Self::ALIAS
         | Self::URLS
-        | Self::EFFECTIVE_RIGHTS;
+        | Self::EFFECTIVE_RIGHTS
+        | Self::SIZE
+        | Self::CREATED;
     const GET_ONLY: u64 = Self::BODY | Self::MEMBERS | Self::EXTENDED;
     const NOT_IN_DEFAULT: u64 = Self::PARENT
         | Self::CLASS
@@ -225,7 +229,9 @@ impl ContactFieldSet {
         | Self::PHONETIC_NAMES
         | Self::ALIAS
         | Self::URLS
-        | Self::EFFECTIVE_RIGHTS;
+        | Self::EFFECTIVE_RIGHTS
+        | Self::SIZE
+        | Self::CREATED;
     const DEFAULT: u64 = Self::ALL & !Self::GET_ONLY & !Self::NOT_IN_DEFAULT;
     const DISTLIST_DEFAULT: u64 = Self::SUBJECT;
 
@@ -285,7 +291,9 @@ impl ContactFieldSet {
                 | Self::BODY_HTML
                 | Self::KIND
                 | Self::LISTED
-                | Self::EFFECTIVE_RIGHTS)
+                | Self::EFFECTIVE_RIGHTS
+                | Self::SIZE
+                | Self::CREATED)
             != 0
     }
 
@@ -300,6 +308,8 @@ impl ContactFieldSet {
             UnindexedField::ItemCategories => Self::CATEGORIES,
             UnindexedField::ItemLastModifiedTime => Self::LAST_MODIFIED,
             UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
+            UnindexedField::ItemSize => Self::SIZE,
+            UnindexedField::ItemDateTimeCreated => Self::CREATED,
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
             UnindexedField::ItemAttachments => Self::ATTACHMENTS,
             UnindexedField::ContactsFileAs => Self::FILE_AS,

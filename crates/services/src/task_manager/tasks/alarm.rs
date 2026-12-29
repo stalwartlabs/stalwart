@@ -6,7 +6,7 @@
 
 use calcard::icalendar::{
     ArchivedICalendarComponent, ArchivedICalendarParameterName, ArchivedICalendarProperty,
-    ICalendar, ICalendarComponentType,
+    ICalendar,
 };
 use common::{
     ArchivedDavName, GroupwareResources, Server,
@@ -21,15 +21,16 @@ use groupware::{
     calendar::{
         ArchivedCalendarEvent, ArchivedCalendarEventContent, CalendarEvent, CalendarEventContent,
         EVENT_DRAFT,
-        alarm::{AlarmId, AlarmTarget, TriggeredAlarm},
-        alerts::{DefaultAlerts, DefaultAlertsResolver},
+        alarm::{
+            AlarmId, AlarmTarget, TriggeredAlarm, alerts::DefaultAlerts,
+            planner::EventAlarmPlanner, schedule::EventAlarmUsers,
+        },
         attendee_view::AttendeeView,
         expand::RecurrenceKey,
         identity::ParticipantIdentityAddresses,
         index::ICalendarObjectUid,
         privacy::{EventPrivacy, EventViewer},
         rights::EventAcl,
-        schedule::{EventAlarmScheduler, EventAlarmUsers},
     },
     scheduling::{
         ItipTime, ItipTimeKind, ItipValue,
@@ -100,7 +101,7 @@ impl SendAlarmTask for Server {
                     err.account_id(task.account_id.document_id())
                         .document_id(task.document_id.document_id())
                         .caused_by(trc::location!())
-                        .details("Failed to process e-mail alarm")
+                        .details("Failed to process display alarm")
                 );
                 result
             }
@@ -202,7 +203,6 @@ async fn send_email_alarm(
     };
     let attendees = alarm.attendee_list(server, &account_info, event).await?;
 
-    // Build message body
     let account_main_email = account_info.name();
     let account_main_domain = account_main_email.rsplit('@').next().unwrap_or("localhost");
     let logo_cid = format!("logo.{}@{account_main_domain}", now());
@@ -210,27 +210,22 @@ async fn send_email_alarm(
         .brand(BrandScope::Account(account_info.account().account_id()))
         .await
         .caused_by(trc::location!())?;
-    let Some(tpl) = build_template(
-        server,
-        &account_info,
-        event_account_info.as_ref().unwrap_or(&account_info),
+    let mail = AlarmMail {
         task,
         meta,
         event,
-        triggered.component(),
-        &attendees,
-        &logo_cid,
-        &brand,
-    )
-    .await?
-    else {
+        component: triggered.component(),
+        attendees: &attendees,
+        recipient: &account_info,
+        event_account: event_account_info.as_ref().unwrap_or(&account_info),
+    };
+    let Some(tpl) = mail.render(server, &brand, &logo_cid).await? else {
         return alarm.build_next(server, event, fired).await;
     };
     let txt_body = html_to_text(&tpl.body);
 
     let logo = logo_part(&tpl.logo, &logo_cid);
 
-    // Build message
     let mail_from = if let Some(from_email) = &server.core.groupware.alarms_from_email {
         from_email.to_string()
     } else {
@@ -273,7 +268,6 @@ async fn send_email_alarm(
         .write_to_vec()
         .unwrap_or_default();
 
-    // Send message
     let server_ = server.clone();
     let mail_from = account_main_email.to_string();
     let to = tpl.to;
@@ -284,7 +278,6 @@ async fn send_email_alarm(
             SessionData::local(account_info, None, vec![], vec![], 0),
         );
 
-        // MAIL FROM
         let _ = session
             .handle_mail_from(MailFrom {
                 address: mail_from.into(),
@@ -295,7 +288,6 @@ async fn send_email_alarm(
             return Err(SmtpRejection::new("MAIL-FROM", &error));
         }
 
-        // RCPT TO
         session.params.rcpt_errors_wait = Duration::from_secs(0);
         let _ = session
             .handle_rcpt_to(RcptTo {
@@ -307,16 +299,12 @@ async fn send_email_alarm(
             return Err(SmtpRejection::new("RCPT-TO", &error));
         }
 
-        // DATA
         session.data.message = message;
         let response = session.queue_message(MessageOrigin::Internal).await;
         if let smtp::core::State::Accepted(queue_id) = session.state {
             Ok(queue_id)
         } else {
-            Err(SmtpRejection::new(
-                "DATA",
-                std::str::from_utf8(&response).unwrap_or_default(),
-            ))
+            Err(SmtpRejection::new("DATA", &response.reason()))
         }
     })
     .await;
@@ -402,9 +390,20 @@ async fn send_display_alarm(
             .await;
     }
 
-    let alert_id = match triggered.alert_id() {
-        Some(alert_id) => alert_id.to_string(),
-        None => format!("k{}", alarm.alarm_position(event, task) + 1),
+    let alert_id = match alarm_id {
+        Some(alarm_id) => event
+            .alert_id(
+                alarm.target,
+                alarm_id,
+                task.event_id as u16,
+                recurrence_key,
+                &defaults,
+            )
+            .caused_by(trc::location!())?,
+        None => None,
+    };
+    let Some(alert_id) = alert_id else {
+        return alarm.build_next(server, event, fired).await;
     };
     server
         .broadcast_push_notification(PushNotification::CalendarAlert(CalendarAlert {
@@ -413,7 +412,7 @@ async fn send_display_alarm(
             event_id: document_id,
             recurrence_id: task.recurrence_id,
             uid: event
-                .data
+                .unfiltered()
                 .event
                 .object_uid()
                 .unwrap_or_default()
@@ -434,12 +433,12 @@ struct AlarmContext<'x> {
     calendar_ids: Vec<u32>,
     access_token: AccessToken,
     shared_resources: Option<Arc<GroupwareResources>>,
-    resolver: DefaultAlertsResolver,
+    planner: EventAlarmPlanner<'x>,
 }
 
 impl<'x> AlarmContext<'x> {
     async fn new(
-        server: &Server,
+        server: &'x Server,
         account_id: u32,
         document_id: u32,
         target_id: u32,
@@ -460,11 +459,10 @@ impl<'x> AlarmContext<'x> {
                     .caused_by(trc::location!())?,
             )
         };
-        let resolver = shared_resources
-            .as_ref()
-            .map_or_else(DefaultAlertsResolver::default, |resources| {
-                DefaultAlertsResolver::with_resources(account_id, resources.clone())
-            });
+        let mut planner = EventAlarmPlanner::new(server, account_id);
+        if let Some(resources) = &shared_resources {
+            planner = planner.with_resources(resources.clone());
+        }
         Ok(AlarmContext {
             account_id,
             document_id,
@@ -474,7 +472,7 @@ impl<'x> AlarmContext<'x> {
             calendar_ids: meta.names.iter().map(ArchivedDavName::parent_id).collect(),
             access_token,
             shared_resources,
-            resolver,
+            planner,
         })
     }
 
@@ -490,7 +488,8 @@ impl<'x> AlarmContext<'x> {
             return Ok(Some("Calendar event is a draft"));
         }
         if !self
-            .resolver
+            .planner
+            .default_alerts
             .is_subscribed(
                 server,
                 self.account_id,
@@ -545,7 +544,8 @@ impl<'x> AlarmContext<'x> {
         alarm_id: Option<AlarmId>,
     ) -> trc::Result<DefaultAlerts> {
         if alarm_id.is_some_and(AlarmId::is_default) {
-            self.resolver
+            self.planner
+                .default_alerts
                 .resolve_for_content(
                     server,
                     self.account_id,
@@ -588,32 +588,6 @@ impl<'x> AlarmContext<'x> {
         triggered
     }
 
-    fn alarm_position(
-        &self,
-        event: &ArchivedCalendarEventContent,
-        task: &TaskCalendarAlarmNotification,
-    ) -> usize {
-        match AlarmId::from_task_id(task.alarm_id) {
-            Some(AlarmId::Stored(alarm_id)) => {
-                let components = &event.data.event.components;
-                components
-                    .get(task.event_id as usize)
-                    .into_iter()
-                    .flat_map(|component| component.component_ids.iter())
-                    .map(|id| id.to_native())
-                    .filter(|id| {
-                        components
-                            .get(*id as usize)
-                            .is_some_and(|c| c.component_type == ICalendarComponentType::VAlarm)
-                    })
-                    .position(|id| id == alarm_id as u32)
-                    .unwrap_or_default()
-            }
-            Some(AlarmId::Personal(index)) => index as usize,
-            Some(AlarmId::Default(_)) | None => 0,
-        }
-    }
-
     async fn attendee_list(
         &self,
         server: &Server,
@@ -635,8 +609,8 @@ impl<'x> AlarmContext<'x> {
             .identity_addresses(self.target_id, account_info)
             .await
             .caused_by(trc::location!())?;
-        let ical =
-            rkyv_deserialize::<_, ICalendar>(&event.data.event).caused_by(trc::location!())?;
+        let ical = rkyv_deserialize::<_, ICalendar>(&event.unfiltered().event)
+            .caused_by(trc::location!())?;
         Ok(AttendeeView::resolve(&acl, identities, &ical))
     }
 
@@ -653,15 +627,9 @@ impl<'x> AlarmContext<'x> {
             .alarm_time
             .min(now)
             .max(now + server.core.groupware.alarms_minimum_interval);
-        let next_alarm = server
-            .next_event_alarms(
-                self.account_id,
-                &users,
-                &event.data,
-                &self.calendar_ids,
-                start_time,
-                &mut self.resolver,
-            )
+        let next_alarm = self
+            .planner
+            .next_from(start_time, &users, event.unfiltered(), &self.calendar_ids)
             .await?
             .into_alarm();
 
@@ -741,258 +709,274 @@ struct Details {
     logo: EmailLogo,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn build_template(
-    server: &Server,
-    account_info: &AccountInfo,
-    event_account_info: &AccountInfo,
-    alarm: &TaskCalendarAlarmEmail,
-    meta: &ArchivedCalendarEvent,
-    event: &ArchivedCalendarEventContent,
-    alarm_component: Option<&ArchivedICalendarComponent>,
-    attendees: &AttendeeView,
-    logo_cid: &str,
-    brand: &ResolvedBrand,
-) -> trc::Result<Option<Details>> {
-    let account_id = alarm.account_id.document_id();
-    let document_id = alarm.document_id.document_id();
-    let Some(event_component) = event.data.event.components.get(alarm.event_id as usize) else {
-        trc::event!(
-            TaskManager(TaskManagerEvent::MetadataNotFound),
-            Details = "Calendar Alarm component not found",
-            AccountId = account_id,
-            DocumentId = document_id,
-        );
-        return Ok(None);
-    };
+struct AlarmMail<'x> {
+    task: &'x TaskCalendarAlarmEmail,
+    meta: &'x ArchivedCalendarEvent,
+    event: &'x ArchivedCalendarEventContent,
+    component: Option<&'x ArchivedICalendarComponent>,
+    attendees: &'x AttendeeView,
+    recipient: &'x AccountInfo,
+    event_account: &'x AccountInfo,
+}
 
-    // Build webcal URI
-    let webcal_uri = match meta.webcal_uri(server, event_account_info).await {
-        Ok(uri) => uri,
-        Err(err) => {
-            trc::error!(
-                err.account_id(account_id)
-                    .document_id(document_id)
-                    .caused_by(trc::location!())
-                    .details("Failed to generate webcal URI")
-            );
-            String::from("#")
-        }
-    };
-
-    // Obtain alarm details
-    let mut summary = None;
-    let mut description = None;
-    let mut rcpt_to = None;
-    let mut location = None;
-    let mut conference = None;
-    let mut organizer = None;
-    let mut guests = vec![];
-
-    for entry in alarm_component
-        .into_iter()
-        .flat_map(|alarm_component| alarm_component.entries.iter())
-    {
-        match &entry.name {
-            ArchivedICalendarProperty::Summary => {
-                summary = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Description => {
-                description = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Attendee => {
-                rcpt_to = entry
-                    .values
-                    .first()
-                    .and_then(|v| v.as_text())
-                    .map(strip_mailto_scheme)
-                    .and_then(sanitize_email);
-            }
-            _ => {}
-        }
-    }
-
-    for entry in event_component.entries.iter() {
-        match &entry.name {
-            ArchivedICalendarProperty::Summary if summary.is_none() => {
-                summary = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Description if description.is_none() => {
-                description = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Location => {
-                location = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Conference if conference.is_none() => {
-                conference = entry.values.first().and_then(|v| v.as_text());
-            }
-            ArchivedICalendarProperty::Attendee if !attendees.includes(entry) => {}
-            ArchivedICalendarProperty::Organizer | ArchivedICalendarProperty::Attendee => {
-                let email = entry
-                    .values
-                    .first()
-                    .and_then(|v| v.as_text())
-                    .map(strip_mailto_scheme);
-                let name = entry.params.iter().find_map(|param| {
-                    if let ArchivedICalendarParameterName::Cn = param.name {
-                        param.value.as_text()
-                    } else {
-                        None
-                    }
-                });
-
-                if email.is_some() || name.is_some() {
-                    if matches!(entry.name, ArchivedICalendarProperty::Organizer) {
-                        organizer = Some((email, name));
-                    } else {
-                        guests.push((email, name));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Validate recipient
-    let rcpt_to = if let Some(rcpt_to) = rcpt_to {
-        if server.core.groupware.alarms_allow_external_recipients
-            || account_info.addresses().contains(&rcpt_to)
-        {
-            rcpt_to
-        } else {
+impl AlarmMail<'_> {
+    async fn render(
+        &self,
+        server: &Server,
+        brand: &ResolvedBrand,
+        logo_cid: &str,
+    ) -> trc::Result<Option<Details>> {
+        let AlarmMail {
+            task,
+            meta,
+            event,
+            component,
+            attendees,
+            recipient,
+            event_account,
+        } = self;
+        let account_id = task.account_id.document_id();
+        let document_id = task.document_id.document_id();
+        let Some(event_component) = event
+            .unfiltered()
+            .event
+            .components
+            .get(task.event_id as usize)
+        else {
             trc::event!(
-                Calendar(trc::CalendarEvent::AlarmRecipientOverride),
-                Reason = "External recipient not allowed for calendar alarms",
-                Address = rcpt_to,
+                TaskManager(TaskManagerEvent::MetadataNotFound),
+                Details = "Calendar Alarm component not found",
                 AccountId = account_id,
                 DocumentId = document_id,
             );
+            return Ok(None);
+        };
 
-            account_info.name().to_string()
-        }
-    } else {
-        account_info.name().to_string()
-    };
+        let webcal_uri = match meta.webcal_uri(server, event_account).await {
+            Ok(uri) => uri,
+            Err(err) => {
+                trc::error!(
+                    err.account_id(account_id)
+                        .document_id(document_id)
+                        .caused_by(trc::location!())
+                        .details("Failed to generate webcal URI")
+                );
+                String::from("#")
+            }
+        };
 
-    let template = &server.core.groupware.alarms_template;
-    let formatter = TextFormatter::new(account_info.locale().as_str())?;
-    let locale = formatter.locale;
+        let mut summary = None;
+        let mut description = None;
+        let mut rcpt_to = None;
+        let mut location = None;
+        let mut conference = None;
+        let mut organizer = None;
+        let mut guests = vec![];
 
-    let start = formatter.field_to_string(
-        &ItipValue::Time(ItipTime {
-            start: alarm.event_start.timestamp(),
-            tz_id: alarm.event_start_tz as u16,
-            kind: ItipTimeKind::DateTime,
-        }),
-        DateStyle::Short,
-    );
-    let end = formatter.field_to_string(
-        &ItipValue::Time(ItipTime {
-            start: alarm.event_end.timestamp(),
-            tz_id: alarm.event_end_tz as u16,
-            kind: ItipTimeKind::DateTime,
-        }),
-        DateStyle::Short,
-    );
-    let subject = format!(
-        "{}: {} @ {}",
-        locale.calendar_alarm_subject_prefix,
-        summary.or(description).unwrap_or("No Subject"),
-        start
-    );
-    let organizer = organizer
-        .map(|(email, name)| match (email, name) {
-            (Some(email), Some(name)) => format!("{} <{}>", name, email),
-            (Some(email), None) => email.to_string(),
-            (None, Some(name)) => name.to_string(),
-            _ => unreachable!(),
-        })
-        .unwrap_or_else(|| account_info.name().to_string());
-    let logo_cid = format!("cid:{logo_cid}");
-    let email = brand.email(account_info.locale().as_str()).await;
-    let mut variables = Variables::new();
-    email.insert_variables(&mut variables);
-    variables.insert_single(CalendarTemplateVariable::PageTitle, subject.as_str());
-    variables.insert_single(CalendarTemplateVariable::Lang, locale.name);
-    variables.insert_single(CalendarTemplateVariable::Dir, locale.direction);
-    variables.insert_single(
-        CalendarTemplateVariable::Header,
-        locale.calendar_alarm_header,
-    );
-    variables.insert_single(
-        CalendarTemplateVariable::Footer,
-        locale.calendar_alarm_footer,
-    );
-    variables.insert_single(
-        CalendarTemplateVariable::ActionName,
-        locale.calendar_alarm_open,
-    );
-    variables.insert_single(CalendarTemplateVariable::ActionUrl, webcal_uri.as_str());
-    variables.insert_single(
-        CalendarTemplateVariable::AttendeesTitle,
-        locale.calendar_attendees,
-    );
-    if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
-        variables.insert_single(CalendarTemplateVariable::EventTitle, summary);
-    }
-    variables.insert_single(CalendarTemplateVariable::LogoCid, logo_cid.as_str());
-    if let Some(description) = description {
-        variables.insert_single(CalendarTemplateVariable::EventDescription, description);
-    }
-    variables.insert_block(
-        CalendarTemplateVariable::EventDetails,
-        [
-            Some(vec![
-                (CalendarTemplateVariable::Key, locale.calendar_start),
-                (CalendarTemplateVariable::Value, start.as_str()),
-            ]),
-            Some(vec![
-                (CalendarTemplateVariable::Key, locale.calendar_end),
-                (CalendarTemplateVariable::Value, end.as_str()),
-            ]),
-            location.map(|location| {
-                vec![
-                    (CalendarTemplateVariable::Key, locale.calendar_location),
-                    (CalendarTemplateVariable::Value, location),
-                ]
-            }),
-            conference.map(|conference| {
-                let mut detail = vec![
-                    (CalendarTemplateVariable::Key, locale.calendar_conference),
-                    (CalendarTemplateVariable::Value, conference),
-                ];
-                if let Some(link) = hyperlink(conference) {
-                    detail.push((CalendarTemplateVariable::Link, link));
+        for entry in component
+            .iter()
+            .flat_map(|component| component.entries.iter())
+        {
+            match &entry.name {
+                ArchivedICalendarProperty::Summary => {
+                    summary = entry.values.first().and_then(|v| v.as_text());
                 }
-                detail
+                ArchivedICalendarProperty::Description => {
+                    description = entry.values.first().and_then(|v| v.as_text());
+                }
+                ArchivedICalendarProperty::Attendee => {
+                    rcpt_to = entry
+                        .values
+                        .first()
+                        .and_then(|v| v.as_text())
+                        .map(strip_mailto_scheme)
+                        .and_then(sanitize_email);
+                }
+                _ => {}
+            }
+        }
+
+        for entry in event_component.entries.iter() {
+            match &entry.name {
+                ArchivedICalendarProperty::Summary if summary.is_none() => {
+                    summary = entry.values.first().and_then(|v| v.as_text());
+                }
+                ArchivedICalendarProperty::Description if description.is_none() => {
+                    description = entry.values.first().and_then(|v| v.as_text());
+                }
+                ArchivedICalendarProperty::Location => {
+                    location = entry.values.first().and_then(|v| v.as_text());
+                }
+                ArchivedICalendarProperty::Conference if conference.is_none() => {
+                    conference = entry.values.first().and_then(|v| v.as_text());
+                }
+                ArchivedICalendarProperty::Attendee if !attendees.includes(entry) => {}
+                ArchivedICalendarProperty::Organizer | ArchivedICalendarProperty::Attendee => {
+                    let email = entry
+                        .values
+                        .first()
+                        .and_then(|v| v.as_text())
+                        .map(strip_mailto_scheme);
+                    let name = entry.params.iter().find_map(|param| {
+                        if let ArchivedICalendarParameterName::Cn = param.name {
+                            param.value.as_text()
+                        } else {
+                            None
+                        }
+                    });
+
+                    if email.is_some() || name.is_some() {
+                        if matches!(entry.name, ArchivedICalendarProperty::Organizer) {
+                            organizer = Some((email, name));
+                        } else {
+                            guests.push((email, name));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let rcpt_to = if let Some(rcpt_to) = rcpt_to {
+            if server.core.groupware.alarms_allow_external_recipients
+                || recipient.addresses().contains(&rcpt_to)
+            {
+                rcpt_to
+            } else {
+                trc::event!(
+                    Calendar(trc::CalendarEvent::AlarmRecipientOverride),
+                    Reason = "External recipient not allowed for calendar alarms",
+                    Address = rcpt_to,
+                    AccountId = account_id,
+                    DocumentId = document_id,
+                );
+
+                recipient.name().to_string()
+            }
+        } else {
+            recipient.name().to_string()
+        };
+
+        let template = &server.core.groupware.alarms_template;
+        let formatter = TextFormatter::new(recipient.locale().as_str())?;
+        let locale = formatter.locale;
+
+        let start = formatter.field_to_string(
+            &ItipValue::Time(ItipTime {
+                start: task.event_start.timestamp(),
+                tz_id: task.event_start_tz as u16,
+                kind: ItipTimeKind::DateTime,
             }),
-            Some(vec![
-                (CalendarTemplateVariable::Key, locale.calendar_organizer),
-                (CalendarTemplateVariable::Value, organizer.as_str()),
-            ]),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    if !guests.is_empty() {
-        variables.insert_block(
-            CalendarTemplateVariable::Attendees,
-            guests.into_iter().map(|(email, name)| {
-                [
-                    (CalendarTemplateVariable::Key, name.unwrap_or_default()),
-                    (CalendarTemplateVariable::Value, email.unwrap_or_default()),
-                ]
-            }),
+            DateStyle::Short,
         );
+        let end = formatter.field_to_string(
+            &ItipValue::Time(ItipTime {
+                start: task.event_end.timestamp(),
+                tz_id: task.event_end_tz as u16,
+                kind: ItipTimeKind::DateTime,
+            }),
+            DateStyle::Short,
+        );
+        let subject = format!(
+            "{}: {} @ {}",
+            locale.calendar_alarm_subject_prefix,
+            summary.or(description).unwrap_or("No Subject"),
+            start
+        );
+        let organizer = organizer
+            .map(|(email, name)| match (email, name) {
+                (Some(email), Some(name)) => format!("{} <{}>", name, email),
+                (Some(email), None) => email.to_string(),
+                (None, Some(name)) => name.to_string(),
+                (None, None) => String::new(),
+            })
+            .unwrap_or_else(|| recipient.name().to_string());
+        let logo_cid = format!("cid:{logo_cid}");
+        let email = brand.email(recipient.locale().as_str()).await;
+        let mut variables = Variables::new();
+        email.insert_variables(&mut variables);
+        variables.insert_single(CalendarTemplateVariable::PageTitle, subject.as_str());
+        variables.insert_single(CalendarTemplateVariable::Lang, locale.name);
+        variables.insert_single(CalendarTemplateVariable::Dir, locale.direction);
+        variables.insert_single(
+            CalendarTemplateVariable::Header,
+            locale.calendar_alarm_header,
+        );
+        variables.insert_single(
+            CalendarTemplateVariable::Footer,
+            locale.calendar_alarm_footer,
+        );
+        variables.insert_single(
+            CalendarTemplateVariable::ActionName,
+            locale.calendar_alarm_open,
+        );
+        variables.insert_single(CalendarTemplateVariable::ActionUrl, webcal_uri.as_str());
+        variables.insert_single(
+            CalendarTemplateVariable::AttendeesTitle,
+            locale.calendar_attendees,
+        );
+        if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
+            variables.insert_single(CalendarTemplateVariable::EventTitle, summary);
+        }
+        variables.insert_single(CalendarTemplateVariable::LogoCid, logo_cid.as_str());
+        if let Some(description) = description {
+            variables.insert_single(CalendarTemplateVariable::EventDescription, description);
+        }
+        variables.insert_block(
+            CalendarTemplateVariable::EventDetails,
+            [
+                Some(vec![
+                    (CalendarTemplateVariable::Key, locale.calendar_start),
+                    (CalendarTemplateVariable::Value, start.as_str()),
+                ]),
+                Some(vec![
+                    (CalendarTemplateVariable::Key, locale.calendar_end),
+                    (CalendarTemplateVariable::Value, end.as_str()),
+                ]),
+                location.map(|location| {
+                    vec![
+                        (CalendarTemplateVariable::Key, locale.calendar_location),
+                        (CalendarTemplateVariable::Value, location),
+                    ]
+                }),
+                conference.map(|conference| {
+                    let mut detail = vec![
+                        (CalendarTemplateVariable::Key, locale.calendar_conference),
+                        (CalendarTemplateVariable::Value, conference),
+                    ];
+                    if let Some(link) = hyperlink(conference) {
+                        detail.push((CalendarTemplateVariable::Link, link));
+                    }
+                    detail
+                }),
+                Some(vec![
+                    (CalendarTemplateVariable::Key, locale.calendar_organizer),
+                    (CalendarTemplateVariable::Value, organizer.as_str()),
+                ]),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        if !guests.is_empty() {
+            variables.insert_block(
+                CalendarTemplateVariable::Attendees,
+                guests.into_iter().map(|(email, name)| {
+                    [
+                        (CalendarTemplateVariable::Key, name.unwrap_or_default()),
+                        (CalendarTemplateVariable::Value, email.unwrap_or_default()),
+                    ]
+                }),
+            );
+        }
+        let body = template.eval(&variables);
+        drop(variables);
+        Ok(Some(Details {
+            to: rcpt_to,
+            body,
+            subject,
+            logo: email.logo,
+        }))
     }
-    let body = template.eval(&variables);
-    drop(variables);
-    Ok(Some(Details {
-        to: rcpt_to,
-        body,
-        subject,
-        logo: email.logo,
-    }))
 }
 
 fn alarm_sender_name<'x>(server: &'x Server, brand_name: Option<&'x str>) -> &'x str {

@@ -15,7 +15,7 @@ use crate::{
         ArchivedCalendarEventNotificationContent, ArchivedChangedBy, CalendarEventContent,
         CalendarEventNotification, CalendarEventNotificationContent, ChangedBy,
         EVENT_FLOATING_START, EVENT_HAS_ALARMS, EVENT_HAS_UNBOUNDED_TODO,
-        EVENT_USES_DEFAULT_ALERTS, EventPreferences, PREF_HAS_ALERTS,
+        EVENT_USES_DEFAULT_ALERTS, EventPreferences, PREF_HAS_ALERTS, event::stage::EventSizeState,
         participants::ArchivedParticipantEntry, privacy::ICalendarPrivacy,
     },
     strip_mailto_scheme,
@@ -184,7 +184,7 @@ impl IndexableAndSerializableObject for CalendarEvent {
 
 impl SplitObject for CalendarEvent {
     type Content = CalendarEventContent;
-    type Context = ();
+    type Context = EventSizeState;
 
     const CONTENT_FIELD: Field = CalendarEventField::Content.field();
 
@@ -215,7 +215,7 @@ impl SplitObject for CalendarEvent {
         self.etag
     }
 
-    fn refresh_from_content(&mut self, content: &CalendarEventContent, _ctx: ()) {
+    fn refresh_from_content(&mut self, content: &CalendarEventContent, size: EventSizeState) {
         self.uid = content
             .data
             .event
@@ -225,7 +225,14 @@ impl SplitObject for CalendarEvent {
         let (start, duration) = content.data.event_range().unwrap_or_default();
         self.start = start;
         self.duration = duration;
-        self.size = SizeWriter::ical(&content.data.event) as u32;
+        match size {
+            EventSizeState::Outdated => self.size = SizeWriter::ical(&content.data.event) as u32,
+            EventSizeState::Current => debug_assert_eq!(
+                self.size,
+                SizeWriter::ical(&content.data.event) as u32,
+                "the event changed after its size was measured"
+            ),
+        }
         if content.data.has_unbounded_todo() {
             self.flags |= EVENT_HAS_UNBOUNDED_TODO;
         } else {
@@ -774,9 +781,9 @@ impl ArchivedCalendarEventContent {
             .iter()
             .filter(|e| e.component_type.is_scheduling_object())
         {
+            let has_stated_owner = component.has_stated_owner();
             for entry in component.entries.iter() {
-                let is_owner_attendee = matches!(entry.name, ArchivedICalendarProperty::Attendee)
-                    && entry.has_owner_role();
+                let is_owner_attendee = entry.is_owner();
                 let (is_lang, is_keyword, field) = match entry.name {
                     ArchivedICalendarProperty::Summary => (true, false, CalendarSearchField::Title),
                     ArchivedICalendarProperty::Description => {
@@ -785,7 +792,9 @@ impl ArchivedCalendarEventContent {
                     ArchivedICalendarProperty::Location => {
                         (false, false, CalendarSearchField::Location)
                     }
-                    ArchivedICalendarProperty::Organizer => {
+                    ArchivedICalendarProperty::Organizer
+                        if entry.organizer_is_participant(has_stated_owner) =>
+                    {
                         (false, false, CalendarSearchField::Owner)
                     }
                     ArchivedICalendarProperty::Attendee => {

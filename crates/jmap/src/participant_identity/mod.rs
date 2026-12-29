@@ -5,5 +5,6 @@
  */
 
 pub mod changes;
+mod edit;
 pub mod get;
 pub mod set;

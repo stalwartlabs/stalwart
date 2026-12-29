@@ -50,7 +50,6 @@ impl ContactCardParse for Server {
 
         let mut budget = GetBudget::new(reservation);
         for blob_id in request.blob_ids.into_valid() {
-            // Fetch raw message to parse
             let raw_vcard = match self.blob_download(&blob_id, access_token).await? {
                 Some(raw_vcard) => raw_vcard,
                 None => {

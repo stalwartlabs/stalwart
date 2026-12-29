@@ -15,14 +15,14 @@ use crate::{
     event::{Attendee, EventSpec, EventStatus, MAX_SEQUENCE, PartStat, Person, WrittenEventRef},
     objects::{Loaded, Saved, Written},
     resolve::Site,
-    schedule::resolve_tz,
     video::{RoomSchedule, RoomTeardown},
 };
 use calcard::icalendar::ICalendarMethod;
 use common::{auth::link_token::VideoSource, i18n};
 use groupware::calendar::{
-    booking::{BookingLock, ResourceBookingHandler},
-    write::ItipMode,
+    booking::{BOOKING_UID_PREFIX, BookingLock, ResourceBookingHandler},
+    event::writer::ItipMode,
+    working_hours::ResolveTz,
 };
 use registry::{
     schema::{
@@ -344,7 +344,7 @@ impl Scheduler<'_> {
             Some(existing) => existing.uid.to_string(),
             None if session => format!("{}{start}", session_uid_prefix(page_id)),
             None => format!(
-                "stalwart-booking-{:016x}@{}",
+                "{BOOKING_UID_PREFIX}{:016x}@{}",
                 rng().random::<u64>(),
                 email_site.site.domain_name
             ),
@@ -440,9 +440,7 @@ impl Scheduler<'_> {
                 .chain(booker_attendees(booking, client_scheduled))
                 .collect(),
             conference_url,
-            time_zone: booking
-                .time_zone
-                .map(|time_zone| resolve_tz(Some(time_zone))),
+            time_zone: booking.time_zone.map(ResolveTz::resolve_tz),
         };
         let ical = spec.ical();
 
@@ -609,9 +607,7 @@ impl Scheduler<'_> {
                 },
                 attendees: booker_attendees(previous, true).collect(),
                 conference_url: None,
-                time_zone: previous
-                    .time_zone
-                    .map(|time_zone| resolve_tz(Some(time_zone))),
+                time_zone: previous.time_zone.map(ResolveTz::resolve_tz),
             }
             .render(ICalendarMethod::Cancel),
         )

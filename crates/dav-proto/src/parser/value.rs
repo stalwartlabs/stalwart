@@ -6,7 +6,7 @@
 
 use super::{
     Error, RawElement, Result, Token,
-    tokenizer::{Tokenizer, append_text},
+    tokenizer::{Tokenizer, append_text, predefined_entity},
 };
 use crate::schema::Namespace;
 use quick_xml::{
@@ -34,6 +34,12 @@ enum LangScope<'s> {
     Element,
 }
 
+struct ValueBuilder<'v> {
+    value: &'v mut XmlValue<'static>,
+    open: Vec<XmlElement<'static>>,
+    text: String,
+}
+
 impl<'x> Tokenizer<'x> {
     pub fn collect_xml_value(
         &mut self,
@@ -45,7 +51,10 @@ impl<'x> Tokenizer<'x> {
             self.value_attributes(&property.element, LangScope::Property(&mut own_lang))?;
         let lang = match own_lang {
             Some(lang) => Some(lang),
-            None => lang.map(str::to_string),
+            None => {
+                self.inherited.consume(lang.map_or(0, str::len))?;
+                lang.map(str::to_string)
+            }
         };
         let mut value = XmlValue {
             lang: lang.filter(|lang| !lang.is_empty()).map(Cow::Owned),
@@ -62,64 +71,52 @@ impl<'x> Tokenizer<'x> {
     }
 
     fn collect_xml_children(&mut self, value: &mut XmlValue<'static>) -> Result<()> {
-        self.with_content(|tokenizer| tokenizer.collect_xml_content(value))
-    }
-
-    fn collect_xml_content(&mut self, value: &mut XmlValue<'static>) -> Result<()> {
-        let mut open: Vec<XmlElement<'static>> = Vec::new();
-        let mut text = String::new();
-
-        loop {
-            let raw = match self.token()? {
-                Token::ElementStart { raw, .. } | Token::UnknownElement(raw) => raw,
-                Token::ElementEnd => {
-                    flush_text(&mut text, children_of(&mut open, value));
-                    match open.pop() {
-                        Some(element) => {
-                            children_of(&mut open, value).push(XmlNode::Element(element))
+        self.with_content(|tokenizer| {
+            let mut builder = ValueBuilder::new(value);
+            loop {
+                let raw = match tokenizer.token()? {
+                    Token::ElementStart { raw, .. } | Token::UnknownElement(raw) => raw,
+                    Token::ElementEnd => {
+                        if builder.close() {
+                            continue;
                         }
-                        None => return Ok(()),
+                        return Ok(());
                     }
-                    continue;
-                }
-                Token::Content(Event::Text(content)) => {
-                    append_text(&mut text, content.xml_content(XmlVersion::Implicit1_0));
-                    continue;
-                }
-                Token::Content(Event::CData(content)) => {
-                    append_text(&mut text, content.xml_content(XmlVersion::Implicit1_0));
-                    continue;
-                }
-                Token::Content(Event::GeneralRef(reference)) => {
-                    push_reference(&mut text, &reference)?;
-                    continue;
-                }
-                Token::Eof => return Err(Token::Eof.into_unexpected()),
-                Token::Content(_) | Token::Text(_) | Token::Bytes(_) => continue,
-            };
+                    Token::Content(Event::Text(content)) => {
+                        builder.push_text(content.xml_content(XmlVersion::Implicit1_0));
+                        continue;
+                    }
+                    Token::Content(Event::CData(content)) => {
+                        builder.push_text(content.xml_content(XmlVersion::Implicit1_0));
+                        continue;
+                    }
+                    Token::Content(Event::GeneralRef(reference)) => {
+                        builder.push_reference(&reference)?;
+                        continue;
+                    }
+                    Token::Eof => return Err(Token::Eof.into_unexpected()),
+                    Token::Content(_) | Token::Text(_) | Token::Bytes(_) => continue,
+                };
 
-            if open.len() >= XmlValue::MAX_DEPTH {
-                return Err(Error::Value(XmlError::NestingTooDeep));
+                if builder.open.len() >= XmlValue::MAX_DEPTH {
+                    return Err(Error::Value(XmlError::NestingTooDeep));
+                }
+                let (local_name, prefix) = raw.element.name().decompose();
+                builder.open(XmlElement {
+                    name: XmlName {
+                        namespace: raw.namespace_uri()?,
+                        name: Cow::Owned(local_name.into_inner().to_string()),
+                    },
+                    prefix: prefix.map(|prefix| Cow::Owned(prefix.into_inner().to_string())),
+                    attributes: tokenizer.value_attributes(&raw.element, LangScope::Element)?,
+                    children: Vec::new(),
+                });
             }
-            let namespace = raw.namespace.as_deref().map(namespace_uri).transpose()?;
-            let (local_name, prefix) = raw.element.name().decompose();
-            let element = XmlElement {
-                name: XmlName {
-                    namespace,
-                    name: Cow::Owned(local_name.into_inner().to_string()),
-                },
-                prefix: prefix.map(|prefix| Cow::Owned(prefix.into_inner().to_string())),
-                attributes: self.value_attributes(&raw.element, LangScope::Element)?,
-                children: Vec::new(),
-            };
-
-            flush_text(&mut text, children_of(&mut open, value));
-            open.push(element);
-        }
+        })
     }
 
     fn value_attributes(
-        &self,
+        &mut self,
         tag: &BytesStart<'_>,
         mut scope: LangScope<'_>,
     ) -> Result<Vec<XmlAttribute<'static>>> {
@@ -141,9 +138,21 @@ impl<'x> Tokenizer<'x> {
                 continue;
             }
             let (resolved, local_name) = self.xml.resolver().resolve_attribute(attribute.key);
+            let namespace = match resolved {
+                ResolveResult::Bound(namespace) => {
+                    self.inherited.consume(namespace.0.len())?;
+                    Some(Namespace::normalized_uri(namespace.0)?)
+                }
+                ResolveResult::Unbound => None,
+                ResolveResult::Unknown(prefix) => {
+                    return Err(
+                        quick_xml::Error::from(NamespaceError::UnknownPrefix(prefix)).into(),
+                    );
+                }
+            };
             attributes.push(XmlAttribute {
                 name: XmlName {
-                    namespace: resolved_namespace(resolved)?,
+                    namespace,
                     name: Cow::Owned(local_name.into_inner().to_string()),
                 },
                 value: Cow::Owned(value),
@@ -153,8 +162,31 @@ impl<'x> Tokenizer<'x> {
     }
 }
 
+pub(crate) struct RequestLang<'x> {
+    request: RawElement<'x>,
+    resolved: Option<Option<String>>,
+}
+
+impl<'x> RequestLang<'x> {
+    pub fn new(request: RawElement<'x>) -> Self {
+        RequestLang {
+            request,
+            resolved: None,
+        }
+    }
+
+    fn get(&mut self) -> Result<Option<&str>> {
+        if self.resolved.is_none() {
+            self.resolved = Some(self.request.xml_lang()?);
+        }
+        Ok(self.resolved.as_ref().and_then(Option::as_deref))
+    }
+}
+
 pub(crate) struct InheritedLang<'a, 'x> {
-    scopes: [&'a RawElement<'x>; 3],
+    prop: &'a RawElement<'x>,
+    set: &'a RawElement<'x>,
+    request: &'a mut RequestLang<'x>,
     resolved: Option<Option<String>>,
 }
 
@@ -162,37 +194,46 @@ impl<'a, 'x> InheritedLang<'a, 'x> {
     pub fn new(
         prop: &'a RawElement<'x>,
         set: &'a RawElement<'x>,
-        request: &'a RawElement<'x>,
+        request: &'a mut RequestLang<'x>,
     ) -> Self {
         InheritedLang {
-            scopes: [prop, set, request],
+            prop,
+            set,
+            request,
             resolved: None,
         }
     }
 
     pub fn get(&mut self) -> Result<Option<&str>> {
         if self.resolved.is_none() {
-            let mut lang = None;
-            for scope in self.scopes {
-                let scope_lang = scope.xml_lang()?;
-                if lang.is_none() {
-                    lang = scope_lang;
-                }
-            }
-            self.resolved = Some(lang);
+            let prop_lang = self.prop.xml_lang()?;
+            let set_lang = self.set.xml_lang()?;
+            self.resolved = Some(prop_lang.or(set_lang));
         }
-        Ok(self.resolved.as_ref().and_then(Option::as_deref))
+        let request_lang = self.request.get()?;
+        Ok(self
+            .resolved
+            .as_ref()
+            .and_then(Option::as_deref)
+            .or(request_lang))
     }
 }
 
 impl RawElement<'_> {
     pub fn dead_name(&self) -> Result<XmlName<'static>> {
         let name = XmlName {
-            namespace: self.namespace.as_deref().map(namespace_uri).transpose()?,
+            namespace: self.namespace_uri()?,
             name: Cow::Owned(self.element.local_name().into_inner().to_string()),
         };
         name.validate_property().map_err(Error::Value)?;
         Ok(name)
+    }
+
+    fn namespace_uri(&self) -> Result<Option<Cow<'static, str>>> {
+        self.namespace
+            .as_deref()
+            .map(Namespace::normalized_uri)
+            .transpose()
     }
 
     pub fn xml_lang(&self) -> Result<Option<String>> {
@@ -219,99 +260,108 @@ fn unchecked_attributes<'t>(tag: &'t BytesStart<'_>) -> Attributes<'t> {
     attributes
 }
 
-fn children_of<'v>(
-    open: &'v mut [XmlElement<'static>],
-    value: &'v mut XmlValue<'static>,
-) -> &'v mut Vec<XmlNode<'static>> {
-    match open.last_mut() {
-        Some(element) => &mut element.children,
-        None => &mut value.children,
-    }
-}
-
-fn flush_text(text: &mut String, children: &mut Vec<XmlNode<'static>>) {
-    if !text.is_empty() {
-        children.push(XmlNode::Text(Cow::Owned(mem::take(text))));
-    }
-}
-
-fn push_reference(text: &mut String, reference: &BytesRef<'_>) -> Result<()> {
-    if let Some(ch) = reference.resolve_char_ref()? {
-        text.push(ch);
-        return Ok(());
-    }
-    let name: &str = reference;
-    match hashify::map!(name.as_bytes(), &'static str,
-        "lt" => "<",
-        "gt" => ">",
-        "amp" => "&",
-        "apos" => "'",
-        "quot" => "\""
-    ) {
-        Some(replacement) => {
-            text.push_str(replacement);
-            Ok(())
+impl<'v> ValueBuilder<'v> {
+    fn new(value: &'v mut XmlValue<'static>) -> Self {
+        ValueBuilder {
+            value,
+            open: Vec::new(),
+            text: String::new(),
         }
-        None => Err(xml(EscapeError::UnrecognizedEntity(
-            0..name.len(),
-            name.to_string(),
-        ))),
+    }
+
+    fn push_text(&mut self, piece: Cow<'_, str>) {
+        append_text(&mut self.text, piece);
+    }
+
+    fn push_reference(&mut self, reference: &BytesRef<'_>) -> Result<()> {
+        if let Some(ch) = reference.resolve_char_ref()? {
+            self.text.push(ch);
+            return Ok(());
+        }
+        let name: &str = reference;
+        match predefined_entity(name) {
+            Some(replacement) => {
+                self.text.push_str(replacement);
+                Ok(())
+            }
+            None => Err(quick_xml::Error::from(EscapeError::UnrecognizedEntity(
+                0..name.len(),
+                name.to_string(),
+            ))
+            .into()),
+        }
+    }
+
+    fn open(&mut self, element: XmlElement<'static>) {
+        self.flush_text();
+        self.open.push(element);
+    }
+
+    fn close(&mut self) -> bool {
+        self.flush_text();
+        match self.open.pop() {
+            Some(element) => {
+                self.children().push(XmlNode::Element(element));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn flush_text(&mut self) {
+        if !self.text.is_empty() {
+            let text = mem::take(&mut self.text);
+            self.children().push(XmlNode::Text(Cow::Owned(text)));
+        }
+    }
+
+    fn children(&mut self) -> &mut Vec<XmlNode<'static>> {
+        match self.open.last_mut() {
+            Some(element) => &mut element.children,
+            None => &mut self.value.children,
+        }
     }
 }
 
-fn resolved_namespace(resolved: ResolveResult<'_>) -> Result<Option<Cow<'static, str>>> {
-    match resolved {
-        ResolveResult::Bound(namespace) => namespace_uri(namespace.into_inner()).map(Some),
-        ResolveResult::Unbound => Ok(None),
-        ResolveResult::Unknown(prefix) => Err(xml(NamespaceError::UnknownPrefix(prefix))),
-    }
-}
-
-pub(super) fn known_namespace(raw: &str) -> Option<&'static (Namespace, &'static str)> {
-    Namespace::try_parse_uri(raw.as_bytes()).or_else(|| {
+impl Namespace {
+    pub(super) fn try_parse_escaped_uri(raw: &str) -> Option<&'static (Namespace, &'static str)> {
         raw.contains('&')
-            .then(|| normalized_uri(raw).ok())
+            .then(|| Namespace::unescaped_uri(raw).ok())
             .flatten()
             .and_then(|uri| Namespace::try_parse_uri(uri.as_bytes()))
-    })
-}
-
-pub(super) fn extension_namespace(raw: &str) -> Option<&'static str> {
-    hashify::map!(raw.as_bytes(), &'static str,
-        "http://me.com/_namespace/" => "http://me.com/_namespace/",
-        "urn:mobileme:davservices" => "urn:mobileme:davservices",
-        "http://owncloud.org/ns" => "http://owncloud.org/ns",
-        "http://nextcloud.org/ns" => "http://nextcloud.org/ns",
-        "http://sabredav.org/ns" => "http://sabredav.org/ns"
-    )
-    .copied()
-}
-
-fn namespace_uri(raw: &str) -> Result<Cow<'static, str>> {
-    if let Some((_, uri)) = Namespace::try_parse_uri(raw.as_bytes()) {
-        Ok(Cow::Borrowed(uri))
-    } else if let Some(uri) = extension_namespace(raw) {
-        Ok(Cow::Borrowed(uri))
-    } else if raw
-        .bytes()
-        .any(|byte| matches!(byte, b'&' | b'\t' | b'\n' | b'\r'))
-    {
-        normalized_uri(raw)
-            .map(|uri| Cow::Owned(uri.into_owned()))
-            .map_err(xml)
-    } else {
-        Ok(Cow::Owned(raw.to_string()))
     }
-}
 
-fn normalized_uri(raw: &str) -> quick_xml::Result<Cow<'_, str>> {
-    Attribute {
-        key: QName(XMLNS),
-        value: Cow::Borrowed(raw),
+    pub(super) fn extension_uri(raw: &str) -> Option<&'static str> {
+        hashify::map!(raw.as_bytes(), &'static str,
+            "http://me.com/_namespace/" => "http://me.com/_namespace/",
+            "urn:mobileme:davservices" => "urn:mobileme:davservices",
+            "http://owncloud.org/ns" => "http://owncloud.org/ns",
+            "http://nextcloud.org/ns" => "http://nextcloud.org/ns",
+            "http://sabredav.org/ns" => "http://sabredav.org/ns"
+        )
+        .copied()
     }
-    .normalized_value(XmlVersion::Implicit1_0)
-}
 
-fn xml(err: impl Into<quick_xml::Error>) -> Error {
-    Error::Xml(Box::new(err.into()))
+    fn normalized_uri(raw: &str) -> Result<Cow<'static, str>> {
+        if let Some((_, uri)) = Namespace::try_parse_uri(raw.as_bytes()) {
+            Ok(Cow::Borrowed(uri))
+        } else if let Some(uri) = Namespace::extension_uri(raw) {
+            Ok(Cow::Borrowed(uri))
+        } else if raw
+            .bytes()
+            .any(|byte| matches!(byte, b'&' | b'\t' | b'\n' | b'\r'))
+        {
+            Ok(Cow::Owned(Namespace::unescaped_uri(raw)?.into_owned()))
+        } else {
+            Ok(Cow::Owned(raw.to_string()))
+        }
+    }
+
+    fn unescaped_uri(raw: &str) -> quick_xml::Result<Cow<'_, str>> {
+        Attribute {
+            key: QName(XMLNS),
+            value: Cow::Borrowed(raw),
+        }
+        .normalized_value(XmlVersion::Implicit1_0)
+    }
 }

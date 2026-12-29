@@ -17,7 +17,7 @@ use imap_proto::{
     Command, ResponseCode, StatusResponse,
     protocol::{
         MailboxObjectId, ObjectId,
-        status::{Status, StatusItem, StatusItemType},
+        status::{Response, Status, StatusItem, StatusItemType},
     },
     receiver::Request,
 };
@@ -107,12 +107,13 @@ impl<T: SessionStream> Session<T> {
                                     Elapsed = op_start.elapsed()
                                 );
 
-                                let mut buf = Vec::with_capacity(32);
-                                status.serialize(&mut buf, is_utf8);
                                 data.write_bytes(
                                     StatusResponse::completed(Command::Status)
                                         .with_tag(arguments.tag)
-                                        .serialize(buf),
+                                        .serialize_after(&Response {
+                                            is_utf8,
+                                            item: status,
+                                        }),
                                 )
                                 .await?;
                             }

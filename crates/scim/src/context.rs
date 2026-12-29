@@ -11,7 +11,7 @@ use common::{
     auth::{AccessToken, DomainCache, Permissions},
 };
 use compact_str::CompactString;
-use jmap::registry::mapping::principal::{schedule_account_destruction, validate_account_access};
+use jmap::registry::mapping::principal::AccountManagement;
 use registry::{
     schema::{
         enums::Permission,
@@ -286,12 +286,10 @@ impl ScimContext<'_> {
     }
 
     pub async fn delete(&self, id: Id, object: &Object) -> Result<()> {
-        if let ObjectInner::Account(account) = &object.inner
-            && let Err(err) = validate_account_access(self.server, self.access_token, account)
-                .await
-                .caused_by(trc::location!())?
-        {
-            return Err(err.into_scim_error().into());
+        if let ObjectInner::Account(account) = &object.inner {
+            self.server
+                .validate_account_access(self.access_token, account)
+                .await?;
         }
 
         match self
@@ -304,6 +302,7 @@ impl ScimContext<'_> {
                     ObjectType::PublicKey,
                     ObjectType::MaskedEmail,
                     ObjectType::OAuthGrant,
+                    ObjectType::CalendarLink,
                 ],
             })
             .await
@@ -311,28 +310,33 @@ impl ScimContext<'_> {
         {
             RegistryWriteResult::Success(_) => {
                 let mut invalidator = CacheInvalidationBuilder::default();
-                for sharee_id in self
+                invalidator.process_delete(id, object);
+                let revoked = self
                     .server
                     .revoke_account_grants(id.document_id())
                     .await
-                    .caused_by(trc::location!())?
-                {
+                    .caused_by(trc::location!());
+                for &sharee_id in revoked.iter().flatten() {
                     self.server
                         .invalidate_grantee(&mut invalidator, sharee_id)
                         .await;
                 }
 
-                if let ObjectInner::Account(account) = &object.inner {
-                    schedule_account_destruction(self.server, id, account)
+                let scheduled = match &object.inner {
+                    ObjectInner::Account(account) => self
+                        .server
+                        .schedule_account_destruction(id, account)
                         .await
-                        .caused_by(trc::location!())?;
-                }
+                        .caused_by(trc::location!()),
+                    _ => Ok(()),
+                };
 
-                invalidator.process_delete(id, object);
                 self.server
                     .invalidate_caches(invalidator)
                     .await
                     .caused_by(trc::location!())?;
+                scheduled?;
+                revoked?;
                 Ok(())
             }
             result => Err(result.into_scim_error().into()),

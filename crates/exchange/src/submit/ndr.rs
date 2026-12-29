@@ -18,7 +18,6 @@ use store::write::now;
 const MAX_RETURNED_HEADERS: usize = 16 * 1024;
 pub(super) const DEFAULT_FROM_NAME: &str = "Mail Delivery Subsystem";
 pub(super) const DEFAULT_FROM_ADDRESS: &str = "MAILER-DAEMON@localhost";
-pub(super) const DEFAULT_REPORTING_MTA: &str = "localhost";
 const SUBJECT: &str = "Undeliverable";
 const INTRO: &str = "Your message could not be delivered to the following recipients:\r\n\r\n";
 

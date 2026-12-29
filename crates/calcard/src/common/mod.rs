@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use crate::{icalendar::ICalendarValueType, vcard::VCardValueType};
 use jiff::{civil, tz::Offset};
 use mail_parser::DateTime;
 
@@ -23,6 +24,7 @@ pub(crate) mod format;
 pub mod iana;
 #[cfg(feature = "jmap")]
 pub(crate) mod jsprop;
+pub mod mailto;
 pub mod parser;
 pub(crate) mod scan;
 pub(crate) mod stack;
@@ -45,6 +47,24 @@ pub enum IanaType<I, O> {
 pub trait IanaString {
     fn as_str(&self) -> &'static str;
 }
+
+pub(crate) trait Native: Copy {
+    fn to_native(self) -> Self {
+        self
+    }
+}
+
+impl Native for u8 {}
+impl Native for u16 {}
+impl Native for u32 {}
+impl Native for u64 {}
+impl Native for i8 {}
+impl Native for i16 {}
+impl Native for i32 {}
+impl Native for i64 {}
+impl Native for f64 {}
+impl Native for ICalendarValueType {}
+impl Native for VCardValueType {}
 
 pub trait IanaParse: Sized {
     fn parse(value: &[u8]) -> Option<Self>;

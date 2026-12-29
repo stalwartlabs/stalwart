@@ -7,10 +7,12 @@
 use super::AuthResult;
 use crate::{
     core::{Session, SessionAddress, SessionData, State},
-    inbound::{dkim::DkimSign, milter::Modification, session::INSUFFICIENT_STORAGE},
+    inbound::{
+        DataResponse, dkim::DkimSign, milter::MergeModifications, session::INSUFFICIENT_STORAGE,
+    },
     queue::{
         self, FROM_VERIFIED_RETURN_PATH, Message, MessageSource, MessageWrapper, Metadata,
-        QueueEnvelope, RCPT_SPAM_MASK,
+        QueueEnvelope, RCPT_NOTIFY_IMPLIED, RCPT_NOTIFY_MASK, RCPT_SPAM_MASK,
         dsn::PropagateDsn,
         quota::HasQueueQuota,
         rcpt_spam_flag,
@@ -47,10 +49,7 @@ use mail_builder::headers::{Header, date::Date, message_id::generate_message_id_
 use mail_parser::{AddressList, MessageParser, PartKind, thread_name};
 use registry::schema::structs::Rate;
 use sieve::runtime::Variable;
-use smtp_proto::{
-    MAIL_BY_RETURN, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER,
-    RCPT_NOTIFY_SUCCESS,
-};
+use smtp_proto::{MAIL_BY_RETURN, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE};
 use std::{
     borrow::Cow,
     io::Write,
@@ -78,7 +77,7 @@ impl MessageOrigin {
 }
 
 impl<T: SessionStream> Session<T> {
-    pub async fn queue_message(&mut self, origin: MessageOrigin) -> Cow<'static, [u8]> {
+    pub async fn queue_message(&mut self, origin: MessageOrigin) -> DataResponse {
         // Parse message
         let raw_message = std::mem::take(&mut self.data.message);
         let _message_memory = match self.data.message_memory.take() {
@@ -705,7 +704,7 @@ impl<T: SessionStream> Session<T> {
                 if response.is_accepted() {
                     self.state = State::Accepted(message_id);
                 }
-                return response.into_bytes();
+                return response.into();
             }
         };
 
@@ -714,17 +713,12 @@ impl<T: SessionStream> Session<T> {
             .run_mta_hooks(Stage::Data, (&auth_message).into(), message_id.into())
             .await
         {
-            Ok(modifications_) => {
-                if !modifications_.is_empty() {
-                    modifications.retain(|m| !matches!(m, Modification::ReplaceBody { .. }));
-                    modifications.extend(modifications_);
-                }
-            }
+            Ok(modifications_) => modifications.merge(modifications_),
             Err(response) => {
                 if response.is_accepted() {
                     self.state = State::Accepted(message_id);
                 }
-                return response.into_bytes();
+                return response.into();
             }
         };
 
@@ -753,7 +747,13 @@ impl<T: SessionStream> Session<T> {
             let mut params = self
                 .build_script_parameters("data")
                 .with_auth_headers(&headers)
-                .with_dkim2_verified(dkim2_output.as_ref(), &auth_message);
+                .with_dkim2_verified(dkim2_output.as_ref(), &auth_message)
+                .with_trusted_sender(
+                    self.is_authenticated()
+                        || dmarc_result
+                            .as_ref()
+                            .is_some_and(|result| *result == DmarcResult::Pass),
+                );
             if let Some((score, percentage)) = spam_result {
                 params = params
                     .with_spam_status(spam_status(Some(percentage)))
@@ -839,9 +839,7 @@ impl<T: SessionStream> Session<T> {
                         headers.extend_from_slice(name.as_bytes());
                         headers.extend_from_slice(b": ");
                         headers.extend_from_slice(value.as_bytes());
-                        if !value.ends_with('\n') {
-                            headers.extend_from_slice(b"\r\n");
-                        }
+                        headers.extend_from_slice(b"\r\n");
                     }
                     ScriptModification::SetEnvelope { name, value } => {
                         self.data.apply_envelope_modification(name, value);
@@ -1006,19 +1004,11 @@ impl<T: SessionStream> Session<T> {
         for rcpt in rcpt_to {
             message.recipients.push(
                 queue::Recipient::new(rcpt.address)
-                    .with_flags(
-                        if rcpt.flags
-                            & (RCPT_NOTIFY_DELAY
-                                | RCPT_NOTIFY_FAILURE
-                                | RCPT_NOTIFY_SUCCESS
-                                | RCPT_NOTIFY_NEVER)
-                            != 0
-                        {
-                            rcpt.flags
-                        } else {
-                            rcpt.flags | RCPT_NOTIFY_DELAY | RCPT_NOTIFY_FAILURE
-                        },
-                    )
+                    .with_flags(if rcpt.flags & RCPT_NOTIFY_MASK != 0 {
+                        rcpt.flags
+                    } else {
+                        rcpt.flags | RCPT_NOTIFY_DELAY | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_IMPLIED
+                    })
                     .with_orcpt(rcpt.dsn_info.map(|v| v.into_boxed_str())),
             );
 

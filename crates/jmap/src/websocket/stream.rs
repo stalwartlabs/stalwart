@@ -4,37 +4,35 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::api::{
-    ToRequestError, notifications_into_push_objects, request::RequestHandler,
-    session::allowed_capabilities,
-};
+use super::request::Rejection;
+use crate::api::notification::{ChangedStates, IntoPushObject, PushEvent};
 use common::{
-    BuildServer, Server,
+    Server,
     auth::AccessToken,
     cache::http_auth::RevocationEpoch,
-    ipc::{PushNotification, ViewerStateChange},
-    network::memory::MemoryClass,
+    ipc::{CalendarAlert, PushNotification},
 };
 use compact_str::ToCompactString;
 use futures_util::{SinkExt, StreamExt};
 use http_proto::HttpSessionData;
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
-use jmap_proto::{
-    error::request::RequestError,
-    request::websocket::{
-        WebSocketMessage, WebSocketPushObject, WebSocketRequestError, WebSocketResponse,
-    },
+use jmap_proto::request::websocket::WebSocketPushObject;
+use std::{
+    fmt::Display,
+    future::Future,
+    mem,
+    ops::ControlFlow,
+    time::{Duration, Instant},
 };
-use std::future::Future;
-use std::time::Instant;
+use tokio::time::{error::Elapsed, timeout};
 use tokio_tungstenite::WebSocketStream;
 use trc::{JmapEvent, LimitEvent};
 use tungstenite::{
     Error as WsError, Message,
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
-use types::type_state::{DataType, StateChange};
+use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
 pub trait WebSocketHandler: Sync + Send {
@@ -48,11 +46,33 @@ pub trait WebSocketHandler: Sync + Send {
     ) -> impl Future<Output = ()> + Send;
 }
 
+pub(super) struct Connection<'x> {
+    pub server: &'x Server,
+    pub access_token: AccessToken,
+    pub epoch: RevocationEpoch,
+    pub session: HttpSessionData,
+    pub allowed_types: Bitmap<DataType>,
+    pub enabled_types: Bitmap<DataType>,
+    stream: WebSocketStream<TokioIo<Upgraded>>,
+    changed: ChangedStates,
+    alerts: Vec<CalendarAlert>,
+    last_request: Instant,
+    last_push: Option<Instant>,
+    last_heartbeat: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseReason {
+    TokenExpired,
+    AuthorizationChanged,
+    AuthorizationRevoked,
+}
+
 impl WebSocketHandler for Server {
     async fn handle_websocket_stream(
         &self,
-        mut stream: WebSocketStream<TokioIo<Upgraded>>,
-        mut access_token: AccessToken,
+        stream: WebSocketStream<TokioIo<Upgraded>>,
+        access_token: AccessToken,
         epoch: RevocationEpoch,
         token_expiry: Option<Instant>,
         session: HttpSessionData,
@@ -63,374 +83,275 @@ impl WebSocketHandler for Server {
             AccountId = access_token.account_id(),
         );
 
-        // Set timeouts
-        let throttle = self.core.jmap.web_socket_throttle;
-        let timeout = self.core.jmap.web_socket_timeout;
-        let heartbeat = self.core.jmap.web_socket_heartbeat;
-        let mut last_request = Instant::now();
-        let mut last_changes_sent = Instant::now() - throttle;
-        let mut last_heartbeat = Instant::now() - heartbeat;
-        let mut next_event = heartbeat;
-
-        // Register with push manager
         let mut allowed_types = Bitmap::all();
         access_token.restrict_data_types(&mut allowed_types);
-        let mut push_rx = self.subscribe_push_manager(&access_token, allowed_types);
-        let mut revocation_epoch = epoch;
+        Connection {
+            server: self,
+            access_token,
+            epoch,
+            session,
+            allowed_types,
+            enabled_types: Bitmap::new(),
+            stream,
+            changed: ChangedStates::default(),
+            alerts: Vec::new(),
+            last_request: Instant::now(),
+            last_push: None,
+            last_heartbeat: None,
+        }
+        .run(token_expiry)
+        .await;
+    }
+}
 
-        let mut notifications = Vec::new();
+impl CloseReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CloseReason::TokenExpired => "Access token expired",
+            CloseReason::AuthorizationChanged => "Authorization changed",
+            CloseReason::AuthorizationRevoked => "Authorization revoked",
+        }
+    }
+}
+
+impl Connection<'_> {
+    async fn run(mut self, token_expiry: Option<Instant>) {
+        let mut push_rx = self
+            .server
+            .subscribe_push_manager(&self.access_token, self.allowed_types);
         let mut received = Vec::new();
-        let mut change_types: Bitmap<DataType> = Bitmap::new();
+        let mut next_event = self.server.core.jmap.web_socket_heartbeat;
 
         loop {
-            let wait =
-                match token_expiry.map(|expiry| expiry.saturating_duration_since(Instant::now())) {
-                    Some(remaining) if remaining.is_zero() => {
-                        trc::event!(
-                            Jmap(JmapEvent::WebsocketStop),
-                            SpanId = session.session_id,
-                            Reason = "Access token expired"
-                        );
-                        let _ = stream
-                            .close(Some(CloseFrame {
-                                code: CloseCode::Policy,
-                                reason: "Access token expired".into(),
-                            }))
-                            .await;
-                        break;
-                    }
-                    Some(remaining) => next_event.min(remaining),
-                    None => next_event,
-                };
-
-            tokio::select! {
-                event = tokio::time::timeout(wait, stream.next()) => {
-                    match event {
-                        Ok(Some(Ok(event))) => {
-                            match event {
-                                Message::Text(text) => {
-                                    let response = match WebSocketMessage::parse(
-                                        text.as_bytes(),
-                                        self.core.jmap.request_max_calls,
-                                        self.core.jmap.request_max_size,
-                                    ) {
-                                        Ok(WebSocketMessage::Request(mut request)) => {
-                                            let server = self.inner.build_server();
-                                            let renewal = match access_token
-                                                .grant_id()
-                                                .map(|_| server.inner.cache.grant_revocations.epoch())
-                                            {
-                                                Some(epoch) if epoch != revocation_epoch => server
-                                                    .renew_access_token(&access_token, session.remote_ip)
-                                                    .await
-                                                    .map(|renewed| {
-                                                        revocation_epoch = epoch;
-                                                        Some(renewed)
-                                                    }),
-                                                _ => server.refresh_access_token(&access_token, session.remote_ip).await,
-                                            };
-                                            let renewal = match renewal {
-                                                Ok(Some(renewed)) if !renewed.push_scope_matches(&access_token, Bitmap::all(), allowed_types) => {
-                                                    trc::event!(
-                                                        Jmap(JmapEvent::WebsocketStop),
-                                                        SpanId = session.session_id,
-                                                        Reason = "Authorization changed"
-                                                    );
-                                                    let _ = stream.close(Some(CloseFrame {
-                                                        code: CloseCode::Policy,
-                                                        reason: "Authorization changed".into(),
-                                                    })).await;
-                                                    break;
-                                                }
-                                                Ok(renewed) => {
-                                                    if let Some(renewed) = renewed {
-                                                        access_token = renewed;
-                                                    }
-                                                    Ok(())
-                                                }
-                                                Err(err) if matches!(err.as_ref(), trc::EventType::Auth(_) | trc::EventType::Security(_)) => {
-                                                    trc::event!(
-                                                        Jmap(JmapEvent::WebsocketStop),
-                                                        SpanId = session.session_id,
-                                                        Reason = "Authorization revoked"
-                                                    );
-                                                    let _ = stream.close(Some(CloseFrame {
-                                                        code: CloseCode::Policy,
-                                                        reason: "Authorization revoked".into(),
-                                                    })).await;
-                                                    break;
-                                                }
-                                                Err(err) => Err(err),
-                                            };
-                                            match renewal {
-                                                Ok(()) => match server
-                                                    .is_http_authenticated_request_allowed(&access_token, session.remote_ip)
-                                                    .await
-                                                {
-                                                    Ok(_in_flight) => {
-                                                        request.request.using = allowed_capabilities(&access_token, request.request.using);
-                                                        let mut reservation = server.memory_reservation(MemoryClass::Read);
-                                                        let response = server
-                                                            .handle_jmap_request(
-                                                                request.request,
-                                                                &access_token,
-                                                                &session,
-                                                                &mut reservation,
-                                                            )
-                                                            .await;
-                                                        let response = WebSocketResponse::from_response(response, request.id);
-                                                        match response.to_json() {
-                                                            Ok(response) => response,
-                                                            Err(err) => {
-                                                                trc::event!(
-                                                                    Jmap(JmapEvent::WebsocketError),
-                                                                    Details = "Failed to serialize response",
-                                                                    SpanId = session.session_id,
-                                                                    Reason = err.to_compact_string()
-                                                                );
-                                                                WebSocketRequestError::from_error(RequestError::internal_server_error(), response.request_id).to_json()
-                                                            }
-                                                        }
-                                                    }
-                                                    Err(err) => {
-                                                        let response = WebSocketRequestError::from_error(err.to_request_error(), request.id).to_json();
-                                                        trc::error!(err.span_id(session.session_id));
-                                                        response
-                                                    }
-                                                },
-                                                Err(err) => {
-                                                    trc::error!(err.details("Failed to renew WebSocket access token").span_id(session.session_id));
-                                                    WebSocketRequestError::from_error(RequestError::internal_server_error(), request.id).to_json()
-                                                }
-                                            }
-                                        }
-                                        Ok(WebSocketMessage::PushEnable(push_enable)) => {
-                                            change_types = if !push_enable.data_types.is_empty() {
-                                                push_enable.data_types.into()
-                                            } else {
-                                                Bitmap::all()
-                                            };
-                                            change_types.intersection(&allowed_types);
-                                            continue;
-                                        }
-                                        Ok(WebSocketMessage::PushDisable) => {
-                                            change_types = Bitmap::new();
-                                            continue;
-                                        }
-                                        Err(err) => {
-                                            let response = WebSocketRequestError::from_error(err.error.to_request_error(), err.request_id).to_json();
-                                            trc::error!(err.error.details("Rejected WebSocket message").span_id(session.session_id));
-                                            response
-                                        },
-                                    };
-                                    if let Err(err) = stream.send(Message::Text(response.into())).await {
-                                        trc::event!(Jmap(JmapEvent::WebsocketError),
-                                                    Details = "Failed to send text message",
-                                                    SpanId = session.session_id,
-                                                    Reason = err.to_compact_string()
-                                        );
-                                    }
-                                }
-                                Message::Ping(bytes) => {
-                                    if let Err(err) = stream.send(Message::Pong(bytes)).await {
-                                        trc::event!(Jmap(JmapEvent::WebsocketError),
-                                                    Details = "Failed to send pong message",
-                                                    SpanId = session.session_id,
-                                                    Reason = err.to_compact_string()
-                                        );
-                                    }
-                                }
-                                Message::Close(_) => {
-                                    let _ = stream.flush().await;
-                                    break;
-                                }
-                                _ => (),
-                            }
-
-                            last_request = Instant::now();
-                            last_heartbeat = Instant::now();
-                        }
-                        Ok(Some(Err(WsError::Capacity(err)))) => {
-                            trc::event!(
-                                Limit(LimitEvent::SizeRequest),
-                                SpanId = session.session_id,
-                                Reason = err.to_compact_string()
-                            );
-                            let _ = stream.close(Some(CloseFrame {
-                                code: CloseCode::Size,
-                                reason: "Message too big".into(),
-                            })).await;
-                            break;
-                        }
-                        Ok(Some(Err(err))) => {
-                            trc::event!(Jmap(JmapEvent::WebsocketError),
-                                                    Details = "Websocket error",
-                                                    SpanId = session.session_id,
-                                                    Reason = err.to_compact_string()
-                                        );
-                            break;
-                        }
-                        Ok(None) => break,
-                        Err(_) => {
-                            // Verify timeout
-                            if last_request.elapsed() > timeout {
-                                trc::event!(
-                                    Jmap(JmapEvent::WebsocketStop),
-                                    SpanId = session.session_id,
-                                    Reason = "Idle client"
-                                );
-
-                                break;
-                            }
-                        }
-                    }
-                }
-                is_open = push_rx.recv(&mut received) => {
-                    if is_open {
-                        for push_notification in received.drain(..) {
-                            match push_notification {
-                                PushNotification::StateChange(state_change)
-                                | PushNotification::ViewerStateChange(ViewerStateChange {
-                                    change: state_change,
-                                    ..
-                                }) => {
-                                    let mut types = state_change.types;
-                                    types.intersection(&change_types);
-
-                                    if !types.is_empty() {
-                                        notifications.push(PushNotification::StateChange(
-                                            StateChange {
-                                                types,
-                                                ..state_change
-                                            }
-                                        ));
-                                    }
-                                },
-                                PushNotification::EmailPush(email_push) => {
-                                    let state_change = email_push.to_state_change();
-                                    let mut types = state_change.types;
-                                    types.intersection(&change_types);
-
-                                    if !types.is_empty() {
-                                        notifications.push(PushNotification::StateChange(
-                                            StateChange {
-                                                types,
-                                                ..state_change
-                                            }
-                                        ));
-                                    }
-                                },
-                                PushNotification::CalendarAlert(calendar_alert) => {
-                                    if change_types.contains(DataType::CalendarAlert) {
-                                        notifications.push(PushNotification::CalendarAlert(
-                                            calendar_alert
-                                        ));
-                                    }
-                                },
-                            }
-                        }
-                    } else {
-                        trc::event!(
-                            Jmap(JmapEvent::WebsocketStop),
-                            SpanId = session.session_id,
-                            Reason = "State manager channel closed"
-                        );
-
-                        break;
-                    }
-                }
-            }
-
-            if !notifications.is_empty() {
-                // Send any queued changes
-                let elapsed = last_changes_sent.elapsed();
-                if elapsed >= throttle {
-                    if !self.is_access_token_current(&access_token) {
-                        match self
-                            .refresh_access_token(&access_token, session.remote_ip)
-                            .await
-                        {
-                            Ok(Some(renewed))
-                                if !renewed.push_scope_matches(
-                                    &access_token,
-                                    Bitmap::all(),
-                                    allowed_types,
-                                ) =>
-                            {
-                                trc::event!(
-                                    Jmap(JmapEvent::WebsocketStop),
-                                    SpanId = session.session_id,
-                                    Reason = "Authorization changed"
-                                );
-                                let _ = stream
-                                    .close(Some(CloseFrame {
-                                        code: CloseCode::Policy,
-                                        reason: "Authorization changed".into(),
-                                    }))
-                                    .await;
-                                break;
-                            }
-                            Ok(Some(renewed)) => access_token = renewed,
-                            Ok(None) => {}
-                            Err(err)
-                                if matches!(
-                                    err.as_ref(),
-                                    trc::EventType::Auth(_) | trc::EventType::Security(_)
-                                ) =>
-                            {
-                                trc::event!(
-                                    Jmap(JmapEvent::WebsocketStop),
-                                    SpanId = session.session_id,
-                                    Reason = "Authorization revoked"
-                                );
-                                let _ = stream
-                                    .close(Some(CloseFrame {
-                                        code: CloseCode::Policy,
-                                        reason: "Authorization revoked".into(),
-                                    }))
-                                    .await;
-                                break;
-                            }
-                            Err(err) => {
-                                trc::error!(err.span_id(session.session_id));
-                            }
-                        }
-                    }
-                    for push in notifications_into_push_objects(std::mem::take(&mut notifications))
-                    {
-                        let payload = WebSocketPushObject {
-                            push,
-                            push_state: None,
-                        };
-                        if let Err(err) = stream.send(Message::Text(payload.to_json().into())).await
-                        {
-                            trc::event!(
-                                Jmap(JmapEvent::WebsocketError),
-                                Details = "Failed to send state change message.",
-                                SpanId = session.session_id,
-                                Reason = err.to_compact_string()
-                            );
-                        }
-                    }
-                    last_changes_sent = Instant::now();
-                    last_heartbeat = Instant::now();
-                    next_event = heartbeat;
-                } else {
-                    next_event = throttle - elapsed;
-                }
-            } else if last_heartbeat.elapsed() > heartbeat {
-                if let Err(err) = stream.send(Message::Ping(Vec::<u8>::new().into())).await {
-                    trc::event!(
-                        Jmap(JmapEvent::WebsocketError),
-                        Details = "Failed to send ping message.",
-                        SpanId = session.session_id,
-                        Reason = err.to_compact_string()
-                    );
+            let mut wait = next_event;
+            if let Some(expiry) = token_expiry {
+                let remaining = expiry.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.close(CloseReason::TokenExpired).await;
                     break;
                 }
-                last_heartbeat = Instant::now();
-                next_event = heartbeat;
+                wait = wait.min(remaining);
+            }
+
+            let flow = tokio::select! {
+                event = timeout(wait, self.stream.next()) => self.handle_event(event).await,
+                is_open = push_rx.recv(&mut received) => {
+                    if is_open {
+                        self.queue_notifications(&mut received);
+                        ControlFlow::Continue(())
+                    } else {
+                        self.stopped("State manager channel closed");
+                        ControlFlow::Break(())
+                    }
+                }
+            };
+            if flow.is_break() {
+                break;
+            }
+
+            let flow = if self.changed.is_empty() && self.alerts.is_empty() {
+                self.send_heartbeat().await
+            } else {
+                self.send_notifications().await
+            };
+            match flow {
+                ControlFlow::Continue(Some(wait)) => next_event = wait,
+                ControlFlow::Continue(None) => {}
+                ControlFlow::Break(()) => break,
             }
         }
+    }
+
+    async fn handle_event(
+        &mut self,
+        event: Result<Option<Result<Message, WsError>>, Elapsed>,
+    ) -> ControlFlow<()> {
+        match event {
+            Ok(Some(Ok(message))) => {
+                self.handle_message(message).await?;
+                let now = Instant::now();
+                self.last_request = now;
+                self.last_heartbeat = Some(now);
+                ControlFlow::Continue(())
+            }
+            Ok(Some(Err(WsError::Capacity(err)))) => {
+                trc::event!(
+                    Limit(LimitEvent::SizeRequest),
+                    SpanId = self.session.session_id,
+                    Reason = err.to_compact_string()
+                );
+                self.send_close(CloseCode::Size, "Message too big").await;
+                ControlFlow::Break(())
+            }
+            Ok(Some(Err(err))) => {
+                self.failed("Websocket error", err);
+                ControlFlow::Break(())
+            }
+            Ok(None) => ControlFlow::Break(()),
+            Err(_) if self.last_request.elapsed() > self.server.core.jmap.web_socket_timeout => {
+                self.stopped("Idle client");
+                ControlFlow::Break(())
+            }
+            Err(_) => ControlFlow::Continue(()),
+        }
+    }
+
+    async fn handle_message(&mut self, message: Message) -> ControlFlow<()> {
+        match message {
+            Message::Text(text) => match Box::pin(self.handle_text(&text)).await {
+                Ok(Some(response)) => {
+                    self.send(
+                        Message::Text(response.into()),
+                        "Failed to send text message",
+                    )
+                    .await;
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    self.close(reason).await;
+                    return ControlFlow::Break(());
+                }
+            },
+            Message::Ping(bytes) => {
+                self.send(Message::Pong(bytes), "Failed to send pong message")
+                    .await;
+            }
+            Message::Close(_) => {
+                let _ = self.stream.flush().await;
+                return ControlFlow::Break(());
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn queue_notifications(&mut self, received: &mut Vec<PushNotification>) {
+        for notification in received.drain(..) {
+            match PushEvent::from(notification) {
+                PushEvent::StateChange(change) => self.changed.insert(change, &self.enabled_types),
+                PushEvent::CalendarAlert(alert) => {
+                    if self.enabled_types.contains(DataType::CalendarAlert) {
+                        self.alerts.push(alert);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send_notifications(&mut self) -> ControlFlow<(), Option<Duration>> {
+        let throttle = self.server.core.jmap.web_socket_throttle;
+        if let Some(remaining) = self
+            .last_push
+            .and_then(|sent| throttle.checked_sub(sent.elapsed()))
+            .filter(|remaining| !remaining.is_zero())
+        {
+            return ControlFlow::Continue(Some(remaining));
+        }
+
+        if !self.server.is_access_token_current(&self.access_token) {
+            let renewal = self
+                .server
+                .refresh_access_token(&self.access_token, self.session.remote_ip)
+                .await;
+            match self.apply_renewal(renewal) {
+                Ok(()) => {}
+                Err(Rejection::Close(reason)) => {
+                    self.close(reason).await;
+                    return ControlFlow::Break(());
+                }
+                Err(Rejection::Failed(err)) => {
+                    trc::error!(err.span_id(self.session.session_id));
+                }
+            }
+        }
+
+        let alerts = mem::take(&mut self.alerts)
+            .into_iter()
+            .map(IntoPushObject::into_push_object);
+        for push in alerts.chain(self.changed.take()) {
+            let payload = WebSocketPushObject {
+                push,
+                push_state: None,
+            };
+            match payload.to_json() {
+                Ok(json) => {
+                    self.send(
+                        Message::Text(json.into()),
+                        "Failed to send state change message.",
+                    )
+                    .await;
+                }
+                Err(err) => self.failed("Failed to serialize state change message.", err),
+            }
+        }
+
+        let now = Instant::now();
+        self.last_push = Some(now);
+        self.last_heartbeat = Some(now);
+        ControlFlow::Continue(Some(self.server.core.jmap.web_socket_heartbeat))
+    }
+
+    async fn send_heartbeat(&mut self) -> ControlFlow<(), Option<Duration>> {
+        let heartbeat = self.server.core.jmap.web_socket_heartbeat;
+        if self
+            .last_heartbeat
+            .is_some_and(|sent| sent.elapsed() <= heartbeat)
+        {
+            return ControlFlow::Continue(None);
+        }
+        if self
+            .send(
+                Message::Ping(Vec::new().into()),
+                "Failed to send ping message.",
+            )
+            .await
+        {
+            self.last_heartbeat = Some(Instant::now());
+            ControlFlow::Continue(Some(heartbeat))
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    async fn send(&mut self, message: Message, failure: &'static str) -> bool {
+        match self.stream.send(message).await {
+            Ok(()) => true,
+            Err(err) => {
+                self.failed(failure, err);
+                false
+            }
+        }
+    }
+
+    async fn close(&mut self, reason: CloseReason) {
+        self.stopped(reason.as_str());
+        self.send_close(CloseCode::Policy, reason.as_str()).await;
+    }
+
+    async fn send_close(&mut self, code: CloseCode, reason: &'static str) {
+        let _ = self
+            .stream
+            .close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            }))
+            .await;
+    }
+
+    fn stopped(&self, reason: &'static str) {
+        trc::event!(
+            Jmap(JmapEvent::WebsocketStop),
+            SpanId = self.session.session_id,
+            Reason = reason
+        );
+    }
+
+    pub(super) fn failed(&self, details: &'static str, reason: impl Display) {
+        trc::event!(
+            Jmap(JmapEvent::WebsocketError),
+            Details = details,
+            SpanId = self.session.session_id,
+            Reason = reason.to_compact_string()
+        );
     }
 }

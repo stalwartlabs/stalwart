@@ -7,9 +7,9 @@
 use crate::{
     api::{
         budget::GetBudget,
-        metadata::{MetadataDocuments, MetadataType, ObjectMetadata, select_properties},
+        metadata::{MetadataDocuments, MetadataType, ObjectMetadata},
     },
-    blob::embedded::{EmbeddedBlobIds, import_error},
+    blob::embedded::{EmbeddedBlobIds, ImportFailure},
     changes::state::JmapCacheState,
 };
 use calcard::jscontact::{JSContactProperty, JSContactValue, import::ImportOptions};
@@ -55,8 +55,7 @@ impl ContactCardGet for Server {
     ) -> trc::Result<GetResponse<contact::ContactCard>> {
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let return_all_properties = request.properties.is_none();
-        let (properties, selection) = select_properties(
-            &mut request,
+        let (properties, selection) = request.select_properties(
             &[JSContactProperty::Id, JSContactProperty::AddressBookIds],
             using,
         )?;
@@ -200,11 +199,13 @@ impl ContactCardGet for Server {
                         } else {
                             content.card.into_jscontact_with::<Id, BlobId, _>(options)
                         }
-                        .map_err(import_error)?
+                        .map_err(ImportFailure::into_event)?
                         .into_inner();
 
                         if return_all_properties {
-                            jscontact.into_object().unwrap()
+                            jscontact
+                                .into_object()
+                                .unwrap_or_else(|| Map::with_capacity(0))
                         } else {
                             Map::from_iter(jscontact.into_expanded_object().filter(|(k, _)| {
                                 k.as_property().is_some_and(|p| properties.contains(p))

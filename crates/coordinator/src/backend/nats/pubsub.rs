@@ -5,14 +5,25 @@
  */
 
 use super::NatsPubSub;
-use crate::{Msg, Subscription};
+use crate::Subscription;
 use async_nats::{Client, Subscriber, connection::State};
 use futures::StreamExt;
+use tokio::sync::watch;
 use trc::{ClusterEvent, Error, EventType};
 
 pub struct NatsPublisher {
     client: Client,
     topic: &'static str,
+}
+
+pub struct NatsSubscription {
+    subscriber: Subscriber,
+    reconnects: watch::Receiver<bool>,
+}
+
+pub enum NatsMsg {
+    Message(async_nats::Message),
+    Reconnected,
 }
 
 impl NatsPubSub {
@@ -24,10 +35,17 @@ impl NatsPubSub {
     }
 
     pub async fn subscribe(&self, topic: &'static str) -> trc::Result<Subscription> {
+        let mut reconnects = self.reconnects.clone();
+        reconnects.mark_unchanged();
         self.client
             .subscribe(topic)
             .await
-            .map(Subscription::Nats)
+            .map(|subscriber| {
+                Subscription::Nats(NatsSubscription {
+                    subscriber,
+                    reconnects,
+                })
+            })
             .map_err(|err| {
                 Error::new(EventType::Cluster(ClusterEvent::SubscriberError)).reason(err)
             })
@@ -47,6 +65,26 @@ impl NatsPublisher {
     }
 }
 
-pub(crate) async fn nats_next<'x>(subscriber: &mut Subscriber) -> Option<Msg<'x>> {
-    subscriber.next().await.map(Msg::Nats)
+impl NatsSubscription {
+    pub(crate) async fn next(&mut self) -> Option<NatsMsg> {
+        tokio::select! {
+            biased;
+            Ok(()) = self.reconnects.changed() => Some(NatsMsg::Reconnected),
+            message = self.subscriber.next() => message.map(NatsMsg::Message),
+        }
+    }
 }
+
+impl NatsMsg {
+    pub fn payload(&self) -> &[u8] {
+        match self {
+            NatsMsg::Message(message) => message.payload.as_ref(),
+            NatsMsg::Reconnected => &[],
+        }
+    }
+}
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/coordinator/src/backend/nats/pubsub/tests.rs"]
+mod tests;

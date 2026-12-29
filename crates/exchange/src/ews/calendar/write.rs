@@ -47,7 +47,14 @@ use exchange_proto::{
         },
     },
 };
-use groupware::scheduling::{ItipError, counter::TimeProposal, itip::itip_assign_organizer};
+use groupware::{
+    calendar::event::writer::AttendeeLimit,
+    scheduling::{
+        ItipError,
+        counter::TimeProposal,
+        itip::{ICalendarItip, OrganizedGuests},
+    },
+};
 use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,17 +93,15 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         if let Err(err) = edit.apply(&mut ical, None, &self.items.options()) {
             return Ok(Err(edit_error(err)));
         }
-        if let Some(organizer) = self
-            .items
-            .account_info(self.server)
-            .await?
-            .addresses()
-            .first()
-        {
-            itip_assign_organizer(&mut ical, organizer);
-        }
+        ical.assign_organizer(
+            self.items.account_info(self.server).await?.addresses(),
+            OrganizedGuests::Addressed,
+        );
         let source = self.copy_maker(send).await?.map(|_| ical.clone());
-        let (id, tag) = match self.create_ical(calendar, &name, ical, send.itip()).await? {
+        let (id, tag) = match self
+            .create_ical(calendar, &name, ical, send.itip(), AttendeeLimit::Enforced)
+            .await?
+        {
             Ok(created) => created,
             Err(err) => return Ok(Err(err)),
         };
@@ -128,21 +133,27 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         let mut resolved = None;
         let mut edited = None;
         let updated = self
-            .update_ical(event, expected_change, send.itip(), |ical| {
-                let instance = scope_instance(ical, scope)?;
-                resolved = instance.map(|(instance, _)| instance);
-                let previous = maker.as_ref().map(|_| ical.clone());
-                edit.apply(ical, instance.map(|(_, id)| id), &options)
-                    .map_err(edit_error)?;
-                if let Some(organizer) = owner.first() {
-                    itip_assign_organizer(ical, organizer);
-                }
-                if send.updates_all() && event_meeting_role(ical, owner) == MeetingRole::Organizer {
-                    force_update(ical, owner, instance.map(|(_, id)| id));
-                }
-                edited = previous.map(|previous| (ical.clone(), previous));
-                Ok(())
-            })
+            .update_ical(
+                event,
+                expected_change,
+                send.itip(),
+                AttendeeLimit::Enforced,
+                |ical| {
+                    let instance = scope_instance(ical, scope)?;
+                    resolved = instance.map(|(instance, _)| instance);
+                    let previous = maker.as_ref().map(|_| ical.clone());
+                    edit.apply(ical, instance.map(|(_, id)| id), &options)
+                        .map_err(edit_error)?;
+                    ical.assign_organizer(owner, OrganizedGuests::Addressed);
+                    if send.updates_all()
+                        && event_meeting_role(ical, owner) == MeetingRole::Organizer
+                    {
+                        force_update(ical, owner, instance.map(|(_, id)| id));
+                    }
+                    edited = previous.map(|previous| (ical.clone(), previous));
+                    Ok(())
+                },
+            )
             .await?;
         Ok(updated.map(|(change_id, committed)| {
             let id = match resolved {
@@ -196,7 +207,7 @@ impl CalendarWriter<'_, CalendarFieldSet> {
                             || changed
                             || noted
                         {
-                            maker.updated(ical, &previous, before, before.tag)
+                            maker.updated(ical, &previous, before, false)
                         } else {
                             SentCopies::default()
                         }
@@ -278,7 +289,7 @@ impl CalendarWriter<'_, CalendarFieldSet> {
         }
         let mut edited = None;
         let removed = self
-            .commit_ical(event, None, send.itip(), |ical| {
+            .commit_ical(event, None, send.itip(), AttendeeLimit::Enforced, |ical| {
                 let (_, id) = scope_instance(ical, scope)?.ok_or(ItemError::NotFound)?;
                 let previous = maker.as_ref().map(|_| ical.clone());
                 exclude_event_instance(ical, id).map_err(|_| ItemError::NotFound)?;
@@ -321,7 +332,7 @@ fn written_copies(
 ) -> SentCopies {
     match (maker, edited) {
         (Some(maker), Some((ical, previous))) => {
-            maker.updated(ical, &previous, committed.before, committed.after)
+            maker.updated(ical, &previous, committed.before, committed.is_announced)
         }
         _ => SentCopies::default(),
     }

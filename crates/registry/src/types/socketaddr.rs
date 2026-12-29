@@ -12,6 +12,7 @@ use crate::{
     types::error::PatchError,
 };
 use std::{fmt::Display, str::FromStr};
+use utils::text::CowStr;
 
 const UNSET_SOCKET_ADDR: std::net::SocketAddr = std::net::SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::from_octets([255, 255, 255, 255])),
@@ -61,7 +62,7 @@ impl<'de> serde::Deserialize<'de> for SocketAddr {
     where
         D: serde::Deserializer<'de>,
     {
-        SocketAddr::from_str(<&str>::deserialize(deserializer)?)
+        SocketAddr::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid SocketAddr"))
     }
 }

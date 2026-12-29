@@ -11,7 +11,7 @@ use crate::{
     },
     ews::parser::{Child, ParseErrorKind, Parser, Result},
     xml::{
-        Attrs, XmlWriter,
+        Attrs, NamespaceMap, Ns, XmlWriter,
         value::{XsDate, XsTime},
     },
 };
@@ -21,6 +21,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 pub const T: &str = "t";
 pub const M: &str = "m";
+pub const DEFAULT_NAMESPACES: NamespaceMap = &[(M, Ns::Messages.uri()), (T, Ns::Types.uri())];
 pub const XSI: &str = "xsi";
 
 pub trait EwsValue<'x>: Sized {

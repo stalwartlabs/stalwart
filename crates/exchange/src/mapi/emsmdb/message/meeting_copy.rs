@@ -5,7 +5,10 @@
  */
 
 use super::groupware_save::event_error;
-use crate::mapi::emsmdb::execute::RopError;
+use crate::mapi::emsmdb::{
+    execute::RopError,
+    ics::kept::{Kept, KeptMeeting},
+};
 use calcard::icalendar::{ICalendar, ICalendarComponentType, ICalendarProperty};
 use exchange_proto::{
     convert::ical::{KeptOccurrences, PersonalData},
@@ -13,9 +16,9 @@ use exchange_proto::{
 };
 use groupware::calendar::{
     CalendarEventContent,
+    event::writer::{EventDeletion, EventWriter},
     identity::CalendarAddresses,
     user::{ICalendarUserData, UserDataView},
-    write::{EventDeletion, EventWriter},
 };
 use std::borrow::Cow;
 use store::{
@@ -56,7 +59,7 @@ pub(super) async fn replaced_attendee_item(
                 &content
                     .unarchive::<CalendarEventContent>()
                     .caused_by(trc::location!())?
-                    .data
+                    .unfiltered()
                     .event,
             )
             .caused_by(trc::location!())?;
@@ -64,8 +67,7 @@ pub(super) async fn replaced_attendee_item(
             Some(stored)
         }
     };
-    let account =
-        CalendarAddresses::from_emails(writer.account_info.addresses().iter().map(String::as_str));
+    let account = account_addresses(writer);
     let stored = read
         .as_ref()
         .or(deletion.previous())
@@ -77,22 +79,29 @@ pub(super) async fn replaced_attendee_item(
     })
 }
 
-pub(super) async fn deleted_occurrences(
+pub(super) async fn deleted_meeting(
     writer: &EventWriter<'_>,
     document_id: u32,
     deletion: &mut EventDeletion,
-) -> trc::Result<Option<KeptOccurrences>> {
-    if deletion
-        .event()
-        .caused_by(trc::location!())?
-        .inner
-        .schedule_tag
-        .is_none()
-    {
-        return Ok(None);
-    }
+    unseen: bool,
+) -> trc::Result<Option<Kept>> {
+    let size = {
+        let event = deletion.event().caused_by(trc::location!())?;
+        if event.inner.schedule_tag.is_none() {
+            return Ok(None);
+        }
+        usize::try_from(event.inner.size.to_native()).unwrap_or(usize::MAX)
+    };
+    let kept = |stored: &ICalendar| {
+        unseen
+            .then(|| kept_meeting(writer, stored, size))
+            .flatten()
+            .filter(KeptMeeting::fits)
+            .map(Kept::Meeting)
+            .or_else(|| kept_occurrences(writer, stored).map(Kept::Occurrences))
+    };
     if let Some(stored) = deletion.previous() {
-        return Ok(kept_occurrences(writer, stored));
+        return Ok(kept(stored));
     }
     let Some(content) = event_content(writer, document_id).await? else {
         return Ok(None);
@@ -100,20 +109,20 @@ pub(super) async fn deleted_occurrences(
     let event = &content
         .unarchive::<CalendarEventContent>()
         .caused_by(trc::location!())?
-        .data
+        .unfiltered()
         .event;
-    let occurrences = if event
-        .components
-        .iter()
-        .any(|component| component.component_type.is_event() && component.is_recurrent())
+    let meeting = if unseen
+        || event
+            .components
+            .iter()
+            .any(|component| component.component_type.is_event() && component.is_recurrent())
     {
-        let stored = rkyv_deserialize::<_, ICalendar>(event).caused_by(trc::location!())?;
-        kept_occurrences(writer, &stored)
+        kept(&rkyv_deserialize::<_, ICalendar>(event).caused_by(trc::location!())?)
     } else {
         None
     };
     deletion.set_content(content);
-    Ok(occurrences)
+    Ok(meeting)
 }
 
 async fn event_content(
@@ -121,10 +130,11 @@ async fn event_content(
     document_id: u32,
 ) -> trc::Result<Option<Archive<ArchiveBytes>>> {
     writer
+        .ctx
         .server
         .store()
         .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-            writer.account_id,
+            writer.ctx.account_id,
             Collection::CalendarEvent,
             document_id,
             CalendarEventField::Content,
@@ -133,9 +143,32 @@ async fn event_content(
         .caused_by(trc::location!())
 }
 
-fn kept_occurrences(writer: &EventWriter<'_>, stored: &ICalendar) -> Option<KeptOccurrences> {
-    let own_addresses = writer.account_info.addresses();
-    if writer.access_token.is_member(writer.account_id) {
+fn kept_meeting(writer: &EventWriter<'_>, stored: &ICalendar, size: usize) -> Option<KeptMeeting> {
+    MeetingShape::of(stored, &account_addresses(writer))?;
+    let mut ical = stored.clone();
+    if !writer.ctx.access_token.is_member(writer.ctx.account_id) {
+        ical.apply_user_data(None, UserDataView::Full);
+    }
+    Some(KeptMeeting { ical, size })
+}
+
+fn account_addresses(writer: &EventWriter<'_>) -> CalendarAddresses {
+    CalendarAddresses::from_emails(
+        writer
+            .ctx
+            .account_info
+            .addresses()
+            .iter()
+            .map(String::as_str),
+    )
+}
+
+pub(super) fn kept_occurrences(
+    writer: &EventWriter<'_>,
+    stored: &ICalendar,
+) -> Option<KeptOccurrences> {
+    let own_addresses = writer.ctx.account_info.addresses();
+    if writer.ctx.access_token.is_member(writer.ctx.account_id) {
         return KeptOccurrences::of(stored, own_addresses, PersonalData::Kept);
     }
     if !stored.components.iter().any(|component| {

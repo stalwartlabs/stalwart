@@ -92,6 +92,7 @@ pub const DOMAIN_FLAG_DKIM2_STRICT: u8 = 1 << 3;
 pub const DOMAIN_FLAG_DNS_MANAGED: u8 = 1 << 4;
 pub const DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP: u8 = 1 << 5;
 pub const DOMAIN_FLAG_DISABLED: u8 = 1 << 6;
+pub const DOMAIN_FLAG_WEB_KEY_DIRECTORY: u8 = 1 << 7;
 
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
@@ -442,6 +443,10 @@ impl DomainCache {
 
     pub fn is_enabled(&self) -> bool {
         (self.flags & DOMAIN_FLAG_DISABLED) == 0
+    }
+
+    pub fn has_web_key_directory(&self) -> bool {
+        (self.flags & DOMAIN_FLAG_WEB_KEY_DIRECTORY) != 0
     }
 
     // SPDX-SnippetBegin

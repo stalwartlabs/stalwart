@@ -353,10 +353,11 @@ async fn delivery_diagnose(
         }
     };
 
-    let allow_invalid_certs = server.get_tls_or_default("default", 0).allow_invalid_certs
-        && !mta_sts_policy
-            .as_ref()
-            .is_some_and(|policy| policy.enforce());
+    let is_mta_sts_enforced = mta_sts_policy
+        .as_ref()
+        .is_some_and(|policy| policy.enforce());
+    let tls_strategy = server.get_tls_or_default("default", 0);
+    let allow_invalid_certs = tls_strategy.allow_invalid_certs && !is_mta_sts_enforced;
 
     // Fetch TLS-RPT settings
     let now = Instant::now();
@@ -492,10 +493,22 @@ async fn delivery_diagnose(
         tx.send(DeliveryStage::TlsaLookupStart).await?;
 
         let now = Instant::now();
+        let mut dane_requires_encryption = false;
         let dane_policy = match host.dane_status(addresses_dnssec_status) {
+            _ if !tls_strategy.try_dane() => {
+                tx.send(DeliveryStage::TlsaNotFound {
+                    elapsed: now.elapsed_ms(),
+                    reason: "DANE is disabled in the TLS strategy".to_string(),
+                })
+                .await?;
+
+                None
+            }
             (DnssecStatus::Secure, _) => {
                 match server.tlsa_lookup(format!("_25._tcp.{hostname}.")).await {
-                    Ok(TlsaResult::Secure(tlsa)) if tlsa.has_end_entities => {
+                    Ok(TlsaResult::Secure(tlsa))
+                        if tlsa.has_end_entities || tlsa.has_intermediates =>
+                    {
                         tx.send(DeliveryStage::TlsaLookupSuccess {
                             record: tlsa.as_ref().clone(),
                             elapsed: now.elapsed_ms(),
@@ -507,10 +520,15 @@ async fn delivery_diagnose(
                     Ok(TlsaResult::Secure(_)) => {
                         tx.send(DeliveryStage::TlsaLookupError {
                             elapsed: now.elapsed_ms(),
-                            reason: "TLSA record does not have end entities".to_string(),
+                            reason: "No usable TLSA records found".to_string(),
                         })
                         .await?;
 
+                        if tls_strategy.is_dane_required() {
+                            continue 'outer;
+                        }
+
+                        dane_requires_encryption = true;
                         None
                     }
                     Ok(TlsaResult::Bogus) => {
@@ -662,7 +680,11 @@ async fn delivery_diagnose(
                     let now = Instant::now();
                     let mut client = match client
                         .try_start_tls(
-                            if dane_policy.is_some() || allow_invalid_certs {
+                            if dane_policy.is_some() {
+                                &server.inner.data.smtp_connectors.dane_verify
+                            } else if allow_invalid_certs
+                                || (dane_requires_encryption && !is_mta_sts_enforced)
+                            {
                                 &server.inner.data.smtp_connectors.dummy_verify
                             } else {
                                 &server.inner.data.smtp_connectors.pki_verify
@@ -707,16 +729,17 @@ async fn delivery_diagnose(
                         if let Err(err) = dane_policy.verify(
                             0,
                             hostname,
-                            &[hostname],
+                            &[hostname, domain],
                             client.tls_connection().peer_certificates(),
                         ) {
                             tx.send(DeliveryStage::DaneVerifyError {
                                 reason: err.to_string(),
                             })
                             .await?;
-                        } else {
-                            tx.send(DeliveryStage::DaneVerifySuccess).await?;
+
+                            continue 'outer;
                         }
+                        tx.send(DeliveryStage::DaneVerifySuccess).await?;
                     }
 
                     // Say EHLO again (some SMTP servers require this)

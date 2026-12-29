@@ -45,7 +45,7 @@ impl<'x> Context<'x> {
                 let mut date_count = 0;
                 let mut meter = self.scan_meter(1);
                 self.find_headers(
-                    &header_names,
+                    header_names.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -63,10 +63,10 @@ impl<'x> Context<'x> {
                     .any(|key| rel_match.cmp(&Number::from(date_count), &key.to_number()))
             }
             MatchType::List => {
-                let mut values: SmallVec<[&'x str; 4]> = SmallVec::new();
+                let mut values: SmallVec<&'x str, 4> = SmallVec::new();
                 let mut meter = self.scan_meter(1);
                 self.find_headers(
-                    &header_names,
+                    header_names.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -97,7 +97,7 @@ impl<'x> Context<'x> {
                 let mut meter = self.scan_meter(key_list.len());
 
                 let result = self.find_headers(
-                    &header_names,
+                    header_names.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -130,9 +130,7 @@ impl<'x> Context<'x> {
                 if let Some(err) = error {
                     return Err(err);
                 }
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
                 result
             }
         };
@@ -192,9 +190,7 @@ impl<'x> Context<'x> {
                     }
                 }
 
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
             }
         }
 

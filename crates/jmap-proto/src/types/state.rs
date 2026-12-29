@@ -11,7 +11,10 @@ use std::{
     io::{Cursor, Write as _},
 };
 use types::ChangeId;
-use utils::codec::leb128::{Leb128, Leb128Iterator};
+use utils::{
+    codec::leb128::{Leb128, Leb128Iterator},
+    text::CowStr,
+};
 
 const MAX_SERIALIZED_LEN: usize = 30;
 
@@ -40,6 +43,29 @@ impl From<Option<ChangeId>> for State {
 }
 
 impl State {
+    pub fn from_change_id(change_id: ChangeId) -> Self {
+        (change_id != 0).then_some(change_id).into()
+    }
+
+    pub fn at_least(self, change_id: ChangeId) -> Self {
+        match self {
+            State::Initial => State::from_change_id(change_id),
+            State::Exact(current) => State::Exact(current.max(change_id)),
+            state => state,
+        }
+    }
+
+    pub fn assert_matches(self, if_in_state: &Option<State>) -> trc::Result<Self> {
+        if if_in_state
+            .as_ref()
+            .is_none_or(|expected| *expected == self)
+        {
+            Ok(self)
+        } else {
+            Err(trc::JmapEvent::StateMismatch.into_err())
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         let mut it = value.as_bytes().iter();
 
@@ -47,9 +73,7 @@ impl State {
             b'n' => Some(State::Initial),
             b's' => {
                 let mut reader = STALWART.decoder_from_iter(it);
-                reader
-                    .next_leb128::<ChangeId>()
-                    .map(|change_id| (change_id != 0).then_some(change_id).into())
+                reader.next_leb128::<ChangeId>().map(State::from_change_id)
             }
             b'r' => {
                 let mut it = STALWART.decoder_from_iter(it);
@@ -91,14 +115,6 @@ impl State {
             items_sent,
         })
     }
-
-    pub fn get_change_id(&self) -> ChangeId {
-        match self {
-            State::Exact(id) => *id,
-            State::Intermediate(intermediate) => intermediate.to_id,
-            State::Initial => ChangeId::MAX,
-        }
-    }
 }
 
 impl serde::Serialize for State {
@@ -134,7 +150,7 @@ impl<'de> serde::Deserialize<'de> for State {
     where
         D: serde::Deserializer<'de>,
     {
-        State::parse(<&str>::deserialize(deserializer)?)
+        State::parse(&CowStr::deserialize(deserializer)?.0)
             .ok_or_else(|| serde::de::Error::custom("invalid JMAP State"))
     }
 }

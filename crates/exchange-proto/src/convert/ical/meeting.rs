@@ -84,7 +84,11 @@ impl AttendeeRole {
                 ICalendarParameterValue::Role(ICalendarParticipationRole::NonParticipant) => {
                     role = AttendeeRole::Resource;
                 }
-                ICalendarParameterValue::Role(_) => role = AttendeeRole::Required,
+                ICalendarParameterValue::Role(value)
+                    if *value != ICalendarParticipationRole::Owner =>
+                {
+                    role = AttendeeRole::Required;
+                }
                 _ => {}
             }
         }
@@ -185,10 +189,11 @@ impl AttendeeLists {
                     }
                     if role != current {
                         entry.params.retain(|param| {
-                            !matches!(
-                                param.name,
-                                ICalendarParameterName::Role | ICalendarParameterName::Cutype
-                            )
+                            param.is_owner_role()
+                                || !matches!(
+                                    param.name,
+                                    ICalendarParameterName::Role | ICalendarParameterName::Cutype
+                                )
                         });
                         entry.params.push(role.param());
                     }

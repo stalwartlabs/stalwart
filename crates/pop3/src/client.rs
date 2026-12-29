@@ -166,6 +166,9 @@ impl<T: SessionStream> Session<T> {
                             .handle_sasl(mechanism, params)
                             .await
                             .map(|_| SessionResult::Continue),
+                        Command::AuthDiscovery => Err(trc::Pop3Event::Error
+                            .into_err()
+                            .details("Missing authentication mechanism.")),
                         Command::Apop { .. } => Err(trc::Pop3Event::Error
                             .into_err()
                             .details("APOP not supported.")),
@@ -196,6 +199,7 @@ impl<T: SessionStream> Session<T> {
         match &command {
             Command::Capa | Command::Quit | Command::Noop => Ok(command),
             Command::Auth { .. }
+            | Command::AuthDiscovery
             | Command::User { .. }
             | Command::Pass { .. }
             | Command::Apop { .. } => {

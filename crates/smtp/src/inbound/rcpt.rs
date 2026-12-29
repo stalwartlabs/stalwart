@@ -6,6 +6,7 @@
 
 use crate::{
     core::{Session, SessionAddress},
+    inbound::FilterResponse,
     queue::{RCPT_NOTIFY_MASK, RCPT_REWRITTEN},
     scripts::ScriptResult,
 };
@@ -52,6 +53,15 @@ impl<T: SessionStream> Session<T> {
                 SpanId = self.data.session_id,
             );
             return self.write(b"503 5.5.1 MAIL is required first.\r\n").await;
+        } else if self.has_chunks() {
+            trc::event!(
+                Smtp(SmtpEvent::InvalidCommand),
+                SpanId = self.data.session_id,
+                Details = "RCPT used after BDAT",
+            );
+            return self
+                .write(b"503 5.5.1 RCPT is not allowed after BDAT.\r\n")
+                .await;
         } else if std::cmp::min(self.data.rcpt_to.len(), self.data.rcpt_oks) >= self.params.rcpt_max
         {
             trc::event!(
@@ -167,14 +177,12 @@ impl<T: SessionStream> Session<T> {
 
             // Milter filtering
             if let Err(message) = self.run_milters(Stage::Rcpt, None, None).await {
-                self.data.rcpt_to.pop();
-                return self.write(message.message.as_bytes()).await;
+                return self.drop_filtered_recipient(message).await;
             }
 
             // MTAHook filtering
             if let Err(message) = self.run_mta_hooks(Stage::Rcpt, None, None).await {
-                self.data.rcpt_to.pop();
-                return self.write(message.message.as_bytes()).await;
+                return self.drop_filtered_recipient(message).await;
             }
 
             // Address rewriting
@@ -493,6 +501,14 @@ impl<T: SessionStream> Session<T> {
 
         self.data.rcpt_oks += 1;
         self.write(b"250 2.1.5 OK\r\n").await
+    }
+
+    async fn drop_filtered_recipient(&mut self, response: FilterResponse) -> Result<(), ()> {
+        self.data.rcpt_to.pop();
+        if response.is_accepted() {
+            self.data.rcpt_oks += 1;
+        }
+        self.write_filter_response(response).await
     }
 
     async fn rcpt_error(&mut self, response: &[u8], rcpt: String) -> Result<(), ()> {

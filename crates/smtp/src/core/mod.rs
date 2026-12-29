@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    inbound::auth::SaslToken,
+    inbound::{NO_REPLY, auth::SaslToken},
     queue::{QueueId, RCPT_REWRITTEN},
 };
 use common::{
@@ -15,7 +15,7 @@ use common::{
     expr::{Bump, Variable, if_block::IfBlock},
     network::{ServerInstance, SessionStream, asn::AsnGeoLookupResult, memory::MemoryReservation},
 };
-use email::message::delivery::ORCPT_ADDR_TYPE;
+use email::message::delivery::{ORCPT_ADDR_TYPE, ORCPT_UTF8_ADDR_TYPE};
 use mail_auth::{IprevOutput, SpfOutput};
 use smtp_proto::request::receiver::{
     BdatReceiver, DataReceiver, DummyDataReceiver, DummyLineReceiver, LineReceiver, RequestReceiver,
@@ -59,7 +59,7 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataFailure {
-    Chunk,
+    Chunk { is_last: bool },
     Transaction,
 }
 
@@ -276,7 +276,9 @@ impl Session<common::network::stream::NullIo> {
     }
 
     pub fn has_failed(&mut self) -> Option<String> {
-        if self.stream.tx_buf.first().is_none_or(|&c| c == b'2') {
+        if self.stream.tx_buf.is_empty() {
+            Some(NO_REPLY.into())
+        } else if self.stream.tx_buf.starts_with(b"2") {
             self.stream.tx_buf.clear();
             None
         } else {
@@ -368,7 +370,7 @@ impl SessionAddress {
                 parameter.make_ascii_lowercase();
                 parameter
             } else {
-                format!("{ORCPT_ADDR_TYPE}{}", orcpt.to_lowercase())
+                format!("{ORCPT_UTF8_ADDR_TYPE}{}", orcpt.to_lowercase())
             }
         })
     }

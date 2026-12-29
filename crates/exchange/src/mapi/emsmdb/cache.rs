@@ -11,6 +11,7 @@ use common::{
     network::memory::{MemoryClass, MemoryReservation},
 };
 use exchange_proto::convert::model::MessageContent;
+use groupware::calendar::identity::EventOwnership;
 use std::{sync::Arc, time::Duration};
 
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
@@ -30,11 +31,17 @@ enum EntryKey {
     Stream(u32),
 }
 
+#[derive(Clone)]
+pub struct CachedMessage {
+    pub content: Arc<MessageContent>,
+    pub change: Option<u64>,
+    pub ownership: Option<EventOwnership>,
+}
+
 enum EntryValue {
     Message {
         version: u64,
-        change: Option<u64>,
-        content: Arc<MessageContent>,
+        message: CachedMessage,
     },
     Stream(Arc<Vec<u8>>),
 }
@@ -151,31 +158,23 @@ impl RopContext<'_, '_> {
             .map(|_| reservation)
     }
 
-    pub fn cached_message(&self, key: MessageKey) -> Option<(Arc<MessageContent>, Option<u64>)> {
+    pub fn cached_message(&self, key: MessageKey) -> Option<CachedMessage> {
         match &self.session_content()?.find(key.entry())?.value {
-            EntryValue::Message {
-                version,
-                change,
-                content,
-            } if *version == key.version => Some((content.clone(), *change)),
+            EntryValue::Message { version, message } if *version == key.version => {
+                Some(message.clone())
+            }
             _ => None,
         }
     }
 
-    pub fn cache_message(
-        &self,
-        key: MessageKey,
-        (content, change): (Arc<MessageContent>, Option<u64>),
-        size: u64,
-    ) {
+    pub fn cache_message(&self, key: MessageKey, message: CachedMessage, size: u64) {
         if let Some(reservation) = self.reserve(size) {
             self.store_content(
                 Some(CacheEntry {
                     key: key.entry(),
                     value: EntryValue::Message {
                         version: key.version,
-                        change,
-                        content,
+                        message,
                     },
                     size,
                     _reservation: reservation,

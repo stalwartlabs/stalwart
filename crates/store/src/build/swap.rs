@@ -5,7 +5,7 @@
  */
 
 use crate::{BlobStore, CacheSwapStore, InMemoryStore, registry::bootstrap::Bootstrap};
-#[cfg(feature = "foundation")]
+#[cfg(feature = "foundationdb")]
 use registry::schema::prelude::ObjectType;
 use registry::schema::structs;
 
@@ -26,7 +26,7 @@ const NO_CHUNKED_KEYS: &str = "The default cache swap store requires a Stalwart 
 
 #[allow(unreachable_patterns)]
 impl BlobStore {
-    #[cfg_attr(not(feature = "foundation"), allow(unused_variables))]
+    #[cfg_attr(not(feature = "foundationdb"), allow(unused_variables))]
     pub async fn build_cache_swap(
         bp: &mut Bootstrap,
         config: structs::BlobSwapStore,
@@ -45,7 +45,7 @@ impl BlobStore {
                     _ => Ok(configured.clone()),
                 }
             }
-            #[cfg(feature = "foundation")]
+            #[cfg(feature = "foundationdb")]
             structs::BlobSwapStore::FoundationDb(store) => {
                 crate::backend::foundationdb::FdbStore::open_shared(
                     store,

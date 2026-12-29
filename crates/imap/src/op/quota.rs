@@ -164,6 +164,22 @@ impl<T: SessionStream> SessionData<T> {
                 .id(arguments.tag));
         };
 
+        if !self.access_token.is_member(account_id) {
+            trc::event!(
+                Imap(trc::ImapEvent::GetQuota),
+                SpanId = self.session_id,
+                MailboxName = arguments.name.clone(),
+                Elapsed = op_start.elapsed()
+            );
+
+            return Ok(StatusResponse::ok("GETQUOTAROOT successful.")
+                .with_tag(arguments.tag)
+                .serialize_after(&Response {
+                    quota_root_items: vec![arguments.name],
+                    quota_items: vec![],
+                }));
+        }
+
         // Obtain access token for mailbox
         let account = self
             .server

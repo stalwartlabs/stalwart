@@ -6,13 +6,12 @@
 
 use bytes::Bytes;
 use calcard::{
-    common::timezone::Tz,
+    common::{mailto::Mailto, timezone::Tz},
     icalendar::{
         ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarMethod,
         ICalendarParameterName, ICalendarParameterValue, ICalendarParticipationRole,
         ICalendarParticipationStatus, ICalendarProperty, ICalendarRecurrenceRule, ICalendarRelated,
         ICalendarStatus, ICalendarTransparency, ICalendarUserTypes, ICalendarValue,
-        utils::strip_mailto_scheme,
     },
 };
 use jiff::{
@@ -356,14 +355,14 @@ impl<'c> Writer<'_, 'c> {
                 OwnedPropValue::MvUnicode(keywords.into_boxed_slice()),
             );
         }
-        if let Some(sequence) = other_text(component, CDO_SEQUENCE_NAME)
-            .and_then(|value| value.trim().parse::<i32>().ok())
+        if let Some(sequence) = component
+            .property(&ICalendarProperty::Sequence)
+            .and_then(|entry| entry.values.first())
+            .and_then(ICalendarValue::as_integer)
+            .and_then(|value| i32::try_from(value).ok())
             .or_else(|| {
-                component
-                    .property(&ICalendarProperty::Sequence)
-                    .and_then(|entry| entry.values.first())
-                    .and_then(ICalendarValue::as_integer)
-                    .and_then(|value| i32::try_from(value).ok())
+                other_text(component, CDO_SEQUENCE_NAME)
+                    .and_then(|value| value.trim().parse::<i32>().ok())
             })
         {
             bag.set(SEQUENCE.key(), OwnedPropValue::I32(sequence));
@@ -706,7 +705,9 @@ impl<'c> Writer<'_, 'c> {
             let mut status = track_status::NONE;
             for param in &attendee.params {
                 match &param.value {
-                    ICalendarParameterValue::Role(role) => {
+                    ICalendarParameterValue::Role(role)
+                        if *role != ICalendarParticipationRole::Owner =>
+                    {
                         kind = match role {
                             ICalendarParticipationRole::OptParticipant => recipient_type::CC,
                             ICalendarParticipationRole::NonParticipant => recipient_type::BCC,
@@ -1049,7 +1050,7 @@ pub(super) fn address(entry: &ICalendarEntry) -> Option<&str> {
         ICalendarValue::Uri(uri) => uri.as_str(),
         value => value.as_text(),
     }?;
-    let smtp = strip_mailto_scheme(value);
+    let smtp = Mailto::strip_scheme(value);
     (smtp.contains('@') && !smtp.eq_ignore_ascii_case("invalid:nomail")).then_some(smtp)
 }
 
@@ -1122,7 +1123,7 @@ pub(super) fn disallows_counter(component: &ICalendarComponent) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case(DISALLOW_COUNTER_TRUE))
 }
 
-fn draft_marker(component: &ICalendarComponent) -> Option<bool> {
+pub(super) fn draft_marker(component: &ICalendarComponent) -> Option<bool> {
     let value = other_text(component, DRAFT_NAME)?.trim();
     if value.eq_ignore_ascii_case(DRAFT_TRUE) {
         Some(true)

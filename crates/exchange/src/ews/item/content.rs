@@ -47,6 +47,7 @@ pub(crate) struct ContentEdit<'x> {
     read_receipt: Option<bool>,
     delivery_receipt: Option<bool>,
     mime: Option<&'x XBinary<'x>>,
+    class: Option<&'x str>,
 }
 
 #[derive(Default)]
@@ -72,6 +73,10 @@ impl<'x> ContentEdit<'x> {
 
     pub fn mime(&self) -> Option<&'x XBinary<'x>> {
         self.mime
+    }
+
+    pub fn class(&self) -> Option<&'x str> {
+        self.class
     }
 
     pub fn requests_receipt(&self) -> bool {
@@ -119,14 +124,14 @@ impl<'x> ContentEdit<'x> {
                 set_once(&mut self.in_reply_to, in_reply_to)?;
             }
             UnindexedField::ItemItemClass => match (kind, value) {
-                (ChangeKind::Set, Some(Item::Message(message))) => {
-                    let class = message
-                        .item
+                (ChangeKind::Set, Some(value)) => {
+                    let class = value
+                        .fields()
                         .item_class
                         .as_deref()
                         .ok_or(ItemError::InvalidPropertySet)?;
                     if !class.is_empty() && !class.eq_ignore_ascii_case(CLASS_NOTE) {
-                        return Err(ItemError::ObjectTypeChanged);
+                        set_once(&mut self.class, class)?;
                     }
                 }
                 (ChangeKind::Append, _) => return Err(ItemError::InvalidPropertyAppend),

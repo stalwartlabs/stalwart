@@ -14,6 +14,7 @@ use calcard::{
     icalendar::{ICalendarComponentType, ICalendarParameterName, ICalendarProperty},
     vcard::{VCardParameterName, VCardProperty},
 };
+use std::fmt;
 use types::{TimeRange, metadata::XmlValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -178,7 +179,18 @@ pub struct FreeBusyQuery {
 )]
 pub struct MultiGet {
     pub properties: PropFind,
-    pub hrefs: Vec<String>,
+    pub hrefs: Hrefs,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    all(test, stalwart_tests),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "Vec<String>", into = "Vec<String>")
+)]
+pub struct Hrefs {
+    text: String,
+    ends: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +398,10 @@ impl PropertyUpdate {
     pub fn has_changes(&self) -> bool {
         !self.ops.is_empty()
     }
+
+    pub fn changes_only(&self, is_included: impl Fn(&DavProperty) -> bool) -> bool {
+        self.ops.iter().all(|op| is_included(op.property()))
+    }
 }
 
 impl PropertyUpdateOp {
@@ -411,5 +427,43 @@ impl Condition<'_> {
             Condition::ETag { is_not, .. } | Condition::Exists { is_not } => *is_not,
             Condition::StateToken { .. } => false,
         }
+    }
+}
+
+impl fmt::Debug for Hrefs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl Hrefs {
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        self.ends.iter().map(move |end| {
+            let href = self.text.get(start..*end).unwrap_or_default();
+            start = *end;
+            href
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    pub(crate) fn try_push<E>(
+        &mut self,
+        append: impl FnOnce(&mut String) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        let start = self.text.len();
+        if append(&mut self.text)? {
+            self.ends.push(self.text.len());
+        } else {
+            self.text.truncate(start);
+        }
+        Ok(())
     }
 }

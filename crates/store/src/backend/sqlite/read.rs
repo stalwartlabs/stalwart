@@ -6,7 +6,7 @@
 
 use super::{SqliteStore, into_error};
 use crate::{
-    Deserialize, Fetch, IterateParams, Key, ValueKey, backend::ValueColumn, write::ValueClass,
+    Deserialize, Fetch, IterateParams, Key, ValueKey, backend::sql::ValueColumn, write::ValueClass,
 };
 use rusqlite::OptionalExtension;
 

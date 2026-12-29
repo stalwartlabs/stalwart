@@ -27,6 +27,7 @@ pub(super) struct ContainerTarget<'x> {
     pub viewer: &'x mut Option<Arc<AccountCache>>,
     pub collection: Collection,
     pub log: MetadataLog,
+    pub checks_quota: bool,
 }
 
 impl MetadataUpdate {
@@ -53,7 +54,7 @@ impl MetadataUpdate {
     ) -> trc::Result<Result<PreparedMetadata, SetError<P>>> {
         let shared = match self.shared {
             Some(change) => {
-                if !server.has_metadata_quota(target.owner, &change).await? {
+                if target.checks_quota && !server.has_metadata_quota(target.owner, &change).await? {
                     return Ok(Err(SetError::over_quota()));
                 }
                 Some(change.into_write(target.owner, target.collection, target.log))
@@ -89,30 +90,36 @@ impl MetadataUpdate {
     }
 }
 
-impl ContainerTarget<'_> {
+impl<'x> ContainerTarget<'x> {
+    pub(super) async fn viewer_account(self, server: &Server) -> trc::Result<&'x AccountCache> {
+        if self.viewer_id == self.owner.id {
+            return Ok(self.owner);
+        }
+        let viewer = match self.viewer.take() {
+            Some(viewer) => viewer,
+            None => server.account(self.viewer_id).await?,
+        };
+        Ok(self.viewer.insert(viewer))
+    }
+
     async fn private_write<P: MetadataProperty>(
         self,
         server: &Server,
         change: ContainerChange,
     ) -> trc::Result<Result<PrivateMetadataWrite, SetError<P>>> {
-        let owner = self.owner;
-        let viewer: &AccountCache = if self.viewer_id == owner.id {
-            owner
-        } else {
-            let viewer = match self.viewer.take() {
-                Some(viewer) => viewer,
-                None => server.account(self.viewer_id).await?,
-            };
-            self.viewer.insert(viewer)
-        };
-        if !server.has_metadata_quota(viewer, &change).await? {
+        let ContainerTarget {
+            owner,
+            collection,
+            log,
+            checks_quota,
+            ..
+        } = self;
+        let viewer = self.viewer_account(server).await?;
+        if checks_quota && !server.has_metadata_quota(viewer, &change).await? {
             return Ok(Err(SetError::over_quota()));
         }
-        Ok(Ok(change.into_private_write(
-            owner.id,
-            viewer,
-            self.collection,
-            self.log,
-        )))
+        Ok(Ok(
+            change.into_private_write(owner.id, viewer, collection, log)
+        ))
     }
 }

@@ -4,18 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{PropFindItem, PropFindRequestHandler};
+use super::PropFindItem;
 use crate::{
-    common::{
-        lock::{LockData, build_lock_key},
-        uri::{SyncToken, Urn},
-    },
-    principal::propfind::PrincipalPropFind,
+    common::{lock::LockData, uri::SyncToken},
+    request::DavRequest,
 };
 use common::{
-    GroupwareResources, Server,
-    auth::{AccessToken, AccountCache},
-    sharing::file::FileNodeAccess,
+    GroupwareResources, auth::AccountCache, sharing::file::FileNodeAccess,
     storage::dav::canonical_dav_resource_uri,
 };
 use dav_proto::{
@@ -23,7 +18,7 @@ use dav_proto::{
     schema::{
         property::ActiveLock,
         request::PropFind,
-        response::{Href, Response},
+        response::{Href, RenderedResponse},
     },
 };
 use groupware::cache::GroupwareCache;
@@ -41,7 +36,7 @@ pub(crate) struct PropFindData {
 }
 
 #[derive(Default)]
-pub(crate) struct ExpandedPrincipals(AHashMap<u32, Option<Response>>);
+pub(crate) struct ExpandedPrincipals(AHashMap<u32, Option<RenderedResponse>>);
 
 #[derive(Default)]
 pub(crate) struct PropFindAccountData {
@@ -53,7 +48,7 @@ pub(crate) struct PropFindAccountData {
     pub file_access: Option<FileNodeAccess>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PropFindAccountQuota {
     pub used: u64,
     pub available: Option<u64>,
@@ -69,7 +64,7 @@ impl PropFindData {
 
     pub async fn quota(
         &mut self,
-        server: &Server,
+        request: &DavRequest<'_>,
         account_id: u32,
     ) -> trc::Result<PropFindAccountQuota> {
         let data = self.accounts.entry(account_id).or_default();
@@ -77,7 +72,7 @@ impl PropFindData {
         if let Some(quota) = &data.quota {
             Ok(quota.clone())
         } else {
-            let quota = server.dav_quota(account_id).await?;
+            let quota = request.dav_quota(account_id).await?;
             data.quota = Some(quota.clone());
             Ok(quota)
         }
@@ -85,7 +80,7 @@ impl PropFindData {
 
     pub async fn owner(
         &mut self,
-        server: &Server,
+        request: &DavRequest<'_>,
         account_info: &AccountCache,
         account_id: u32,
     ) -> trc::Result<Href> {
@@ -94,7 +89,7 @@ impl PropFindData {
         if let Some(owner) = &data.owner {
             Ok(owner.clone())
         } else {
-            let owner = server
+            let owner = request
                 .owner_href(account_info, account_id)
                 .await
                 .caused_by(trc::location!())?;
@@ -105,8 +100,7 @@ impl PropFindData {
 
     pub async fn resources(
         &mut self,
-        server: &Server,
-        access_token: &AccessToken,
+        request: &DavRequest<'_>,
         account_id: u32,
         sync_collection: SyncCollection,
         min_change_id: u64,
@@ -116,9 +110,10 @@ impl PropFindData {
         if let Some(resources) = &data.resources {
             Ok(resources.clone())
         } else {
-            let resources = server
+            let resources = request
+                .server
                 .fetch_groupware_resources_at(
-                    access_token.account_id(),
+                    request.access_token.account_id(),
                     account_id,
                     sync_collection,
                     min_change_id,
@@ -132,7 +127,7 @@ impl PropFindData {
 
     pub async fn locks(
         &mut self,
-        server: &Server,
+        request: &DavRequest<'_>,
         account_id: u32,
         collection_container: Collection,
         item: &PropFindItem,
@@ -140,10 +135,11 @@ impl PropFindData {
         let data = self.accounts.entry(account_id).or_default();
 
         if data.locks.is_none() && !data.locks_not_found {
-            data.locks = server
+            data.locks = request
+                .server
                 .in_memory_store()
                 .key_get::<Archive<ArchiveBytes>>(
-                    build_lock_key(account_id, collection_container).as_slice(),
+                    LockData::key(account_id, collection_container).as_slice(),
                 )
                 .await
                 .caused_by(trc::location!())?
@@ -175,20 +171,65 @@ impl PropFindData {
     }
 }
 
+impl DavRequest<'_> {
+    pub(crate) async fn dav_quota(&self, account_id: u32) -> trc::Result<PropFindAccountQuota> {
+        let account = self
+            .server
+            .account(account_id)
+            .await
+            .caused_by(trc::location!())?;
+        let used = self
+            .server
+            .get_used_quota_account(account_id)
+            .await
+            .caused_by(trc::location!())?
+            .max(0) as u64;
+        #[cfg_attr(not(feature = "enterprise"), allow(unused_mut))]
+        let mut available =
+            (account.quota_disk > 0).then(|| account.quota_disk.saturating_sub(used));
+
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if let Some(tenant_id) = account.id_tenant {
+            let tenant = self
+                .server
+                .tenant(tenant_id)
+                .await
+                .caused_by(trc::location!())?;
+
+            if tenant.quota_disk > 0 {
+                let tenant_used = self
+                    .server
+                    .get_used_quota_tenant(tenant_id)
+                    .await
+                    .caused_by(trc::location!())?
+                    .max(0) as u64;
+                let tenant_available = tenant.quota_disk.saturating_sub(tenant_used);
+
+                available = Some(available.map_or(tenant_available, |available| {
+                    available.min(tenant_available)
+                }));
+            }
+        }
+        // SPDX-SnippetEnd
+
+        Ok(PropFindAccountQuota { used, available })
+    }
+}
+
 impl ExpandedPrincipals {
     pub async fn expand(
         &mut self,
-        server: &Server,
-        access_token: &AccessToken,
+        request: &DavRequest<'_>,
         account_id: u32,
         propfind: &PropFind,
-    ) -> crate::Result<Option<Response>> {
+    ) -> crate::Result<Option<RenderedResponse>> {
         if let Some(response) = self.0.get(&account_id) {
             return Ok(response.clone());
         }
-        let response = server
-            .expand_principal(access_token, account_id, propfind)
-            .await?;
+        let response = request.expand_principal(account_id, propfind).await?;
         self.0.insert(account_id, response.clone());
         Ok(response)
     }
@@ -200,6 +241,6 @@ pub(crate) trait SyncTokenUrn {
 
 impl SyncTokenUrn for GroupwareResources {
     fn sync_token(&self) -> String {
-        Urn::Sync(SyncToken::State(self.highest_change_id)).to_string()
+        SyncToken::State(self.highest_change_id).to_urn()
     }
 }

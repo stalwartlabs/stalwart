@@ -5,8 +5,8 @@
  */
 
 use super::{
-    MetadataAccess, MetadataPatches, MetadataPreload, MetadataUpdate, ObjectMetadata,
-    PreloadedContainers, PreparedMetadata, write::ContainerTarget,
+    MetadataAccess, MetadataCharge, MetadataPatches, MetadataPreload, MetadataUpdate,
+    ObjectMetadata, PreloadedContainers, PreparedMetadata, write::ContainerTarget,
 };
 use common::{
     Server,
@@ -14,6 +14,7 @@ use common::{
     storage::{
         index::RewritePresence,
         metadata::{MetadataLog, MetadataPresence, PrivateMetadataCommit},
+        quota::DiskQuotaBudget,
     },
 };
 use email::message::ingest_metadata::IngestMetadata;
@@ -112,7 +113,23 @@ impl MetadataWriter {
         Ok(())
     }
 
-    pub async fn prepare_for<P: MetadataProperty>(
+    pub async fn prepare<P: MetadataProperty>(
+        &mut self,
+        server: &Server,
+        patches: Option<MetadataPatches>,
+        access: MetadataAccess,
+        target: MetadataTarget,
+    ) -> trc::Result<Result<Option<PreparedMetadata>, SetError<P>>> {
+        let Some(patches) = patches else {
+            return Ok(Ok(None));
+        };
+        Ok(self
+            .prepare_for(server, patches, access, target)
+            .await?
+            .map(Some))
+    }
+
+    async fn prepare_for<P: MetadataProperty>(
         &mut self,
         server: &Server,
         patches: MetadataPatches,
@@ -166,6 +183,54 @@ impl MetadataWriter {
         update.prepare_ingest(server, target).await
     }
 
+    pub fn copy_charge(&self, source_id: u32, access: MetadataAccess) -> MetadataCharge {
+        let shared = self.containers.shared.stored_len(source_id);
+        let private = if access.may_read {
+            self.containers.private.stored_len(source_id)
+        } else {
+            0
+        };
+        if self.is_owner() {
+            MetadataCharge {
+                owner: shared + private,
+                viewer: 0,
+            }
+        } else {
+            MetadataCharge {
+                owner: shared,
+                viewer: private,
+            }
+        }
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.metadata.caller_id() == self.account_id
+    }
+
+    pub async fn prepare_charged<P: MetadataProperty>(
+        &mut self,
+        server: &Server,
+        update: MetadataUpdate,
+    ) -> trc::Result<Result<Option<PreparedMetadata>, SetError<P>>> {
+        if update.is_empty() {
+            return Ok(Ok(None));
+        }
+        let target = ContainerTarget {
+            checks_quota: false,
+            ..self.target(server, MetadataLog::None).await?
+        };
+        Ok(update.prepare(server, target).await?.map(Some))
+    }
+
+    pub async fn viewer_quota(&mut self, server: &Server) -> trc::Result<DiskQuotaBudget> {
+        let viewer = self
+            .target(server, MetadataLog::None)
+            .await?
+            .viewer_account(server)
+            .await?;
+        server.disk_quota_budget(viewer).await
+    }
+
     pub async fn prepare_new<P: MetadataProperty>(
         &mut self,
         server: &Server,
@@ -184,7 +249,7 @@ impl MetadataWriter {
         }
     }
 
-    fn new_update<P: MetadataProperty>(
+    pub fn new_update<P: MetadataProperty>(
         &self,
         metadata: NewMetadata,
         access: MetadataAccess,
@@ -195,7 +260,7 @@ impl MetadataWriter {
         };
         let shared = source_id.and_then(|source_id| self.containers.shared.get(source_id));
         let Some(support) = self.metadata.support() else {
-            return Ok(if self.metadata.is_listed() {
+            return Ok(if self.metadata.is_listed() && access.may_write_shared {
                 MetadataUpdate::copied(shared, None)
             } else {
                 MetadataUpdate::copied_without_jmap(shared)
@@ -206,6 +271,7 @@ impl MetadataWriter {
             .validate(support, access)?;
         match source_id {
             Some(source_id) => validated.apply_to_copy(
+                access,
                 shared,
                 self.containers
                     .private
@@ -247,6 +313,7 @@ impl MetadataWriter {
             viewer: &mut self.viewer,
             collection: self.metadata.collection(),
             log,
+            checks_quota: true,
         })
     }
 
@@ -257,6 +324,37 @@ impl MetadataWriter {
         batch: &mut BatchBuilder,
     ) -> trc::Result<Option<MetadataPresence>> {
         prepared.build(document_id, batch, &mut self.commit)
+    }
+
+    pub fn write_into(
+        &mut self,
+        prepared: Option<PreparedMetadata>,
+        document_id: impl Into<PendingId>,
+        object: &mut impl RewritePresence,
+        batch: &mut BatchBuilder,
+    ) -> trc::Result<()> {
+        if let Some(prepared) = prepared {
+            if let Some(kinds) = prepared.shared_kinds() {
+                object.record_kinds(kinds);
+            }
+            self.write(prepared, document_id, batch)?;
+        }
+        Ok(())
+    }
+
+    pub fn write_beside<T: RewritePresence>(
+        &mut self,
+        prepared: PreparedMetadata,
+        current: &Archive<&T::Archived>,
+        document_id: u32,
+        batch: &mut BatchBuilder,
+    ) -> trc::Result<()> {
+        if let Some(kinds) = prepared.shared_kinds() {
+            T::rewrite_presence(current, kinds, self.account_id, document_id, batch)
+                .caused_by(trc::location!())?;
+        }
+        self.write(prepared, document_id, batch)?;
+        Ok(())
     }
 
     pub async fn write_metadata_only<T: RewritePresence, P: MetadataProperty>(
@@ -280,11 +378,7 @@ impl MetadataWriter {
             Ok(prepared) => prepared,
             Err(err) => return Ok(Err(err)),
         };
-        if let Some(kinds) = prepared.shared_kinds() {
-            T::rewrite_presence(current, kinds, self.account_id, document_id, batch)
-                .caused_by(trc::location!())?;
-        }
-        self.write(prepared, document_id, batch)?;
+        self.write_beside::<T>(prepared, current, document_id, batch)?;
         batch.commit_point();
         Ok(Ok(()))
     }

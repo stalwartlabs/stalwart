@@ -21,7 +21,7 @@ const PROP_REC_LEN: usize = 8;
 const MAX_ONE_BYTE_INT: u32 = 0x7F;
 const INT_COUNT_BASE: u8 = 0x80;
 
-type Truncated = SmallVec<[u32; 4]>;
+type Truncated = SmallVec<u32, 4>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct OabHeader<'x> {

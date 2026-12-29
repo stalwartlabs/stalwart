@@ -100,7 +100,7 @@ impl RopContext<'_, '_> {
             self.invalidate_mailbox();
         }
         let mut resolved = resolved.into_iter();
-        let ids: SmallVec<[PropId; 16]> = names
+        let ids: SmallVec<PropId, 16> = names
             .iter()
             .map(|name| match name {
                 NameLookup::Fixed(id) => *id,
@@ -208,7 +208,7 @@ impl RopContext<'_, '_> {
             self.invalidate_mailbox();
         }
         let names = AccountNamedProps::new(&cache);
-        let keys: SmallVec<[PropKeyRef<'_>; 16]> = request
+        let keys: SmallVec<PropKeyRef<'_>, 16> = request
             .property_ids
             .iter()
             .map(|id| {

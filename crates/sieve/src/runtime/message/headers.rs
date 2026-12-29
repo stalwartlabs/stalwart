@@ -170,7 +170,19 @@ impl<'x> Iterator for NamedPartHeaders<'_, 'x> {
     }
 }
 
+fn sort_and_dedup(headers: &mut SmallVec<HeaderRef<'_>, 8>) {
+    headers.sort_unstable_by_key(HeaderRef::position);
+    headers.dedup_by_key(|header| header.position());
+}
+
 impl<'x> Context<'x> {
+    pub(crate) fn num_headers(&self, part: MessagePart<'x>) -> usize {
+        match self.edits.headers(part.id()) {
+            Some(headers) => headers.len(),
+            None => part.headers().len(),
+        }
+    }
+
     #[inline]
     pub(crate) fn part_headers(&self, part: MessagePart<'x>) -> PartHeaders<'_, 'x> {
         match self.edits.headers(part.id()) {
@@ -205,8 +217,8 @@ impl<'x> Context<'x> {
         &self,
         part: MessagePart<'x>,
         names: &[&HeaderName<'_>],
-    ) -> SmallVec<[HeaderRef<'x>; 8]> {
-        let mut matching: SmallVec<[HeaderRef<'x>; 8]> = SmallVec::new();
+    ) -> SmallVec<HeaderRef<'x>, 8> {
+        let mut matching: SmallVec<HeaderRef<'x>, 8> = SmallVec::new();
         if self.edits.headers(part.id()).is_some() {
             matching.extend(self.part_headers(part).filter(|header| {
                 let name = header.name();
@@ -216,9 +228,11 @@ impl<'x> Context<'x> {
             let headers = part.headers();
             for name in names {
                 matching.extend(headers.all_key(name.key()).map(HeaderRef::Parsed));
+                if matching.len() > headers.len() {
+                    sort_and_dedup(&mut matching);
+                }
             }
-            matching.sort_unstable_by_key(HeaderRef::position);
-            matching.dedup_by_key(|header| header.position());
+            sort_and_dedup(&mut matching);
         }
         matching
     }

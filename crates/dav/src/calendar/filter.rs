@@ -56,7 +56,7 @@ trait CalendarIndexField {
 }
 
 trait EntryFilter: EntryView {
-    fn matches_prop(&self, test: &CalendarPropMatch, default_tz: Tz) -> bool;
+    fn matches_prop(&self, test: &CalendarPropMatch, zone: impl FnOnce() -> Tz) -> bool;
     fn matches_param(&self, filter: &ParamFilter<ICalendarParameterName>) -> bool;
 }
 
@@ -95,14 +95,14 @@ impl CalendarQueryHandler {
                     .peekable();
                 match &filter.test {
                     Presence::IsNotDefined => entries.peek().is_none(),
-                    Presence::IsDefined(test) if entries.peek().is_some() => {
-                        entries.any(|entry| entry.matches_prop(test, self.default_tz))
-                    }
+                    Presence::IsDefined(test) if entries.peek().is_some() => entries.any(|entry| {
+                        entry.matches_prop(test, || event.zone_of_entry(entry, self.default_tz))
+                    }),
                     Presence::IsDefined(test) => {
                         test.param_filters.is_empty()
                             && matches!(&test.value, Some(PropValueMatch::TimeRange(range))
                             if component
-                                .effective_end(&filter.name, self.default_tz)
+                                .effective_end(&filter.name, event, self.default_tz)
                                 .is_some_and(|timestamp| {
                                     range.start <= timestamp && range.end > timestamp
                                 }))
@@ -184,10 +184,10 @@ impl CalendarQueryHandler {
 }
 
 impl<E: EntryView> EntryFilter for E {
-    fn matches_prop(&self, test: &CalendarPropMatch, default_tz: Tz) -> bool {
-        test.value.as_ref().is_none_or(|value| match value {
+    fn matches_prop(&self, test: &CalendarPropMatch, zone: impl FnOnce() -> Tz) -> bool {
+        test.value.as_ref().is_none_or(move |value| match value {
             PropValueMatch::TimeRange(range) => self
-                .date_time_timestamp(default_tz)
+                .date_time_timestamp(zone())
                 .is_some_and(|timestamp| range.start <= timestamp && range.end > timestamp),
             PropValueMatch::Text(text_match) => text_match.is_match_any(self.text_values()),
         }) && test

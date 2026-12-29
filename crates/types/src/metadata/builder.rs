@@ -312,6 +312,19 @@ impl EncodedMetadata {
         })
     }
 
+    pub fn from_view_without_jmap(view: &MetadataView<'_>) -> Option<Self> {
+        let kinds = view.kinds();
+        if !kinds.intersects(MetadataKinds::JMAP) {
+            return Self::from_view(view);
+        }
+        if kinds.without(MetadataKinds::JMAP).is_empty() {
+            return None;
+        }
+        let mut builder = MetadataBuilder::from_view(view);
+        builder.clear_jmap();
+        builder.encode()
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }

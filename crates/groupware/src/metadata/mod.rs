@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+pub mod containers;
+
 use crate::{
     METADATA_KINDS,
     calendar::{ArchivedCalendarEvent, Calendar, CalendarEvent},
     contact::{AddressBook, ArchivedContactCard, ContactCard},
-    file::{ArchivedFileNode, FileNode},
+    file::{ArchivedFileNode, FileNode, storage::ModifiedTime},
 };
 use common::storage::{
     dav::FilePresence,
@@ -37,6 +39,10 @@ impl PresenceFlags for AddressBook {
 }
 
 impl RewritePresence for CalendarEvent {
+    fn record_kinds(&mut self, kinds: MetadataKinds) {
+        self.set_metadata_kinds(kinds);
+    }
+
     fn rewrite_presence(
         current: &Archive<&ArchivedCalendarEvent>,
         kinds: MetadataKinds,
@@ -63,6 +69,10 @@ impl RewritePresence for CalendarEvent {
 }
 
 impl RewritePresence for ContactCard {
+    fn record_kinds(&mut self, kinds: MetadataKinds) {
+        self.set_metadata_kinds(kinds);
+    }
+
     fn rewrite_presence(
         current: &Archive<&ArchivedContactCard>,
         kinds: MetadataKinds,
@@ -89,23 +99,21 @@ impl RewritePresence for ContactCard {
 }
 
 impl FileNode {
-    pub fn rewrite_presence(
+    pub fn stamp_metadata(&mut self, presence: FilePresence) {
+        self.set_presence(presence);
+        self.stamp_update(ModifiedTime::Keep);
+    }
+
+    pub fn write_stamped_metadata(
+        self,
         current: &Archive<&ArchivedFileNode>,
-        presence: FilePresence,
         account_id: u32,
         document_id: u32,
         batch: &mut BatchBuilder,
     ) -> trc::Result<()> {
-        if current.inner.presence() == presence {
-            return Ok(());
-        }
-        let mut node = current
-            .deserialize::<FileNode>()
-            .caused_by(trc::location!())?;
-        node.set_presence(presence);
         rewrite_archive(
             current,
-            node,
+            self,
             Collection::FileNode,
             account_id,
             document_id,

@@ -1140,7 +1140,9 @@ impl Zone {
 }
 
 impl Field for () {
-    fn read(_: &mut crate::bytecode::cursor::Cursor<'_>) -> crate::bytecode::Decoded<Self> {
+    fn read<V: crate::bytecode::cursor::Visitor>(
+        _: &mut crate::bytecode::cursor::Cursor<'_, V>,
+    ) -> crate::bytecode::Decoded<Self> {
         Ok(())
     }
 

@@ -24,11 +24,10 @@ use crate::{
     store::{FolderKind, FolderRef},
 };
 use exchange_proto::{
-    common::UtcSeconds,
     convert::{model::PropBag, vcard::ContactPhoto},
     ews::{
         contact::{ContactFieldSet, ContactProps},
-        types::{item::Item, shape::ItemShape, value::DateTime},
+        types::{item::Item, shape::ItemShape},
     },
 };
 use find::ContactProp;
@@ -101,12 +100,14 @@ impl GroupwareFields for ContactFieldSet {
         if self.has(ContactFieldSet::ATTACHMENTS) {
             fields.attachments = contacts.photo_attachments(loaded);
         }
+        if self.has(ContactFieldSet::SIZE) {
+            fields.size = contacts.stored_size(loaded);
+        }
+        if self.has(ContactFieldSet::CREATED) {
+            fields.date_time_created = contacts.created_time(loaded);
+        }
         if self.has(ContactFieldSet::LAST_MODIFIED) && fields.last_modified_time.is_none() {
-            fields.last_modified_time = contacts
-                .resources
-                .item_by_id(loaded.item.document_id)
-                .and_then(|resource| resource.modified_at())
-                .map(|modified| DateTime::utc(UtcSeconds(modified)));
+            fields.last_modified_time = contacts.modified_time(loaded);
         }
         item
     }

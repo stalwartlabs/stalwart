@@ -21,7 +21,7 @@ use crate::{
             message::{
                 CategorySource, ContentScope, MAX_EMBED_DEPTH, MessageParent, derived_attach_size,
                 fai::{fai_props, holds_normal_fai_rows},
-                load::LoadDepth,
+                load::{LoadDepth, VersionedMessage},
                 message_bag, numbered_attachments, push_message_ids, push_scoped_content,
             },
             props::{PropBag, PropOut},
@@ -607,7 +607,9 @@ impl RopContext<'_, '_> {
                     .load_versioned(mailbox_id, stored, LoadDepth::Full)
                     .await
                 {
-                    Ok((content, change)) => {
+                    Ok(VersionedMessage {
+                        content, change, ..
+                    }) => {
                         let cn = space.cn(change.max(1));
                         if cn.is_some_and(|cn| entry.echoes(uploaded, guids.replica, cn)) {
                             return Ok(());
@@ -665,7 +667,7 @@ impl RopContext<'_, '_> {
                 bag: &bag,
                 content: &content,
                 entry: &entry,
-                mid: id.to_client_message().to_eid(),
+                mid: entry.id(),
                 source,
                 cn,
                 versions: &Versions::of(client.as_ref(), cn, guids.replica),

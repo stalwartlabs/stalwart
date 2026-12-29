@@ -41,7 +41,7 @@ pub struct ResolvedKey {
 #[derive(Debug, Default)]
 pub struct KeyEntry {
     pub key: Option<Arc<ResolvedKey>>,
-    pub fingerprints: SmallVec<[Box<str>; 2]>,
+    pub fingerprints: SmallVec<Box<str>, 2>,
     pub last_seen: u64,
 }
 

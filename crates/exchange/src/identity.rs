@@ -13,7 +13,7 @@ use exchange_proto::{
         essdn::{DnKind, LegacyDn, OrgDn, ParsedDn, organization_rdn, parse_dn},
     },
 };
-use groupware::calendar::working_hours::{WorkingHoursHandler, resolve_tz};
+use groupware::calendar::working_hours::{ResolveTz, WorkingHoursHandler};
 use store::blake3;
 
 pub const ORG_DN: &str = "Stalwart";
@@ -151,7 +151,10 @@ pub(crate) async fn primary_address(
 }
 
 pub(crate) async fn account_zone(server: &Server, account_id: u32) -> trc::Result<Tz> {
-    server.account_time_zone(account_id).await.map(resolve_tz)
+    server
+        .account_time_zone(account_id)
+        .await
+        .map(ResolveTz::resolve_tz)
 }
 
 #[cfg(all(test, stalwart_tests))]

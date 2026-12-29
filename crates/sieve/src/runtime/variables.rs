@@ -8,6 +8,7 @@ use super::{RuntimeError, Variable, handler::Action};
 use crate::{
     Context, Envelope, Sieve,
     bytecode::rec::{Rec, tag},
+    compiler::grammar::MatchType,
 };
 use std::borrow::Cow;
 
@@ -101,9 +102,22 @@ impl<'x> Context<'x> {
         })
     }
 
-    pub(crate) fn set_match_variables(&mut self, set_vars: Vec<(usize, String)>) {
+    pub(crate) fn set_match_variables(
+        &mut self,
+        match_type: &MatchType,
+        is_match: bool,
+        captured_values: Vec<(usize, String)>,
+    ) {
+        let (MatchType::Matches(positions) | MatchType::Regex(positions)) = match_type else {
+            return;
+        };
+        if !is_match || *positions == 0 {
+            return;
+        }
         let base = self.match_base();
-        for (var_num, value) in set_vars {
+        let mut unset = *positions;
+        for (var_num, value) in captured_values {
+            unset &= !(1 << var_num);
             let value = self.alloc_str(&value);
             if let Some(var) = self.vars_match.get_mut(base + var_num) {
                 *var = Variable::borrowed(value);
@@ -111,6 +125,7 @@ impl<'x> Context<'x> {
                 debug_assert!(false, "Invalid match variable {var_num}");
             }
         }
+        self.clear_match_variables(unset);
     }
 
     pub(crate) fn clear_match_variables(&mut self, mut positions: u64) {

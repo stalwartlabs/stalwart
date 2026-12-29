@@ -9,19 +9,34 @@ use super::{
     rec::{Range, Rec, Str},
 };
 
-pub(crate) struct Cursor<'a> {
-    code: &'a [u8],
-    pub pos: usize,
-    trace: Option<Trace>,
+pub(crate) trait Visitor {
+    fn rec(&mut self, _: Rec) -> Decoded<()> {
+        Ok(())
+    }
+
+    fn range(&mut self, _: Range) -> Decoded<()> {
+        Ok(())
+    }
+
+    fn str(&mut self, _: Str) -> Decoded<()> {
+        Ok(())
+    }
+
+    fn mask(&mut self, _: u64) -> Decoded<()> {
+        Ok(())
+    }
+
+    fn jump(&mut self, _: u32) -> Decoded<()> {
+        Ok(())
+    }
 }
 
-#[derive(Default)]
-pub(crate) struct Trace {
-    pub ranges: Vec<Range>,
-    pub strs: Vec<Str>,
-    pub recs: Vec<Rec>,
-    pub jumps: Vec<u32>,
-    pub masks: Vec<u64>,
+impl Visitor for () {}
+
+pub(crate) struct Cursor<'a, V = ()> {
+    code: &'a [u8],
+    pub pos: usize,
+    pub visitor: V,
 }
 
 impl<'a> Cursor<'a> {
@@ -29,20 +44,18 @@ impl<'a> Cursor<'a> {
         Cursor {
             code,
             pos,
-            trace: None,
+            visitor: (),
         }
     }
+}
 
-    pub(crate) fn tracing(code: &'a [u8]) -> Self {
+impl<'a, V: Visitor> Cursor<'a, V> {
+    pub(crate) fn visiting(code: &'a [u8], visitor: V) -> Self {
         Cursor {
             code,
             pos: 0,
-            trace: Some(Trace::default()),
+            visitor,
         }
-    }
-
-    pub(crate) fn trace_mut(&mut self) -> &mut Trace {
-        self.trace.get_or_insert_with(Trace::default)
     }
 
     #[inline(always)]
@@ -99,9 +112,7 @@ impl<'a> Cursor<'a> {
     #[inline(always)]
     pub(crate) fn rec(&mut self) -> Decoded<Rec> {
         let rec = Rec::decode(self.take::<REC_LEN>()?);
-        if let Some(trace) = &mut self.trace {
-            trace.recs.push(rec);
-        }
+        self.visitor.rec(rec)?;
         Ok(rec)
     }
 
@@ -111,9 +122,7 @@ impl<'a> Cursor<'a> {
             start: self.u32()?,
             len: self.u32()?,
         };
-        if let Some(trace) = &mut self.trace {
-            trace.ranges.push(range);
-        }
+        self.visitor.range(range)?;
         Ok(range)
     }
 
@@ -123,27 +132,21 @@ impl<'a> Cursor<'a> {
             off: self.u32()?,
             len: self.u32()?,
         };
-        if let Some(trace) = &mut self.trace {
-            trace.strs.push(s);
-        }
+        self.visitor.str(s)?;
         Ok(s)
     }
 
     #[inline(always)]
     pub(crate) fn mask(&mut self) -> Decoded<u64> {
         let mask = self.u64()?;
-        if let Some(trace) = &mut self.trace {
-            trace.masks.push(mask);
-        }
+        self.visitor.mask(mask)?;
         Ok(mask)
     }
 
     #[inline(always)]
     pub(crate) fn jump(&mut self) -> Decoded<u32> {
         let target = self.u32()?;
-        if let Some(trace) = &mut self.trace {
-            trace.jumps.push(target);
-        }
+        self.visitor.jump(target)?;
         Ok(target)
     }
 

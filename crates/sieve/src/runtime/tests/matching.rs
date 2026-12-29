@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::glob::CompiledGlob;
+use super::{
+    comparator::{Comparable, ConstantKey},
+    glob::CompiledGlob,
+};
 use crate::{
     Context, RegexDialect, Sieve,
     bytecode::{
@@ -12,10 +15,15 @@ use crate::{
         rec::{Range, tag},
     },
     compiler::grammar::{Comparator, MatchType, RelationalMatch},
-    regex::CompiledRegex,
+    regex::{CompiledRegex, GroupTable, RegexCost, ScriptRegex},
     runtime::{RuntimeError, Variable, eval::ValueRef},
 };
 use smallvec::SmallVec;
+use std::{
+    cell::OnceCell,
+    panic::{AssertUnwindSafe, catch_unwind},
+    thread,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pattern {
@@ -28,9 +36,72 @@ pub(crate) enum Pattern {
 pub(crate) struct Key<'x> {
     pub value: Variable<'x>,
     pub pattern: Pattern,
+    glob: OnceCell<Box<CompiledGlob>>,
 }
 
-pub(crate) type Keys<'x> = SmallVec<[Key<'x>; 4]>;
+impl<'x> Key<'x> {
+    pub(crate) fn new(value: Variable<'x>, pattern: Pattern) -> Self {
+        Key {
+            value,
+            pattern,
+            glob: OnceCell::new(),
+        }
+    }
+
+    fn glob(&self, to_lower: bool) -> &CompiledGlob {
+        self.glob.get_or_init(|| {
+            Box::new(CompiledGlob::compile(
+                self.value.to_string().as_ref(),
+                to_lower,
+            ))
+        })
+    }
+}
+
+pub(crate) type Keys<'x> = SmallVec<Key<'x>, 4>;
+
+pub(crate) enum KeyList<'x> {
+    Constant(SmallVec<ConstantKey<'x>, 4>),
+    Evaluated(Keys<'x>),
+}
+
+impl<'x> KeyList<'x> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            KeyList::Constant(keys) => keys.len(),
+            KeyList::Evaluated(keys) => keys.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn any_compares(
+        &self,
+        comparator: &Comparator,
+        match_type: &MatchType,
+        value: &str,
+    ) -> bool {
+        match self {
+            KeyList::Constant(keys) => keys
+                .iter()
+                .any(|key| match_type.compares(comparator, value, key)),
+            KeyList::Evaluated(keys) => keys
+                .iter()
+                .any(|key| match_type.compares(comparator, value, &key.value)),
+        }
+    }
+}
+
+impl MatchType {
+    #[inline(always)]
+    fn compares(&self, comparator: &Comparator, value: &str, key: &impl Comparable) -> bool {
+        match self {
+            MatchType::Is => comparator.is(&value, key),
+            MatchType::Contains => comparator.contains(value, key.to_str().as_ref()),
+            MatchType::Value(relation) => comparator.relational(relation, &value, key),
+            _ => false,
+        }
+    }
+}
 
 impl Match {
     #[inline(always)]
@@ -81,8 +152,24 @@ impl Match {
 }
 
 const DYNAMIC_REGEX_CACHE: usize = 32;
+const MAX_TABLES_PER_REGEX: usize = 9;
 
 impl<'x> Context<'x> {
+    pub(crate) fn key_list(
+        &self,
+        script: &'x Sieve<'x>,
+        range: Range,
+    ) -> Result<KeyList<'x>, RuntimeError> {
+        let mut keys = SmallVec::with_capacity(range.len as usize);
+        for rec in script.recs(range)? {
+            if rec.tag != tag::TEXT {
+                return self.eval_keys(script, range).map(KeyList::Evaluated);
+            }
+            keys.push(ConstantKey(script.str(rec.str())?));
+        }
+        Ok(KeyList::Constant(keys))
+    }
+
     pub(crate) fn eval_keys(
         &self,
         script: &'x Sieve<'x>,
@@ -97,17 +184,13 @@ impl<'x> Context<'x> {
                 tag::REGEX => Pattern::Regex(rec.c),
                 _ => {
                     let value = ValueRef::decode(script, rec, &mut iter)?;
-                    result.push(Key {
-                        value: self.eval_value_ref(script, value)?,
-                        pattern: Pattern::Dynamic,
-                    });
+                    let value = self.eval_value_ref(script, value)?;
+                    result.push(Key::new(value, Pattern::Dynamic));
                     continue;
                 }
             };
-            result.push(Key {
-                value: Variable::borrowed(script.str(rec.str())?),
-                pattern,
-            });
+            let value = Variable::borrowed(script.str(rec.str())?);
+            result.push(Key::new(value, pattern));
         }
         Ok(result)
     }
@@ -122,9 +205,6 @@ impl<'x> Context<'x> {
         captured_values: &mut Vec<(usize, String)>,
     ) -> Result<bool, RuntimeError> {
         Ok(match match_type {
-            MatchType::Is => comparator.is(&value, &key.value),
-            MatchType::Contains => comparator.contains(value, key.value.to_string().as_ref()),
-            MatchType::Value(relation) => comparator.relational(relation, &value, &key.value),
             MatchType::Matches(capture_positions) => self.glob_matches(
                 script,
                 comparator.is_casemap(),
@@ -136,7 +216,7 @@ impl<'x> Context<'x> {
             MatchType::Regex(capture_positions) => {
                 self.regex_matches(script, key, value, *capture_positions, captured_values)?
             }
-            MatchType::Count(_) | MatchType::List => false,
+            _ => match_type.compares(comparator, value, &key.value),
         })
     }
 
@@ -158,11 +238,11 @@ impl<'x> Context<'x> {
                 glob.capture(value, capture_positions, captured_values, &mut meter)
             }
         } else {
-            let compiled = CompiledGlob::compile(key.value.to_string().as_ref(), to_lower);
+            let glob = key.glob(to_lower);
             if capture_positions == 0 {
-                compiled.matches(value, &mut meter)
+                glob.matches(value, &mut meter)
             } else {
-                compiled.capture(value, capture_positions, captured_values, &mut meter)
+                glob.capture(value, capture_positions, captured_values, &mut meter)
             }
         };
         self.settle_scan(meter)?;
@@ -179,30 +259,45 @@ impl<'x> Context<'x> {
     ) -> Result<bool, RuntimeError> {
         if let Pattern::Regex(slot) = key.pattern {
             let pattern = key.value.to_string();
-            let (compiled, built) = script.regex(slot, pattern.as_ref());
-            self.eval_metered(compiled, built, value, capture_positions, captured_values)
+            let Some((regex, is_new)) = script.regex(slot, pattern.as_ref()) else {
+                return Ok(false);
+            };
+            self.eval_metered(
+                regex,
+                is_new,
+                pattern.as_ref(),
+                value,
+                capture_positions,
+                captured_values,
+            )
         } else {
             let pattern = key.value.clone().into_string();
             let mut cache = self.dynamic_regexes.borrow_mut();
-            if let Some(compiled) = cache.get(pattern.as_ref()) {
+            if let Some(regex) = cache.get(pattern.as_ref()) {
                 return self.eval_metered(
-                    compiled.as_ref(),
+                    regex,
                     false,
+                    pattern.as_ref(),
                     value,
                     capture_positions,
                     captured_values,
                 );
             }
-            let compiled = CompiledRegex::build(&pattern, RegexDialect::Extended).ok();
+            let regex = ScriptRegex::from_variable(&pattern, self.runtime.regex_dialect);
             let matched = self.eval_metered(
-                compiled.as_ref(),
+                &regex,
                 true,
+                pattern.as_ref(),
                 value,
                 capture_positions,
                 captured_values,
             );
             if cache.len() < DYNAMIC_REGEX_CACHE {
-                cache.insert(self.intern_cow(pattern), compiled);
+                cache.insert(self.intern_cow(pattern), regex);
+            } else if let Some(table) = regex.group_table() {
+                self.paid_group_tables
+                    .borrow_mut()
+                    .retain(|(paid, _)| *paid != table.address());
             }
             matched
         }
@@ -210,44 +305,107 @@ impl<'x> Context<'x> {
 
     fn eval_metered(
         &self,
-        compiled: Option<&CompiledRegex>,
-        built: bool,
+        regex: &ScriptRegex,
+        is_new: bool,
+        pattern: &str,
         value: &str,
         capture_positions: u64,
         captured_values: &mut Vec<(usize, String)>,
     ) -> Result<bool, RuntimeError> {
-        let Some(compiled) = compiled else {
+        if regex.failed_to_build() {
+            if is_new || regex.cost.exceeds_budget() {
+                let mut meter = self.scan_meter(1);
+                meter.charge_compile(regex.cost.build_weight());
+                self.settle_scan(meter)?;
+            }
+            return Ok(false);
+        }
+        if !self.charge_regex(&regex.cost, is_new, value)? {
+            return Ok(false);
+        }
+        let Some(compiled) = regex.compiled_for(pattern, self.runtime.regex_dialect, value) else {
             return Ok(false);
         };
-        let mut meter = self.scan_meter(compiled.cost.match_weight());
-        if built {
-            meter.charge_compile(compiled.cost.compile);
+        let units = compiled
+            .backtracking_units(value)
+            .saturating_add(compiled.group_units(value, capture_positions != 0));
+        if units > 0 {
+            self.charge_scan(1, units)?;
         }
-        let allowed = self.runtime.regex_dialect == RegexDialect::Extended
-            || !compiled.cost.is_backtracking();
+        if let Some(table) = compiled.table_for(value) {
+            self.charge_group_table(table)?;
+        }
+        Ok(if regex.cost.is_backtracking() {
+            eval_backtracking_regex(compiled, value, capture_positions, captured_values)
+        } else {
+            eval_regex(compiled, value, capture_positions, captured_values)
+        })
+    }
+
+    fn charge_group_table(&self, table: &GroupTable) -> Result<(), RuntimeError> {
+        let mut paid = self.paid_group_tables.borrow_mut();
+        let current = (table.address(), thread::current().id());
+        let num_paid = paid
+            .iter()
+            .filter(|(address, _)| *address == current.0)
+            .count();
+        if num_paid < MAX_TABLES_PER_REGEX && !paid.contains(&current) {
+            self.charge_scan(1, table.units())?;
+            paid.push(current);
+        }
+        Ok(())
+    }
+
+    fn charge_regex(
+        &self,
+        cost: &RegexCost,
+        is_new: bool,
+        value: &str,
+    ) -> Result<bool, RuntimeError> {
+        let mut meter = self.scan_meter(cost.match_weight());
+        if is_new {
+            meter.charge_compile(cost.build_weight());
+        }
+        let allowed =
+            self.runtime.regex_dialect == RegexDialect::Extended || !cost.is_backtracking();
         if allowed {
             meter.charge(value.len());
         }
         self.settle_scan(meter)?;
-        Ok(allowed && eval_regex(&compiled.regex, value, capture_positions, captured_values))
+        Ok(allowed)
     }
 }
 
+fn eval_backtracking_regex(
+    regex: &CompiledRegex,
+    value: &str,
+    capture_positions: u64,
+    captured_values: &mut Vec<(usize, String)>,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        eval_regex(regex, value, capture_positions, captured_values)
+    }))
+    .unwrap_or_else(|_| {
+        captured_values.clear();
+        false
+    })
+}
+
 fn eval_regex(
-    regex: &fancy_regex::Regex,
+    compiled: &CompiledRegex,
     value: &str,
     mut capture_positions: u64,
     captured_values: &mut Vec<(usize, String)>,
 ) -> bool {
     if capture_positions == 0 {
-        regex.is_match(value).unwrap_or_default()
-    } else if let Ok(Some(captures)) = regex.captures(value) {
+        compiled.regex.is_match(value).unwrap_or_default()
+    } else if let Ok(Some(captures)) = compiled.regex.captures(value) {
         captured_values.clear();
         while capture_positions != 0 {
             let index = 63 - capture_positions.leading_zeros();
             capture_positions ^= 1 << index;
-            if let Some(match_var) = captures.get(index as usize) {
-                captured_values.push((index as usize, match_var.as_str().to_string()));
+            if let Some(group) = compiled.group(&captures, value, index as usize) {
+                captured_values.push((index as usize, group.to_string()));
             }
         }
         true

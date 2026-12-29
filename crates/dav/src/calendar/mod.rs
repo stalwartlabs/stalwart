@@ -14,43 +14,30 @@ pub mod mkcol;
 pub mod proppatch;
 pub mod query;
 pub mod scheduling;
+mod transfer;
 pub mod update;
 pub mod view;
 
+use self::update::too_many_attendees;
 use crate::{
     DavError, DavErrorCondition,
-    common::{ContainerOperation, MergedOverrides},
+    common::{ContainerOperation, EventContent, MergedOverrides},
 };
-use calcard::icalendar::{
-    ArchivedICalendar, ArchivedICalendarComponentType, ICalendar, ICalendarComponent,
-    ICalendarComponentType,
-};
-use common::{ArchivedDavName, GroupwareResources, Server, auth::AccessToken};
+use calcard::icalendar::{ICalendar, ICalendarComponent, ICalendarComponentType};
+use common::GroupwareResources;
 use dav_proto::schema::{
     property::{CalDavProperty, CalendarData, DavProperty, WebDavProperty},
     response::CalCondition,
 };
 use groupware::calendar::{
-    Alarm, ArchivedCalendarEvent, ArchivedCalendarEventContent, CalendarEventContent,
-    EVENT_HAS_ALARMS, EVENT_HIDE_ATTENDEES, SupportedComponent,
+    Alarm, CalendarEventData,
     alarm::ExpandAlarm,
-    alerts::{DefaultAlertsResolver, DefaultAlertsView, ICalendarDefaultAlerts},
-    attendee_view::{AttendeeViewResolver, AttendeeViewTarget},
     compare::RecurrenceComponents,
-    privacy::{EventPrivacy, EventViewer},
-    user::{ICalendarUserData, UserDataError, UserDataView},
-    write::{
-        EventWriteError, SchedulingPrecondition, SupportedComponents, assert_privacy_access,
-        assert_unique_uid,
-    },
+    event::writer::{EventWriteError, SchedulingPrecondition},
+    privacy::{CachedEventPrivacy, EventPrivacy, EventViewer},
+    user::UserDataError,
 };
 use hyper::StatusCode;
-use store::{
-    ValueKey,
-    write::{Archive, ArchiveBytes, serialize::rkyv_deserialize},
-};
-use trc::AddContext;
-use types::{collection::Collection, field::CalendarEventField};
 
 pub(crate) static CALENDAR_CONTAINER_PROPS: [DavProperty; 33] = [
     DavProperty::WebDav(WebDavProperty::CreationDate),
@@ -116,16 +103,6 @@ pub(crate) static CALENDAR_ITEM_PROPS: [DavProperty; 20] = [
     })),
 ];
 
-pub(crate) fn assert_is_unique_uid(
-    resources: &GroupwareResources,
-    access_token: &AccessToken,
-    account_id: u32,
-    calendar_id: u32,
-    uid: Option<&str>,
-) -> crate::Result<()> {
-    assert_unique_uid(resources, access_token, account_id, calendar_id, uid).map_err(Into::into)
-}
-
 impl ContainerOperation {
     pub(crate) fn event_ids(
         self,
@@ -135,186 +112,28 @@ impl ContainerOperation {
     ) -> crate::Result<Vec<u32>> {
         let mut document_ids = Vec::new();
         for resource in resources.subtree(path).filter(|r| !r.is_container()) {
-            match EventPrivacy::from_flags(resource.resource.event_flags().unwrap_or_default()) {
+            match resource.resource.event_privacy() {
                 _ if viewer.is_owner() => document_ids.push(resource.document_id()),
-                EventPrivacy::Public => document_ids.push(resource.document_id()),
-                EventPrivacy::Secret if self == ContainerOperation::Copy => {}
-                EventPrivacy::Private | EventPrivacy::Secret => {
-                    return Err(DavError::Code(StatusCode::FORBIDDEN));
-                }
+                Some(EventPrivacy::Public) => document_ids.push(resource.document_id()),
+                Some(EventPrivacy::Secret) | None if self == ContainerOperation::Copy => {}
+                _ => return Err(DavError::Code(StatusCode::FORBIDDEN)),
             }
         }
         Ok(document_ids)
     }
 }
 
-trait CalendarObjectComponent {
-    fn object_component(&self) -> SupportedComponent;
-}
-
-impl CalendarObjectComponent for ArchivedICalendar {
-    fn object_component(&self) -> SupportedComponent {
-        self.components
-            .iter()
-            .find_map(|component| match component.component_type {
-                ArchivedICalendarComponentType::VEvent => Some(SupportedComponent::VEvent),
-                ArchivedICalendarComponentType::VTodo => Some(SupportedComponent::VTodo),
-                ArchivedICalendarComponentType::VJournal => Some(SupportedComponent::VJournal),
-                ArchivedICalendarComponentType::VFreebusy => Some(SupportedComponent::VFreebusy),
-                ArchivedICalendarComponentType::VAvailability => {
-                    Some(SupportedComponent::VAvailability)
-                }
-                _ => None,
-            })
-            .unwrap_or(SupportedComponent::Other)
-    }
-}
-
-pub(crate) trait CalendarComponentSupport: Sync + Send {
-    fn assert_stored_event_supported(
-        &self,
-        event_account_id: u32,
-        event_document_id: u32,
-        account_id: u32,
-        calendar_id: u32,
-    ) -> impl Future<Output = crate::Result<Option<Archive<ArchiveBytes>>>> + Send;
-}
-
-impl CalendarComponentSupport for Server {
-    async fn assert_stored_event_supported(
-        &self,
-        event_account_id: u32,
-        event_document_id: u32,
-        account_id: u32,
-        calendar_id: u32,
-    ) -> crate::Result<Option<Archive<ArchiveBytes>>> {
-        let supported_components =
-            SupportedComponents::fetch(self, account_id, calendar_id).await?;
-        if !supported_components.is_restricted() {
-            return Ok(None);
+impl EventContent<'_> {
+    pub(crate) fn attach_view(&mut self, mut view: CalendarEventData, needs_alarms: bool) {
+        let merged_overrides = view.event.blank_unreachable_components();
+        if needs_alarms {
+            view.alarms = view.event.served_alarms();
         }
-
-        let content = self
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::property(
-                event_account_id,
-                Collection::CalendarEvent,
-                event_document_id,
-                CalendarEventField::Content,
-            ))
-            .await
-            .caused_by(trc::location!())?
-            .ok_or(DavError::Code(StatusCode::NOT_FOUND))?;
-        supported_components.assert_supports(
-            content
-                .unarchive::<CalendarEventContent>()
-                .caused_by(trc::location!())?
-                .data
-                .event
-                .object_component(),
-        )?;
-        Ok(Some(content))
-    }
-}
-
-pub(crate) fn assert_event_privacy_access(
-    flags: Option<u16>,
-    viewer: EventViewer,
-) -> crate::Result<()> {
-    assert_privacy_access(flags, viewer).map_err(Into::into)
-}
-
-pub(crate) trait CalendarEventView: Sync + Send {
-    fn calendar_event_view(
-        &self,
-        access_token: &AccessToken,
-        account_id: u32,
-        event: &ArchivedCalendarEvent,
-        content: &ArchivedCalendarEventContent,
-        default_alerts: &mut DefaultAlertsResolver,
-        attendees: &mut AttendeeViewResolver,
-    ) -> impl Future<Output = crate::Result<Option<(CalendarEventContent, MergedOverrides)>>> + Send;
-}
-
-impl CalendarEventView for Server {
-    async fn calendar_event_view(
-        &self,
-        access_token: &AccessToken,
-        account_id: u32,
-        event: &ArchivedCalendarEvent,
-        content: &ArchivedCalendarEventContent,
-        default_alerts: &mut DefaultAlertsResolver,
-        attendees: &mut AttendeeViewResolver,
-    ) -> crate::Result<Option<(CalendarEventContent, MergedOverrides)>> {
-        let flags = event.flags.to_native();
-        let is_owner = access_token.is_member(account_id);
-        let personal_id = access_token.personal_id(account_id, Collection::Calendar);
-        let is_private_view = !is_owner && EventPrivacy::from_flags(flags) != EventPrivacy::Public;
-        let may_hide_attendees = !is_owner && flags & EVENT_HIDE_ATTENDEES != 0;
-        let preferences = content.preferences(personal_id);
-        let use_default_alerts = preferences.is_some_and(|p| p.use_default_alerts());
-        if !is_private_view
-            && !use_default_alerts
-            && !may_hide_attendees
-            && (is_owner
-                || (flags & EVENT_HAS_ALARMS == 0
-                    && preferences.is_none()
-                    && !content
-                        .data
-                        .event
-                        .components
-                        .iter()
-                        .any(|component| component.component_type.is_alarm())))
-        {
-            return Ok(None);
-        }
-
-        if is_private_view {
-            let mut view = rkyv_deserialize::<_, CalendarEventContent>(content)
-                .map(CalendarEventContent::into_private_view)
-                .caused_by(trc::location!())?;
-            let merged_overrides = view.data.event.blank_unreachable_components();
-            return Ok(Some((view, merged_overrides)));
-        }
-
-        let calendar_ids = || event.names.iter().map(ArchivedDavName::parent_id);
-        let resolved_default_alerts = default_alerts
-            .resolve_for_ical_view(self, account_id, personal_id, content, calendar_ids())
-            .await
-            .caused_by(trc::location!())?;
-        let mut view =
-            rkyv_deserialize::<_, CalendarEventContent>(content).caused_by(trc::location!())?;
-        if may_hide_attendees {
-            attendees
-                .apply(
-                    self,
-                    access_token,
-                    AttendeeViewTarget {
-                        resources: None,
-                        account_id,
-                        flags,
-                        calendar_ids: calendar_ids(),
-                    },
-                    &mut view.data.event,
-                )
-                .await
-                .caused_by(trc::location!())?;
-        }
-        if !is_owner {
-            let preferences = view
-                .preferences
-                .iter()
-                .find(|p| p.account_id == personal_id);
-            view.data
-                .event
-                .apply_user_data(preferences, UserDataView::AlertsOnly);
-        }
-        view.data
-            .event
-            .apply_default_alerts(&resolved_default_alerts, DefaultAlertsView::ICalendar);
-        let merged_overrides = view.data.event.blank_unreachable_components();
-        view.data.alarms = view.data.event.served_alarms();
-        Ok(Some((view, merged_overrides)))
+        *self = EventContent::View {
+            stored: self.stored(),
+            view,
+            merged_overrides,
+        };
     }
 }
 
@@ -379,22 +198,24 @@ impl ServedAlarms for ICalendar {
     }
 }
 
-pub(crate) fn user_data_error(err: UserDataError) -> DavError {
-    DavError::Condition(
-        DavErrorCondition::new(
-            StatusCode::PRECONDITION_FAILED,
-            CalCondition::ValidCalendarData,
+impl From<UserDataError> for DavError {
+    fn from(err: UserDataError) -> Self {
+        DavError::Condition(
+            DavErrorCondition::new(
+                StatusCode::PRECONDITION_FAILED,
+                CalCondition::ValidCalendarData,
+            )
+            .with_details(match err {
+                UserDataError::TooManyKeywords => "Too many categories",
+                UserDataError::KeywordTooLong => "Category too long",
+                UserDataError::TooManyAlerts => "Too many alarms",
+                UserDataError::TooManyInstances => {
+                    "Too many recurrence instances with personal properties"
+                }
+                UserDataError::InvalidColor => "Invalid color",
+            }),
         )
-        .with_details(match err {
-            UserDataError::TooManyKeywords => "Too many categories",
-            UserDataError::KeywordTooLong => "Category too long",
-            UserDataError::TooManyAlerts => "Too many alarms",
-            UserDataError::TooManyInstances => {
-                "Too many recurrence instances with personal properties"
-            }
-            UserDataError::InvalidColor => "Invalid color",
-        }),
-    )
+    }
 }
 
 impl From<EventWriteError> for DavError {
@@ -402,6 +223,7 @@ impl From<EventWriteError> for DavError {
         match err {
             EventWriteError::NotFound => DavError::Code(StatusCode::NOT_FOUND),
             EventWriteError::Forbidden
+            | EventWriteError::Refused(_)
             | EventWriteError::UidChanged(None)
             | EventWriteError::UidConflict { href: None, .. } => {
                 DavError::Code(StatusCode::FORBIDDEN)
@@ -416,20 +238,16 @@ impl From<EventWriteError> for DavError {
             EventWriteError::UidChanged(Some(path))
             | EventWriteError::UidConflict {
                 href: Some(path), ..
-            } => DavError::Condition(DavErrorCondition::new(
-                StatusCode::FORBIDDEN,
-                CalCondition::NoUidConflict(path.into()),
-            )),
-            EventWriteError::UnsupportedComponent => DavError::Condition(DavErrorCondition::new(
-                StatusCode::FORBIDDEN,
-                CalCondition::SupportedCalendarComponent,
-            )),
+            } => DavError::forbidden(CalCondition::NoUidConflict(path.into())),
+            EventWriteError::UnsupportedComponent => {
+                DavError::forbidden(CalCondition::SupportedCalendarComponent)
+            }
             EventWriteError::ScheduleTagMismatch => DavError::Code(StatusCode::PRECONDITION_FAILED),
-            EventWriteError::UserData(err) => user_data_error(err),
-            EventWriteError::TooManyRecipients => DavError::Condition(DavErrorCondition::new(
-                StatusCode::FORBIDDEN,
-                CalCondition::MaxAttendeesPerInstance,
-            )),
+            EventWriteError::UserData(err) => err.into(),
+            EventWriteError::TooManyAttendees(max_attendees) => too_many_attendees(max_attendees),
+            EventWriteError::TooManyRecipients => {
+                DavError::forbidden(CalCondition::MaxAttendeesPerInstance)
+            }
             EventWriteError::Scheduling(precondition, err) => DavError::Condition(
                 DavErrorCondition::new(
                     if precondition == SchedulingPrecondition::MaxAttendeesPerInstance {

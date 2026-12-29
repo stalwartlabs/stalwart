@@ -1,6 +1,6 @@
 [package]
 name = "store"
-version = "1.3.2"
+version = "1.4.0"
 edition = "2024"
 
 [dependencies]
@@ -11,42 +11,40 @@ trc = { path = "../trc" }
 registry = { path = "../registry" }
 rocksdb = { version = "0.25", optional = true, features = ["multi-threaded-cf"] }
 fdb = { path = "../fdb", optional = true }
-foundationdb = { version = "0.11", features = ["embedded-fdb-include", "fdb-7_4"], optional = true }
-foundationdb-sys = { version = "0.11", features = ["embedded-fdb-include", "fdb-7_4"], optional = true }
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 s3 = { path = "../s3", optional = true }
 azure_core = { version = "1.1", default-features = false, features = ["reqwest", "tokio"], optional = true }
 azure_storage_blob = { version = "1.1", default-features = false, features = ["tokio"], optional = true }
 azure_identity = { version = "1.0", default-features = false, features = ["tokio"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"]}
-tokio = { version = "1.54", features = ["sync", "fs", "io-util", "time", "rt", "rt-multi-thread"] }
+tokio = { version = "1.55", features = ["sync", "fs", "io-util", "time", "rt", "rt-multi-thread"] }
 r2d2 = { version = "0.8.10", optional = true }
 futures = { version = "0.3", optional = true }
-libc = { version = "0.2.191", optional = true }
-rand = "0.10.4"
+rand = "0.10.5"
 roaring = "0.12"
 rayon = { version = "1.12", optional = true }
 serde = { version = "1.0", features = ["derive"]}
-ahash = { version = "0.8.14", features = ["serde"] }
+ahash = { version = "0.8.17", features = ["serde"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 parking_lot = "0.13"
 papaya = "0.2.5"
 lru-cache = { version = "0.1.2", optional = true }
 num_cpus = { version = "1.17", optional = true }
 blake3 = "1.8"
-lz4_flex = { version = "0.14", features = ["alloc"], default-features = false }
+lz4_flex = { version = "1.0", features = ["alloc"], default-features = false }
 zstd = { version = "0.14", default-features = false }
-deadpool-postgres = { version = "0.14", optional = true }
+deadpool-postgres = { version = "0.15", optional = true }
 hashbrown = { version = "0.17.2", default-features = false, features = ["inline-more"], optional = true }
-tokio-postgres = { version = "0.7.18", features = ["with-serde_json-1"], optional = true }
+hashify = { version = "0.3", optional = true }
+tokio-postgres = { version = "0.7.19", features = ["with-serde_json-1"], optional = true }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["aws_lc_rs", "tls12"] }
-rustls = { version = "0.23.46", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls = { version = "0.23.49", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 rustls-pki-types = { version = "1", optional = true }
 aws-lc-rs = { version = "1" }
 x509-parser = { version = "0.18", optional = true }
 bytes = { version = "1.12", optional = true }
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls", "minimal"], optional = true }
-serde_json = { version = "1.0.154" }
+serde_json = { version = "1.0.157" }
 flate2 = "1.1"
 redis = { version = "1.8", features = [ "tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure", "tls-rustls", "cluster-async", "sentinel"], optional = true }
 deadpool = { version = "0.13", features = ["managed"], optional = true }
@@ -58,24 +56,21 @@ rkyv.workspace = true
 compact_str = "0.10.0"
 gethostname = "1.1.0"
 radsort = "0.1.1"
-indexmap = "2.14.2"
+indexmap = "2.15.0"
 nohash-hasher = "0.2.0"
 tinyvec = { version = "1.13.3", features = ["alloc"] }
 encodify = "1.0"
 
 [dev-dependencies]
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.55", features = ["full"] }
 
 [features]
 # Data Stores
 rocks = ["dep:rocksdb", "dep:rayon", "dep:num_cpus"]
 sqlite = ["dep:rusqlite", "dep:rayon", "dep:r2d2", "dep:num_cpus", "dep:lru-cache"]
 postgres = ["dep:tokio-postgres", "dep:deadpool", "dep:deadpool-postgres", "dep:hashbrown", "dep:tokio-rustls", "dep:rustls", "dep:rustls-pki-types", "dep:x509-parser", "dep:futures", "dep:bytes"]
-mysql = ["dep:mysql_async", "dep:futures"]
-foundation = ["dep:futures"]
-foundation-native = ["foundation", "dep:fdb"]
-foundationdb = ["foundation-native"]
-foundation-c = ["foundation", "dep:foundationdb", "dep:foundationdb-sys", "dep:libc"]
+mysql = ["dep:mysql_async", "dep:futures", "dep:hashify"]
+foundationdb = ["dep:fdb", "dep:futures"]
 fdb-chunked-bm = []
 
 # Blob stores

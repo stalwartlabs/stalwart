@@ -46,7 +46,7 @@ use crate::{
 };
 use calcard::vcard::{VCard, VCardEntry, VCardProperty, VCardValue};
 use mail_parser::html_to_text;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 
 const CONTACTS_PREFIX: &str = "contacts:";
@@ -352,7 +352,7 @@ impl ContactEdit {
                 group: None,
                 name: VCardProperty::Fn,
                 params: Vec::new(),
-                values: smallvec![VCardValue::Text(name)],
+                values: SmallVec::from([VCardValue::Text(name)]),
             });
         }
         Ok(())

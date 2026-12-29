@@ -4,30 +4,24 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::CalendarEventView;
 use crate::{
     DavError, DavErrorCondition, DavMethod,
     common::{
-        lock::{LockRequestHandler, ResourceState},
-        uri::DavUriResource,
+        precondition::ResourceState,
+        quoted_etag,
+        representation::{PutCondition, Representation},
     },
-    file::DavFileResource,
+    request::DavRequest,
 };
 use calcard::{Entry, Parser};
-use common::{Server, auth::AccessToken};
-use dav_proto::{
-    RequestHeaders, Return,
-    schema::{property::Rfc1123DateTime, response::CalCondition},
-};
+use dav_proto::schema::response::CalCondition;
 use groupware::{
-    cache::GroupwareCache,
     calendar::{
-        alerts::DefaultAlertsResolver,
-        attendee_view::AttendeeViewResolver,
+        event::writer::{EventCreate, EventWrite, EventWriter, ItipMode},
         participants::AttendeeCount,
-        privacy::EventPrivacy,
-        write::{EventCreate, EventWrite, EventWriter, ItipMode},
+        privacy::{CachedEventPrivacy, EventPrivacy},
     },
+    write::WriteContext,
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
@@ -38,46 +32,24 @@ use types::{
     collection::{Collection, SyncCollection},
 };
 
-pub(crate) trait CalendarUpdateRequestHandler: Sync + Send {
-    fn handle_calendar_update_request(
+impl DavRequest<'_> {
+    pub(crate) async fn handle_calendar_update_request(
         &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
         bytes: &[u8],
-        is_patch: bool,
-    ) -> impl Future<Output = crate::Result<HttpResponse>> + Send;
-}
-
-impl CalendarUpdateRequestHandler for Server {
-    async fn handle_calendar_update_request(
-        &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
-        bytes: &[u8],
-        _is_patch: bool,
     ) -> crate::Result<HttpResponse> {
-        // Validate URI
-        let resource = self
-            .validate_uri(access_token, headers.uri)
-            .await?
-            .into_owned_uri()?;
+        let resource = self.request_uri().await?;
         let account_id = resource.account_id;
         let resources = self
-            .fetch_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::Calendar,
-            )
-            .await
-            .caused_by(trc::location!())?;
+            .groupware_resources(account_id, SyncCollection::Calendar)
+            .await?;
         let resource_name = resource
             .resource
             .ok_or(DavError::Code(StatusCode::CONFLICT))?;
 
-        if bytes.len() > self.core.groupware.max_ical_size {
+        if bytes.len() > self.server.core.groupware.max_ical_size {
             return Err(DavError::Condition(DavErrorCondition::new(
                 StatusCode::PRECONDITION_FAILED,
-                CalCondition::MaxResourceSize(self.core.groupware.max_ical_size as u32),
+                CalCondition::MaxResourceSize(self.server.core.groupware.max_ical_size as u32),
             )));
         }
         let ical_raw = std::str::from_utf8(bytes).map_err(|_| {
@@ -103,33 +75,34 @@ impl CalendarUpdateRequestHandler for Server {
             }
         };
         let attachments_size = ical.embedded_size();
-        if self.core.groupware.max_attachments_size != 0
-            && attachments_size > self.core.groupware.max_attachments_size
+        if self.server.core.groupware.max_attachments_size != 0
+            && attachments_size > self.server.core.groupware.max_attachments_size
         {
             return Err(DavError::Condition(
                 DavErrorCondition::new(
                     StatusCode::PRECONDITION_FAILED,
-                    CalCondition::MaxResourceSize(self.core.groupware.max_attachments_size as u32),
+                    CalCondition::MaxResourceSize(self.server.core.groupware.max_attachments_size as u32),
                 )
                 .with_details(format!(
                     "The size of the embedded attachments ({attachments_size} bytes) exceeds the maximum of {} bytes.",
-                    self.core.groupware.max_attachments_size
+                    self.server.core.groupware.max_attachments_size
                 )),
             ));
         }
         let account_info = self
+            .server
             .account_info(account_id)
             .await
             .caused_by(trc::location!())?;
-        let max_attendees = self.core.groupware.max_ical_attendees_per_instance;
+        let max_attendees = self.server.core.groupware.max_ical_attendees_per_instance;
         let attendees = ical.max_attendees_per_component();
-        let writer = EventWriter {
-            server: self,
-            access_token,
+        let writer = EventWriter::new(WriteContext {
+            server: self.server,
+            access_token: self.access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
 
         if let Some(resource) = resources.by_path(resource_name) {
             if resource.is_container() {
@@ -149,76 +122,58 @@ impl CalendarUpdateRequestHandler for Server {
                         .content()
                         .caused_by(trc::location!())?
                         .inner
-                        .data
+                        .unfiltered()
                         .event
                         .max_attendees_per_component()
             {
                 return Err(too_many_attendees(max_attendees));
             }
 
-            match self
-                .validate_headers(
-                    access_token,
-                    headers,
-                    vec![ResourceState {
+            let etag = || quoted_etag(event.inner.etag.to_native().into());
+            let condition = self
+                .validate_replacement(
+                    ResourceState::existing(
                         account_id,
-                        collection: Collection::CalendarEvent,
-                        document_id: Some(stored.document_id()),
-                        etag: format!("\"{}\"", event.inner.etag.to_native()).into(),
-                        path: resource_name,
-                        ..Default::default()
-                    }],
-                    Default::default(),
-                    DavMethod::PUT,
-                )
-                .await
-            {
-                Ok(_) => {}
-                Err(DavError::Code(StatusCode::PRECONDITION_FAILED))
-                    if headers.ret == Return::Representation
-                        && access_token.has_permission(Permission::DavCalGet)
-                        && (access_token.is_member(account_id)
-                            || (EventPrivacy::from_flags(
-                                resource.resource.event_flags().unwrap_or_default(),
-                            ) != EventPrivacy::Secret
+                        Collection::CalendarEvent,
+                        stored.document_id(),
+                        resource_name,
+                    )
+                    .with_etag(etag()),
+                    Permission::DavCalGet,
+                    || {
+                        self.access_token.is_member(account_id)
+                            || (resource
+                                .resource
+                                .event_privacy()
+                                .is_some_and(|privacy| privacy != EventPrivacy::Secret)
                                 && resources.has_access_to_container(
-                                    access_token,
+                                    self.access_token,
                                     parent_id,
                                     Acl::ReadItems,
-                                ))) =>
-                {
-                    let content = stored.content().caused_by(trc::location!())?;
-                    let body = match self
-                        .calendar_event_view(
-                            access_token,
-                            account_id,
-                            event.inner,
-                            content.inner,
-                            &mut DefaultAlertsResolver::default(),
-                            &mut AttendeeViewResolver::default(),
-                        )
-                        .await?
-                    {
-                        Some((view, _)) => view.data.event.to_string(),
-                        None => content.inner.data.event.to_string(),
-                    };
-                    return Ok(HttpResponse::new(StatusCode::PRECONDITION_FAILED)
-                        .with_content_type("text/calendar; charset=utf-8")
-                        .with_etag(format!("\"{}\"", event.inner.etag.to_native()))
-                        .with_last_modified(
-                            Rfc1123DateTime::new(i64::from(event.inner.modified)).to_string(),
-                        )
-                        .with_header("Preference-Applied", "return=representation")
-                        .with_binary_body(body));
-                }
-                Err(e) => return Err(e),
+                                ))
+                    },
+                )
+                .await?;
+            if condition == PutCondition::ReturnStored {
+                let content = stored.content().caused_by(trc::location!())?;
+                let body = self
+                    .calendar_event_body(account_id, &resources, event.inner, content.inner)
+                    .await?;
+                return Ok(event
+                    .inner
+                    .conflicting_representation(etag())
+                    .with_binary_body(body));
             }
 
+            let schedule_tag = event.inner.schedule_tag.as_ref().map(|tag| tag.to_native());
             match writer
-                .update(stored, ical, headers.if_schedule_tag, ItipMode::Send)
+                .update(stored, ical, self.headers.if_schedule_tag, ItipMode::Send)
                 .await?
             {
-                EventWrite::Unchanged => Ok(HttpResponse::new(StatusCode::NO_CONTENT)),
+                EventWrite::Unchanged => {
+                    Ok(HttpResponse::new(StatusCode::NO_CONTENT)
+                        .with_schedule_tag_opt(schedule_tag))
+                }
                 EventWrite::Written(written) => Ok(HttpResponse::new(StatusCode::NO_CONTENT)
                     .with_etag_opt(written.serves_submitted.then_some(written.etag))
                     .with_schedule_tag_opt(written.schedule_tag)),
@@ -234,17 +189,12 @@ impl CalendarUpdateRequestHandler for Server {
             let new = writer.prepare_create(parent.document_id(), &ical).await?;
 
             self.validate_headers(
-                access_token,
-                headers,
-                vec![ResourceState {
-                    account_id,
-                    collection: resource.collection,
-                    document_id: Some(u32::MAX),
-                    path: resource_name,
-                    ..Default::default()
-                }],
-                Default::default(),
                 DavMethod::PUT,
+                &mut [ResourceState::missing(
+                    account_id,
+                    resource.collection,
+                    resource_name,
+                )],
             )
             .await?;
 
@@ -270,7 +220,7 @@ impl CalendarUpdateRequestHandler for Server {
 }
 
 #[cold]
-fn too_many_attendees(max_attendees: usize) -> DavError {
+pub(super) fn too_many_attendees(max_attendees: usize) -> DavError {
     DavError::Condition(
         DavErrorCondition::new(StatusCode::FORBIDDEN, CalCondition::MaxAttendeesPerInstance)
             .with_details(format!(

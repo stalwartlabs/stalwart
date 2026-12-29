@@ -13,7 +13,9 @@ use crate::{
 };
 use common::{
     BuildServer,
-    network::{SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout},
+    network::{
+        CLOSE_TIMEOUT, SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout,
+    },
 };
 use compact_str::ToCompactString;
 use std::{borrow::Cow, time::Duration};
@@ -48,9 +50,13 @@ impl SessionManager for Pop3SessionManager {
                 .is_ok()
                 && session.handle_conn().await
                 && session.instance.acceptor.is_tls()
-                && let Ok(mut session) = session.into_tls().await
             {
-                session.handle_conn().await;
+                if let Ok(mut session) = session.into_tls().await {
+                    session.handle_conn().await;
+                    ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
+                }
+            } else {
+                ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
             }
         }
     }

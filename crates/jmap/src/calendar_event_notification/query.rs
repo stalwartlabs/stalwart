@@ -5,7 +5,8 @@
  */
 
 use crate::{
-    api::query::QueryResponseBuilder, calendar_event_notification::NotificationTypeFlags,
+    api::{items::MatchedItems, query::QueryResponseBuilder},
+    calendar_event_notification::NotificationTypeFlags,
     changes::state::JmapCacheState,
 };
 use common::{Server, auth::AccessToken};
@@ -19,7 +20,6 @@ use jmap_proto::{
     request::IntoValid,
 };
 use store::{
-    ahash::AHashSet,
     roaring::RoaringBitmap,
     search::{SearchFilter, SearchQuery},
     write::SearchIndex,
@@ -62,50 +62,36 @@ impl CalendarEventNotificationQuery for Server {
                 Filter::Property(cond) => match cond {
                     CalendarEventNotificationFilter::Before(before) => {
                         let before = before.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.created_at()
-                                    .filter(|created_at| !r.is_container() && *created_at < before)
-                                    .map(|_| r.document_id())
-                            }),
-                        )))
+                        filters.push(SearchFilter::is_in_set(cache.matching(|r| {
+                            !r.is_container()
+                                && r.created_at().is_some_and(|created| created < before)
+                        })));
                     }
                     CalendarEventNotificationFilter::After(after) => {
                         let after = after.timestamp();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.created_at()
-                                    .filter(|created_at| !r.is_container() && *created_at >= after)
-                                    .map(|_| r.document_id())
-                            }),
-                        )))
+                        filters.push(SearchFilter::is_in_set(cache.matching(|r| {
+                            !r.is_container()
+                                && r.created_at().is_some_and(|created| created >= after)
+                        })));
                     }
                     CalendarEventNotificationFilter::Type(notification_type) => {
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|resource| {
-                                resource
-                                    .notification()
-                                    .filter(|notification| {
-                                        !resource.is_container()
-                                            && NotificationType::from_flags(notification.flags)
-                                                == notification_type
-                                    })
-                                    .map(|_| resource.document_id())
-                            }),
-                        )));
+                        filters.push(SearchFilter::is_in_set(cache.matching(|r| {
+                            !r.is_container()
+                                && r.notification().is_some_and(|notification| {
+                                    NotificationType::from_flags(notification.flags)
+                                        == notification_type
+                                })
+                        })));
                     }
                     CalendarEventNotificationFilter::CalendarEventIds(ids) => {
-                        let ids = ids
+                        let event_ids = ids
                             .into_valid()
                             .map(|id| id.document_id())
-                            .collect::<AHashSet<_>>();
-                        filters.push(SearchFilter::is_in_set(RoaringBitmap::from_iter(
-                            cache.resources.iter().filter_map(|r| {
-                                r.event_id()
-                                    .filter(|event_id| !r.is_container() && ids.contains(event_id))
-                                    .map(|_| r.document_id())
-                            }),
-                        )))
+                            .collect::<RoaringBitmap>();
+                        filters.push(SearchFilter::is_in_set(cache.matching(|r| {
+                            !r.is_container()
+                                && r.event_id().is_some_and(|id| event_ids.contains(id))
+                        })));
                     }
                     unsupported => {
                         return Err(trc::JmapEvent::UnsupportedFilter
@@ -128,7 +114,6 @@ impl CalendarEventNotificationQuery for Server {
             }
         }
 
-        // Parse sort criteria
         let mut is_ascending = true;
         for comparator in request.sort.take().unwrap_or_default() {
             match comparator.property {

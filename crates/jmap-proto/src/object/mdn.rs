@@ -5,14 +5,14 @@
  */
 
 use crate::request::{
-    deserialize::{CowStr, DeserializeArguments, deserialize_request},
+    deserialize::{DeserializeArguments, deserialize_request},
     reference::MaybeIdReference,
 };
 use jmap_tools::{Key, Property};
 use serde::{Deserialize, Deserializer, Serialize, ser::SerializeMap};
-use std::borrow::Cow;
+use std::{borrow::Cow, str::FromStr};
 use types::id::Id;
-use utils::map::vec_map::VecMap;
+use utils::{map::vec_map::VecMap, text::CowStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMode {
@@ -80,39 +80,17 @@ struct DispositionArguments {
     disposition_type: Option<DispositionType>,
 }
 
-impl ActionMode {
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map_ignore_case!(value.as_bytes(), ActionMode,
-            "manual-action" => ActionMode::Manual,
-            "automatic-action" => ActionMode::Automatic,
-        )
-        .copied()
-    }
+static_names!(ActionMode ignoring case {
+    "manual-action" => Manual,
+    "automatic-action" => Automatic,
+});
 
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ActionMode::Manual => "manual-action",
-            ActionMode::Automatic => "automatic-action",
-        }
-    }
-}
+static_names!(SendingMode ignoring case {
+    "mdn-sent-manually" => Manual,
+    "mdn-sent-automatically" => Automatic,
+});
 
 impl SendingMode {
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map_ignore_case!(value.as_bytes(), SendingMode,
-            "mdn-sent-manually" => SendingMode::Manual,
-            "mdn-sent-automatically" => SendingMode::Automatic,
-        )
-        .copied()
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            SendingMode::Manual => "mdn-sent-manually",
-            SendingMode::Automatic => "mdn-sent-automatically",
-        }
-    }
-
     pub fn as_field(&self) -> &'static str {
         match self {
             SendingMode::Manual => "MDN-sent-manually",
@@ -121,26 +99,12 @@ impl SendingMode {
     }
 }
 
-impl DispositionType {
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map_ignore_case!(value.as_bytes(), DispositionType,
-            "deleted" => DispositionType::Deleted,
-            "dispatched" => DispositionType::Dispatched,
-            "displayed" => DispositionType::Displayed,
-            "processed" => DispositionType::Processed,
-        )
-        .copied()
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            DispositionType::Deleted => "deleted",
-            DispositionType::Dispatched => "dispatched",
-            DispositionType::Displayed => "displayed",
-            DispositionType::Processed => "processed",
-        }
-    }
-}
+static_names!(DispositionType ignoring case {
+    "deleted" => Deleted,
+    "dispatched" => Dispatched,
+    "displayed" => Displayed,
+    "processed" => Processed,
+});
 
 impl Disposition {
     pub fn manual(disposition_type: DispositionType) -> Self {
@@ -156,52 +120,20 @@ impl Disposition {
     }
 }
 
-impl MdnProperty {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            MdnProperty::ForEmailId => "forEmailId",
-            MdnProperty::Subject => "subject",
-            MdnProperty::TextBody => "textBody",
-            MdnProperty::IncludeOriginalMessage => "includeOriginalMessage",
-            MdnProperty::ReportingUa => "reportingUA",
-            MdnProperty::Disposition => "disposition",
-            MdnProperty::MdnGateway => "mdnGateway",
-            MdnProperty::OriginalRecipient => "originalRecipient",
-            MdnProperty::FinalRecipient => "finalRecipient",
-            MdnProperty::OriginalMessageId => "originalMessageId",
-            MdnProperty::Error => "error",
-            MdnProperty::ExtensionFields => "extensionFields",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::map!(value.as_bytes(), MdnProperty,
-            "forEmailId" => MdnProperty::ForEmailId,
-            "subject" => MdnProperty::Subject,
-            "textBody" => MdnProperty::TextBody,
-            "includeOriginalMessage" => MdnProperty::IncludeOriginalMessage,
-            "reportingUA" => MdnProperty::ReportingUa,
-            "disposition" => MdnProperty::Disposition,
-            "mdnGateway" => MdnProperty::MdnGateway,
-            "originalRecipient" => MdnProperty::OriginalRecipient,
-            "finalRecipient" => MdnProperty::FinalRecipient,
-            "originalMessageId" => MdnProperty::OriginalMessageId,
-            "error" => MdnProperty::Error,
-            "extensionFields" => MdnProperty::ExtensionFields,
-        )
-        .cloned()
-    }
-}
-
-impl Property for MdnProperty {
-    fn try_parse(_: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        MdnProperty::parse(value)
-    }
-
-    fn to_cow(&self) -> Cow<'static, str> {
-        Cow::Borrowed(self.as_str())
-    }
-}
+static_property!(MdnProperty {
+    "forEmailId" => ForEmailId,
+    "subject" => Subject,
+    "textBody" => TextBody,
+    "includeOriginalMessage" => IncludeOriginalMessage,
+    "reportingUA" => ReportingUa,
+    "disposition" => Disposition,
+    "mdnGateway" => MdnGateway,
+    "originalRecipient" => OriginalRecipient,
+    "finalRecipient" => FinalRecipient,
+    "originalMessageId" => OriginalMessageId,
+    "error" => Error,
+    "extensionFields" => ExtensionFields,
+});
 
 impl<'de> DeserializeArguments<'de> for Mdn {
     fn deserialize_argument<A>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error>

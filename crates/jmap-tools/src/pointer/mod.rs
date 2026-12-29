@@ -56,6 +56,10 @@ pub struct PointerDepth(u8);
 impl PointerDepth {
     pub const LIMIT: u8 = 16;
 
+    fn innermost() -> Self {
+        PointerDepth(Self::LIMIT)
+    }
+
     fn inner(self) -> Self {
         PointerDepth(self.0 + 1)
     }
@@ -102,16 +106,12 @@ impl<P: Property> JsonPointer<P> {
         self.0.first()
     }
 
-    pub fn first_mut(&mut self) -> Option<&mut JsonPointerItem<P>> {
-        self.0.first_mut()
+    pub fn starts_with(&self, property: &P) -> bool {
+        matches!(self.first(), Some(JsonPointerItem::Key(Key::Property(first))) if first == property)
     }
 
     pub fn last(&self) -> Option<&JsonPointerItem<P>> {
         self.0.last()
-    }
-
-    pub fn last_mut(&mut self) -> Option<&mut JsonPointerItem<P>> {
-        self.0.last_mut()
     }
 
     pub fn len(&self) -> usize {
@@ -128,6 +128,18 @@ impl<P: Property> JsonPointer<P> {
 
     pub fn as_mut_slice(&mut self) -> &mut [JsonPointerItem<P>] {
         &mut self.0
+    }
+}
+
+impl<P: Property> From<Key<'_, P>> for JsonPointer<P> {
+    fn from(key: Key<'_, P>) -> Self {
+        match key {
+            Key::Property(property) => {
+                JsonPointer(vec![JsonPointerItem::Key(Key::Property(property))])
+            }
+            Key::Borrowed(path) => JsonPointer::parse(path),
+            Key::Owned(path) => JsonPointer::parse(&path),
+        }
     }
 }
 

@@ -5,176 +5,189 @@
  */
 
 pub mod acl;
+mod charset;
+mod constant;
+mod date;
 pub mod error;
+mod escape;
 pub mod lock;
 pub mod mkcol;
 pub mod multistatus;
 pub mod property;
 pub mod propstat;
 pub mod schedule;
+mod tag;
 
 use crate::schema::{
     Namespaces,
     property::{Comp, ResourceType, SupportedCollation},
-    response::{EmailAddress, Href, List, Location, ResponseDescription, Status, SyncToken},
+    response::{
+        CalendarUserAddresses, EmailAddress, Href, List, Location, ResponseDescription, Status,
+        SyncToken,
+    },
 };
-use std::fmt::{Display, Write};
+pub use constant::Constant;
+use escape::{XmlCdataEscape, XmlEscape};
+use hyper::StatusCode;
+use std::fmt::Write;
 
-trait XmlEscape {
-    fn write_escaped_to(&self, out: &mut impl Write) -> std::fmt::Result;
-}
+pub(crate) trait WriteXml {
+    fn write_xml(&self, out: &mut String);
 
-trait XmlCdataEscape {
-    fn write_cdata_escaped_to(&self, out: &mut impl Write) -> std::fmt::Result;
-}
-
-const CDATA_END: &[u8] = b"]]>";
-
-impl<T: AsRef<str>> XmlEscape for T {
-    fn write_escaped_to(&self, out: &mut impl Write) -> std::fmt::Result {
-        let text = self.as_ref();
-        let mut start = 0;
-
-        for (pos, byte) in text.bytes().enumerate() {
-            let entity = match byte {
-                b'<' => "&lt;",
-                b'>' => "&gt;",
-                b'&' => "&amp;",
-                b'"' => "&quot;",
-                b'\'' => "&apos;",
-                _ => continue,
-            };
-            out.write_str(text.get(start..pos).unwrap_or_default())?;
-            out.write_str(entity)?;
-            start = pos + 1;
-        }
-
-        out.write_str(text.get(start..).unwrap_or_default())
+    fn to_document(&self) -> String {
+        let mut out = String::with_capacity(DOCUMENT_CAPACITY);
+        out.push_str(XML_DECLARATION);
+        self.write_xml(&mut out);
+        out
     }
 }
 
-impl<T: AsRef<str>> XmlCdataEscape for T {
-    fn write_cdata_escaped_to(&self, out: &mut impl Write) -> std::fmt::Result {
-        let text = self.as_ref();
-        let mut start = 0;
+const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+const DOCUMENT_CAPACITY: usize = 212;
 
-        out.write_str("<![CDATA[")?;
-
-        for pos in memchr::memmem::find_iter(text.as_bytes(), CDATA_END) {
-            out.write_str(text.get(start..pos).unwrap_or_default())?;
-            out.write_str("]]]]><![CDATA[>")?;
-            start = pos + CDATA_END.len();
-        }
-
-        out.write_str(text.get(start..).unwrap_or_default())?;
-        out.write_str("]]>")
+impl WriteXml for u64 {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str(itoa::Buffer::new().format(*self));
     }
 }
 
-impl Display for Namespaces {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("xmlns:D=\"DAV:\"")?;
+impl WriteXml for u32 {
+    fn write_xml(&self, out: &mut String) {
+        u64::from(*self).write_xml(out);
+    }
+}
+
+impl WriteXml for Namespaces {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("xmlns:D=\"DAV:\"");
         if self.cal {
-            f.write_str(" xmlns:A=\"urn:ietf:params:xml:ns:caldav\"")?;
+            out.push_str(" xmlns:A=\"urn:ietf:params:xml:ns:caldav\"");
         }
         if self.card {
-            f.write_str(" xmlns:B=\"urn:ietf:params:xml:ns:carddav\"")?;
+            out.push_str(" xmlns:B=\"urn:ietf:params:xml:ns:carddav\"");
         }
         if self.cs {
-            f.write_str(" xmlns:C=\"http://calendarserver.org/ns/\"")?;
+            out.push_str(" xmlns:C=\"http://calendarserver.org/ns/\"");
         }
         if self.ical {
-            f.write_str(" xmlns:E=\"http://apple.com/ns/ical/\"")?;
+            out.push_str(" xmlns:E=\"http://apple.com/ns/ical/\"");
         }
-        Ok(())
     }
 }
 
-impl Display for Href {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:href>")?;
-        self.0.write_escaped_to(f)?;
-        write!(f, "</D:href>")
+struct BorrowedHref<'x>(&'x str);
+
+impl WriteXml for Href {
+    fn write_xml(&self, out: &mut String) {
+        BorrowedHref(&self.0).write_xml(out);
     }
 }
 
-impl Display for EmailAddress {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<C:email-address>")?;
-        self.0.write_escaped_to(f)?;
-        write!(f, "</C:email-address>")
+impl WriteXml for BorrowedHref<'_> {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:href>");
+        self.0.write_escaped_to(out);
+        out.push_str("</D:href>");
     }
 }
 
-impl<T: Display> Display for List<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for CalendarUserAddresses {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:href preferred=\"1\">");
+        self.preferred.0.write_escaped_to(out);
+        out.push_str("</D:href>");
+        self.others.write_xml(out)
+    }
+}
+
+impl WriteXml for EmailAddress {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<C:email-address>");
+        self.0.write_escaped_to(out);
+        out.push_str("</C:email-address>");
+    }
+}
+
+impl<T: WriteXml> WriteXml for List<T> {
+    fn write_xml(&self, out: &mut String) {
         for item in &self.0 {
-            item.fmt(f)?;
+            item.write_xml(out);
         }
-
-        Ok(())
     }
 }
 
-impl Display for Status {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:status>")?;
-        write!(f, "HTTP/1.1 {}", self.0)?;
-        write!(f, "</D:status>")
+impl WriteXml for Status {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str(match self.0 {
+            StatusCode::OK => "<D:status>HTTP/1.1 200 OK</D:status>",
+            StatusCode::FORBIDDEN => "<D:status>HTTP/1.1 403 Forbidden</D:status>",
+            StatusCode::NOT_FOUND => "<D:status>HTTP/1.1 404 Not Found</D:status>",
+            StatusCode::INSUFFICIENT_STORAGE => {
+                "<D:status>HTTP/1.1 507 Insufficient Storage</D:status>"
+            }
+            status => {
+                let _ = write!(out, "<D:status>HTTP/1.1 {status}</D:status>");
+                return;
+            }
+        });
     }
 }
 
-impl Display for ResponseDescription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:responsedescription>")?;
-        self.0.write_escaped_to(f)?;
-        write!(f, "</D:responsedescription>")
+impl WriteXml for ResponseDescription {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:responsedescription>");
+        self.0.write_escaped_to(out);
+        out.push_str("</D:responsedescription>");
     }
 }
 
-impl Display for Location {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:location>")?;
-        self.0.fmt(f)?;
-        write!(f, "</D:location>")
+impl WriteXml for Location {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:location>");
+        self.0.write_xml(out);
+        out.push_str("</D:location>");
     }
 }
 
-impl Display for SyncToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<D:sync-token>")?;
-        self.0.write_escaped_to(f)?;
-        write!(f, "</D:sync-token>")
+impl WriteXml for SyncToken {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<D:sync-token>");
+        self.0.write_escaped_to(out);
+        out.push_str("</D:sync-token>");
     }
 }
 
-impl Display for Comp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<A:comp name=\"{}\"/>", self.0.as_str())
+impl WriteXml for Comp {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<A:comp name=\"");
+        out.push_str(self.0.as_str());
+        out.push_str("\"/>");
     }
 }
 
-impl Display for ResourceType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for ResourceType {
+    fn write_xml(&self, out: &mut String) {
         match self {
-            ResourceType::Collection => write!(f, "<D:collection/>"),
-            ResourceType::Principal => write!(f, "<D:principal/>"),
-            ResourceType::AddressBook => write!(f, "<B:addressbook/>"),
-            ResourceType::Calendar => write!(f, "<A:calendar/>"),
-            ResourceType::ScheduleInbox => write!(f, "<A:schedule-inbox/>"),
-            ResourceType::ScheduleOutbox => write!(f, "<A:schedule-outbox/>"),
+            ResourceType::Collection => out.push_str("<D:collection/>"),
+            ResourceType::Principal => out.push_str("<D:principal/>"),
+            ResourceType::AddressBook => out.push_str("<B:addressbook/>"),
+            ResourceType::Calendar => out.push_str("<A:calendar/>"),
+            ResourceType::ScheduleInbox => out.push_str("<A:schedule-inbox/>"),
+            ResourceType::ScheduleOutbox => out.push_str("<A:schedule-outbox/>"),
         }
     }
 }
 
-impl Display for SupportedCollation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WriteXml for SupportedCollation {
+    fn write_xml(&self, out: &mut String) {
         let ns = self.namespace.prefix();
-        write!(
-            f,
-            "<{ns}:supported-collation>{}</{ns}:supported-collation>",
-            self.collation.as_str()
-        )
+        out.push('<');
+        out.push_str(ns);
+        out.push_str(":supported-collation>");
+        out.push_str(self.collation.as_str());
+        out.push_str("</");
+        out.push_str(ns);
+        out.push_str(":supported-collation>");
     }
 }
 

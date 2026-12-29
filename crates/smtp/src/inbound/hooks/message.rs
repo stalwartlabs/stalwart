@@ -12,7 +12,7 @@ use crate::{
         hooks::{
             Address, Client, Context, Envelope, Message, Protocol, Request, Sasl, Server, Tls,
         },
-        milter::Modification,
+        milter::{MergeModifications, Modification},
     },
     queue::QueueId,
 };
@@ -130,20 +130,7 @@ impl<T: SessionStream> Session<T> {
                         });
                     }
 
-                    if !modifications.is_empty() {
-                        // The message body can only be replaced once, so we need to remove
-                        // any previous replacements.
-                        if new_modifications
-                            .iter()
-                            .any(|m| matches!(m, Modification::ReplaceBody { .. }))
-                        {
-                            modifications
-                                .retain(|m| !matches!(m, Modification::ReplaceBody { .. }));
-                        }
-                        modifications.extend(new_modifications);
-                    } else {
-                        modifications = new_modifications;
-                    }
+                    modifications.merge(new_modifications);
 
                     let mut message = match response.action {
                         Action::Accept => continue,

@@ -25,7 +25,7 @@ use compact_str::CompactString;
 use directory::core::secret::{hash_secret, verify_secret_hash};
 use http_proto::{request::fetch_body, *};
 use hyper::StatusCode;
-use jmap::registry::mapping::oauth_client::is_superuser;
+use jmap::registry::mapping::oauth_client::SuperuserAccess;
 use registry::schema::{
     enums::{OAuthGrantType, Permission},
     prelude::UTCDateTime,
@@ -34,8 +34,6 @@ use registry::schema::{
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
-#[cfg(feature = "enterprise")]
-use jmap::registry::mapping::principal::validate_tenant_quota;
 #[cfg(feature = "enterprise")]
 use registry::schema::enums::TenantStorageQuota;
 // SPDX-SnippetEnd
@@ -233,16 +231,18 @@ impl ClientRegistrationHandler for Server {
             ..Default::default()
         };
 
-        if let Err((_, err)) = validate_oauth_client(&client, is_superuser(&access_token)) {
+        if let Err((_, err)) = validate_oauth_client(&client, access_token.is_superuser()) {
             return Ok(registration_error(err));
         }
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        if validate_tenant_quota(self, tenant_id, TenantStorageQuota::MaxOauthClients)
-            .await?
-            .is_err()
+        if let Some(tenant_id) = tenant_id
+            && self
+                .tenant_quota_reached(tenant_id, TenantStorageQuota::MaxOauthClients)
+                .await?
+                .is_some()
         {
             return Ok(registration_error(
                 ClientRegistrationError::invalid_client_metadata(

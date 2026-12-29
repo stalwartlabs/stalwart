@@ -23,9 +23,10 @@ use exchange_proto::{
     convert::model::PropBag as ContentBag,
     mapi::prop::{OwnedPropValue, PropKeyRef, PropType, tags},
 };
-use groupware::{
-    calendar::itip::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
-    scheduling::{ItipError, inbound::itip_method},
+use groupware::scheduling::{
+    ItipError,
+    inbound::merge::ICalendarMerge,
+    ingest::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
 use store::{ValueKey, write::now};
@@ -207,7 +208,7 @@ impl Scan<'_> {
         let Ok(ical) = ICalendar::parse(&text) else {
             return Ok(());
         };
-        if !matches!(itip_method(&ical), Ok(ICalendarMethod::Reply))
+        if !matches!(ical.itip_method(), Ok(ICalendarMethod::Reply))
             || ical
                 .components
                 .iter()
@@ -234,9 +235,7 @@ impl Scan<'_> {
                     AccountId = account_id,
                 );
             }
-            Err(ItipIngestError::Message(
-                ItipError::NothingToSend | ItipError::OtherSchedulingAgent,
-            )) => (),
+            Err(ItipIngestError::Message(ItipError::NothingToSend)) => (),
             Err(ItipIngestError::Message(err)) => {
                 trc::event!(
                     Calendar(trc::CalendarEvent::ItipMessageError),

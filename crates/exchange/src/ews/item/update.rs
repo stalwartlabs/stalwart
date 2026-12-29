@@ -12,12 +12,13 @@ use super::{
     edit::{CarriedEdit, EditRound, Edited, commit_edits, write_carried},
     id_only,
     props::{ItemProp, is_carried, is_ignored_tag},
+    readable_item,
     send::{copy_destination, send_one},
     writable_mail,
 };
 use crate::{
     eas::convert::flag::{
-        FLAG_FOLLOW_UP, FLAG_STATUS_ACTIVE, FLAG_STATUS_COMPLETE, FlagKeys, LastVerb,
+        FLAG_FOLLOW_UP, FLAG_STATUS_ACTIVE, FLAG_STATUS_COMPLETE, FlagKeys, LastVerb, StoredFlags,
     },
     ews::{
         calendar::{
@@ -41,6 +42,7 @@ use crate::{
     mail::{AccountCategories, CategoryOutcome, FlagEdit, FlagOutcome},
     mapi::emsmdb::message::object_row::encode_key,
     receipt::{ReceiptAction, ReceiptBatch, ReceiptKind, may_send_receipts, receipt_pending},
+    store::object::StoredPlacement,
 };
 use ahash::AHashSet;
 use common::{Server, config::mailstore::limits::EmailLimits};
@@ -79,7 +81,7 @@ pub(super) const FLAG_STATUS_FLAGGED: i64 = 2;
 pub(super) const FLAG_STATUS_COMPLETED: i64 = 1;
 const SECONDS_PER_MINUTE: i64 = 60;
 
-pub(super) type CategoryNames<'x> = SmallVec<[&'x str; 8]>;
+pub(super) type CategoryNames<'x> = SmallVec<&'x str, 8>;
 
 #[derive(Debug, Default)]
 pub(crate) enum CategoryEdit<'x> {
@@ -91,6 +93,7 @@ pub(crate) enum CategoryEdit<'x> {
 
 struct FlagPlan {
     item: MailItem,
+    identity: StoredPlacement,
     flags: FlagEdit,
     expected_change: Option<u64>,
     carried: Vec<CarriedEdit>,
@@ -129,6 +132,7 @@ pub(crate) async fn update_item(
     let limits = &server.core.email.limits;
     let max_object_size = server.core.exchange.max_object_size;
     let ids = EmailIds::load(server, ctx).await?;
+    let mut classes = Vec::new();
     let mut seen = RoaringBitmap::new();
     let mut seen_contacts = RoaringBitmap::new();
     let mut seen_tasks = RoaringBitmap::new();
@@ -136,7 +140,8 @@ pub(crate) async fn update_item(
     let mut planned = request
         .item_changes
         .iter()
-        .map(|update| {
+        .enumerate()
+        .map(|(index, update)| {
             let groupware = match EventTarget::decode(&update.id) {
                 Some(EventTarget::Master(account, event)) => {
                     Some((GroupwareKind::Event, account, event, EventScope::Master))
@@ -202,6 +207,9 @@ pub(crate) async fn update_item(
             }) {
                 return Planned::Failed(ItemError::TooLarge);
             }
+            if let Some(class) = content.class() {
+                classes.push((index, item, class));
+            }
             let expected_change = never_overwrite
                 .then(|| expected_change(&update.id))
                 .flatten();
@@ -209,6 +217,7 @@ pub(crate) async fn update_item(
                 (true, categories) => Planned::Flags(
                     FlagPlan {
                         item,
+                        identity: ids.placement(item),
                         flags,
                         expected_change,
                         carried,
@@ -228,6 +237,28 @@ pub(crate) async fn update_item(
             }
         })
         .collect::<Vec<_>>();
+    if !classes.is_empty() {
+        let cache = server.get_cached_messages(account_id).await?;
+        let documents = classes
+            .iter()
+            .map(|(_, item, _)| item.document_id)
+            .collect();
+        let stored = StoredFlags::load(server, ids.exchange(), account_id, &documents).await?;
+        for (index, item, class) in classes {
+            let Some(entry) = planned.get_mut(index) else {
+                continue;
+            };
+            if let Err(err) = readable_item(ctx, &cache, item) {
+                *entry = Planned::Failed(err);
+            } else if stored
+                .get(item.document_id)
+                .and_then(|mail| mail.message_class.as_deref())
+                .is_none_or(|stored| !stored.eq_ignore_ascii_case(class))
+            {
+                *entry = Planned::Failed(ItemError::ObjectTypeChanged);
+            }
+        }
+    }
 
     let mut copy_to = None;
     if let Some(saves_copy) = saves_copy
@@ -274,7 +305,6 @@ pub(crate) async fn update_item(
     }
     let sends = saves_copy.is_some() && planned.iter().any(is_mail);
 
-    let categories = AccountCategories::new(ids.exchange());
     let mut receipts = if may_send_receipts(caller.access_token, account_id)
         && planned.iter().any(reads)
     {
@@ -297,7 +327,7 @@ pub(crate) async fn update_item(
                     .email_by_id(document_id)
                     .is_some_and(|item| receipt_pending(item.keywords()))
             })
-            .collect::<SmallVec<[u32; 8]>>();
+            .collect::<SmallVec<u32, 8>>();
         let action = if request.suppress_read_receipts.unwrap_or(false) {
             ReceiptAction::Clear
         } else {
@@ -312,23 +342,15 @@ pub(crate) async fn update_item(
         .any(|entry| matches!(entry, Planned::Flags(..)))
     {
         Some(
-            commit_edits(
-                server,
-                caller,
-                account_id,
-                &planned,
-                |round, entry| match entry {
-                    Planned::Flags(plan, edit) => {
-                        plan_flags(round, ctx, limits, categories, plan, edit, &receipts)
-                    }
-                    Planned::Draft(..)
-                    | Planned::Contact(_)
-                    | Planned::Task(_)
-                    | Planned::Event(..)
-                    | Planned::Failed(_)
-                    | Planned::Refused(_) => Ok(Ok(Edited::Done)),
-                },
-            )
+            commit_edits(server, ctx, caller, &planned, |round, entry| match entry {
+                Planned::Flags(plan, edit) => plan_flags(round, ctx, limits, plan, edit, &receipts),
+                Planned::Draft(..)
+                | Planned::Contact(_)
+                | Planned::Task(_)
+                | Planned::Event(..)
+                | Planned::Failed(_)
+                | Planned::Refused(_) => Ok(Ok(Edited::Done)),
+            })
             .await?,
         )
     } else {
@@ -404,51 +426,56 @@ pub(crate) async fn update_item(
                                 server,
                                 caller,
                                 account_id,
-                                plan.item,
+                                plan.identity,
                                 expected,
                                 &plan.carried,
                             )
                             .await?
                             {
-                                Ok(Some(change_id)) => {
-                                    Ok(Some(id_only(ids.item_id(plan.item, change_id))))
-                                }
+                                Ok(Some(change_id)) => Ok(Some(id_only(ids.identity_item_id(
+                                    plan.identity.container,
+                                    plan.identity.item,
+                                    change_id,
+                                )))),
                                 Ok(None) => Ok(placed.map(|(item, change_id)| {
-                                    id_only(ids.item_id(item, change_id))
+                                    id_only(committed.ids.item_id(item, change_id))
                                 })),
                                 Err(err) => Err(err),
                             }
                         }
                         placed => placed.map(|placed| {
-                            placed.map(|(item, change_id)| id_only(ids.item_id(item, change_id)))
+                            placed.map(|(item, change_id)| {
+                                id_only(committed.ids.item_id(item, change_id))
+                            })
                         }),
                     }
                 }
                 _ => Err(ItemError::Conflict),
             },
             Planned::Draft(item, edit, category_edit) => {
-                match rewrite_draft(server, ctx, caller, *item, &[], &[], edit).await? {
+                let identity = ids.placement(*item);
+                match rewrite_draft(server, ctx, caller, identity, &[], &[], edit).await? {
                     Ok(rewritten) if matches!(category_edit, CategoryEdit::Keep) => {
                         Ok(Some(id_only(rewritten.root_id(&ids))))
                     }
                     Ok(rewritten) => {
                         let plan = FlagPlan {
                             item: rewritten.item(),
+                            identity,
                             flags: FlagEdit::default(),
                             expected_change: None,
                             carried: Vec::new(),
                         };
                         let committed = commit_edits(
                             server,
+                            ctx,
                             caller,
-                            account_id,
                             slice::from_ref(&plan),
                             |round, plan| {
                                 plan_flags(
                                     round,
                                     ctx,
                                     limits,
-                                    categories,
                                     plan,
                                     category_edit,
                                     &ReceiptBatch::default(),
@@ -523,13 +550,12 @@ pub(crate) async fn update_item(
         results.push(result.map_err(ItemError::status));
     }
     if sends {
-        let ids = EmailIds::load(server, ctx).await?;
         let mut sent = RoaringBitmap::new();
         for ((update, entry), result) in request.item_changes.iter().zip(&planned).zip(&mut results)
         {
             if result.is_ok() && is_mail(entry) {
                 *result = Box::pin(send_one(
-                    server, ctx, caller, &ids, &update.id, copy_to, &mut sent,
+                    server, ctx, caller, &update.id, copy_to, &mut sent,
                 ))
                 .await?
                 .map(|()| None);
@@ -569,7 +595,6 @@ fn plan_flags(
     round: &mut EditRound<'_>,
     ctx: &EwsContext,
     limits: &EmailLimits,
-    categories: AccountCategories<'_>,
     plan: &FlagPlan,
     edit: &CategoryEdit<'_>,
     receipts: &ReceiptBatch,
@@ -585,7 +610,7 @@ fn plan_flags(
     } else {
         MailWrite::Edit
     };
-    let item = match writable_mail(ctx, round.cache, plan.item, write) {
+    let item = match writable_mail(ctx, round.cache, round.current(plan.identity), write) {
         Ok(item) => item,
         Err(err) => return Ok(Err(err)),
     };
@@ -605,6 +630,7 @@ fn plan_flags(
     if stale && !round.planned_before(item.document_id) {
         return Ok(Err(ItemError::Stale));
     }
+    let categories = AccountCategories::new(round.ids.exchange());
     let current;
     let merged;
     let names: &[&str] = match edit {
@@ -612,7 +638,7 @@ fn plan_flags(
         CategoryEdit::Append(added) => {
             current = categories
                 .resolve(&data.keywords_extra)
-                .collect::<SmallVec<[_; 8]>>();
+                .collect::<SmallVec<_, 8>>();
             merged = current
                 .iter()
                 .map(AsRef::as_ref)

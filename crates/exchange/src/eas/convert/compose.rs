@@ -111,7 +111,7 @@ pub(crate) struct Overrides<'x> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rebuilt {
     pub(crate) raw: Vec<u8>,
-    pub(crate) added: SmallVec<[usize; 4]>,
+    pub(crate) added: SmallVec<usize, 4>,
     pub(crate) attachments: usize,
 }
 

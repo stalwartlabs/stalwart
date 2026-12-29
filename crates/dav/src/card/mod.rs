@@ -4,13 +4,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::{DavError, DavErrorCondition};
-use common::GroupwareResources;
+use crate::DavError;
 use dav_proto::schema::{
     property::{CardDavProperty, DavProperty, WebDavProperty},
     response::CardCondition,
 };
-use groupware::contact::write::{CardWriteError, assert_unique_uid};
+use groupware::contact::writer::CardWriteError;
 use hyper::StatusCode;
 
 pub mod copy_move;
@@ -20,6 +19,7 @@ pub mod get;
 pub mod mkcol;
 pub mod proppatch;
 pub mod query;
+mod transfer;
 pub mod update;
 
 pub(crate) static CARD_CONTAINER_PROPS: [DavProperty; 23] = [
@@ -74,14 +74,6 @@ pub(crate) static CARD_ITEM_PROPS: [DavProperty; 20] = [
     }),
 ];
 
-pub(crate) fn assert_is_unique_uid(
-    resources: &GroupwareResources,
-    addressbook_id: u32,
-    uid: Option<&str>,
-) -> crate::Result<()> {
-    assert_unique_uid(resources, addressbook_id, uid).map_err(Into::into)
-}
-
 impl From<CardWriteError> for DavError {
     fn from(err: CardWriteError) -> Self {
         match err {
@@ -91,10 +83,7 @@ impl From<CardWriteError> for DavError {
             }
             CardWriteError::UidChanged(Some(path))
             | CardWriteError::UidConflict { href: path, .. } => {
-                DavError::Condition(DavErrorCondition::new(
-                    StatusCode::FORBIDDEN,
-                    CardCondition::NoUidConflict(path.into()),
-                ))
+                DavError::forbidden(CardCondition::NoUidConflict(path.into()))
             }
             CardWriteError::Store(err) => DavError::Internal(err),
         }

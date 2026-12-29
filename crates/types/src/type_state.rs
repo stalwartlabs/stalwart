@@ -8,7 +8,10 @@ use crate::collection::SyncCollection;
 use jmap_tools::{Element, Property, Value};
 use serde::Serialize;
 use std::{fmt::Display, str::FromStr};
-use utils::map::bitmap::{Bitmap, BitmapItem};
+use utils::{
+    map::bitmap::{Bitmap, BitmapItem},
+    text::CowStr,
+};
 
 #[derive(Debug, Eq, PartialEq, Hash, Clone, Copy, Serialize, PartialOrd, Ord)]
 #[repr(u8)]
@@ -250,7 +253,7 @@ impl<'de> serde::Deserialize<'de> for DataType {
     where
         D: serde::Deserializer<'de>,
     {
-        DataType::parse(<&str>::deserialize(deserializer)?)
+        DataType::parse(&CowStr::deserialize(deserializer)?.0)
             .ok_or_else(|| serde::de::Error::custom("invalid JMAP data type"))
     }
 }

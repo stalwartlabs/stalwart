@@ -6,9 +6,9 @@
 
 use super::{SwapPart, frame::SwapFrame};
 use crate::{
-    ArenaRef, CachedName, DavPath, FileFlags, GroupwareResource, GroupwareResourceMetadata,
-    GroupwareResources, PathChunk, PathIndex, ResourceChunk, ResourceStore,
-    TinyCalendarPreferences, UpdateLock, storage::dav::CONTAINER_FLAG,
+    ArenaRef, CachedName, CalendarComponents, DavPath, FileFlags, GroupwareResource,
+    GroupwareResourceMetadata, GroupwareResources, PathChunk, PathIndex, ResourceChunk,
+    ResourceStore, TinyCalendarPreferences, UpdateLock, storage::dav::CONTAINER_FLAG,
 };
 use calcard::common::timezone::Tz;
 use rkyv::with::InlineAsBox;
@@ -72,6 +72,18 @@ impl ChunkTimes {
             self.epoch.checked_add(delta as i64)
         } else {
             self.wide.get((-(delta as i64) - 1) as usize).copied()
+        }
+    }
+}
+
+impl From<u32> for CalendarComponents {
+    fn from(value: u32) -> Self {
+        match value {
+            1 => CalendarComponents::Any,
+            2 => CalendarComponents::Events,
+            3 => CalendarComponents::Tasks,
+            4 => CalendarComponents::EventsAndTasks,
+            _ => CalendarComponents::Other,
         }
     }
 }
@@ -148,6 +160,7 @@ impl FlatResource {
                 acls,
                 preferences,
                 metadata,
+                components,
                 ..
             } => {
                 flat.flags = u16::from(metadata.bits());
@@ -155,6 +168,7 @@ impl FlatResource {
                 flat.set_ref_b(acls)?;
                 flat.v0 = preferences.off;
                 flat.v1 = preferences.len;
+                flat.v2 = *components as u32;
             }
             GroupwareResourceMetadata::CalendarEvent {
                 names,
@@ -274,6 +288,7 @@ impl ArchivedFlatResource {
                 },
                 etag: self.etag.to_native(),
                 metadata: self.metadata_kinds()?,
+                components: CalendarComponents::from(self.v2.to_native()),
             },
             KIND_CALENDAR_EVENT => GroupwareResourceMetadata::CalendarEvent {
                 names: self.ref_a(),

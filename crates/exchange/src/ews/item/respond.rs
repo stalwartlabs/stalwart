@@ -165,17 +165,16 @@ impl<'v> Original<'v> {
             _ => ids.account_id(),
         };
         let other;
-        let (source_ctx, source_ids) = if account_id == ids.account_id() {
-            (ctx, ids)
+        let source_ctx = if account_id == ids.account_id() {
+            ctx
         } else {
             let Some(admitted) = admitted(server, ctx, account_id).await? else {
                 return Ok(Err(ItemError::NotFound));
             };
-            let ids = EmailIds::load(server, &admitted).await?;
-            other = (admitted, ids);
-            (&other.0, &other.1)
+            other = admitted;
+            &other
         };
-        let cache = server.get_cached_messages(account_id).await?;
+        let (source_ids, cache) = EmailIds::load_with_messages(server, source_ctx).await?;
         let document_id = match source_ids.resolve_item_id(source_ctx, &cache, reference) {
             Ok(item) => item.document_id,
             Err(err) => return Ok(Err(err)),

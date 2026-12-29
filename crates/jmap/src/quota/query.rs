@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, quota_types};
+use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, QuotaTypes};
 use crate::api::query::QueryResponseBuilder;
 use common::{Server, auth::AccessToken};
 use jmap_proto::{
@@ -13,7 +13,7 @@ use jmap_proto::{
     request::capability::CapabilityIds,
     types::state::State,
 };
-use std::future::Future;
+use std::{future::Future, mem};
 use store::{
     roaring::RoaringBitmap,
     search::{SearchFilter, SearchQuery},
@@ -43,12 +43,12 @@ impl QuotaQuery for Server {
             .await
             .caused_by(trc::location!())?;
         let mut quota_ids = RoaringBitmap::new();
-        if account.disk_quota() > 0 && quota_types(using).next().is_some() {
+        if account.disk_quota() > 0 && using.quota_types().next().is_some() {
             quota_ids.insert(0);
         }
 
         let mut filters = Vec::with_capacity(request.filter.len());
-        for cond in std::mem::take(&mut request.filter) {
+        for cond in mem::take(&mut request.filter) {
             match cond {
                 Filter::Property(cond) => {
                     let is_match = match cond {
@@ -58,7 +58,7 @@ impl QuotaQuery for Server {
                             resource_type == QUOTA_RESOURCE_TYPE
                         }
                         QuotaFilter::Type(typ) => DataType::parse(&typ)
-                            .is_some_and(|typ| quota_types(using).any(|t| t == typ)),
+                            .is_some_and(|typ| using.quota_types().any(|t| t == typ)),
                         QuotaFilter::_T(unsupported) => {
                             return Err(trc::JmapEvent::UnsupportedFilter
                                 .into_err()

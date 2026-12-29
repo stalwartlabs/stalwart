@@ -45,6 +45,7 @@ impl EnumImpl for ObjectType {
             b"Cache" => ObjectType::Cache,
             b"Calendar" => ObjectType::Calendar,
             b"CalendarAlarm" => ObjectType::CalendarAlarm,
+            b"CalendarLink" => ObjectType::CalendarLink,
             b"CalendarScheduling" => ObjectType::CalendarScheduling,
             b"CalendarSettings" => ObjectType::CalendarSettings,
             b"Certificate" => ObjectType::Certificate,
@@ -192,6 +193,7 @@ impl EnumImpl for ObjectType {
             b"Cache" => ObjectType::Cache,
             b"Calendar" => ObjectType::Calendar,
             b"CalendarAlarm" => ObjectType::CalendarAlarm,
+            b"CalendarLink" => ObjectType::CalendarLink,
             b"CalendarScheduling" => ObjectType::CalendarScheduling,
             b"CalendarSettings" => ObjectType::CalendarSettings,
             b"Certificate" => ObjectType::Certificate,
@@ -341,6 +343,7 @@ impl EnumImpl for ObjectType {
             ObjectType::Cache => "Cache",
             ObjectType::Calendar => "Calendar",
             ObjectType::CalendarAlarm => "CalendarAlarm",
+            ObjectType::CalendarLink => "CalendarLink",
             ObjectType::CalendarScheduling => "CalendarScheduling",
             ObjectType::CalendarSettings => "CalendarSettings",
             ObjectType::Certificate => "Certificate",
@@ -541,6 +544,7 @@ impl EnumImpl for ObjectType {
             19 => Some(ObjectType::Cache),
             20 => Some(ObjectType::Calendar),
             21 => Some(ObjectType::CalendarAlarm),
+            140 => Some(ObjectType::CalendarLink),
             22 => Some(ObjectType::CalendarScheduling),
             126 => Some(ObjectType::CalendarSettings),
             23 => Some(ObjectType::Certificate),
@@ -697,7 +701,7 @@ impl EnumImpl for ObjectType {
         }
     }
 
-    const COUNT: usize = 140;
+    const COUNT: usize = 141;
 }
 
 impl serde::Serialize for ObjectType {
@@ -1094,6 +1098,7 @@ impl EnumImpl for Property {
             b"deliveryResult" => Property::DeliveryResult,
             b"depth" => Property::Depth,
             b"description" => Property::Description,
+            b"detail" => Property::Detail,
             b"details" => Property::Details,
             b"directory" => Property::Directory,
             b"directoryId" => Property::DirectoryId,
@@ -1508,6 +1513,7 @@ impl EnumImpl for Property {
             b"maxBookingsPerMonth" => Property::MaxBookingsPerMonth,
             b"maxBookingsPerWeek" => Property::MaxBookingsPerWeek,
             b"maxBufferedMemory" => Property::MaxBufferedMemory,
+            b"maxCalendarLinks" => Property::MaxCalendarLinks,
             b"maxCalendars" => Property::MaxCalendars,
             b"maxCalendarsPerEvent" => Property::MaxCalendarsPerEvent,
             b"maxChangesHistory" => Property::MaxChangesHistory,
@@ -1836,7 +1842,11 @@ impl EnumImpl for Property {
             b"publicKey" => Property::PublicKey,
             b"publicLinkKey" => Property::PublicLinkKey,
             b"publicUrl" => Property::PublicUrl,
+            b"publish" => Property::Publish,
+            b"publishEnable" => Property::PublishEnable,
+            b"publishHistory" => Property::PublishHistory,
             b"publishMx" => Property::PublishMx,
+            b"publishRateLimit" => Property::PublishRateLimit,
             b"publishRecords" => Property::PublishRecords,
             b"purgeAt" => Property::PurgeAt,
             b"pushAttemptWait" => Property::PushAttemptWait,
@@ -1893,6 +1903,7 @@ impl EnumImpl for Property {
             b"refreshInterval" => Property::RefreshInterval,
             b"refreshToken" => Property::RefreshToken,
             b"refreshTokenExpiry" => Property::RefreshTokenExpiry,
+            b"regenerate" => Property::Regenerate,
             b"region" => Property::Region,
             b"registration" => Property::Registration,
             b"reject" => Property::Reject,
@@ -2117,6 +2128,7 @@ impl EnumImpl for Property {
             b"tls" => Property::Tls,
             b"tlsClientAuth" => Property::TlsClientAuth,
             b"tlsDisableCipherSuites" => Property::TlsDisableCipherSuites,
+            b"tlsDisableGroups" => Property::TlsDisableGroups,
             b"tlsDisableProtocols" => Property::TlsDisableProtocols,
             b"tlsIgnoreClientOrder" => Property::TlsIgnoreClientOrder,
             b"tlsSettings" => Property::TlsSettings,
@@ -2191,6 +2203,7 @@ impl EnumImpl for Property {
             b"wantsReminders" => Property::WantsReminders,
             b"wapiVersion" => Property::WapiVersion,
             b"warnings" => Property::Warnings,
+            b"webKeyDirectory" => Property::WebKeyDirectory,
             b"webPushContact" => Property::WebPushContact,
             b"webPushKey" => Property::WebPushKey,
             b"webSearch" => Property::WebSearch,
@@ -2550,6 +2563,7 @@ impl EnumImpl for Property {
             b"deliveryResult" => Property::DeliveryResult,
             b"depth" => Property::Depth,
             b"description" => Property::Description,
+            b"detail" => Property::Detail,
             b"details" => Property::Details,
             b"directory" => Property::Directory,
             b"directoryId" => Property::DirectoryId,
@@ -2932,6 +2946,7 @@ impl EnumImpl for Property {
             b"maxBookingsPerMonth" => Property::MaxBookingsPerMonth,
             b"maxBookingsPerWeek" => Property::MaxBookingsPerWeek,
             b"maxBufferedMemory" => Property::MaxBufferedMemory,
+            b"maxCalendarLinks" => Property::MaxCalendarLinks,
             b"maxCalendars" => Property::MaxCalendars,
             b"maxCalendarsPerEvent" => Property::MaxCalendarsPerEvent,
             b"maxChangesHistory" => Property::MaxChangesHistory,
@@ -3250,7 +3265,11 @@ impl EnumImpl for Property {
             b"publicKey" => Property::PublicKey,
             b"publicLinkKey" => Property::PublicLinkKey,
             b"publicUrl" => Property::PublicUrl,
+            b"publish" => Property::Publish,
+            b"publishEnable" => Property::PublishEnable,
+            b"publishHistory" => Property::PublishHistory,
             b"publishMx" => Property::PublishMx,
+            b"publishRateLimit" => Property::PublishRateLimit,
             b"publishRecords" => Property::PublishRecords,
             b"purgeAt" => Property::PurgeAt,
             b"pushAttemptWait" => Property::PushAttemptWait,
@@ -3303,6 +3322,7 @@ impl EnumImpl for Property {
             b"refreshInterval" => Property::RefreshInterval,
             b"refreshToken" => Property::RefreshToken,
             b"refreshTokenExpiry" => Property::RefreshTokenExpiry,
+            b"regenerate" => Property::Regenerate,
             b"region" => Property::Region,
             b"registration" => Property::Registration,
             b"reject" => Property::Reject,
@@ -3510,6 +3530,7 @@ impl EnumImpl for Property {
             b"tls" => Property::Tls,
             b"tlsClientAuth" => Property::TlsClientAuth,
             b"tlsDisableCipherSuites" => Property::TlsDisableCipherSuites,
+            b"tlsDisableGroups" => Property::TlsDisableGroups,
             b"tlsDisableProtocols" => Property::TlsDisableProtocols,
             b"tlsIgnoreClientOrder" => Property::TlsIgnoreClientOrder,
             b"tlsSettings" => Property::TlsSettings,
@@ -3576,6 +3597,7 @@ impl EnumImpl for Property {
             b"wantsReminders" => Property::WantsReminders,
             b"wapiVersion" => Property::WapiVersion,
             b"warnings" => Property::Warnings,
+            b"webKeyDirectory" => Property::WebKeyDirectory,
             b"webPushContact" => Property::WebPushContact,
             b"webPushKey" => Property::WebPushKey,
             b"websocketHeartbeat" => Property::WebsocketHeartbeat,
@@ -4068,6 +4090,7 @@ impl EnumImpl for Property {
             Property::DeliveryResult => "deliveryResult",
             Property::Depth => "depth",
             Property::Description => "description",
+            Property::Detail => "detail",
             Property::Details => "details",
             Property::Directory => "directory",
             Property::DirectoryId => "directoryId",
@@ -4626,6 +4649,7 @@ impl EnumImpl for Property {
             Property::MaxBookingsPerMonth => "maxBookingsPerMonth",
             Property::MaxBookingsPerWeek => "maxBookingsPerWeek",
             Property::MaxBufferedMemory => "maxBufferedMemory",
+            Property::MaxCalendarLinks => "maxCalendarLinks",
             Property::MaxCalendars => "maxCalendars",
             Property::MaxCalendarsPerEvent => "maxCalendarsPerEvent",
             Property::MaxChangesHistory => "maxChangesHistory",
@@ -5004,7 +5028,11 @@ impl EnumImpl for Property {
             Property::PublicKey => "publicKey",
             Property::PublicLinkKey => "publicLinkKey",
             Property::PublicUrl => "publicUrl",
+            Property::Publish => "publish",
+            Property::PublishEnable => "publishEnable",
+            Property::PublishHistory => "publishHistory",
             Property::PublishMx => "publishMx",
+            Property::PublishRateLimit => "publishRateLimit",
             Property::PublishRecords => "publishRecords",
             Property::PurgeAt => "purgeAt",
             Property::PushAttemptWait => "pushAttemptWait",
@@ -5077,6 +5105,7 @@ impl EnumImpl for Property {
             Property::RefreshInterval => "refreshInterval",
             Property::RefreshToken => "refreshToken",
             Property::RefreshTokenExpiry => "refreshTokenExpiry",
+            Property::Regenerate => "regenerate",
             Property::Region => "region",
             Property::Registration => "registration",
             Property::Reject => "reject",
@@ -5378,6 +5407,7 @@ impl EnumImpl for Property {
             Property::Tls => "tls",
             Property::TlsClientAuth => "tlsClientAuth",
             Property::TlsDisableCipherSuites => "tlsDisableCipherSuites",
+            Property::TlsDisableGroups => "tlsDisableGroups",
             Property::TlsDisableProtocols => "tlsDisableProtocols",
             Property::TlsIgnoreClientOrder => "tlsIgnoreClientOrder",
             Property::TlsSettings => "tlsSettings",
@@ -5484,6 +5514,7 @@ impl EnumImpl for Property {
             Property::WantsReminders => "wantsReminders",
             Property::WapiVersion => "wapiVersion",
             Property::Warnings => "warnings",
+            Property::WebKeyDirectory => "webKeyDirectory",
             Property::WebPushContact => "webPushContact",
             Property::WebPushKey => "webPushKey",
             // SPDX-SnippetBegin
@@ -5997,6 +6028,7 @@ impl EnumImpl for Property {
             96 => Some(Property::DeliveryResult),
             457 => Some(Property::Depth),
             6 => Some(Property::Description),
+            1484 => Some(Property::Detail),
             342 => Some(Property::Details),
             12 => Some(Property::Directory),
             119 => Some(Property::DirectoryId),
@@ -6555,6 +6587,7 @@ impl EnumImpl for Property {
             1317 => Some(Property::MaxBookingsPerMonth),
             1316 => Some(Property::MaxBookingsPerWeek),
             930 => Some(Property::MaxBufferedMemory),
+            1481 => Some(Property::MaxCalendarLinks),
             194 => Some(Property::MaxCalendars),
             198 => Some(Property::MaxCalendarsPerEvent),
             239 => Some(Property::MaxChangesHistory),
@@ -6933,7 +6966,11 @@ impl EnumImpl for Property {
             256 => Some(Property::PublicKey),
             1449 => Some(Property::PublicLinkKey),
             1352 => Some(Property::PublicUrl),
+            1487 => Some(Property::Publish),
+            1480 => Some(Property::PublishEnable),
+            1482 => Some(Property::PublishHistory),
             1166 => Some(Property::PublishMx),
+            1483 => Some(Property::PublishRateLimit),
             347 => Some(Property::PublishRecords),
             1228 => Some(Property::PurgeAt),
             533 => Some(Property::PushAttemptWait),
@@ -7006,6 +7043,7 @@ impl EnumImpl for Property {
             114 => Some(Property::RefreshInterval),
             1149 => Some(Property::RefreshToken),
             720 => Some(Property::RefreshTokenExpiry),
+            1485 => Some(Property::Regenerate),
             356 => Some(Property::Region),
             1063 => Some(Property::Registration),
             1108 => Some(Property::Reject),
@@ -7307,6 +7345,7 @@ impl EnumImpl for Property {
             637 => Some(Property::Tls),
             1140 => Some(Property::TlsClientAuth),
             691 => Some(Property::TlsDisableCipherSuites),
+            1488 => Some(Property::TlsDisableGroups),
             692 => Some(Property::TlsDisableProtocols),
             693 => Some(Property::TlsIgnoreClientOrder),
             1139 => Some(Property::TlsSettings),
@@ -7413,6 +7452,7 @@ impl EnumImpl for Property {
             1418 => Some(Property::WantsReminders),
             386 => Some(Property::WapiVersion),
             757 => Some(Property::Warnings),
+            1486 => Some(Property::WebKeyDirectory),
             545 => Some(Property::WebPushContact),
             544 => Some(Property::WebPushKey),
             // SPDX-SnippetBegin
@@ -7449,7 +7489,7 @@ impl EnumImpl for Property {
         }
     }
 
-    const COUNT: usize = 1480;
+    const COUNT: usize = 1489;
 }
 
 impl serde::Serialize for Property {
@@ -7513,6 +7553,7 @@ impl ObjectType {
             ObjectType::Cache => Cache::FLAGS,
             ObjectType::Calendar => Calendar::FLAGS,
             ObjectType::CalendarAlarm => CalendarAlarm::FLAGS,
+            ObjectType::CalendarLink => CalendarLink::FLAGS,
             ObjectType::CalendarScheduling => CalendarScheduling::FLAGS,
             ObjectType::CalendarSettings => CalendarSettings::FLAGS,
             ObjectType::Certificate => Certificate::FLAGS,
@@ -7853,6 +7894,11 @@ impl ObjectType {
                     IndexSchemaValueType::Id,
                 ),
             ],
+            ObjectType::CalendarLink => vec![IndexSchema::new(
+                Property::AccountId,
+                IndexSchemaType::Search,
+                IndexSchemaValueType::Id,
+            )],
             ObjectType::Certificate => vec![IndexSchema::new(
                 Property::SubjectAlternativeNames,
                 IndexSchemaType::Search,
@@ -8291,6 +8337,7 @@ impl ObjectType {
             ObjectType::Cache => Permission::SysCacheGet,
             ObjectType::Calendar => Permission::SysCalendarGet,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmGet,
+            ObjectType::CalendarLink => Permission::SysCalendarLinkGet,
             ObjectType::CalendarScheduling => Permission::SysCalendarSchedulingGet,
             ObjectType::CalendarSettings => Permission::SysCalendarSettingsGet,
             ObjectType::Certificate => Permission::SysCertificateGet,
@@ -8474,6 +8521,7 @@ impl ObjectType {
             ObjectType::Booking => Permission::SysBookingQuery,
             ObjectType::BookingPage => Permission::SysBookingPageQuery,
             ObjectType::BookingSlot => Permission::SysBookingSlotQuery,
+            ObjectType::CalendarLink => Permission::SysCalendarLinkQuery,
             ObjectType::Certificate => Permission::SysCertificateQuery,
             ObjectType::ClusterNode => Permission::SysClusterNodeQuery,
             ObjectType::ClusterRole => Permission::SysClusterRoleQuery,
@@ -8595,6 +8643,7 @@ impl ObjectType {
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
+            ObjectType::CalendarLink => Permission::SysCalendarLinkCreate,
             ObjectType::CalendarScheduling => Permission::SysCalendarSchedulingUpdate,
             ObjectType::CalendarSettings => Permission::SysCalendarSettingsUpdate,
             ObjectType::Certificate => Permission::SysCertificateCreate,
@@ -8791,6 +8840,7 @@ impl ObjectType {
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
+            ObjectType::CalendarLink => Permission::SysCalendarLinkUpdate,
             ObjectType::CalendarScheduling => Permission::SysCalendarSchedulingUpdate,
             ObjectType::CalendarSettings => Permission::SysCalendarSettingsUpdate,
             ObjectType::Certificate => Permission::SysCertificateUpdate,
@@ -8987,6 +9037,7 @@ impl ObjectType {
             ObjectType::Cache => Permission::SysCacheUpdate,
             ObjectType::Calendar => Permission::SysCalendarUpdate,
             ObjectType::CalendarAlarm => Permission::SysCalendarAlarmUpdate,
+            ObjectType::CalendarLink => Permission::SysCalendarLinkDestroy,
             ObjectType::CalendarScheduling => Permission::SysCalendarSchedulingUpdate,
             ObjectType::CalendarSettings => Permission::SysCalendarSettingsUpdate,
             ObjectType::Certificate => Permission::SysCertificateDestroy,
@@ -9390,6 +9441,7 @@ impl ObjectInner {
             // SPDX-SnippetEnd
             ObjectInner::Booking(obj) => Some(obj.account_id),
             ObjectInner::BookingPage(obj) => Some(obj.account_id),
+            ObjectInner::CalendarLink(obj) => Some(obj.account_id),
             ObjectInner::MaskedEmail(obj) => Some(obj.account_id),
             ObjectInner::OAuthGrant(obj) => Some(obj.account_id),
             ObjectInner::Poll(obj) => Some(obj.account_id),
@@ -9435,6 +9487,7 @@ impl ObjectInner {
             // SPDX-SnippetEnd
             ObjectInner::Booking(obj) => obj.account_id = id,
             ObjectInner::BookingPage(obj) => obj.account_id = id,
+            ObjectInner::CalendarLink(obj) => obj.account_id = id,
             ObjectInner::MaskedEmail(obj) => obj.account_id = id,
             ObjectInner::OAuthGrant(obj) => obj.account_id = id,
             ObjectInner::Poll(obj) => obj.account_id = id,
@@ -9505,6 +9558,7 @@ impl ObjectInner {
             ObjectInner::Cache(obj) => obj.to_pickled_vec(),
             ObjectInner::Calendar(obj) => obj.to_pickled_vec(),
             ObjectInner::CalendarAlarm(obj) => obj.to_pickled_vec(),
+            ObjectInner::CalendarLink(obj) => obj.to_pickled_vec(),
             ObjectInner::CalendarScheduling(obj) => obj.to_pickled_vec(),
             ObjectInner::CalendarSettings(obj) => obj.to_pickled_vec(),
             ObjectInner::Certificate(obj) => obj.to_pickled_vec(),
@@ -9741,6 +9795,9 @@ impl ObjectInner {
             }
             ObjectType::CalendarAlarm => {
                 Pickle::unpickle(stream).map(|obj| ObjectInner::CalendarAlarm(Box::new(obj)))
+            }
+            ObjectType::CalendarLink => {
+                Pickle::unpickle(stream).map(|obj| ObjectInner::CalendarLink(Box::new(obj)))
             }
             ObjectType::CalendarScheduling => {
                 Pickle::unpickle(stream).map(|obj| ObjectInner::CalendarScheduling(Box::new(obj)))
@@ -10185,6 +10242,8 @@ impl ObjectInner {
             }
             ObjectType::CalendarAlarm => CalendarAlarm::deserialize(deserializer)
                 .map(|obj| ObjectInner::CalendarAlarm(Box::new(obj))),
+            ObjectType::CalendarLink => CalendarLink::deserialize(deserializer)
+                .map(|obj| ObjectInner::CalendarLink(Box::new(obj))),
             ObjectType::CalendarScheduling => CalendarScheduling::deserialize(deserializer)
                 .map(|obj| ObjectInner::CalendarScheduling(Box::new(obj))),
             ObjectType::CalendarSettings => CalendarSettings::deserialize(deserializer)
@@ -10570,6 +10629,7 @@ impl Object {
             ObjectInner::Cache(_) => Cache::FLAGS,
             ObjectInner::Calendar(_) => Calendar::FLAGS,
             ObjectInner::CalendarAlarm(_) => CalendarAlarm::FLAGS,
+            ObjectInner::CalendarLink(_) => CalendarLink::FLAGS,
             ObjectInner::CalendarScheduling(_) => CalendarScheduling::FLAGS,
             ObjectInner::CalendarSettings(_) => CalendarSettings::FLAGS,
             ObjectInner::Certificate(_) => Certificate::FLAGS,
@@ -10766,6 +10826,7 @@ impl Object {
             ObjectInner::Cache(_) => ObjectType::Cache,
             ObjectInner::Calendar(_) => ObjectType::Calendar,
             ObjectInner::CalendarAlarm(_) => ObjectType::CalendarAlarm,
+            ObjectInner::CalendarLink(_) => ObjectType::CalendarLink,
             ObjectInner::CalendarScheduling(_) => ObjectType::CalendarScheduling,
             ObjectInner::CalendarSettings(_) => ObjectType::CalendarSettings,
             ObjectInner::Certificate(_) => ObjectType::Certificate,
@@ -11017,6 +11078,7 @@ impl Object {
             ObjectInner::Cache(obj) => obj.validate(errors),
             ObjectInner::Calendar(obj) => obj.validate(errors),
             ObjectInner::CalendarAlarm(obj) => obj.validate(errors),
+            ObjectInner::CalendarLink(obj) => obj.validate(errors),
             ObjectInner::CalendarScheduling(obj) => obj.validate(errors),
             ObjectInner::CalendarSettings(obj) => obj.validate(errors),
             ObjectInner::Certificate(obj) => obj.validate(errors),
@@ -11256,6 +11318,7 @@ impl Object {
             ObjectInner::Cache(obj) => obj.index(i),
             ObjectInner::Calendar(obj) => obj.index(i),
             ObjectInner::CalendarAlarm(obj) => obj.index(i),
+            ObjectInner::CalendarLink(obj) => obj.index(i),
             ObjectInner::CalendarScheduling(obj) => obj.index(i),
             ObjectInner::CalendarSettings(obj) => obj.index(i),
             ObjectInner::Certificate(obj) => obj.index(i),
@@ -11456,6 +11519,7 @@ impl Object {
             ObjectInner::Cache(obj) => obj.patch(pointer, value),
             ObjectInner::Calendar(obj) => obj.patch(pointer, value),
             ObjectInner::CalendarAlarm(obj) => obj.patch(pointer, value),
+            ObjectInner::CalendarLink(obj) => obj.patch(pointer, value),
             ObjectInner::CalendarScheduling(obj) => obj.patch(pointer, value),
             ObjectInner::CalendarSettings(obj) => obj.patch(pointer, value),
             ObjectInner::Certificate(obj) => obj.patch(pointer, value),
@@ -11658,6 +11722,7 @@ impl IntoValue for Object {
             ObjectInner::Cache(obj) => (*obj).into_value_with(opts),
             ObjectInner::Calendar(obj) => (*obj).into_value_with(opts),
             ObjectInner::CalendarAlarm(obj) => (*obj).into_value_with(opts),
+            ObjectInner::CalendarLink(obj) => (*obj).into_value_with(opts),
             ObjectInner::CalendarScheduling(obj) => (*obj).into_value_with(opts),
             ObjectInner::CalendarSettings(obj) => (*obj).into_value_with(opts),
             ObjectInner::Certificate(obj) => (*obj).into_value_with(opts),
@@ -11856,6 +11921,7 @@ impl From<ObjectType> for ObjectInner {
             ObjectType::Cache => ObjectInner::Cache(Box::default()),
             ObjectType::Calendar => ObjectInner::Calendar(Box::default()),
             ObjectType::CalendarAlarm => ObjectInner::CalendarAlarm(Box::default()),
+            ObjectType::CalendarLink => ObjectInner::CalendarLink(Box::default()),
             ObjectType::CalendarScheduling => ObjectInner::CalendarScheduling(Box::default()),
             ObjectType::CalendarSettings => ObjectInner::CalendarSettings(Box::default()),
             ObjectType::Certificate => ObjectInner::Certificate(Box::default()),
@@ -12443,6 +12509,21 @@ impl From<Object> for CalendarAlarm {
     fn from(obj: Object) -> Self {
         match obj.inner {
             ObjectInner::CalendarAlarm(obj) => *obj,
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl From<CalendarLink> for ObjectInner {
+    fn from(value: CalendarLink) -> Self {
+        ObjectInner::CalendarLink(Box::new(value))
+    }
+}
+
+impl From<Object> for CalendarLink {
+    fn from(obj: Object) -> Self {
+        match obj.inner {
+            ObjectInner::CalendarLink(obj) => *obj,
             _ => unreachable!(),
         }
     }

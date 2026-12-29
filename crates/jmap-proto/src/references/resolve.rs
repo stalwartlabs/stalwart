@@ -7,133 +7,63 @@
 use crate::{
     error::set::SetError,
     method::{
-        copy::CopyRequest,
+        availability::GetAvailabilityRequest,
+        copy::{CopyBlobRequest, CopyRequest},
         get::GetRequest,
         import::ImportEmailRequest,
         mdn::{MdnParseRequest, MdnSendRequest},
         parse::ParseRequest,
+        query::QueryRequest,
+        query_changes::QueryChangesRequest,
         search_snippet::GetSearchSnippetRequest,
         set::{SetRequest, SetResponse},
         upload::{BlobUploadRequest, DataSourceObject},
     },
     object::{AnyId, JmapObject, JmapObjectId},
-    references::{Graph, eval::EvalObjectReferences, topological_sort},
+    references::{
+        Graph, InvalidReference, ReferenceLinks, SortByReferences, eval::EvalObjectReferences,
+    },
     request::{
-        CopyRequestMethod, GetRequestMethod, MaybeInvalid, ParseRequestMethod, RequestMethod,
-        SetRequestMethod,
+        RequestMethod,
         reference::{MaybeIdReference, MaybeResultReference},
     },
     response::Response,
 };
-use ahash::AHashMap;
+use ahash::AHashSet;
 use compact_str::format_compact;
 use jmap_tools::{Element, Key, Property, Value};
-use types::id::Id;
-
-const EMBEDDED_BLOB_REFERENCE_DEPTH: usize = 8;
-const EMAIL_BODY_REFERENCE_DEPTH: usize = 128;
+use std::mem;
+use utils::map::vec_map::VecMap;
 
 impl Response<'_> {
     pub fn resolve_references(&self, request: &mut RequestMethod) -> trc::Result<()> {
         match request {
-            RequestMethod::Get(request) => match request {
-                GetRequestMethod::Email(request) => request.resolve_references(self)?,
-                GetRequestMethod::Mailbox(request) => request.resolve_references(self)?,
-                GetRequestMethod::Thread(request) => request.resolve_references(self)?,
-                GetRequestMethod::Identity(request) => request.resolve_references(self)?,
-                GetRequestMethod::EmailSubmission(request) => request.resolve_references(self)?,
-                GetRequestMethod::PushSubscription(request) => request.resolve_references(self)?,
-                GetRequestMethod::Sieve(request) => request.resolve_references(self)?,
-                GetRequestMethod::VacationResponse(request) => request.resolve_references(self)?,
-                GetRequestMethod::Principal(request) => request.resolve_references(self)?,
-                GetRequestMethod::Quota(request) => request.resolve_references(self)?,
-                GetRequestMethod::Blob(request) => request.resolve_references(self)?,
-                GetRequestMethod::AddressBook(request) => request.resolve_references(self)?,
-                GetRequestMethod::ContactCard(request) => request.resolve_references(self)?,
-                GetRequestMethod::FileNode(request) => request.resolve_references(self)?,
-                GetRequestMethod::ShareNotification(request) => request.resolve_references(self)?,
-                GetRequestMethod::Calendar(request) => request.resolve_references(self)?,
-                GetRequestMethod::CalendarEvent(request) => request.resolve_references(self)?,
-                GetRequestMethod::CalendarEventNotification(request) => {
-                    request.resolve_references(self)?
-                }
-                GetRequestMethod::ParticipantIdentity(request) => {
-                    request.resolve_references(self)?
-                }
-                GetRequestMethod::PrincipalAvailability(_) => (),
-                GetRequestMethod::Registry(request) => request.resolve_references(self)?,
-            },
-            RequestMethod::Set(request) => match request {
-                SetRequestMethod::Email(request) => {
-                    request.resolve_references(self, EMAIL_BODY_REFERENCE_DEPTH, false)?
-                }
-                SetRequestMethod::Mailbox(request) => request.resolve_references(self, 1, false)?,
-                SetRequestMethod::Identity(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::EmailSubmission(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::PushSubscription(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::Sieve(request) => request.resolve_references(self, 1, false)?,
-                SetRequestMethod::VacationResponse(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::AddressBook(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::ContactCard(request) => {
-                    request.resolve_references(self, EMBEDDED_BLOB_REFERENCE_DEPTH, false)?
-                }
-                SetRequestMethod::FileNode(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::ShareNotification(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::Calendar(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::CalendarEvent(request) => {
-                    request.resolve_references(self, EMBEDDED_BLOB_REFERENCE_DEPTH, false)?
-                }
-                SetRequestMethod::CalendarEventNotification(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::ParticipantIdentity(request) => {
-                    request.resolve_references(self, 1, false)?
-                }
-                SetRequestMethod::Registry(request) => request.resolve_references(self, 5, true)?,
-            },
-            RequestMethod::Copy(request) => match request {
-                CopyRequestMethod::Email(request) => request.resolve_references(self, 2, false)?,
-                CopyRequestMethod::CalendarEvent(request) => {
-                    request.resolve_references(self, EMBEDDED_BLOB_REFERENCE_DEPTH, false)?
-                }
-                CopyRequestMethod::ContactCard(request) => {
-                    request.resolve_references(self, EMBEDDED_BLOB_REFERENCE_DEPTH, false)?
-                }
-                CopyRequestMethod::FileNode(request) => {
-                    request.resolve_references(self, 2, false)?
-                }
-                CopyRequestMethod::Blob(_) => (),
-            },
-            RequestMethod::ImportEmail(request) => request.resolve_references(self)?,
-            RequestMethod::MdnSend(request) => request.resolve_references(self)?,
-            RequestMethod::MdnParse(request) => request.resolve_references(self)?,
-            RequestMethod::SearchSnippet(request) => request.resolve_references(self)?,
-            RequestMethod::UploadBlob(request) => request.resolve_references(self)?,
-            RequestMethod::Parse(request) => match request {
-                ParseRequestMethod::Email(request) => request.resolve_references(self)?,
-                ParseRequestMethod::ContactCard(request) => request.resolve_references(self)?,
-                ParseRequestMethod::CalendarEvent(request) => request.resolve_references(self)?,
-            },
-            _ => {}
+            RequestMethod::Get(request) => request.resolve_references(self),
+            RequestMethod::Set(request) => request.resolve_references(self),
+            RequestMethod::Copy(request) => request.resolve_references(self),
+            RequestMethod::Parse(request) => request.resolve_references(self),
+            RequestMethod::Query(request) => request.resolve_references(self),
+            RequestMethod::QueryChanges(request) => request.resolve_references(self),
+            RequestMethod::ImportEmail(request) => request.resolve_references(self),
+            RequestMethod::MdnSend(request) => request.resolve_references(self),
+            RequestMethod::MdnParse(request) => request.resolve_references(self),
+            RequestMethod::SearchSnippet(request) => request.resolve_references(self),
+            RequestMethod::UploadBlob(request) => request.resolve_references(self),
+            RequestMethod::Changes(_)
+            | RequestMethod::ValidateScript(_)
+            | RequestMethod::PasskeyRegistrationOptions(_)
+            | RequestMethod::LookupBlob(_)
+            | RequestMethod::Echo(_)
+            | RequestMethod::Error(_) => Ok(()),
         }
+    }
 
-        Ok(())
+    fn validate_object_count(&self, count: usize) -> trc::Result<()> {
+        if count > self.max_objects_in_set {
+            Err(trc::JmapEvent::RequestTooLarge.into_err())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -173,12 +103,10 @@ where
                 if let Some(id_ref) = element.as_id_ref() {
                     if let Some(id) = self.get_created_id(id_ref) {
                         if !element.try_set_id(id) {
-                            return Err(SetError::invalid_properties()
-                                .with_description("Id reference points to invalid type."));
+                            return Err(InvalidReference::WrongType.into());
                         }
                     } else {
-                        return Err(SetError::not_found()
-                            .with_description(format!("Id reference {id_ref:?} not found.")));
+                        return Err(InvalidReference::NotFound(id_ref.to_string()).into());
                     }
                 }
             }
@@ -195,16 +123,21 @@ where
 }
 
 pub(crate) trait ResolveReference {
-    fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()>;
+    fn resolve_references(&mut self, _: &Response<'_>) -> trc::Result<()> {
+        Ok(())
+    }
 }
 
-pub(crate) trait ResolveSetReference {
-    fn resolve_references(
-        &mut self,
-        response: &Response<'_>,
-        max_depth: usize,
-        eval_strings: bool,
-    ) -> trc::Result<()>;
+impl<T: JmapObject> ResolveReference for QueryRequest<T> {}
+
+impl<T: JmapObject> ResolveReference for QueryChangesRequest<T> {}
+
+impl ResolveReference for GetAvailabilityRequest {}
+
+impl ResolveReference for CopyBlobRequest {
+    fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
+        response.validate_object_count(self.blob_ids.len())
+    }
 }
 
 impl<T: JmapObject> ResolveReference for GetRequest<T> {
@@ -212,13 +145,7 @@ impl<T: JmapObject> ResolveReference for GetRequest<T> {
         // Resolve id references
         match &mut self.ids {
             Some(MaybeResultReference::Reference(reference)) => {
-                self.ids = Some(MaybeResultReference::Value(
-                    response
-                        .eval_result_references(reference)?
-                        .into_ids::<T::Id>(reference)
-                        .map(|f| f.map(MaybeIdReference::Id))
-                        .collect::<Result<_, _>>()?,
-                ));
+                self.ids = Some(MaybeResultReference::Value(response.eval_ids(reference)?));
             }
             Some(MaybeResultReference::Value(ids)) => {
                 for id in ids {
@@ -245,82 +172,212 @@ impl<T: JmapObject> ResolveReference for GetRequest<T> {
 
         // Resolve properties references
         if let Some(MaybeResultReference::Reference(reference)) = &self.properties {
-            self.properties = Some(MaybeResultReference::Value(
-                response
-                    .eval_result_references(reference)?
-                    .into_properties::<T::Property>(reference)
-                    .map(|f| f.map(MaybeInvalid::Value))
-                    .collect::<Result<_, _>>()?,
-            ));
+            self.properties = response
+                .eval_properties(reference)?
+                .map(MaybeResultReference::Value);
         }
 
         Ok(())
     }
 }
 
-impl<'x, T: JmapObject> ResolveSetReference for SetRequest<'x, T> {
-    fn resolve_references(
+trait ResolveCreates<'x, T: JmapObject> {
+    fn resolve_creates(
         &mut self,
         response: &Response<'_>,
         max_depth: usize,
-        eval_strings: bool,
-    ) -> trc::Result<()> {
+        refused: RefusedCreates<'_, 'x, T>,
+    ) -> trc::Result<AHashSet<String>>;
+}
+
+struct RefusedCreates<'y, 'x, T: JmapObject> {
+    errors: &'y mut VecMap<String, SetError<T::Property>>,
+    objects: &'y mut Vec<Value<'x, T::Property, T::Element>>,
+}
+
+impl<'x, T: JmapObject> RefusedCreates<'_, 'x, T> {
+    fn push(
+        &mut self,
+        create_id: &str,
+        object: &mut Value<'x, T::Property, T::Element>,
+        err: InvalidReference,
+    ) {
+        self.errors.append(create_id.to_string(), err.into());
+        if T::HAS_PARENT {
+            self.objects.push(mem::replace(object, Value::Null));
+        }
+    }
+}
+
+impl<'x, T: JmapObject> ResolveCreates<'x, T>
+    for VecMap<String, Value<'x, T::Property, T::Element>>
+{
+    fn resolve_creates(
+        &mut self,
+        response: &Response<'_>,
+        max_depth: usize,
+        mut refused: RefusedCreates<'_, 'x, T>,
+    ) -> trc::Result<AHashSet<String>> {
+        let redefined = if T::HAS_PARENT && !response.created_ids.is_empty() {
+            self.keys()
+                .filter(|create_id| response.created_ids.contains_key(*create_id))
+                .cloned()
+                .collect()
+        } else {
+            AHashSet::new()
+        };
+        let mut links = ReferenceLinks::default();
+        let mut child = 0;
+        self.inner.retain_mut(|entry| {
+            let Err(err) = entry.value.eval_object_references(
+                response,
+                &mut Graph::Some {
+                    child,
+                    child_id: &entry.key,
+                    links: &mut links,
+                    redefined: &redefined,
+                },
+                0,
+                max_depth,
+                T::REFERENCES_IN_STRINGS,
+            ) else {
+                child += 1;
+                return true;
+            };
+            links.forget(child);
+            refused.push(&entry.key, &mut entry.value, err);
+            false
+        });
+        if links.is_empty() {
+            return Ok(redefined);
+        }
+
+        let mut resolved = links.resolve(self);
+        if resolved.iter().any(|(_, target)| target.is_none()) {
+            let mut found = ReferenceLinks::default();
+            let mut pending = links.0.into_iter().zip(&resolved).peekable();
+            let (mut position, mut child) = (0, 0);
+            self.inner.retain_mut(|entry| {
+                let mut missing = None;
+                while let Some((link, (_, target))) =
+                    pending.next_if(|(link, _)| link.child == position)
+                {
+                    if target.is_some() {
+                        found.push(child, &link.id_ref);
+                    } else if missing.is_none() {
+                        missing = Some(link.id_ref);
+                    }
+                }
+                position += 1;
+                let Some(id_ref) = missing else {
+                    child += 1;
+                    return true;
+                };
+                found.forget(child);
+                let err = InvalidReference::NotFound(id_ref.into_string());
+                refused.push(&entry.key, &mut entry.value, err);
+                false
+            });
+            resolved = found.resolve(self);
+        }
+        self.sort_by_references(&resolved)?;
+        Ok(redefined)
+    }
+}
+
+impl<'x, T: JmapObject> ResolveReference for SetRequest<'x, T> {
+    fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
         self.validate(response.max_objects_in_set)?;
 
-        // Resolve create references
-        if let Some(create) = &mut self.create {
-            let mut graph = AHashMap::new();
-            for (id, obj) in create.iter_mut() {
-                obj.eval_object_references(
-                    response,
-                    &mut Graph::Some {
-                        child_id: &*id,
-                        graph: &mut graph,
-                    },
-                    0,
-                    max_depth,
-                    eval_strings,
-                )?;
-            }
-
-            // Perform topological sort
-            if !graph.is_empty() {
-                self.create = topological_sort(create, graph)?.into();
-            }
+        if let Some(success_id) = T::success_reference(&mut self.arguments)
+            && let MaybeIdReference::Reference(id_ref) = success_id
+            && !self
+                .create
+                .as_ref()
+                .is_some_and(|create| create.contains_key(id_ref))
+            && let Some(AnyId::Id(id)) = response.created_ids.get(id_ref)
+        {
+            *success_id = MaybeIdReference::Id(*id);
         }
+
+        // Resolve create references
+        let redefined = match &mut self.create {
+            Some(create) => create.resolve_creates(
+                response,
+                T::SET_REFERENCE_DEPTH,
+                RefusedCreates::<T> {
+                    errors: &mut self.not_created,
+                    objects: &mut self.refused_creates,
+                },
+            )?,
+            None => AHashSet::new(),
+        };
 
         // Resolve update references
         if let Some(update) = &mut self.update {
-            for obj in update.values_mut() {
-                obj.eval_object_references(response, &mut Graph::None, 0, max_depth, eval_strings)?;
-            }
+            let created = self
+                .create
+                .iter()
+                .flat_map(|create| create.keys())
+                .map(String::as_str)
+                .collect::<AHashSet<_>>();
+            update.inner.retain_mut(|entry| {
+                let Err(err) = entry.value.eval_object_references(
+                    response,
+                    &mut Graph::Created {
+                        ids: &created,
+                        redefined: &redefined,
+                    },
+                    0,
+                    T::SET_REFERENCE_DEPTH,
+                    T::REFERENCES_IN_STRINGS,
+                ) else {
+                    return true;
+                };
+                self.not_updated.append(entry.key.clone(), err.into());
+                if T::HAS_PARENT {
+                    self.refused_updates.push((
+                        entry.key.clone(),
+                        mem::replace(&mut entry.value, Value::Null),
+                    ));
+                }
+                false
+            });
         }
 
         // Resolve destroy references
         if let Some(MaybeResultReference::Reference(reference)) = &self.destroy {
-            self.destroy = Some(MaybeResultReference::Value(
-                response
-                    .eval_result_references(reference)?
-                    .into_ids::<Id>(reference)
-                    .map(|f| f.map(MaybeInvalid::Value))
-                    .collect::<Result<_, _>>()?,
-            ));
+            self.destroy = Some(MaybeResultReference::Value(response.eval_ids(reference)?));
         }
 
         Ok(())
     }
 }
 
-impl<'x, T: JmapObject> ResolveSetReference for CopyRequest<'x, T> {
-    fn resolve_references(
-        &mut self,
-        response: &Response<'_>,
-        max_depth: usize,
-        eval_strings: bool,
-    ) -> trc::Result<()> {
+impl<'x, T: JmapObject> ResolveReference for CopyRequest<'x, T> {
+    fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
+        response.validate_object_count(self.create.len())?;
+
         // Resolve create references
+        if T::HAS_PARENT {
+            self.create.resolve_creates(
+                response,
+                T::COPY_REFERENCE_DEPTH,
+                RefusedCreates::<T> {
+                    errors: &mut self.not_created,
+                    objects: &mut self.refused_creates,
+                },
+            )?;
+            return Ok(());
+        }
         for obj in self.create.values_mut() {
-            obj.eval_object_references(response, &mut Graph::None, 0, max_depth, eval_strings)?;
+            obj.eval_object_references(
+                response,
+                &mut Graph::None,
+                0,
+                T::COPY_REFERENCE_DEPTH,
+                T::REFERENCES_IN_STRINGS,
+            )?;
         }
 
         Ok(())
@@ -368,6 +425,8 @@ impl ResolveReference for MdnParseRequest {
 
 impl ResolveReference for ImportEmailRequest {
     fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
+        response.validate_object_count(self.emails.len())?;
+
         // Resolve email mailbox references
         for email in self.emails.values_mut() {
             if let MaybeIdReference::Reference(ir) = &email.blob_id {
@@ -376,13 +435,7 @@ impl ResolveReference for ImportEmailRequest {
 
             match &mut email.mailbox_ids {
                 MaybeResultReference::Reference(reference) => {
-                    email.mailbox_ids = MaybeResultReference::Value(
-                        response
-                            .eval_result_references(reference)?
-                            .into_ids::<Id>(reference)
-                            .map(|f| f.map(MaybeIdReference::Id))
-                            .collect::<Result<_, _>>()?,
-                    );
+                    email.mailbox_ids = MaybeResultReference::Value(response.eval_ids(reference)?);
                 }
                 MaybeResultReference::Value(values) => {
                     for value in values {
@@ -402,13 +455,7 @@ impl ResolveReference for GetSearchSnippetRequest {
     fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
         // Resolve emailIds references
         if let MaybeResultReference::Reference(reference) = &self.email_ids {
-            self.email_ids = MaybeResultReference::Value(
-                response
-                    .eval_result_references(reference)?
-                    .into_ids::<Id>(reference)
-                    .map(|f| f.map(MaybeInvalid::Value))
-                    .collect::<Result<_, _>>()?,
-            );
+            self.email_ids = MaybeResultReference::Value(response.eval_ids(reference)?);
         }
 
         Ok(())
@@ -417,11 +464,9 @@ impl ResolveReference for GetSearchSnippetRequest {
 
 impl ResolveReference for BlobUploadRequest {
     fn resolve_references(&mut self, response: &Response<'_>) -> trc::Result<()> {
-        if self.create.len() > response.max_objects_in_set {
-            return Err(trc::JmapEvent::RequestTooLarge.into_err());
-        }
-        let mut graph = AHashMap::<String, Vec<String>>::new();
-        for (create_id, object) in self.create.iter_mut() {
+        response.validate_object_count(self.create.len())?;
+        let mut links = ReferenceLinks::default();
+        for (object, child) in self.create.values_mut().zip(0..) {
             for data in &mut object.data {
                 if let DataSourceObject::Id { id, .. } = data
                     && let MaybeIdReference::Reference(parent_id) = id
@@ -438,13 +483,7 @@ impl ResolveReference for BlobUploadRequest {
                             ));
                         }
                         None => {
-                            let parent_id = parent_id.to_string();
-                            match graph.get_mut(create_id.as_str()) {
-                                Some(parents) => parents.push(parent_id),
-                                None => {
-                                    graph.insert(create_id.to_string(), vec![parent_id]);
-                                }
-                            }
+                            links.push(child, parent_id);
                         }
                     }
                 }
@@ -452,8 +491,12 @@ impl ResolveReference for BlobUploadRequest {
         }
 
         // Perform topological sort
-        if !graph.is_empty() {
-            self.create = topological_sort(&mut self.create, graph)?;
+        if !links.is_empty() {
+            let resolved = links.resolve(&self.create);
+            if let Some(id_ref) = links.first_missing(&resolved) {
+                return Err(InvalidReference::NotFound(id_ref.to_string()).into());
+            }
+            self.create.sort_by_references(&resolved)?;
         }
 
         Ok(())

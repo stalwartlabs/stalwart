@@ -22,7 +22,7 @@ pub enum MobileSyncAction<'x> {
     Redirect(Cow<'x, str>),
     Settings {
         server: MobileServer<'x>,
-        more_servers: SmallVec<[MobileServer<'x>; 1]>,
+        more_servers: SmallVec<MobileServer<'x>, 1>,
     },
     Error {
         status: u8,

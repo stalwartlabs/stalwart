@@ -318,7 +318,7 @@ fn search_scope(tree: &FolderTree, counter: u64, kind: TableKind) -> Option<Scop
 
 impl Targets {
     pub fn new(state: &EmsmdbState, mailbox_id: u32, tree: &FolderTree) -> Self {
-        let logons: SmallVec<[u8; MAX_LOGON_MAILBOXES]> = state
+        let logons: SmallVec<u8, MAX_LOGON_MAILBOXES> = state
             .logons()
             .filter(|(_, logon)| logon.mailbox_id == mailbox_id)
             .map(|(logon_id, _)| logon_id)

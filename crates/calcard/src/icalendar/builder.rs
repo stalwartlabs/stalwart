@@ -12,7 +12,7 @@ use crate::{
     icalendar::*,
 };
 use ahash::{AHashMap, AHashSet};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 impl ICalendar {
     #[must_use]
@@ -75,57 +75,63 @@ impl ICalendar {
     }
 
     pub fn copy_timezones(&mut self, other: &ICalendar) {
-        if self.calendar_root().is_none() {
-            return;
-        }
-
-        for component in other
-            .components
-            .iter()
-            .filter(|component| component.component_type == ICalendarComponentType::VTimezone)
-        {
-            let items = component
+        for timezone in other.timezones() {
+            let has_observances = timezone
                 .component_ids
                 .iter()
-                .filter_map(|component_id| other.component_by_id(*component_id));
-            let has_observances = items.clone().any(|item| {
-                matches!(
-                    item.component_type,
-                    ICalendarComponentType::Standard | ICalendarComponentType::Daylight
-                )
-            });
-            let item_count = items.clone().count();
-            let Some((tz_component_id, first_item_id, last_item_id)) =
-                u32::try_from(self.components.len())
-                    .ok()
-                    .filter(|_| has_observances)
-                    .and_then(|tz_component_id| {
-                        let first_item_id = tz_component_id.checked_add(1)?;
-                        let last_item_id =
-                            first_item_id.checked_add(u32::try_from(item_count).ok()?)?;
-                        Some((tz_component_id, first_item_id, last_item_id))
-                    })
-            else {
-                continue;
-            };
-
-            self.components.reserve(item_count + 1);
-            self.components.push(ICalendarComponent {
-                component_type: ICalendarComponentType::VTimezone,
-                entries: component.entries.clone(),
-                component_ids: (first_item_id..last_item_id).collect(),
-            });
-            self.components.extend(items.map(|item| ICalendarComponent {
-                component_type: item.component_type.clone(),
-                entries: item.entries.clone(),
-                component_ids: vec![],
-            }));
-
-            if let Some(root) = self.components.first_mut() {
-                let insert_at = root.component_ids.len().min(1);
-                root.component_ids.insert(insert_at, tz_component_id);
+                .filter_map(|component_id| other.component_by_id(*component_id))
+                .any(|item| {
+                    matches!(
+                        item.component_type,
+                        ICalendarComponentType::Standard | ICalendarComponentType::Daylight
+                    )
+                });
+            if has_observances {
+                self.insert_timezone(1, other, timezone);
             }
         }
+    }
+
+    pub fn insert_timezone(
+        &mut self,
+        position: usize,
+        source: &ICalendar,
+        timezone: &ICalendarComponent,
+    ) -> bool {
+        let items = timezone
+            .component_ids
+            .iter()
+            .filter_map(|component_id| source.component_by_id(*component_id));
+        let item_count = items.clone().count();
+        let Some((timezone_id, item_ids)) = u32::try_from(self.components.len())
+            .ok()
+            .filter(|_| self.calendar_root().is_some())
+            .and_then(|timezone_id| {
+                let first_item_id = timezone_id.checked_add(1)?;
+                let last_item_id = first_item_id.checked_add(u32::try_from(item_count).ok()?)?;
+                Some((timezone_id, first_item_id..last_item_id))
+            })
+        else {
+            return false;
+        };
+
+        self.components.reserve(item_count + 1);
+        self.components.push(ICalendarComponent {
+            component_type: ICalendarComponentType::VTimezone,
+            entries: timezone.entries.clone(),
+            component_ids: item_ids.collect(),
+        });
+        self.components.extend(items.map(|item| ICalendarComponent {
+            component_type: item.component_type.clone(),
+            entries: item.entries.clone(),
+            component_ids: vec![],
+        }));
+
+        if let Some(root) = self.components.first_mut() {
+            let position = root.component_ids.len().min(position);
+            root.component_ids.insert(position, timezone_id);
+        }
+        true
     }
 }
 
@@ -138,11 +144,22 @@ impl ICalendarComponent {
         }
     }
 
+    pub fn vcalendar(prod_id: &str) -> Self {
+        ICalendarComponent {
+            component_type: ICalendarComponentType::VCalendar,
+            entries: vec![
+                ICalendarEntry::new(ICalendarProperty::Version).with_value("2.0"),
+                ICalendarEntry::new(ICalendarProperty::Prodid).with_value(prod_id),
+            ],
+            component_ids: vec![],
+        }
+    }
+
     pub fn add_dtstamp(&mut self, dt_stamp: PartialDateTime) {
         self.entries.push(ICalendarEntry {
             name: ICalendarProperty::Dtstamp,
             params: vec![],
-            values: smallvec![ICalendarValue::PartialDateTime(dt_stamp)],
+            values: SmallVec::from([ICalendarValue::PartialDateTime(dt_stamp)]),
         });
     }
 
@@ -150,7 +167,7 @@ impl ICalendarComponent {
         self.entries.push(ICalendarEntry {
             name: ICalendarProperty::Sequence,
             params: vec![],
-            values: smallvec![ICalendarValue::Integer(sequence)],
+            values: SmallVec::from([ICalendarValue::Integer(sequence)]),
         });
     }
 
@@ -158,7 +175,7 @@ impl ICalendarComponent {
         self.entries.push(ICalendarEntry {
             name: ICalendarProperty::Uid,
             params: vec![],
-            values: smallvec![ICalendarValue::Text(uid.to_string())],
+            values: SmallVec::from([ICalendarValue::Text(uid.to_string())]),
         });
     }
 
@@ -166,7 +183,7 @@ impl ICalendarComponent {
         self.entries.push(ICalendarEntry {
             name,
             params: vec![],
-            values: smallvec![value.into()],
+            values: SmallVec::from([value.into()]),
         });
     }
 
@@ -179,7 +196,7 @@ impl ICalendarComponent {
         self.entries.push(ICalendarEntry {
             name,
             params: params.into_iter().collect(),
-            values: smallvec![value.into()],
+            values: SmallVec::from([value.into()]),
         });
     }
 }
@@ -191,11 +208,6 @@ impl ICalendarEntry {
             params: vec![],
             values: SmallVec::new(),
         }
-    }
-
-    pub fn with_params(mut self, params: Vec<ICalendarParameter>) -> Self {
-        self.params = params;
-        self
     }
 
     pub fn with_value(mut self, value: impl Into<ICalendarValue>) -> Self {
@@ -234,13 +246,6 @@ impl ICalendarParameter {
     pub fn new(name: ICalendarParameterName, value: impl Into<ICalendarParameterValue>) -> Self {
         ICalendarParameter {
             name,
-            value: value.into(),
-        }
-    }
-
-    pub fn altrep(value: impl Into<ICalendarParameterValue>) -> Self {
-        ICalendarParameter {
-            name: ICalendarParameterName::Altrep,
             value: value.into(),
         }
     }
@@ -325,13 +330,6 @@ impl ICalendarParameter {
     pub fn related(value: impl Into<ICalendarParameterValue>) -> Self {
         ICalendarParameter {
             name: ICalendarParameterName::Related,
-            value: value.into(),
-        }
-    }
-
-    pub fn reltype(value: impl Into<ICalendarParameterValue>) -> Self {
-        ICalendarParameter {
-            name: ICalendarParameterName::Reltype,
             value: value.into(),
         }
     }
@@ -453,6 +451,20 @@ impl ICalendarParameter {
             name: ICalendarParameterName::Schema,
             value: value.into(),
         }
+    }
+
+    pub fn owner(value: impl Into<ICalendarParameterValue>) -> Self {
+        ICalendarParameter {
+            name: ICalendarParameterName::Owner,
+            value: value.into(),
+        }
+    }
+
+    pub fn is_owner_role(&self) -> bool {
+        matches!(
+            self.value,
+            ICalendarParameterValue::Role(ICalendarParticipationRole::Owner)
+        )
     }
 
     pub fn derived(value: impl Into<ICalendarParameterValue>) -> Self {

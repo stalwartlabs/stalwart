@@ -28,9 +28,13 @@ pub mod event_create;
 pub mod event_update;
 pub mod format;
 pub mod inbound;
+pub mod ingest;
 pub mod itip;
 pub mod organizer;
 pub mod recipient;
+pub mod rsvp;
+pub mod send_status;
+pub mod sender;
 pub mod snapshot;
 
 #[derive(Debug, Clone)]
@@ -68,6 +72,7 @@ pub enum ItipEntryValue<'x> {
     Status(&'x ICalendarStatus),
     RRule(&'x ICalendarRecurrenceRule),
     Text(&'x str),
+    LocationNames(&'x str),
     Integer(i64),
 }
 
@@ -101,6 +106,7 @@ pub struct Attendee<'x> {
     pub delegated_from: Vec<Email>,
     pub delegated_to: Vec<Email>,
     pub role: Option<&'x ICalendarParticipationRole>,
+    pub is_owner: bool,
     pub cu_type: Option<&'x ICalendarUserTypes>,
     pub sent_by: Option<Email>,
     pub rsvp: Option<bool>,
@@ -113,7 +119,6 @@ pub struct Organizer<'x> {
     pub entry_id: u16,
     pub email: Email,
     pub name: Option<&'x str>,
-    pub is_server_scheduling: bool,
     pub force_send: Option<&'x ICalendarScheduleForceSendValue>,
 }
 
@@ -325,6 +330,7 @@ impl PartialEq for Attendee<'_> {
             && self.delegated_from == other.delegated_from
             && self.delegated_to == other.delegated_to
             && self.role == other.role
+            && self.is_owner == other.is_owner
             && self.cu_type == other.cu_type
             && self.sent_by == other.sent_by
     }
@@ -339,6 +345,7 @@ impl Hash for Attendee<'_> {
         self.delegated_from.hash(state);
         self.delegated_to.hash(state);
         self.role.hash(state);
+        self.is_owner.hash(state);
         self.cu_type.hash(state);
         self.sent_by.hash(state);
     }
@@ -412,6 +419,25 @@ impl PartialOrd for ItipParticipant {
     }
 }
 
+pub(crate) trait ScheduleTime {
+    fn is_schedule_time(&self) -> bool;
+}
+
+impl ScheduleTime for ICalendarProperty {
+    fn is_schedule_time(&self) -> bool {
+        matches!(
+            self,
+            ICalendarProperty::Dtstart
+                | ICalendarProperty::Dtend
+                | ICalendarProperty::Duration
+                | ICalendarProperty::Due
+                | ICalendarProperty::Rrule
+                | ICalendarProperty::Rdate
+                | ICalendarProperty::Exdate
+        )
+    }
+}
+
 impl PartialEq for ItipDateTime<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.timestamp == other.timestamp
@@ -449,7 +475,6 @@ impl ItipError {
                 | ItipError::CannotModifyProperty(_)
                 | ItipError::CannotModifyInstance
                 | ItipError::CannotModifyAddress
-                //| ItipError::MissingUid
                 | ItipError::MultipleUid
                 | ItipError::MultipleObjectTypes
                 | ItipError::MultipleObjectInstances

@@ -9,16 +9,22 @@ pub mod japanese;
 pub mod space;
 pub mod stream;
 pub mod types;
-mod unicode;
+pub(crate) mod unicode;
 pub mod word;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range, str::Chars};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token<T> {
     pub word: T,
     pub from: usize,
     pub to: usize,
+}
+
+struct SourceOffsets<'x> {
+    source: Chars<'x>,
+    position: usize,
+    lowercase_ahead: usize,
 }
 
 pub trait InnerToken<'x>: Sized {
@@ -49,11 +55,47 @@ impl<'x> InnerToken<'x> for Cow<'x, str> {
 impl<T> Token<T> {
     pub fn new(offset: usize, len: usize, word: T) -> Token<T> {
         debug_assert!(offset <= u32::MAX as usize);
-        debug_assert!(len <= u8::MAX as usize);
         Token {
             from: offset,
             to: offset + len,
             word,
         }
+    }
+}
+
+fn has_same_char_starts(source: &str, lowercase: &str) -> bool {
+    let is_start = |byte: u8| byte & 0xc0 != 0x80;
+    source.len() == lowercase.len()
+        && source
+            .bytes()
+            .zip(lowercase.bytes())
+            .fold(true, |is_same, (left, right)| {
+                is_same & (is_start(left) == is_start(right))
+            })
+}
+
+impl<'x> SourceOffsets<'x> {
+    #[inline(never)]
+    fn new(text: &'x str, token: Range<usize>, lowercase: &str) -> Option<Self> {
+        let position = token.start;
+        let source = text.get(token)?;
+        (!has_same_char_starts(source, lowercase)).then(|| SourceOffsets {
+            source: source.chars(),
+            position,
+            lowercase_ahead: 0,
+        })
+    }
+
+    #[inline(never)]
+    fn advance(&mut self, len: usize) -> Range<usize> {
+        let from = self.position;
+        while self.lowercase_ahead < len
+            && let Some(ch) = self.source.next()
+        {
+            self.lowercase_ahead += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            self.position += ch.len_utf8();
+        }
+        self.lowercase_ahead = self.lowercase_ahead.saturating_sub(len);
+        from..self.position
     }
 }

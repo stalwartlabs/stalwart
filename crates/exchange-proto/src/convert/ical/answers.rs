@@ -21,16 +21,18 @@ use std::{
 use super::{
     RecurrenceId,
     carrier::RenderedPattern,
+    eas::MeetingRevision,
     itip::response_status,
     participation::{
-        attendee_status, has_recorded_reply, is_own, set_own_status, set_participation,
+        attendee_status, has_recorded_reply, is_own, own_partstat, set_own_status,
+        set_participation,
     },
     patch::{TimeTarget, create_override, timestamp},
     props::{
         ATTACHMENT_FLAG_EXCEPTION, ATTACHMENT_FLAGS, EXCEPTION_REPLACE, EXCEPTION_REPLACE_TIME,
-        REPLY_TIME, RESPONSE_STATUS, STATE_FLAGS, SUB_TYPE, state_flags, track_status,
+        REPLY_TIME, RESPONSE_STATUS, SEQUENCE, STATE_FLAGS, SUB_TYPE, state_flags, track_status,
     },
-    series::Series,
+    series::{Series, sequence},
 };
 use crate::{
     convert::{
@@ -108,6 +110,76 @@ impl MeetingAnswers {
             day: None,
             status,
         });
+    }
+
+    pub fn counted(
+        &self,
+        stored: &ICalendar,
+        uploaded: &MessageContent,
+        own_addresses: &[String],
+    ) -> Self {
+        let Some(series) = Series::new(stored) else {
+            return self.clone();
+        };
+        let Some(main) = series.component(series.main) else {
+            return self.clone();
+        };
+        let all_day = series.span(main).is_some_and(|span| span.all_day);
+        let copied = MeetingRevision::of(&uploaded.props).sequence;
+        let copies: AHashMap<RecurrenceId, i32> = exceptions(uploaded)
+            .filter(|(_, exception)| exception.props.get_any(SEQUENCE.prop()).is_some())
+            .filter_map(|(attachment, exception)| {
+                Some((
+                    instance(
+                        replaced(&exception.props)?,
+                        replaced_day(&attachment.props),
+                        all_day,
+                    ),
+                    MeetingRevision::of(&exception.props).sequence,
+                ))
+            })
+            .collect();
+        let counts = |id: &RecurrenceId, stored: i64| {
+            i64::from(copies.get(id).copied().unwrap_or(copied)) >= stored
+        };
+        let current = sequence(main);
+        let dates: AHashMap<RecurrenceId, &ICalendarComponent> = series
+            .overrides()
+            .map(|(_, component, id)| (id, component))
+            .collect();
+        let stored_sequence = |id: &RecurrenceId| {
+            dates
+                .get(id)
+                .filter(|component| component.has_property(&ICalendarProperty::Sequence))
+                .map_or(current, |component| sequence(component))
+        };
+        let mut counted = MeetingAnswers {
+            series: self.series.clone().filter(|_| i64::from(copied) >= current),
+            occurrences: self
+                .occurrences
+                .iter()
+                .filter(|answer| {
+                    let id = answer.target(all_day);
+                    counts(&id, stored_sequence(&id))
+                })
+                .cloned()
+                .collect(),
+        };
+        if counted.series.is_some() {
+            for (id, component) in &dates {
+                if !counts(id, stored_sequence(id))
+                    && attendee_status(component, own_addresses).is_some()
+                {
+                    counted.keep(
+                        *id,
+                        own_partstat(component, own_addresses)
+                            .cloned()
+                            .unwrap_or(ICalendarParticipationStatus::NeedsAction),
+                    );
+                }
+            }
+        }
+        counted
     }
 
     pub fn adds_to(&self, stored: &MessageContent) -> bool {
@@ -291,15 +363,18 @@ impl MeetingAnswers {
 
 impl OccurrenceAnswer {
     fn target(&self, all_day: bool) -> RecurrenceId {
-        self.day
-            .filter(|_| all_day)
-            .and_then(|day| {
-                day.to_datetime(Time::midnight())
-                    .to_zoned_datetime(TimeZone::UTC)
-                    .ok()
-            })
-            .map_or(self.id, |midnight| RecurrenceId(midnight.timestamp()))
+        instance(self.id, self.day, all_day)
     }
+}
+
+fn instance(id: RecurrenceId, day: Option<Date>, all_day: bool) -> RecurrenceId {
+    day.filter(|_| all_day)
+        .and_then(|day| {
+            day.to_datetime(Time::midnight())
+                .to_zoned_datetime(TimeZone::UTC)
+                .ok()
+        })
+        .map_or(id, |midnight| RecurrenceId(midnight.timestamp()))
 }
 
 pub fn set_occurrence_answers(

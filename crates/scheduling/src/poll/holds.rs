@@ -13,7 +13,7 @@ use crate::{
 };
 use calcard::common::timezone::Tz;
 use common::i18n;
-use groupware::calendar::write::ItipMode;
+use groupware::calendar::event::writer::ItipMode;
 use registry::{
     schema::{
         enums::{PollAnswer, PollStatus},

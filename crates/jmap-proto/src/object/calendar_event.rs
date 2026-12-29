@@ -6,12 +6,13 @@
 
 use crate::{
     object::{
-        AnyId, JmapObject, JmapObjectId,
+        AnyId, EMBEDDED_BLOB_REFERENCE_DEPTH, JmapObject, JmapObjectId,
         metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
+        pointer::PointerProperty,
     },
     request::{
         MaybeInvalid,
-        deserialize::{CowStr, DeserializeArguments, next_lowercase_value},
+        deserialize::{DeserializeArguments, next_lowercase_value},
     },
 };
 use calcard::{
@@ -22,6 +23,7 @@ use jmap_tools::{JsonPointer, JsonPointerItem, Key};
 use mail_parser::DateTime;
 use std::borrow::Cow;
 use types::{blob::BlobId, id::Id};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Default)]
 pub struct CalendarEvent;
@@ -48,40 +50,11 @@ impl JmapObject for CalendarEvent {
     type ParseArguments = ();
 
     const ID_PROPERTY: Self::Property = JSCalendarProperty::Id;
+    const SET_REFERENCE_DEPTH: usize = EMBEDDED_BLOB_REFERENCE_DEPTH;
+    const COPY_REFERENCE_DEPTH: usize = EMBEDDED_BLOB_REFERENCE_DEPTH;
 }
 
-impl JmapObjectId for JSCalendarValue<Id, BlobId> {
-    fn as_id(&self) -> Option<Id> {
-        if let JSCalendarValue::Id(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            JSCalendarValue::Id(id) => Some(AnyId::Id(*id)),
-            JSCalendarValue::BlobId(blob_id) => Some(AnyId::BlobId(blob_id.clone())),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        match self {
-            JSCalendarValue::IdReference(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        *self = match new_id {
-            AnyId::Id(id) => JSCalendarValue::Id(id),
-            AnyId::BlobId(id) => JSCalendarValue::BlobId(id),
-        };
-        true
-    }
-}
+jmap_object_ids!(JSCalendarValue<Id, BlobId> { id Id blob BlobId reference IdReference });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CalendarEventFilter {
@@ -303,6 +276,25 @@ impl<'de> DeserializeArguments<'de> for CalendarEventQueryArguments {
 }
 
 impl CalendarEventFilter {
+    pub fn searches_text(&self) -> bool {
+        matches!(
+            self,
+            CalendarEventFilter::Text(_)
+                | CalendarEventFilter::Title(_)
+                | CalendarEventFilter::Description(_)
+                | CalendarEventFilter::Location(_)
+                | CalendarEventFilter::Owner(_)
+                | CalendarEventFilter::Participant(_)
+        )
+    }
+
+    pub fn searches_attendees(&self) -> bool {
+        matches!(
+            self,
+            CalendarEventFilter::Text(_) | CalendarEventFilter::Participant(_)
+        )
+    }
+
     pub fn into_string(self) -> Cow<'static, str> {
         match self {
             CalendarEventFilter::InCalendar(_) => "inCalendar",
@@ -317,20 +309,6 @@ impl CalendarEventFilter {
             CalendarEventFilter::Uid(_) => "uid",
             CalendarEventFilter::Metadata(filter) => filter.as_str(),
             CalendarEventFilter::_T(s) => return Cow::Owned(s),
-        }
-        .into()
-    }
-}
-
-impl CalendarEventComparator {
-    pub fn into_string(self) -> Cow<'static, str> {
-        match self {
-            CalendarEventComparator::Id => "id",
-            CalendarEventComparator::Uid => "uid",
-            CalendarEventComparator::Start => "start",
-            CalendarEventComparator::Created => "created",
-            CalendarEventComparator::Updated => "updated",
-            CalendarEventComparator::_T(s) => return Cow::Owned(s),
         }
         .into()
     }
@@ -355,9 +333,9 @@ impl<'de> serde::Deserialize<'de> for LocalTime {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = <&str>::deserialize(deserializer)?;
+        let CowStr(value) = CowStr::deserialize(deserializer)?;
 
-        if let Some(dt) = DateTime::parse_rfc3339(value) {
+        if let Some(dt) = DateTime::parse_rfc3339(&value) {
             Ok(LocalTime(JSCalendarDateTime {
                 timestamp: dt.to_timestamp_local(),
                 is_local: true,
@@ -371,79 +349,6 @@ impl<'de> serde::Deserialize<'de> for LocalTime {
     }
 }
 
-impl MetadataProperty for JSCalendarProperty<Id> {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            JSCalendarProperty::Metadata => Some(MetadataRoot::Shared),
-            JSCalendarProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
+metadata_property!(JSCalendarProperty<Id>);
 
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            JSCalendarProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => JSCalendarProperty::Metadata,
-            MetadataRoot::Private => JSCalendarProperty::PrivateMetadata,
-        }
-    }
-}
-
-impl JmapObjectId for JSCalendarProperty<Id> {
-    fn as_id(&self) -> Option<Id> {
-        if let JSCalendarProperty::IdValue(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let JSCalendarProperty::IdValue(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        match self {
-            JSCalendarProperty::IdReference(r) => Some(r),
-            JSCalendarProperty::Pointer(value) => {
-                let value = value.as_slice();
-                match (value.first(), value.get(1)) {
-                    (
-                        Some(JsonPointerItem::Key(Key::Property(JSCalendarProperty::CalendarIds))),
-                        Some(JsonPointerItem::Key(Key::Property(JSCalendarProperty::IdReference(
-                            r,
-                        )))),
-                    ) => Some(r),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            if let JSCalendarProperty::Pointer(value) = self {
-                let value = value.as_mut_slice();
-                if let Some(value) = value.get_mut(1) {
-                    *value = JsonPointerItem::Key(Key::Property(JSCalendarProperty::IdValue(id)));
-                    return true;
-                }
-            } else {
-                *self = JSCalendarProperty::IdValue(id);
-                return true;
-            }
-        }
-        false
-    }
-}
+jmap_pointer_ids!(JSCalendarProperty<Id>, CalendarIds);

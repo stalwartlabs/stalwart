@@ -223,7 +223,7 @@ pub struct RowWriter<'r> {
     next: usize,
     flagged: bool,
     row_start: usize,
-    cells: SmallVec<[usize; 32]>,
+    cells: SmallVec<usize, 32>,
     options: RowOptions,
 }
 

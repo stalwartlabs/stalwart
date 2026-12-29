@@ -5,7 +5,7 @@
  */
 
 use super::{
-    EmailIds, ItemError, MailItem,
+    EmailIds, ItemError,
     edit::write_object,
     respond::{ORIGINAL_LINK_KEY, OriginalLink},
     write::destination,
@@ -16,7 +16,7 @@ use crate::{
         reply::{RESPONSE_CAPACITY, ews_response},
     },
     mapi::emsmdb::message::object_row::encode_key,
-    store::object::{ExchangeObject, ExchangeObjectStore},
+    store::object::{ExchangeObject, ExchangeObjectStore, StoredPlacement},
     submit::{
         AfterSend, DeliveryReport, ExchangeSubmit, Outgoing, Submission, SubmitError, SubmitOptions,
     },
@@ -77,12 +77,11 @@ pub(crate) async fn send_item(
     } else {
         Ok(None)
     };
-    let ids = EmailIds::load(server, ctx).await?;
     let mut sent = RoaringBitmap::new();
     let mut statuses = Vec::with_capacity(request.item_ids.len());
     for id in &request.item_ids {
         statuses.push(match &saved {
-            Ok(saved) => match send_one(server, ctx, caller, &ids, id, *saved, &mut sent).await? {
+            Ok(saved) => match send_one(server, ctx, caller, id, *saved, &mut sent).await? {
                 Ok(()) => Status::SUCCESS,
                 Err(status) => status,
             },
@@ -114,12 +113,11 @@ pub(super) async fn send_one(
     server: &Server,
     ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    ids: &EmailIds,
     id: &BaseItemId<'_>,
     saved: Option<u32>,
     sent: &mut RoaringBitmap,
 ) -> trc::Result<Result<(), Status<'static>>> {
-    let cache = server.get_cached_messages(ctx.account.account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let item = match ids.resolve(ctx, &cache, id) {
         Ok(item) => item,
         Err(err) => return Ok(Err(err.status())),
@@ -141,7 +139,7 @@ pub(super) async fn send_one(
             from: item.mailbox_id,
         },
     };
-    let stored = StoredSend::load(server, ids, item.document_id).await?;
+    let stored = StoredSend::load(server, &ids, item.document_id).await?;
     let submitted = server
         .submit(Submission {
             access_token: caller.access_token,
@@ -174,9 +172,9 @@ pub(super) async fn send_one(
                         server,
                         ctx,
                         caller,
-                        MailItem {
-                            mailbox_id,
-                            document_id: item.document_id,
+                        StoredPlacement {
+                            container: mailbox_id,
+                            item: item.document_id,
                         },
                     )
                     .await;
@@ -188,9 +186,14 @@ pub(super) async fn send_one(
     })
 }
 
-async fn drop_link(server: &Server, ctx: &EwsContext, caller: EwsCaller<'_>, item: MailItem) {
+async fn drop_link(
+    server: &Server,
+    ctx: &EwsContext,
+    caller: EwsCaller<'_>,
+    copy: StoredPlacement,
+) {
     let account_id = ctx.account.account_id;
-    let err = match write_object(server, caller, account_id, item, None, |object| {
+    let err = match write_object(server, caller, account_id, copy, None, |object| {
         object.remove_property(ORIGINAL_LINK_KEY).is_some()
     })
     .await
@@ -203,7 +206,7 @@ async fn drop_link(server: &Server, ctx: &EwsContext, caller: EwsCaller<'_>, ite
     };
     trc::error!(
         err.account_id(account_id)
-            .document_id(item.document_id)
+            .document_id(copy.item)
             .details("Sent message was not updated")
             .caused_by(trc::location!())
     );

@@ -142,6 +142,29 @@ pub enum Modification {
     },
 }
 
+impl Modification {
+    pub fn is_body(&self) -> bool {
+        matches!(self, Modification::ReplaceBody { .. })
+    }
+}
+
+pub(crate) trait MergeModifications {
+    fn merge(&mut self, modifications: Vec<Modification>);
+}
+
+impl MergeModifications for Vec<Modification> {
+    fn merge(&mut self, modifications: Vec<Modification>) {
+        if self.is_empty() {
+            *self = modifications;
+            return;
+        }
+        if modifications.iter().any(Modification::is_body) {
+            self.retain(|modification| !modification.is_body());
+        }
+        self.extend(modifications);
+    }
+}
+
 #[derive(Debug)]
 pub struct Options {
     pub version: u32,

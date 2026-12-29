@@ -141,10 +141,10 @@ impl SpamFilterAnalyzeRecipient for Server {
             6 | 7 => {
                 ctx.result.add_tag("RCPT_COUNT_SEVEN");
             }
-            8..=12 => {
+            8..=50 => {
                 ctx.result.add_tag("RCPT_COUNT_TWELVE");
             }
-            13.. => {
+            51.. => {
                 ctx.result.add_tag("RCPT_COUNT_GT_50");
             }
         }
@@ -206,9 +206,12 @@ impl SpamFilterAnalyzeRecipient for Server {
                 ctx.result.add_tag("TO_MATCH_ENVRCPT_SOME");
             }
 
-            if !has_list_id && !has_list_unsubscribe {
+            if to_match_envrcpt < ctx.output.env_to_orig_addr.len()
+                && !has_list_id
+                && !has_list_unsubscribe
+            {
                 for env_rcpt in &ctx.output.env_to_orig_addr {
-                    if !unique_recipients.iter().any(|rcpt| rcpt.email == *env_rcpt)
+                    if (to_match_envrcpt == 0 || !unique_recipients.contains(env_rcpt))
                         && env_rcpt != &ctx.output.env_from_addr
                     {
                         ctx.result.add_tag("FORGED_RECIPIENTS");
@@ -282,27 +285,35 @@ impl SpamFilterAnalyzeRecipient for Server {
     }
 }
 
-#[inline(always)]
-pub(crate) fn levenshtein_below(left: &str, right: &str, limit: usize) -> bool {
+fn levenshtein_below(left: &str, right: &str, limit: usize) -> bool {
     if left.is_ascii() && right.is_ascii() {
-        let length_diff = left.len().abs_diff(right.len());
-        if length_diff >= limit {
-            return false;
-        }
-        if length_diff == 0 {
-            let mismatches = left
-                .as_bytes()
-                .iter()
-                .zip(right.as_bytes())
-                .filter(|(a, b)| a != b)
-                .count();
-            if mismatches < limit {
-                return true;
-            }
-        }
+        let (left, right) = (left.as_bytes(), right.as_bytes());
+        (left.len() == right.len()
+            && left.iter().zip(right).filter(|(a, b)| a != b).count() < limit)
+            || limit
+                .checked_sub(1)
+                .is_some_and(|edits| is_within_edits(left, right, edits))
+    } else {
+        levenshtein_distance(left, right) < limit
     }
+}
 
-    levenshtein_distance(left, right) < limit
+fn is_within_edits(mut left: &[u8], mut right: &[u8], edits: usize) -> bool {
+    if left.len().abs_diff(right.len()) > edits {
+        return false;
+    }
+    while let ([a, left_rest @ ..], [b, right_rest @ ..]) = (left, right) {
+        if a != b {
+            return edits.checked_sub(1).is_some_and(|edits| {
+                is_within_edits(left_rest, right_rest, edits)
+                    || is_within_edits(left_rest, right, edits)
+                    || is_within_edits(left, right_rest, edits)
+            });
+        }
+        left = left_rest;
+        right = right_rest;
+    }
+    true
 }
 
 #[cfg(all(test, stalwart_tests))]

@@ -24,6 +24,15 @@ pub trait ResolveVariable: Sync + Send {
     fn resolve_global<'a>(&'a self, _: &str, _: &'a Bump) -> Variable<'a> {
         Variable::Integer(0)
     }
+
+    fn any_item(
+        &self,
+        list: ExpressionVariable,
+        arena: &Bump,
+        matches: impl Fn(Variable<'_>) -> bool,
+    ) -> bool {
+        self.resolve_variable(list, arena).any_item(matches)
+    }
 }
 
 pub(crate) struct FnCtx<'a> {

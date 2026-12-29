@@ -35,7 +35,7 @@ use types::{
     keyword::Keyword,
 };
 
-const MAX_EXPUNGE_RETRIES: u32 = 3;
+const MAX_EXPUNGE_RETRIES: u32 = 10;
 const EXPUNGE_RETRY_BACKOFF_MS: RangeInclusive<u64> = 1..=15;
 
 impl<T: SessionStream> Session<T> {
@@ -277,14 +277,14 @@ impl<T: SessionStream> SessionData<T> {
                 })
             })
             .collect::<RoaringBitmap>();
+        let changed_by = self
+            .server
+            .charged_to(self.access_token.changed_by(), account_id)
+            .await
+            .caused_by(trc::location!())?;
         let containers = self
             .server
-            .preload_container_cleanup(
-                self.access_token.changed_by(),
-                account_id,
-                Collection::Email,
-                &flagged_ids,
-            )
+            .preload_container_cleanup(changed_by, account_id, Collection::Email, &flagged_ids)
             .await
             .caused_by(trc::location!())?;
         batch
@@ -310,7 +310,7 @@ impl<T: SessionStream> SessionData<T> {
                         batch
                             .custom(
                                 ObjectIndexBuilder::<_, ()>::new()
-                                    .with_changed_by(self.access_token.changed_by())
+                                    .with_changed_by(changed_by)
                                     .with_current(metadata),
                             )
                             .caused_by(trc::location!())?

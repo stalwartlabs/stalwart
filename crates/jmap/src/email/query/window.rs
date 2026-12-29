@@ -34,6 +34,14 @@ pub(super) enum TextSource<'x> {
     Fake(&'x super::tests::FakeText),
 }
 
+pub(super) struct TextScan<'x> {
+    pub source: TextSource<'x>,
+    pub cache: &'x MessageStoreCache,
+    pub filter: &'x mut RowFilter,
+    pub candidates: &'x Candidates,
+    pub order: WalkOrder,
+}
+
 pub(super) struct TextWindow {
     query: SearchQuery,
     ids: Vec<u32>,
@@ -190,6 +198,38 @@ impl TextWindow {
     }
 }
 
+impl Candidates {
+    fn remaining_positions(
+        &self,
+        cache: &MessagesCache,
+        matches: &RoaringBitmap,
+        order: WalkOrder,
+        last: u32,
+    ) -> Option<Vec<u32>> {
+        if matches.len().saturating_mul(SPARSE_RESIDUAL_RATIO) >= self.len(cache) as u64 {
+            return None;
+        }
+        let mut positions = matches
+            .iter()
+            .filter_map(|document_id| cache.position(document_id))
+            .filter(|position| {
+                (match order {
+                    WalkOrder::Ascending => *position > last,
+                    WalkOrder::Descending => *position < last,
+                }) && match self {
+                    Candidates::All => true,
+                    Candidates::Positions(positions) => positions.binary_search(position).is_ok(),
+                }
+            })
+            .collect::<Vec<_>>();
+        match order {
+            WalkOrder::Ascending => positions.sort_unstable(),
+            WalkOrder::Descending => positions.sort_unstable_by(|a, b| b.cmp(a)),
+        }
+        Some(positions)
+    }
+}
+
 impl Page {
     fn fill_window<'x>(
         &self,
@@ -241,64 +281,36 @@ impl Page {
 
     pub(super) async fn walk_windowed(
         &mut self,
-        source: TextSource<'_>,
-        cache: &MessageStoreCache,
-        filter: &mut RowFilter,
-        candidates: &Candidates,
-        order: WalkOrder,
+        mut scan: TextScan<'_>,
         text: TextWindow,
     ) -> trc::Result<()> {
-        let messages = &cache.emails;
-        match (candidates, order) {
+        let messages = &scan.cache.emails;
+        match (scan.candidates, scan.order) {
             (Candidates::All, WalkOrder::Ascending) => {
-                self.fill_windowed(
-                    &source,
-                    cache,
-                    filter,
-                    candidates,
-                    &mut messages.iter(),
-                    order,
-                    text,
-                )
-                .await
+                self.fill_windowed(&mut scan, &mut messages.iter(), text)
+                    .await
             }
             (Candidates::All, WalkOrder::Descending) => {
-                self.fill_windowed(
-                    &source,
-                    cache,
-                    filter,
-                    candidates,
-                    &mut messages.iter().rev(),
-                    order,
-                    text,
-                )
-                .await
+                self.fill_windowed(&mut scan, &mut messages.iter().rev(), text)
+                    .await
             }
             (Candidates::Positions(positions), WalkOrder::Ascending) => {
                 self.fill_windowed(
-                    &source,
-                    cache,
-                    filter,
-                    candidates,
+                    &mut scan,
                     &mut positions
                         .iter()
                         .filter_map(|position| messages.at(*position)),
-                    order,
                     text,
                 )
                 .await
             }
             (Candidates::Positions(positions), WalkOrder::Descending) => {
                 self.fill_windowed(
-                    &source,
-                    cache,
-                    filter,
-                    candidates,
+                    &mut scan,
                     &mut positions
                         .iter()
                         .rev()
                         .filter_map(|position| messages.at(*position)),
-                    order,
                     text,
                 )
                 .await
@@ -306,42 +318,44 @@ impl Page {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn fill_windowed<'x>(
         &mut self,
-        source: &TextSource<'_>,
-        cache: &'x MessageStoreCache,
-        filter: &mut RowFilter,
-        candidates: &Candidates,
+        scan: &mut TextScan<'x>,
         messages: &mut (impl Iterator<Item = MessageRef<'x>> + Send),
-        order: WalkOrder,
         mut text: TextWindow,
     ) -> trc::Result<()> {
         let mut window = Vec::with_capacity(text.next_window());
-        while self.fill_window(filter, messages, &mut text, &mut window) {
-            let hits = source.filter_candidates(&text.query, &text.ids).await?;
+        while self.fill_window(scan.filter, messages, &mut text, &mut window) {
+            let hits = scan
+                .source
+                .filter_candidates(&text.query, &text.ids)
+                .await?;
             match self.emit_window(&window, &hits, &mut text) {
                 WindowStep::Next => (),
                 WindowStep::Done => return Ok(()),
                 WindowStep::Resolve => {
                     let last = window.last().map(|message| message.position());
-                    let resolved = source
-                        .filter_account(text.into_resolved(cache.email_document_ids()))
+                    let resolved = scan
+                        .source
+                        .filter_account(text.into_resolved(scan.cache.email_document_ids()))
                         .await?;
-                    let matches = match filter.residual.take() {
+                    let matches = match scan.filter.residual.take() {
                         Some(residual) => residual & resolved,
                         None => resolved,
                     };
                     if let Some(last) = last.filter(|_| !matches.is_empty()) {
-                        let cache = &cache.emails;
-                        match remaining_positions(cache, candidates, &matches, order, last) {
+                        let cache = &scan.cache.emails;
+                        match scan
+                            .candidates
+                            .remaining_positions(cache, &matches, scan.order, last)
+                        {
                             Some(positions) => self.fill(
-                                filter,
+                                scan.filter,
                                 &mut positions.iter().filter_map(|position| cache.at(*position)),
                             ),
                             None => {
-                                filter.residual = Some(matches);
-                                self.fill(filter, messages)
+                                scan.filter.residual = Some(matches);
+                                self.fill(scan.filter, messages)
                             }
                         };
                     }
@@ -351,34 +365,4 @@ impl Page {
         }
         Ok(())
     }
-}
-
-fn remaining_positions(
-    cache: &MessagesCache,
-    candidates: &Candidates,
-    matches: &RoaringBitmap,
-    order: WalkOrder,
-    last: u32,
-) -> Option<Vec<u32>> {
-    if matches.len().saturating_mul(SPARSE_RESIDUAL_RATIO) >= candidates.len(cache) as u64 {
-        return None;
-    }
-    let mut positions = matches
-        .iter()
-        .filter_map(|document_id| cache.position(document_id))
-        .filter(|position| {
-            (match order {
-                WalkOrder::Ascending => *position > last,
-                WalkOrder::Descending => *position < last,
-            }) && match candidates {
-                Candidates::All => true,
-                Candidates::Positions(positions) => positions.binary_search(position).is_ok(),
-            }
-        })
-        .collect::<Vec<_>>();
-    match order {
-        WalkOrder::Ascending => positions.sort_unstable(),
-        WalkOrder::Descending => positions.sort_unstable_by(|a, b| b.cmp(a)),
-    }
-    Some(positions)
 }

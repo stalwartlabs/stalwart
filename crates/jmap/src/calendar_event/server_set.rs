@@ -4,16 +4,26 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::blob::embedded::EmbeddedBlobIds;
-use crate::calendar_event::{EventMap, JSCalendarEntries};
+use crate::{
+    blob::embedded::EmbeddedBlobIds,
+    calendar_event::{
+        EventMap, JSCalendarEntries,
+        get::{EventInstanceBuilder, InstanceBinaries},
+    },
+};
 use calcard::{
+    common::timezone::Tz,
     icalendar::{ICalendar, ICalendarComponent, ICalendarProperty, ICalendarValue},
     jscalendar::{
         JSCalendar, JSCalendarDateTime, JSCalendarProperty, JSCalendarValue, import::ImportOptions,
     },
 };
-use groupware::calendar::{identity::CalendarAddresses, participants::VisibleParticipants};
+use groupware::calendar::{
+    CalendarEventData, expand::RecurrenceKey, identity::CalendarAddresses,
+    participants::VisibleParticipants,
+};
 use jmap_tools::{JsonPointerItem, Key, Value};
+use store::ahash::AHashSet;
 use types::{
     blob::{BlobClass, BlobId},
     collection::Collection,
@@ -228,6 +238,22 @@ impl BlobProperties {
 impl ImportedValues<'_> {
     pub fn is_requested(&self) -> bool {
         self.participants || self.every_blob_property || !self.blob_properties.is_empty()
+    }
+
+    pub fn instance_values(
+        &self,
+        data: &CalendarEventData,
+        recurrence_key: RecurrenceKey,
+        account_id: u32,
+        document_id: u32,
+    ) -> ServerSetValues {
+        data.expand_from_ids(&mut AHashSet::from_iter([recurrence_key]), Tz::Floating)
+            .unwrap_or_default()
+            .iter()
+            .find(|expansion| expansion.recurrence_key() == Some(recurrence_key))
+            .and_then(|expansion| data.instance(expansion, None, InstanceBinaries::Keep))
+            .map(|ical| self.values(&ical, account_id, document_id).collect())
+            .unwrap_or_default()
     }
 
     pub fn values(

@@ -21,7 +21,7 @@ use crate::{
 };
 use ahash::AHashMap;
 use common::{MessageStoreCache, Server, cache::email::MessageRef};
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     common::time::UtcSeconds,
     ews::{
@@ -87,7 +87,7 @@ struct Digest {
     senders: Vec<String>,
     unread_senders: Vec<String>,
     recipients: Vec<String>,
-    classes: SmallVec<[&'static str; 4]>,
+    classes: SmallVec<&'static str, 4>,
     importance: Option<Importance>,
     has_attachments: bool,
 }
@@ -163,7 +163,7 @@ async fn conversations(
             )));
         }
     };
-    let mut order = SmallVec::<[(Scope, SortField, SortDirection); 2]>::new();
+    let mut order = SmallVec::<(Scope, SortField, SortDirection), 2>::new();
     for field in request.sort_order.iter().flatten() {
         let Some((scope, sort)) = sort_field(&field.path) else {
             return Ok(Err(Status::error(
@@ -180,7 +180,6 @@ async fn conversations(
             SortDirection::Descending,
         ));
     }
-    let account_id = ctx.account.account_id;
     let tree = ctx.folder_tree(server).await?;
     let selector = FolderSelector::from(&request.parent_folder_id);
     let parent = match resolve_folder(server, ctx, &tree, selector).await? {
@@ -193,7 +192,7 @@ async fn conversations(
     let Some(mailbox_id) = mailbox_of(parent.node) else {
         return Ok(Ok(FindConversationBody::default()));
     };
-    let cache = server.get_cached_messages(account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let mut threads = AHashMap::<u32, ThreadTotals>::new();
     for message in cache.in_mailbox(mailbox_id) {
         threads
@@ -242,7 +241,6 @@ async fn conversations(
             list.push(message);
         }
     }
-    let ids = EmailIds::load(server, ctx).await?;
     let summarizer = Summarizer {
         server,
         cache: &cache,

@@ -34,8 +34,9 @@ use crate::{
     },
     store::{FolderKind, FolderRef},
 };
+use bytes::Bytes;
 use common::{MessageStoreCache, Server, cache::exchange::ExchangeAccountCache};
-use email::cache::{MessageCacheFetch, mailbox::MailboxCacheAccess};
+use email::cache::mailbox::MailboxCacheAccess;
 use exchange_proto::{
     common::guid::{decode_hex_into, push_hex_upper},
     ews::{
@@ -80,7 +81,7 @@ pub(crate) fn end_search_session(ctx: &EwsContext) -> HttpResponse {
 
 fn session_reply(ctx: &EwsContext, op: Operation) -> HttpResponse {
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-    ctx.envelope(&mut out).body(&ShapeB {
+    ctx.unprefixed_envelope(&mut out).body(&ShapeB {
         op,
         status: Status::SUCCESS,
         body: Some(EmptyMessage),
@@ -128,7 +129,7 @@ pub(crate) async fn get_search_suggestions(
         })
         .collect();
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
-    ctx.envelope(&mut out).body(&ShapeB {
+    ctx.unprefixed_envelope(&mut out).body(&ShapeB {
         op: Operation::GetSearchSuggestions,
         status: Status::SUCCESS,
         body: Some(SearchSuggestions {
@@ -148,14 +149,13 @@ pub(crate) async fn execute_search(
 ) -> trc::Result<HttpResponse> {
     let mut out = Vec::with_capacity(RESPONSE_CAPACITY);
     if let Err(err) = mail_allowed(ctx) {
-        ctx.envelope(&mut out)
+        ctx.unprefixed_envelope(&mut out)
             .shape_b(Operation::ExecuteSearch, &err.status())
             .finish();
         return Ok(ews_response(out));
     }
     let account_id = ctx.account.account_id;
-    let cache = server.get_cached_messages(account_id).await?;
-    let ids = EmailIds::load(server, ctx).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let offset = request
         .result_row_offset
         .and_then(|offset| usize::try_from(offset.saturating_sub(1)).ok())
@@ -179,7 +179,7 @@ pub(crate) async fn execute_search(
         }
         Ok(None) => MailHits::default(),
         Err(status) => {
-            ctx.envelope(&mut out)
+            ctx.unprefixed_envelope(&mut out)
                 .shape_b(Operation::ExecuteSearch, &status)
                 .finish();
             return Ok(ews_response(out));
@@ -191,7 +191,7 @@ pub(crate) async fn execute_search(
     let guids = (request.id_format == Some(IdFormat::HexEntryId))
         .then(|| StoreGuids::new(ids.exchange().store_instance, account_id));
     let mut body = ctx
-        .envelope(&mut out)
+        .unprefixed_envelope(&mut out)
         .shape_b(Operation::ExecuteSearch, &Status::SUCCESS);
     let w = body.writer();
     SearchResultsSummary::start(w);
@@ -226,7 +226,7 @@ pub(crate) async fn execute_search(
             written += 1;
         }
     }
-    let terms = search_terms(&request.query).collect::<SmallVec<[&str; MAX_TEXT_TOKENS]>>();
+    let terms = search_terms(&request.query).collect::<SmallVec<&str, MAX_TEXT_TOKENS>>();
     SearchResultsSummary {
         more_results: offset.saturating_add(page.len()) < hits.total,
         count: written,
@@ -385,6 +385,9 @@ fn hex_ids(
             id,
             change_key: None,
         });
+    fields.search_key = Some(XBinary::Bytes(Bytes::copy_from_slice(
+        &guids.gid(message).to_wire(),
+    )));
     if let Some(id) = conversation {
         fields.conversation_id = Some(ItemId {
             id,

@@ -11,14 +11,12 @@ use calcard::icalendar::{
 use common::Server;
 use exchange_proto::convert::ical::{RecurrenceId, response_component};
 use groupware::{
-    calendar::write::ItipMode,
+    calendar::event::writer::ItipMode,
     scheduling::{
         ItipField, ItipMessage, ItipSummary, ItipValue,
-        counter::{TimeProposal, itip_counter},
-        event_cancel::itip_cancel,
-        event_create::{itip_create, itip_unscheduled_update},
-        event_update::{itip_retain_changed, itip_update},
-        recipient::{AttendeeVisibility, RecipientPolicy},
+        counter::TimeProposal,
+        recipient::RecipientPolicy,
+        sender::{ItipSender, Unanswered},
     },
 };
 use mail_builder::{
@@ -64,35 +62,27 @@ impl MeetingSend {
 pub(crate) struct SentCopies(Vec<ItipMessage<ICalendar>>);
 
 pub(crate) struct CopyMaker<'x> {
-    owner: &'x [String],
-    policy: RecipientPolicy,
+    sender: ItipSender<'x>,
     itip: ItipMode,
 }
 
 impl<'x> CopyMaker<'x> {
     pub fn new(server: &Server, owner: &'x [String], itip: ItipMode) -> Self {
-        let config = &server.core.groupware;
         CopyMaker {
-            owner,
-            policy: RecipientPolicy {
-                visibility: AttendeeVisibility::All,
-                max_recipients: config.itip_outbound_max_recipients,
-                max_instances: config.max_ical_instances,
-                max_ical_size: config.max_ical_size,
-            },
+            sender: ItipSender::new(owner, RecipientPolicy::new(&server.core.groupware, 0)),
             itip,
         }
     }
 
     pub fn owner(&self) -> &'x [String] {
-        self.owner
+        self.sender.addresses()
     }
 
     pub fn created(&self, mut ical: ICalendar, tag: Option<u32>) -> SentCopies {
         if tag.is_none() {
             return SentCopies::default();
         }
-        SentCopies(itip_create(&mut ical, self.owner, self.policy).unwrap_or_default())
+        SentCopies(self.sender.create(&mut ical).unwrap_or_default())
     }
 
     pub fn updated(
@@ -100,19 +90,19 @@ impl<'x> CopyMaker<'x> {
         mut ical: ICalendar,
         previous: &ICalendar,
         before: Scheduling,
-        after: Option<u32>,
+        is_announced: bool,
     ) -> SentCopies {
         let mut messages = match before.tag {
-            Some(_) => itip_update(&mut ical, previous, self.owner, self.policy),
-            None => itip_unscheduled_update(&mut ical, previous, self.owner, self.policy),
+            Some(_) => self.sender.update(&mut ical, previous),
+            None => self.sender.unscheduled_update(&mut ical, previous),
         };
-        if self.itip == ItipMode::SendToChanged {
-            messages = messages
-                .and_then(|messages| itip_retain_changed(messages, previous, &ical, self.owner));
+        if self.itip == ItipMode::SendToChanged && !before.is_draft {
+            messages =
+                messages.and_then(|messages| self.sender.retain_changed(messages, previous, &ical));
         }
         let messages = messages.unwrap_or_default();
         let sent = match messages.first() {
-            Some(message) if message.from_organizer => after != before.tag,
+            Some(message) if message.from_organizer => is_announced,
             Some(_) => before.is_upcoming(),
             None => false,
         };
@@ -135,7 +125,7 @@ impl<'x> CopyMaker<'x> {
         }
         response_component(&mut ical, instance)
             .and_then(|index| u16::try_from(index).ok())
-            .and_then(|component| itip_counter(&ical, self.owner, component, proposal).ok())
+            .and_then(|component| proposal.counter(&ical, self.owner(), component).ok())
             .map(|message| SentCopies(vec![message]))
             .unwrap_or_default()
     }
@@ -144,7 +134,11 @@ impl<'x> CopyMaker<'x> {
         if before.tag.is_none() || !before.is_upcoming() {
             return SentCopies::default();
         }
-        SentCopies(itip_cancel(ical, self.owner, true, self.policy).unwrap_or_default())
+        SentCopies(
+            self.sender
+                .cancel(ical, Unanswered::Ignore)
+                .unwrap_or_default(),
+        )
     }
 }
 

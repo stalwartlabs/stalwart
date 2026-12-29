@@ -35,7 +35,7 @@ use crate::{
         access::{ItemWrite, ViewRights},
     },
     groupware_write::MeetingReply,
-    store::{FolderKind, FolderRef},
+    store::{FolderKind, FolderRef, object::StoredPlacement},
 };
 use common::{MessageStoreCache, Server, auth::AccessToken, cache::exchange::ExchangeAccountCache};
 use email::cache::email::MessageCacheAccess;
@@ -145,13 +145,26 @@ pub(crate) struct EmailIds {
 
 impl EmailIds {
     pub async fn load(server: &Server, ctx: &EwsContext) -> trc::Result<Self> {
+        let exchange = server.get_cached_exchange(ctx.account.account_id).await?;
+        Ok(EmailIds::new(ctx, exchange))
+    }
+
+    pub async fn load_with_messages(
+        server: &Server,
+        ctx: &EwsContext,
+    ) -> trc::Result<(Self, Arc<MessageStoreCache>)> {
         let account_id = ctx.account.account_id;
-        Ok(EmailIds {
-            account_id,
-            exchange: server.get_cached_exchange(account_id).await?,
+        let (exchange, messages) = server.get_cached_mail(account_id).await?;
+        Ok((EmailIds::new(ctx, exchange), messages))
+    }
+
+    fn new(ctx: &EwsContext, exchange: Arc<ExchangeAccountCache>) -> Self {
+        EmailIds {
+            account_id: ctx.account.account_id,
+            exchange,
             access: ctx.access.clone(),
             caller: ctx.caller.clone(),
-        })
+        }
     }
 
     pub fn effective_rights(&self, mailbox_id: u32) -> EffectiveRights {
@@ -168,6 +181,13 @@ impl EmailIds {
 
     pub fn identity(&self, item: MailItem) -> u32 {
         self.exchange.email_item(item.mailbox_id, item.document_id)
+    }
+
+    pub fn placement(&self, item: MailItem) -> StoredPlacement {
+        StoredPlacement {
+            container: item.mailbox_id,
+            item: self.identity(item),
+        }
     }
 
     pub fn current(&self, mailbox_id: u32, identity: u32) -> MailItem {

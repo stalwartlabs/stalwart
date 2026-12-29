@@ -6,12 +6,13 @@
 
 use crate::{
     object::{
-        AnyId, JmapObject, JmapObjectId,
+        AnyId, EMBEDDED_BLOB_REFERENCE_DEPTH, JmapObject, JmapObjectId,
         metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
+        pointer::PointerProperty,
     },
     request::{
         MaybeInvalid,
-        deserialize::{CowStr, DeserializeArguments, next_lowercase_value},
+        deserialize::{DeserializeArguments, next_lowercase_value},
     },
     types::date::UTCDate,
 };
@@ -19,6 +20,7 @@ use calcard::jscontact::{JSContactProperty, JSContactValue};
 use jmap_tools::{JsonPointer, JsonPointerItem, Key};
 use std::borrow::Cow;
 use types::{blob::BlobId, id::Id};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Default)]
 pub struct ContactCard;
@@ -45,45 +47,11 @@ impl JmapObject for ContactCard {
     type ParseArguments = ();
 
     const ID_PROPERTY: Self::Property = JSContactProperty::Id;
+    const SET_REFERENCE_DEPTH: usize = EMBEDDED_BLOB_REFERENCE_DEPTH;
+    const COPY_REFERENCE_DEPTH: usize = EMBEDDED_BLOB_REFERENCE_DEPTH;
 }
 
-impl JmapObjectId for JSContactValue<Id, BlobId> {
-    fn as_id(&self) -> Option<Id> {
-        if let JSContactValue::Id(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            JSContactValue::Id(id) => Some(AnyId::Id(*id)),
-            JSContactValue::BlobId(id) => Some(AnyId::BlobId(id.clone())),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        match self {
-            JSContactValue::IdReference(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        match new_id {
-            AnyId::Id(id) => {
-                *self = JSContactValue::Id(id);
-            }
-            AnyId::BlobId(id) => {
-                *self = JSContactValue::BlobId(id);
-            }
-        }
-
-        true
-    }
-}
+jmap_object_ids!(JSContactValue<Id, BlobId> { id Id blob BlobId reference IdReference });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactCardFilter {
@@ -291,81 +259,6 @@ impl Default for ContactCardComparator {
     }
 }
 
-impl MetadataProperty for JSContactProperty<Id> {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            JSContactProperty::Metadata => Some(MetadataRoot::Shared),
-            JSContactProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
+metadata_property!(JSContactProperty<Id>);
 
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            JSContactProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => JSContactProperty::Metadata,
-            MetadataRoot::Private => JSContactProperty::PrivateMetadata,
-        }
-    }
-}
-
-impl JmapObjectId for JSContactProperty<Id> {
-    fn as_id(&self) -> Option<Id> {
-        if let JSContactProperty::IdValue(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let JSContactProperty::IdValue(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        match self {
-            JSContactProperty::IdReference(r) => Some(r),
-            JSContactProperty::Pointer(value) => {
-                let value = value.as_slice();
-                match (value.first(), value.get(1)) {
-                    (
-                        Some(JsonPointerItem::Key(Key::Property(
-                            JSContactProperty::AddressBookIds,
-                        ))),
-                        Some(JsonPointerItem::Key(Key::Property(JSContactProperty::IdReference(
-                            r,
-                        )))),
-                    ) => Some(r),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            if let JSContactProperty::Pointer(value) = self {
-                let value = value.as_mut_slice();
-                if let Some(value) = value.get_mut(1) {
-                    *value = JsonPointerItem::Key(Key::Property(JSContactProperty::IdValue(id)));
-                    return true;
-                }
-            } else {
-                *self = JSContactProperty::IdValue(id);
-                return true;
-            }
-        }
-        false
-    }
-}
+jmap_pointer_ids!(JSContactProperty<Id>, AddressBookIds);

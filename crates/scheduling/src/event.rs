@@ -20,9 +20,16 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         CalendarEventContent,
-        write::{EventCreate, EventWrite, EventWriteError, EventWriter, ItipMode},
+        event::{
+            scheduling::{GuestView, ItipDispatch},
+            writer::{
+                AttendeeLimit, CreateOptions, DeleteOptions, EventCreate, EventWrite,
+                EventWriteError, EventWriter, ItipMode, UpdateOptions,
+            },
+        },
     },
-    scheduling::itip::itip_strip_force_send,
+    scheduling::itip::ICalendarItip,
+    write::WriteContext,
 };
 use jiff::{Timestamp, civil::DateTime};
 use std::borrow::Cow;
@@ -298,9 +305,11 @@ impl Scheduler<'_> {
         let calendar_id = match calendar_id.filter(|id| resources.has_container_id(id)) {
             Some(calendar_id) => calendar_id,
             None => {
-                let Some(calendar_id) = self
-                    .get_or_create_default_calendar(account_info.account(), account_info.account())
-                    .await?
+                let Some(calendar_id) = Box::pin(self.get_or_create_default_calendar(
+                    account_info.account(),
+                    account_info.account(),
+                ))
+                .await?
                 else {
                     return Ok(None);
                 };
@@ -314,29 +323,32 @@ impl Scheduler<'_> {
             }
         };
         let access_token = self.access_token(account_id).await?.build();
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server: self,
             access_token: &access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         let new = match writer.prepare_create(calendar_id, &ical).await {
             Ok(new) => new,
             Err(err) => return event_error(err),
         };
-        match writer
-            .create_except(
-                new,
-                EventCreate {
-                    name: DavName::new_with_rand_name(calendar_id).name,
-                    ical,
-                    size: None,
-                    itip,
-                },
+        match Box::pin(writer.create_with(
+            new,
+            EventCreate {
+                name: DavName::new_with_rand_name(calendar_id).name,
+                ical,
+                size: None,
+                itip,
+            },
+            CreateOptions {
                 skip,
-            )
-            .await
+                attendee_limit: AttendeeLimit::Ignored,
+                ..Default::default()
+            },
+        ))
+        .await
         {
             Ok(written) => Ok(Some(WrittenEventRef {
                 calendar_id,
@@ -358,30 +370,45 @@ impl Scheduler<'_> {
         skip: &[String],
         sequence: &mut u64,
     ) -> trc::Result<Option<WrittenEventRef>> {
-        itip_strip_force_send(&mut ical);
+        ical.strip_force_send();
         let account_info = self.account_info(account_id).await?;
         let access_token = self.access_token(account_id).await?.build();
         let resources = self
             .fetch_groupware_resources(account_id, account_id, SyncCollection::Calendar)
             .await
             .caused_by(trc::location!())?;
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server: self,
             access_token: &access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         let stored = match writer.prepare_update(calendar_id, document_id, &ical).await {
             Ok(stored) => stored,
             Err(err) => return event_error(err),
         };
-        let previous = stored_sequence(&stored.content()?.inner.data.event).unwrap_or_default();
+        let previous =
+            stored_sequence(&stored.content()?.inner.unfiltered().event).unwrap_or_default();
         if previous >= *sequence {
             *sequence = previous.saturating_add(1).min(MAX_SEQUENCE);
             set_sequence(&mut ical, *sequence);
         }
-        match writer.update_except(stored, ical, itip, skip).await {
+        match Box::pin(writer.update_with(
+            stored,
+            ical,
+            UpdateOptions {
+                attendee_limit: AttendeeLimit::Ignored,
+                dispatch: ItipDispatch::Except {
+                    mode: itip,
+                    skip,
+                    guests: GuestView::Full,
+                },
+                ..Default::default()
+            },
+        ))
+        .await
+        {
             Ok(EventWrite::Written(written)) => Ok(Some(WrittenEventRef {
                 calendar_id,
                 document_id,
@@ -414,7 +441,7 @@ impl Scheduler<'_> {
             &archive
                 .unarchive::<CalendarEventContent>()
                 .caused_by(trc::location!())?
-                .data
+                .unfiltered()
                 .event,
         ))
     }
@@ -441,7 +468,7 @@ impl Scheduler<'_> {
         Ok(archive
             .unarchive::<CalendarEventContent>()
             .caused_by(trc::location!())?
-            .data
+            .unfiltered()
             .event
             .uids()
             .next()
@@ -462,19 +489,28 @@ impl Scheduler<'_> {
             .fetch_groupware_resources(account_id, account_id, SyncCollection::Calendar)
             .await
             .caused_by(trc::location!())?;
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server: self,
             access_token: &access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         let deletion = match writer.prepare_delete(calendar_id, document_id).await {
             Ok(deletion) => deletion,
             Err(EventWriteError::NotFound) => return Ok(false),
             Err(err) => return event_error::<()>(err).map(|_| false),
         };
-        match writer.delete_except(deletion, itip, skip).await {
+        match Box::pin(writer.delete_with(
+            deletion,
+            DeleteOptions {
+                itip,
+                skip,
+                ..Default::default()
+            },
+        ))
+        .await
+        {
             Ok(()) => Ok(true),
             Err(EventWriteError::NotFound) => Ok(false),
             Err(err) => event_error::<()>(err).map(|_| false),

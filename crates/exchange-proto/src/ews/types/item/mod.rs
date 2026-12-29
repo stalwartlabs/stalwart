@@ -516,9 +516,9 @@ impl<'x> Item<'x> {
     }
 
     pub fn write_untyped(&self, w: &mut XmlWriter<'_>) {
-        w.start("", "Item").attr("xsi:type", self.element());
+        w.start(T, "Item").attr("xsi:type", self.element());
         self.write_content(w);
-        w.end("", "Item");
+        w.end(T, "Item");
     }
 
     fn write_content(&self, w: &mut XmlWriter<'_>) {

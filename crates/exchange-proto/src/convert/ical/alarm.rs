@@ -10,7 +10,7 @@ use calcard::icalendar::{
     ICalendarRelationshipType, ICalendarValue, ICalendarValueType,
 };
 use jiff::Timestamp;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
     RecurrenceId,
@@ -195,8 +195,8 @@ pub fn set_occurrence_reminder(
 }
 
 pub(super) enum SeriesSnoozes {
-    Other(SmallVec<[usize; 2]>),
-    Owned(SmallVec<[usize; 2]>),
+    Other(SmallVec<usize, 2>),
+    Owned(SmallVec<usize, 2>),
 }
 
 impl SeriesSnoozes {
@@ -284,7 +284,7 @@ pub(super) fn alarm_state(
 
 pub(super) struct TargetAlarms {
     pub reminder: Option<usize>,
-    pub snoozes: SmallVec<[usize; 2]>,
+    pub snoozes: SmallVec<usize, 2>,
     pub others: usize,
 }
 
@@ -380,7 +380,7 @@ pub(super) fn snooze_alarm(reminder_uid: String, at: Timestamp) -> ICalendarComp
             ICalendarEntry {
                 name: ICalendarProperty::Action,
                 params: Vec::new(),
-                values: smallvec![ICalendarValue::Action(ICalendarAction::Display)],
+                values: SmallVec::from([ICalendarValue::Action(ICalendarAction::Display)]),
             },
             text_entry(
                 ICalendarProperty::Description,
@@ -410,6 +410,6 @@ fn text_entry(
     ICalendarEntry {
         name,
         params,
-        values: smallvec![ICalendarValue::Text(value)],
+        values: SmallVec::from([ICalendarValue::Text(value)]),
     }
 }

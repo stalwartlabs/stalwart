@@ -68,9 +68,12 @@ impl<I: JSCalendarId, B: JSCalendarId> Element for JSCalendarValue<I, B> {
                 }
                 JSCalendarProperty::Due
                 | JSCalendarProperty::RecurrenceId
-                | JSCalendarProperty::Start
-                | JSCalendarProperty::Until => {
+                | JSCalendarProperty::Start => {
                     JSCalendarDateTime::from_rfc3339(value, true).map(JSCalendarValue::DateTime)
+                }
+                JSCalendarProperty::Until => {
+                    JSCalendarDateTime::from_rfc3339(value, !value.ends_with('Z'))
+                        .map(JSCalendarValue::DateTime)
                 }
                 JSCalendarProperty::Duration
                 | JSCalendarProperty::EstimatedDuration
@@ -86,6 +89,9 @@ impl<I: JSCalendarId, B: JSCalendarId> Element for JSCalendarValue<I, B> {
                 JSCalendarProperty::Kind => JSCalendarParticipantKind::from_str(value)
                     .ok()
                     .map(JSCalendarValue::ParticipantKind),
+                JSCalendarProperty::Role => JSCalendarParticipantRole::from_str(value)
+                    .ok()
+                    .map(JSCalendarValue::ParticipantRole),
                 JSCalendarProperty::ParticipationStatus => {
                     JSCalendarParticipationStatus::from_str(value)
                         .ok()
@@ -163,6 +169,7 @@ impl<I: JSCalendarId, B: JSCalendarId> Element for JSCalendarValue<I, B> {
             JSCalendarValue::AlertAction(v) => v.as_str().into(),
             JSCalendarValue::FreeBusyStatus(v) => v.as_str().into(),
             JSCalendarValue::ParticipantKind(v) => v.as_str().into(),
+            JSCalendarValue::ParticipantRole(v) => v.as_str().into(),
             JSCalendarValue::ParticipationStatus(v) => v.as_str().into(),
             JSCalendarValue::Privacy(v) => v.as_str().into(),
             JSCalendarValue::Progress(v) => v.as_str().into(),
@@ -237,9 +244,6 @@ impl<I: JSCalendarId> jmap_tools::Property for JSCalendarProperty<I> {
                 JSCalendarProperty::Features => JSCalendarVirtualLocationFeature::from_str(value)
                     .ok()
                     .map(JSCalendarProperty::VirtualLocationFeature),
-                JSCalendarProperty::Roles => JSCalendarParticipantRole::from_str(value)
-                    .ok()
-                    .map(JSCalendarProperty::ParticipantRole),
                 JSCalendarProperty::Relation => JSCalendarRelation::from_str(value)
                     .ok()
                     .map(JSCalendarProperty::RelationValue),
@@ -249,9 +253,9 @@ impl<I: JSCalendarId> jmap_tools::Property for JSCalendarProperty<I> {
                 JSCalendarProperty::DateTime(_) if value.contains('/') => {
                     JsonPointer::parse_nested(value, depth).map(JSCalendarProperty::Pointer)
                 }
-                JSCalendarProperty::DateTime(_) | JSCalendarProperty::Entries => {
-                    JSCalendarProperty::parse_name(value)
-                }
+                JSCalendarProperty::DateTime(_) => JSCalendarProperty::parse_name(value)
+                    .or_else(|| JSCalendarProperty::parse_escaped_name(value)),
+                JSCalendarProperty::Entries => JSCalendarProperty::parse_name(value),
                 JSCalendarProperty::CalendarIds => match IdReference::parse(value) {
                     IdReference::Value(value) => JSCalendarProperty::IdValue(value).into(),
                     IdReference::Reference(value) => JSCalendarProperty::IdReference(value).into(),
@@ -376,6 +380,14 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
         }
     }
 
+    fn parse_escaped_name(value: &str) -> Option<Self> {
+        JsonPointer::<Self>::unescape(value).map(|name| {
+            JSCalendarProperty::Pointer(JsonPointer::new(vec![JsonPointerItem::Key(Key::Owned(
+                name,
+            ))]))
+        })
+    }
+
     fn patch_or_prop(&self) -> &JSCalendarProperty<I> {
         let mut property = self;
         while let JSCalendarProperty::Pointer(ptr) = property {
@@ -388,51 +400,148 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
     }
 }
 
+const MAX_SECOND: u8 = 60;
+const HIGH_BITS: u64 = u64::from_ne_bytes([0x80; 8]);
+
+struct DigitPairs {
+    template: [u8; 8],
+}
+
+impl DigitPairs {
+    const DATE: DigitPairs = DigitPairs {
+        template: *b"0000-00-",
+    };
+    const TIME: DigitPairs = DigitPairs {
+        template: *b"00T00:00",
+    };
+
+    const fn overflows(&self) -> u64 {
+        let [a, b, c, d, e, f, g, h] = self.template;
+        u64::from_le_bytes([
+            Self::overflow(a),
+            Self::overflow(b),
+            Self::overflow(c),
+            Self::overflow(d),
+            Self::overflow(e),
+            Self::overflow(f),
+            Self::overflow(g),
+            Self::overflow(h),
+        ])
+    }
+
+    const fn overflow(template: u8) -> u8 {
+        if template == b'0' {
+            0x80 - 10
+        } else {
+            0x80 - 1
+        }
+    }
+
+    #[inline(always)]
+    fn parse(&self, text: &[u8; 8]) -> Option<[u8; 8]> {
+        let digits = u64::from_le_bytes(*text) ^ u64::from_le_bytes(self.template);
+        ((digits | digits.wrapping_add(self.overflows())) & HIGH_BITS == 0)
+            .then(|| (digits * 10 + (digits >> 8)).to_le_bytes())
+    }
+}
+
+#[inline(always)]
+fn two_digits(high: &u8, low: &u8) -> u8 {
+    (high - b'0') * 10 + (low - b'0')
+}
+
+trait ExistingDate {
+    fn exists(&self) -> bool;
+
+    fn is_end_of_month(&self) -> bool;
+}
+
+impl ExistingDate for DateTime {
+    #[inline(always)]
+    fn exists(&self) -> bool {
+        matches!(self.month, 1..=12)
+            && self.hour < 24
+            && self.minute < 60
+            && self.second <= MAX_SECOND
+            && (matches!(self.day, 1..=28) || self.is_end_of_month())
+    }
+
+    #[inline(never)]
+    fn is_end_of_month(&self) -> bool {
+        match (self.day, self.month) {
+            (29, 2) => {
+                self.year.is_multiple_of(4)
+                    && (!self.year.is_multiple_of(100) || self.year.is_multiple_of(400))
+            }
+            (29 | 30, month) => month != 2,
+            (31, month) => !matches!(month, 2 | 4 | 6 | 9 | 11),
+            _ => false,
+        }
+    }
+}
+
+trait DateSuffix {
+    fn zone_offset(&self, is_local: bool) -> Option<i64>;
+}
+
+impl DateSuffix for [u8] {
+    #[inline(never)]
+    fn zone_offset(&self, is_local: bool) -> Option<i64> {
+        let zone = match self {
+            [b'.', fraction @ ..] => {
+                let digits = fraction
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_digit())
+                    .count();
+                fraction.get(digits..).filter(|_| digits > 0)?
+            }
+            zone => zone,
+        };
+        match zone {
+            [] => Some(0),
+            _ if is_local => None,
+            [b'Z' | b'z'] => Some(0),
+            [sign @ (b'+' | b'-'), h0, h1, b':', m0, m1]
+                if [h0, h1, m0, m1].iter().all(|digit| digit.is_ascii_digit()) =>
+            {
+                let (hours, minutes) = (two_digits(h0, h1), two_digits(m0, m1));
+                let offset = i64::from(hours) * 3600 + i64::from(minutes) * 60;
+                (hours < 24 && minutes < 60).then_some(if *sign == b'-' { -offset } else { offset })
+            }
+            _ => None,
+        }
+    }
+}
+
 impl JSCalendarDateTime {
     pub(crate) fn from_rfc3339(value: &str, is_local: bool) -> Option<Self> {
-        let timestamp = match value.as_bytes() {
-            [
-                y0,
-                y1,
-                y2,
-                y3,
-                b'-',
-                m0,
-                m1,
-                b'-',
-                d0,
-                d1,
-                b'T',
-                h0,
-                h1,
-                b':',
-                i0,
-                i1,
-                b':',
-                s0,
-                s1,
-                rest @ ..,
-            ] if matches!(rest, [] | [b'Z'])
-                && [y0, y1, y2, y3, m0, m1, d0, d1, h0, h1, i0, i1, s0, s1]
-                    .iter()
-                    .all(|digit| digit.is_ascii_digit()) =>
-            {
-                let pair = |high: &u8, low: &u8| (high - b'0') * 10 + (low - b'0');
-                DateTime {
-                    year: u16::from(pair(y0, y1)) * 100 + u16::from(pair(y2, y3)),
-                    month: pair(m0, m1),
-                    day: pair(d0, d1),
-                    hour: pair(h0, h1),
-                    minute: pair(i0, i1),
-                    second: pair(s0, s1),
-                    tz_before_gmt: false,
-                    tz_hour: 0,
-                    tz_minute: 0,
-                }
-                .to_timestamp_local()
-            }
-            _ => DateTime::parse_rfc3339(value)?.to_timestamp_local(),
+        let (date, rest) = value.as_bytes().split_first_chunk()?;
+        let (time, rest) = rest.split_first_chunk()?;
+        let [b':', s0 @ b'0'..=b'9', s1 @ b'0'..=b'9', rest @ ..] = rest else {
+            return None;
         };
+        let [century, _, year, _, _, month, _, _] = DigitPairs::DATE.parse(date)?;
+        let [day, _, _, hour, _, _, minute, _] = DigitPairs::TIME.parse(time)?;
+        let date = DateTime {
+            year: u16::from(century) * 100 + u16::from(year),
+            month,
+            day,
+            hour,
+            minute,
+            second: two_digits(s0, s1),
+            tz_before_gmt: false,
+            tz_hour: 0,
+            tz_minute: 0,
+        };
+        if !date.exists() {
+            return None;
+        }
+        let offset = match rest {
+            [] => 0,
+            [b'Z'] if !is_local => 0,
+            rest => rest.zone_offset(is_local)?,
+        };
+        let timestamp = date.to_timestamp_local() - offset;
         Some(JSCalendarDateTime {
             timestamp,
             is_local,

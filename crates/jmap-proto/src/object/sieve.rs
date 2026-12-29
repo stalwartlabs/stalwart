@@ -6,16 +6,18 @@
 
 use crate::{
     object::{
-        AnyId, DeserializeArguments, JmapObject, JmapObjectId, MaybeReference,
-        metadata::{MetadataFilter, MetadataProperty, MetadataRoot, property_names},
+        AnyId, JmapObject, JmapObjectId,
+        metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
         parse_ref,
+        pointer::PointerProperty,
     },
-    request::{deserialize::CowStr, reference::MaybeIdReference},
+    request::{deserialize::DeserializeArguments, reference::MaybeIdReference},
 };
 use jmap_tools::{Element, JsonPointer, Key, PointerDepth, Property};
 use serde::{Serialize, Serializer};
 use std::{borrow::Cow, str::FromStr};
 use types::{blob::BlobId, id::Id, text::Text};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Default)]
 pub struct Sieve;
@@ -34,9 +36,23 @@ pub enum SieveProperty {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SieveValue {
     Id(Id),
-    BlobId(BlobId),
+    BlobId(Box<BlobId>),
     IdReference(String),
 }
+
+const _: () = assert!(size_of::<SieveValue>() <= 24);
+
+property_names!(SieveProperty {
+    "id" => Id,
+    "name" => Name,
+    "blobId" => BlobId,
+    "isActive" => IsActive,
+    "metadata" => Metadata,
+    "privateMetadata" => PrivateMetadata,
+    dynamic {
+        Pointer(pointer) => Text::Display(pointer),
+    }
+});
 
 impl Property for SieveProperty {
     fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
@@ -49,8 +65,10 @@ impl Property for SieveProperty {
         depth: PointerDepth,
     ) -> Option<Self> {
         match key {
-            Some(_) => SieveProperty::parse_nested_name(value),
-            None => SieveProperty::parse(value, Some(depth)),
+            Some(_) => SieveProperty::parse_name(value)
+                .filter(|property| property.as_metadata_root().is_none()),
+            None => SieveProperty::parse_name(value)
+                .or_else(|| SieveProperty::parse_pointer(value, depth)),
         }
     }
 
@@ -58,25 +76,7 @@ impl Property for SieveProperty {
         self.metadata_root().is_some()
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    property_text!();
 }
 
 impl Element for SieveValue {
@@ -85,16 +85,12 @@ impl Element for SieveValue {
     fn try_parse<P>(key: &Key<'_, Self::Property>, value: &str) -> Option<Self> {
         if let Key::Property(prop) = key {
             match prop {
-                SieveProperty::Id => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(SieveValue::Id(v)),
-                    MaybeReference::Reference(v) => Some(SieveValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
-                SieveProperty::BlobId => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(SieveValue::BlobId(v)),
-                    MaybeReference::Reference(v) => Some(SieveValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
+                SieveProperty::Id => parse_ref(value, SieveValue::Id, SieveValue::IdReference),
+                SieveProperty::BlobId => parse_ref(
+                    value,
+                    |id| SieveValue::BlobId(Box::new(id)),
+                    SieveValue::IdReference,
+                ),
                 _ => None,
             }
         } else {
@@ -102,13 +98,7 @@ impl Element for SieveValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    value_text!();
 }
 
 impl SieveValue {
@@ -121,64 +111,7 @@ impl SieveValue {
     }
 }
 
-impl SieveProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            SieveProperty::BlobId => "blobId",
-            SieveProperty::Id => "id",
-            SieveProperty::Name => "name",
-            SieveProperty::IsActive => "isActive",
-            SieveProperty::Metadata => "metadata",
-            SieveProperty::PrivateMetadata => "privateMetadata",
-            SieveProperty::Pointer(json_pointer) => return Text::Display(json_pointer),
-        })
-    }
-
-    fn has_dynamic_text(&self) -> bool {
-        matches!(self, SieveProperty::Pointer(_))
-    }
-
-    property_names!(
-        SieveProperty,
-        "id" => SieveProperty::Id,
-        "name" => SieveProperty::Name,
-        "blobId" => SieveProperty::BlobId,
-        "isActive" => SieveProperty::IsActive,
-    );
-
-    fn parse(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        SieveProperty::parse_name(value).or_else(|| {
-            patch_depth
-                .filter(|_| value.contains('/'))
-                .and_then(|depth| JsonPointer::parse_nested(value, depth))
-                .map(SieveProperty::Pointer)
-        })
-    }
-}
-
-impl MetadataProperty for SieveProperty {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            SieveProperty::Metadata => Some(MetadataRoot::Shared),
-            SieveProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
-
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            SieveProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => SieveProperty::Metadata,
-            MetadataRoot::Private => SieveProperty::PrivateMetadata,
-        }
-    }
-}
+metadata_property!(SieveProperty);
 
 #[derive(Debug, Clone, Default)]
 pub struct SieveSetArguments {
@@ -211,11 +144,8 @@ impl FromStr for SieveProperty {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        SieveProperty::parse(s, None)
-            .or_else(|| {
-                MetadataRoot::from_selector(s)
-                    .map(|_| SieveProperty::Pointer(JsonPointer::parse(s)))
-            })
+        SieveProperty::parse_name(s)
+            .or_else(|| SieveProperty::from_metadata_selector(s))
             .ok_or(())
     }
 }
@@ -242,6 +172,10 @@ impl JmapObject for Sieve {
     type ParseArguments = ();
 
     const ID_PROPERTY: Self::Property = SieveProperty::Id;
+
+    fn success_reference(arguments: &mut SieveSetArguments) -> Option<&mut MaybeIdReference<Id>> {
+        arguments.on_success_activate_script.as_mut()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,57 +264,6 @@ impl From<Id> for SieveValue {
     }
 }
 
-impl JmapObjectId for SieveValue {
-    fn as_id(&self) -> Option<Id> {
-        match self {
-            SieveValue::Id(id) => Some(*id),
-            _ => None,
-        }
-    }
+jmap_object_ids!(SieveValue { id Id blob BlobId reference IdReference });
 
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            SieveValue::Id(id) => Some(AnyId::Id(*id)),
-            SieveValue::BlobId(id) => Some(AnyId::BlobId(id.clone())),
-            SieveValue::IdReference(_) => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        if let SieveValue::IdReference(r) = self {
-            Some(r)
-        } else {
-            None
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        match new_id {
-            AnyId::Id(id) => {
-                *self = SieveValue::Id(id);
-            }
-            AnyId::BlobId(id) => {
-                *self = SieveValue::BlobId(id);
-            }
-        }
-        true
-    }
-}
-
-impl JmapObjectId for SieveProperty {
-    fn as_id(&self) -> Option<Id> {
-        None
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        None
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, _: AnyId) -> bool {
-        false
-    }
-}
+impl JmapObjectId for SieveProperty {}

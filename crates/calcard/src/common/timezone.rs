@@ -8,46 +8,56 @@ use super::{DateTimeResult, PartialDateTime, tzdb};
 use hashify::map;
 use jiff::{
     SignedDuration, Timestamp,
-    civil::{Date, DateTime, Time},
+    civil::{Date, DateTime},
     tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase},
 };
-use std::{borrow::Cow, hash::Hash, str::FromStr, sync::OnceLock};
+use std::{borrow::Cow, hash::Hash, iter::successors, str::FromStr, sync::OnceLock};
 
-/// The value type of the proprietary time zone name tables.
 type TzName = &'static str;
 
 pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
+const NAIVE_EPOCH: DateTime = DateTime::constant(1970, 1, 1, 0, 0, 0, 0);
 
-/// A reference to the time zone a calendar value is interpreted in.
-///
-/// The three forms map onto the three date-time forms of RFC 5545 section
-/// 3.3.5: a floating value carries no zone at all, a fixed value carries a UTC
-/// offset, and a named value references the IANA time zone database.
-///
-/// `Tz` is a small `Copy` value. Named zones are stored as an identifier into
-/// a committed table (see [`Tz::as_id`]) and resolved to a `jiff` time zone
-/// once per process, so passing a `Tz` around never touches a reference count.
+pub trait NaiveTimestamp: Sized {
+    fn naive_timestamp(&self) -> i64;
+
+    fn from_naive_timestamp(timestamp: i64) -> Option<Self>;
+}
+
+impl NaiveTimestamp for DateTime {
+    #[inline]
+    fn naive_timestamp(&self) -> i64 {
+        Offset::UTC.to_timestamp(*self).map_or_else(
+            |_| self.duration_since(NAIVE_EPOCH).as_secs(),
+            |timestamp| timestamp.as_second(),
+        )
+    }
+
+    #[inline]
+    fn from_naive_timestamp(timestamp: i64) -> Option<Self> {
+        match Timestamp::from_second(timestamp) {
+            Ok(timestamp) => Some(Offset::UTC.to_datetime(timestamp)),
+            Err(_) => NAIVE_EPOCH
+                .checked_add(SignedDuration::from_secs(timestamp))
+                .ok(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Eq)]
 pub enum Tz {
-    /// No time zone: the value means the same wall clock reading everywhere.
     #[default]
     Floating,
-    /// A fixed offset from UTC.
     Fixed(Offset),
-    /// A named IANA zone, held as an identifier into the time zone table.
     Iana(u16),
 }
 
-/// Resolved time zones, kept for the lifetime of the process.
 static RESOLVED: [OnceLock<Option<TimeZone>>; tzdb::len()] =
     [const { OnceLock::new() }; tzdb::len()];
 
 impl Tz {
-    /// The UTC time zone.
     pub const UTC: Self = Self::Iana(tzdb::UTC_ID);
 
-    /// Returns the time zone for an IANA name, if the database knows it and
-    /// the name has an identifier assigned.
     pub fn iana(name: &str) -> Option<Self> {
         let tz = Self::Iana(tzdb::name_to_id(name)?);
         tz.time_zone().is_some().then_some(tz)
@@ -68,10 +78,6 @@ impl Tz {
         Timestamp::from_second(seconds).map_or(0, |timestamp| self.offset_at(timestamp).seconds())
     }
 
-    /// Resolves a named zone, caching it for the lifetime of the process.
-    ///
-    /// Returns `None` for floating and fixed zones, and for a name the time
-    /// zone database does not know.
     pub fn time_zone(&self) -> Option<&'static TimeZone> {
         let Self::Iana(id) = *self else {
             return None;
@@ -100,7 +106,6 @@ impl Tz {
         Offset::from_hours(-hours).ok().map(TimeZone::fixed)
     }
 
-    /// Returns the UTC offset in effect at an instant.
     fn offset_at(&self, timestamp: Timestamp) -> Offset {
         match self {
             Self::Floating => Offset::UTC,
@@ -111,7 +116,6 @@ impl Tz {
         }
     }
 
-    /// Interprets a wall clock reading in this time zone.
     pub fn from_local(&self, local: DateTime) -> Option<ZonedDateTime> {
         self.interpret_local(local).map(|(zoned, _)| zoned)
     }
@@ -150,7 +154,6 @@ impl Tz {
         ))
     }
 
-    /// Interprets an instant in this time zone.
     pub fn from_timestamp(&self, timestamp: Timestamp) -> ZonedDateTime {
         let offset = self.offset_at(timestamp);
         ZonedDateTime {
@@ -160,14 +163,11 @@ impl Tz {
         }
     }
 
-    /// Interprets a wall clock reading, kept for call sites that predate
-    /// [`Tz::from_local`] handling gaps itself.
     #[inline]
     pub fn resolve_local_datetime(&self, local: DateTime) -> Option<ZonedDateTime> {
         self.from_local(local)
     }
 
-    /// Returns the identifier for this time zone.
     pub fn as_id(&self) -> u16 {
         match self {
             Self::Iana(id) => *id,
@@ -180,7 +180,6 @@ impl Tz {
         }
     }
 
-    /// Returns the time zone an identifier refers to.
     pub fn from_id(id: u16) -> Option<Self> {
         if id & 0x8000 == 0 {
             tzdb::id_to_name(id).map(|_| Self::Iana(id))
@@ -196,7 +195,6 @@ impl Tz {
         }
     }
 
-    /// Returns the IANA name of this time zone, if it has one.
     pub fn name(&self) -> Option<Cow<'static, str>> {
         match self {
             Self::Iana(id) if *id == tzdb::UTC_ID => Some(Cow::Borrowed("Etc/UTC")),
@@ -204,7 +202,6 @@ impl Tz {
             Self::Fixed(offset) => {
                 let hour = offset.seconds() / 3600;
                 Some(if hour != 0 {
-                    // `Etc/GMT` names invert the sign of the offset.
                     Cow::Owned(format!(
                         "Etc/GMT{}{}",
                         if hour < 0 { "+" } else { "-" },
@@ -231,7 +228,6 @@ impl Tz {
         matches!(self, Self::Floating)
     }
 
-    /// Returns whether this zone is UTC, under any of its names.
     pub fn is_utc(&self) -> bool {
         match self {
             Self::Iana(_) => self
@@ -242,7 +238,6 @@ impl Tz {
         }
     }
 
-    /// Returns whether this zone has the same offset all year round.
     pub fn has_fixed_offset(&self) -> bool {
         match self {
             Self::Floating | Self::Fixed(_) => true,
@@ -252,19 +247,6 @@ impl Tz {
         }
     }
 
-    /// Returns the offset from UTC, in seconds, in effect on a date.
-    pub fn offset_from_utc_date(&self, utc: Date) -> i32 {
-        match self {
-            Self::Floating => 0,
-            Self::Fixed(offset) => offset.seconds(),
-            Self::Iana(_) => Offset::UTC
-                .to_timestamp(utc.to_datetime(Time::midnight()))
-                .map_or(0, |timestamp| self.offset_at(timestamp).seconds()),
-        }
-    }
-
-    /// Returns the current offset from UTC, split into the parts a serialized
-    /// value is written from.
     pub fn offset_parts(&self) -> PartialDateTime {
         let mut seconds = self.offset_at(Timestamp::now()).seconds();
 
@@ -327,7 +309,6 @@ impl std::fmt::Display for Tz {
     }
 }
 
-/// A wall clock reading together with the time zone it belongs to.
 #[derive(Clone, Copy)]
 pub struct ZonedDateTime {
     local: DateTime,
@@ -360,25 +341,21 @@ impl NominalDuration {
 }
 
 impl ZonedDateTime {
-    /// Returns the wall clock reading in this value's own time zone.
     #[inline]
     pub fn naive_local(&self) -> DateTime {
         self.local
     }
 
-    /// Returns the time zone this value is interpreted in.
     #[inline]
     pub fn timezone(&self) -> Tz {
         self.tz
     }
 
-    /// Returns the offset from UTC in effect at this value's instant.
     #[inline]
     pub fn offset(&self) -> Offset {
         self.offset
     }
 
-    /// Returns the instant this value refers to.
     #[inline]
     pub fn to_timestamp(&self) -> Timestamp {
         self.offset
@@ -390,35 +367,30 @@ impl ZonedDateTime {
             })
     }
 
-    /// Returns the instant this value refers to, in whole seconds since the
-    /// Unix epoch.
     #[inline]
     pub fn timestamp(&self) -> i64 {
         self.to_timestamp().as_second()
     }
 
-    /// Returns the wall clock reading as seconds since the Unix epoch, as
-    /// though it were UTC.
     #[inline]
     pub fn naive_timestamp(&self) -> i64 {
-        Offset::UTC
-            .to_timestamp(self.local)
-            .map_or(0, |timestamp| timestamp.as_second())
+        self.local.naive_timestamp()
     }
 
-    /// Returns the calendar date this value falls on in its own zone.
+    pub(crate) fn utc_local(&self) -> DateTime {
+        self.local
+            .saturating_sub(SignedDuration::from_secs(i64::from(self.offset.seconds())))
+    }
+
     #[inline]
     pub fn date(&self) -> Date {
         self.local.date()
     }
 
-    /// Returns how long has elapsed between another value and this one.
     pub fn signed_duration_since(&self, earlier: Self) -> SignedDuration {
         SignedDuration::from_secs(self.timestamp() - earlier.timestamp())
     }
 
-    /// Returns the number of whole days between another value's date and this
-    /// one's, counted in each value's own zone.
     pub fn days_since(&self, earlier: Self) -> i32 {
         earlier
             .local
@@ -427,30 +399,36 @@ impl ZonedDateTime {
             .map_or(0, |span| span.get_days())
     }
 
-    /// Returns this same instant, read in another time zone.
     pub fn with_timezone(&self, tz: Tz) -> Self {
         if tz == self.tz {
             return *self;
         }
         match tz {
-            // A floating value keeps the wall clock reading and drops the
-            // instant, which is the only way to move into a floating zone.
             Tz::Floating => Self {
                 local: self.local,
                 offset: Offset::UTC,
                 tz,
             },
-            _ => tz.from_timestamp(self.to_timestamp()),
+            _ => match self.offset.to_timestamp(self.local) {
+                Ok(timestamp) => tz.from_timestamp(timestamp),
+                Err(_) => {
+                    let nearest = tz.from_timestamp(self.to_timestamp());
+                    Self {
+                        local: self.utc_local().saturating_add(SignedDuration::from_secs(
+                            i64::from(nearest.offset.seconds()),
+                        )),
+                        ..nearest
+                    }
+                }
+            },
         }
     }
 
-    /// Returns this value moved by an exact duration.
     pub fn checked_add(&self, duration: SignedDuration) -> Option<Self> {
         let timestamp = self.to_timestamp().checked_add(duration).ok()?;
         Some(self.tz.from_timestamp(timestamp))
     }
 
-    /// Returns this value moved by a calendar span.
     pub fn checked_add_nominal(&self, duration: NominalDuration) -> Option<Self> {
         let moved = if duration.civil.is_zero() {
             *self
@@ -467,7 +445,6 @@ impl ZonedDateTime {
 }
 
 impl PartialEq for ZonedDateTime {
-    /// Compares the instant, so the same moment read in two zones is equal.
     fn eq(&self, other: &Self) -> bool {
         self.to_timestamp() == other.to_timestamp()
     }
@@ -494,8 +471,6 @@ impl Hash for ZonedDateTime {
 }
 
 impl std::fmt::Display for ZonedDateTime {
-    /// Writes the value in the form RFC 3339 defines, always spelling out the
-    /// offset.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.write_rfc3339(f, false)
     }
@@ -508,8 +483,6 @@ impl std::fmt::Debug for ZonedDateTime {
 }
 
 impl ZonedDateTime {
-    /// Writes the value in the form RFC 3339 defines, abbreviating a zero
-    /// offset as `Z`.
     fn write_rfc3339(&self, f: &mut std::fmt::Formatter<'_>, zulu: bool) -> std::fmt::Result {
         let seconds = self.offset.seconds();
         write!(
@@ -542,8 +515,6 @@ impl ZonedDateTime {
 #[cfg(any(all(test, stalwart_tests), feature = "serde"))]
 impl serde::Serialize for ZonedDateTime {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        /// Serializes with `Z` for a zero offset, the form RFC 3339 prefers
-        /// and the one a serialized expansion is read back from.
         struct Zulu<'x>(&'x ZonedDateTime);
 
         impl std::fmt::Display for Zulu<'_> {
@@ -556,15 +527,7 @@ impl serde::Serialize for ZonedDateTime {
     }
 }
 
-impl PartialDateTime {
-    pub fn to_date_time_with_tz(&self, tz: Tz) -> Option<ZonedDateTime> {
-        self.to_date_time()
-            .and_then(|dt| dt.to_date_time_with_tz(tz))
-    }
-}
-
 impl DateTimeResult {
-    /// Returns the time zone the value carried itself, if it carried one.
     pub fn tz(&self) -> Option<Tz> {
         self.offset.map(|offset| {
             if offset.seconds() == 0 {
@@ -575,8 +538,6 @@ impl DateTimeResult {
         })
     }
 
-    /// Interprets the value, preferring the offset it carries itself over the
-    /// zone supplied by the caller.
     pub fn to_date_time_with_tz(&self, tz: Tz) -> Option<ZonedDateTime> {
         match self.offset {
             Some(offset) if offset.seconds() == 0 => Tz::UTC.from_local(self.date_time),
@@ -584,17 +545,10 @@ impl DateTimeResult {
             None => tz.from_local(self.date_time),
         }
     }
-
-    /// Interprets the value the same way as [`Self::to_date_time_with_tz`].
-    #[inline]
-    pub fn resolve_with_tz(&self, tz: Tz) -> Option<ZonedDateTime> {
-        self.to_date_time_with_tz(tz)
-    }
 }
 
 impl Tz {
-    pub fn from_ms_cdo_zone_id(id: &str) -> Option<Self> {
-        // Source https://learn.microsoft.com/en-us/previous-versions/office/developer/exchange-server-2007/aa563018(v=exchg.80)
+    pub(crate) fn from_ms_cdo_zone_id(id: &str) -> Option<Self> {
         map!(id.as_bytes(), &'static str,
             "0" => "UTC",
             "1" => "Europe/London",
@@ -680,50 +634,29 @@ impl Tz {
 impl FromStr for Tz {
     type Err = ();
 
-    /*
-      Calconnect recommends ignoring VTIMEZONE and just "guess" the timezone
-
-      See: https://standards.calconnect.org/cc/cc-r0602-2006.html
-
-    */
-
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // First try the name as given
         if let Some(tz) = Tz::iana(s) {
             return Ok(tz);
         }
 
-        // Strip common prefixes
         let mut s = s.trim();
         let mut zone_offset = None;
-        let mut retry_iana = false;
         if let Some(part) = s.strip_prefix('(') {
             if let Some((zone, name)) = part.split_once(')') {
                 s = name.trim_start();
                 zone_offset = Some(zone.trim());
             }
-        } else if let Some(mut name) = s.strip_prefix('/') {
-            /*
-               The presence of the SOLIDUS character as a prefix, indicates that
-               this "TZID" represents a unique ID in a globally defined time zone
-               registry (when such registry is defined).
-            */
-            if name.as_bytes().iter().filter(|&&c| c == b'/').count() > 2 {
-                // Extract zones such as '/softwarestudio.org/Olson_20011030_5/America/Chicago'
-                if let Some(new_name) = name.splitn(3, '/').nth(2) {
-                    name = new_name.strip_prefix("SystemV/").unwrap_or(new_name);
-                }
+        } else if let Some(name) = s.strip_prefix('/') {
+            if let Some(tz) = successors(Some(name), |name| {
+                name.split_once('/').map(|(_, suffix)| suffix)
+            })
+            .find_map(Tz::iana)
+            {
+                return Ok(tz);
             }
-            retry_iana = true;
             s = name;
         }
 
-        // Try again with the stripped name
-        if retry_iana && let Some(tz) = Tz::iana(s) {
-            return Ok(tz);
-        }
-
-        // Map proprietary timezones to IANA names
         let result = hashify::map!(s.as_bytes(), TzName,
         "AUS Central Standard Time" => "Australia/Darwin",
         "AUS Central" => "Australia/Darwin",

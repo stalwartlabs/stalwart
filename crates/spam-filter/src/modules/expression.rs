@@ -147,21 +147,27 @@ impl<'x, T: ResolveVariable> SpamFilterResolver<'x, T> {
                 arena,
                 output.env_to_orig_addr.iter().map(|e| e.address.as_str()),
             ),
-            ExpressionVariable::SubjectWords => words(arena, &output.subject_tokens),
-            ExpressionVariable::BodyWords => self
+            ExpressionVariable::SubjectWords | ExpressionVariable::BodyWords => {
+                filtered_strs(arena, || words(self.word_tokens(variable)))
+            }
+            _ => &[],
+        }
+    }
+
+    fn word_tokens(&self, variable: ExpressionVariable) -> &[ContextToken<'_>] {
+        match variable {
+            ExpressionVariable::SubjectWords => &self.output.subject_tokens,
+            _ => self
                 .input
                 .message
                 .html_body()
                 .next()
-                .and_then(|part| output.text_parts.get(part.id() as usize))
+                .and_then(|part| self.output.text_parts.get(part.id() as usize))
                 .map(|part| match part {
-                    TextPart::Plain { tokens, .. } | TextPart::Html { tokens, .. } => {
-                        words(arena, tokens)
-                    }
+                    TextPart::Plain { tokens, .. } | TextPart::Html { tokens, .. } => &tokens[..],
                     TextPart::None => &[],
                 })
                 .unwrap_or_default(),
-            _ => &[],
         }
     }
 }
@@ -269,6 +275,20 @@ impl<T: ResolveVariable> ResolveVariable for SpamFilterResolver<'_, T> {
 
     fn resolve_global<'a>(&'a self, variable: &str, _: &'a Bump) -> Variable<'a> {
         Variable::Integer(self.tags.contains(variable).into())
+    }
+
+    fn any_item(
+        &self,
+        list: ExpressionVariable,
+        arena: &Bump,
+        matches: impl Fn(Variable<'_>) -> bool,
+    ) -> bool {
+        match list {
+            ExpressionVariable::SubjectWords | ExpressionVariable::BodyWords => {
+                words(self.word_tokens(list)).any(|word| matches(Variable::String(word)))
+            }
+            list => self.resolve_variable(list, arena).any_item(matches),
+        }
     }
 }
 
@@ -414,15 +434,13 @@ fn fill_strs<'a>(
     out
 }
 
-fn words<'a>(arena: &'a Bump, tokens: &'a [ContextToken<'_>]) -> &'a [Variable<'a>] {
-    filtered_strs(arena, || {
-        tokens.iter().filter_map(|token| match token {
-            TokenType::Alphabetic(word)
-            | TokenType::Alphanumeric(word)
-            | TokenType::Integer(word)
-            | TokenType::Float(word) => Some(word.as_ref()),
-            _ => None,
-        })
+fn words<'a>(tokens: &'a [ContextToken<'_>]) -> impl Iterator<Item = &'a str> {
+    tokens.iter().filter_map(|token| match token {
+        TokenType::Alphabetic(word)
+        | TokenType::Alphanumeric(word)
+        | TokenType::Integer(word)
+        | TokenType::Float(word) => Some(*word),
+        _ => None,
     })
 }
 

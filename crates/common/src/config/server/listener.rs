@@ -14,14 +14,14 @@ use crate::{
 };
 use registry::{
     schema::{
-        enums::{NetworkListenerProtocol, TlsCipherSuite, TlsVersion},
+        enums::{NetworkListenerProtocol, TlsCipherSuite, TlsKeyExchangeGroup, TlsVersion},
         prelude::{ObjectType, SocketAddr},
         structs::{ClusterListenerGroup, NetworkListener, SystemSettings, TlsClientAuth},
     },
     types::{id::ObjectId, map::Map},
 };
 use rustls::{
-    ALL_VERSIONS, ServerConfig, SupportedCipherSuite,
+    ALL_VERSIONS, NamedGroup, ServerConfig, SupportedCipherSuite,
     crypto::aws_lc_rs::{ALL_CIPHER_SUITES, cipher_suite::*, default_provider},
 };
 use socket2::SockRef;
@@ -322,6 +322,16 @@ impl Listeners {
                         .filter(|suite| !disabled_ciphers.contains(suite))
                         .copied()
                         .collect();
+                }
+
+                for disabled in listener.tls_disable_groups {
+                    let disabled = match disabled {
+                        TlsKeyExchangeGroup::X25519mlkem768 => NamedGroup::X25519MLKEM768,
+                        TlsKeyExchangeGroup::Secp384r1 => NamedGroup::secp384r1,
+                        TlsKeyExchangeGroup::X25519 => NamedGroup::X25519,
+                        TlsKeyExchangeGroup::Secp256r1 => NamedGroup::secp256r1,
+                    };
+                    provider.kx_groups.retain(|group| group.name() != disabled);
                 }
 
                 let provider = Arc::new(provider);

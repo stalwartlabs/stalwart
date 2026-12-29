@@ -19,7 +19,11 @@ impl<T: SessionStream> Session<T> {
             .eval_if(&c.duration)
             .await
             .unwrap_or_else(|| Duration::from_secs(15 * 60));
+        self.eval_conn_params().await;
+    }
 
+    pub async fn eval_conn_params(&mut self) {
+        let c = &self.server.core.smtp.session;
         self.params.timeout = self
             .eval_if(&c.timeout)
             .await
@@ -51,10 +55,7 @@ impl<T: SessionStream> Session<T> {
             .await
             .unwrap_or_else(|| Duration::from_secs(30));
 
-        // VRFY/EXPN parameters
-        let ec = &self.server.core.smtp.session.extensions;
-        self.params.can_expn = self.eval_if(&ec.expn).await.unwrap_or(false);
-        self.params.can_vrfy = self.eval_if(&ec.vrfy).await.unwrap_or(false);
+        self.eval_post_auth_params().await;
     }
 
     pub async fn eval_post_auth_params(&mut self) {
@@ -62,6 +63,12 @@ impl<T: SessionStream> Session<T> {
         let ec = &self.server.core.smtp.session.extensions;
         self.params.can_expn = self.eval_if(&ec.expn).await.unwrap_or(false);
         self.params.can_vrfy = self.eval_if(&ec.vrfy).await.unwrap_or(false);
+    }
+
+    pub async fn is_chunking_enabled(&self) -> bool {
+        self.eval_if(&self.server.core.smtp.session.extensions.chunking)
+            .await
+            .unwrap_or(true)
     }
 
     pub async fn eval_rcpt_params(&mut self) {

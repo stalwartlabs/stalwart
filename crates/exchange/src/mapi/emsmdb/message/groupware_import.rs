@@ -7,7 +7,7 @@
 use super::{
     groupware_save::{CalendarItem, GroupwareFolder, card_error, event_error},
     import::ImportSave,
-    save::{SaveTarget, Saved},
+    save::{MarkSource, SaveTarget, Saved},
 };
 use crate::{
     cache::ExchangeCacheFetch,
@@ -42,8 +42,11 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{EventWriteError, assert_unique_uid as assert_unique_event_uid},
-    contact::write::{CardWriteError, assert_unique_uid as assert_unique_card_uid},
+    calendar::{
+        event::{validate::EventUids, writer::EventWriteError},
+        privacy::EventViewer,
+    },
+    contact::writer::{CardUids, CardWriteError},
 };
 use std::mem;
 use store::write::{BatchBuilder, PendingId};
@@ -54,12 +57,13 @@ use types::collection::SyncCollection;
 pub(in crate::mapi::emsmdb) enum PinnedRow {
     New,
     Existing,
+    Restored,
 }
 
 enum ImportWrite {
     Create(String),
     Replace(String, u32),
-    Adopt(u32),
+    Adopt(u32, MarkSource),
     Match(u32),
     Edit(u32),
 }
@@ -69,7 +73,7 @@ impl RopContext<'_, '_> {
         &mut self,
         message: &MessageObject,
         folder: GroupwareFolder,
-        target: SaveTarget<'_>,
+        mut target: SaveTarget<'_>,
         (collector, mut import): (u32, ImportSave),
     ) -> Result<Saved, RopError> {
         let kind = folder.kind();
@@ -78,6 +82,10 @@ impl RopContext<'_, '_> {
             id: folder.container(),
         });
         if target.base.is_some() {
+            target.unseen = target.unseen
+                && self
+                    .is_unseen(message.mailbox_id, folder, import.stored_change, collector)
+                    .await?;
             let saved = self.save_groupware(message, folder, target, None).await?;
             if self
                 .import_recorded(message.mailbox_id, node, &saved)
@@ -106,13 +114,13 @@ impl RopContext<'_, '_> {
             .item
             .map(|key| GroupwarePlacement::new(kind.folder(folder.container()), key));
         let space = IdSpace::of_groupware(kind);
-        let write = self
+        let mut write = self
             .import_write(message, folder, (placement, import.source), collector)
             .await?;
         if matches!(
             write,
             ImportWrite::Replace(..)
-                | ImportWrite::Adopt(_)
+                | ImportWrite::Adopt(..)
                 | ImportWrite::Match(_)
                 | ImportWrite::Edit(_)
         ) && !ItemWrite::Edit.permitted(self.request.access_token, node)
@@ -120,6 +128,28 @@ impl RopContext<'_, '_> {
             return Err(RopError::Code(ErrorCode::ACCESS_DENIED));
         }
         let stored = |document_id| MapiId::new(space, document_id);
+        let existing = match write {
+            ImportWrite::Adopt(document_id, MarkSource::Stored) => Some((
+                document_id,
+                self.loaded_change(message, stored(document_id)).await?,
+            )),
+            ImportWrite::Replace(_, document_id) => Some((
+                document_id,
+                self.stored_change(message.mailbox_id, (kind, document_id))
+                    .await?,
+            )),
+            _ => None,
+        };
+        if let Some((document_id, change_id)) = existing
+            && self
+                .is_unseen(message.mailbox_id, folder, change_id, collector)
+                .await?
+        {
+            if let ImportWrite::Adopt(_, marks) = write {
+                target.marks = marks;
+            }
+            write = ImportWrite::Match(document_id);
+        }
         let (saved, alias, row) = match write {
             ImportWrite::Create(uid) => (
                 self.save_groupware(message, folder, target, Some(uid))
@@ -132,39 +162,55 @@ impl RopContext<'_, '_> {
                     .save_groupware(message, folder, target, Some(uid))
                     .await
                 {
-                    Err(RopError::Code(ErrorCode::DUPLICATE_NAME)) => (
-                        self.save_matched(
-                            message,
-                            (folder, node),
-                            target,
-                            (document_id, placement, collector),
-                            &mut import,
-                        )
-                        .await?,
-                        true,
-                        PinnedRow::Existing,
-                    ),
+                    Err(RopError::Code(ErrorCode::DUPLICATE_NAME)) => {
+                        let (saved, row) = self
+                            .save_matched(
+                                message,
+                                (folder, node),
+                                target,
+                                (document_id, placement, collector),
+                                &mut import,
+                            )
+                            .await?;
+                        (saved, true, row)
+                    }
                     saved => (saved?, true, PinnedRow::New),
                 }
             }
-            ImportWrite::Adopt(document_id) => (
-                self.save_existing(message, folder, target, stored(document_id))
-                    .await?,
-                true,
-                PinnedRow::Existing,
-            ),
-            ImportWrite::Match(document_id) => (
-                self.save_matched(
-                    message,
-                    (folder, node),
-                    target,
-                    (document_id, placement, collector),
-                    &mut import,
-                )
-                .await?,
-                true,
-                PinnedRow::Existing,
-            ),
+            ImportWrite::Adopt(document_id, marks) => {
+                let saved = self
+                    .save_existing(
+                        message,
+                        folder,
+                        SaveTarget { marks, ..target },
+                        stored(document_id),
+                    )
+                    .await?;
+                let row = if saved.restored && saved.unchanged {
+                    let replica = self.store_guids(message.mailbox_id).await?.replica;
+                    self.forget_seen_change(
+                        collector,
+                        saved.change,
+                        (replica, folder.change_space()),
+                    )?;
+                    PinnedRow::Restored
+                } else {
+                    PinnedRow::Existing
+                };
+                (saved, true, row)
+            }
+            ImportWrite::Match(document_id) => {
+                let (saved, row) = self
+                    .save_matched(
+                        message,
+                        (folder, node),
+                        target,
+                        (document_id, placement, collector),
+                        &mut import,
+                    )
+                    .await?;
+                (saved, true, row)
+            }
             ImportWrite::Edit(document_id) => (
                 self.save_existing(message, folder, target, stored(document_id))
                     .await?,
@@ -209,6 +255,35 @@ impl RopContext<'_, '_> {
             },
             None => saved,
         })
+    }
+
+    async fn is_unseen(
+        &mut self,
+        account_id: u32,
+        folder: GroupwareFolder,
+        change_id: Option<u64>,
+        collector: u32,
+    ) -> Result<bool, RopError> {
+        let Some(cn) = change_id.and_then(|change_id| folder.change_space().cn(change_id.max(1)))
+        else {
+            return Ok(false);
+        };
+        let replica = self.store_guids(account_id).await?.replica;
+        Ok(!self.collector_seen(collector, replica, cn)?)
+    }
+
+    async fn loaded_change(
+        &mut self,
+        message: &MessageObject,
+        stored: MapiId,
+    ) -> Result<Option<u64>, RopError> {
+        let stored = MessageObject {
+            message: stored.counter(),
+            staged: None,
+            ..message.clone()
+        };
+        self.message_root(&stored).await?;
+        Ok(self.loaded_for(&stored).and_then(|loaded| loaded.change))
     }
 
     async fn store_client_key(
@@ -345,6 +420,13 @@ impl RopContext<'_, '_> {
                 }
                 Err(err) => return Err(err),
             }
+            if row == PinnedRow::Restored {
+                batch
+                    .with_account_id(account_id)
+                    .with_collection(collection)
+                    .with_document(document_id)
+                    .log_item_update(SyncCollection::from(collection), None);
+            }
             match server.commit_batch(batch).await {
                 Ok(_) => {
                     if previous.is_none() {
@@ -385,7 +467,7 @@ impl RopContext<'_, '_> {
         target: SaveTarget<'_>,
         (document_id, placement, collector): (u32, Option<GroupwarePlacement>, u32),
         import: &mut ImportSave,
-    ) -> Result<Saved, RopError> {
+    ) -> Result<(Saved, PinnedRow), RopError> {
         let kind = folder.kind();
         let stored = MapiId::new(IdSpace::of_groupware(kind), document_id);
         let resolved = self
@@ -423,11 +505,25 @@ impl RopContext<'_, '_> {
         }
         let (version, resolution) = resolved?;
         import.version = version;
+        let change_id = self.loaded_change(message, stored).await?;
+        let target = SaveTarget {
+            unseen: resolution == ImportResolution::Merged
+                && self
+                    .is_unseen(message.mailbox_id, folder, change_id, collector)
+                    .await?,
+            ..target
+        };
         let saved = self.save_existing(message, folder, target, stored).await?;
-        Ok(Saved {
+        let row = if saved.restored && saved.unchanged {
+            PinnedRow::Restored
+        } else {
+            PinnedRow::Existing
+        };
+        let saved = Saved {
             restored: saved.restored || resolution == ImportResolution::Merged,
             ..saved
-        })
+        };
+        Ok((saved, row))
     }
 
     async fn import_write(
@@ -451,19 +547,18 @@ impl RopContext<'_, '_> {
             .caused_by(trc::location!())?;
         let holder = match folder {
             GroupwareFolder::AddressBook(address_book) => {
-                match assert_unique_card_uid(&resources, address_book, Some(&uid)) {
+                match resources.assert_unique_card_uid(address_book, &uid, None) {
                     Ok(()) => None,
                     Err(CardWriteError::UidConflict { document_id, .. }) => Some(document_id),
                     Err(err) => return Err(card_error(err)),
                 }
             }
             GroupwareFolder::Calendar(calendar, _) => {
-                match assert_unique_event_uid(
-                    &resources,
-                    self.request.access_token,
-                    account_id,
+                match resources.assert_unique_event_uid(
                     calendar,
-                    Some(&uid),
+                    &uid,
+                    EventViewer::of(self.request.access_token, account_id),
+                    None,
                 ) {
                     Ok(()) => None,
                     Err(EventWriteError::UidConflict { document_id, .. }) => Some(document_id),
@@ -497,7 +592,7 @@ impl RopContext<'_, '_> {
             {
                 Ok(ImportWrite::Create(uid))
             }
-            None if local => Ok(ImportWrite::Adopt(document_id)),
+            None if local => Ok(ImportWrite::Adopt(document_id, MarkSource::Stored)),
             None if event => Ok(ImportWrite::Replace(uid, document_id)),
             None => Ok(ImportWrite::Match(document_id)),
             Some(aliased) if Some(aliased) == placement => Ok(if local {
@@ -514,7 +609,7 @@ impl RopContext<'_, '_> {
                     }) =>
             {
                 Ok(if local {
-                    ImportWrite::Adopt(document_id)
+                    ImportWrite::Adopt(document_id, MarkSource::Uploaded)
                 } else {
                     ImportWrite::Match(document_id)
                 })

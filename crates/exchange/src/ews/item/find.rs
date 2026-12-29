@@ -34,7 +34,7 @@ use crate::{
 };
 use common::{MessageStoreCache, Server, cache::exchange::ExchangeAccountCache};
 use email::{
-    cache::{MessageCacheFetch, email::MessageCacheAccess},
+    cache::email::MessageCacheAccess,
     message::sortkeys::{EmailSortKeys, MessageSortField},
 };
 use exchange_proto::{
@@ -51,6 +51,7 @@ use exchange_proto::{
     },
 };
 use http_proto::HttpResponse;
+use jiff::SignedDuration;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use store::roaring::RoaringBitmap;
@@ -59,6 +60,7 @@ const GROUP_BY_UNSUPPORTED: &str = "GroupBy is not supported.";
 const SORT_UNSUPPORTED: &str = "The property cannot be used for sorting.";
 const QUERY_STRING_UNSUPPORTED: &str = "QueryString is supported only on mail folders.";
 const QUERY_STRING_NO_TERMS: &str = "The query string has no searchable terms.";
+const PAST_WHOLE_SECOND: SignedDuration = SignedDuration::from_nanos(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SortKey {
@@ -90,7 +92,7 @@ impl SortSource {
 
 struct Candidate {
     document_id: u32,
-    keys: SmallVec<[SortKey; 2]>,
+    keys: SmallVec<SortKey, 2>,
 }
 
 pub(crate) async fn find_item(
@@ -100,8 +102,7 @@ pub(crate) async fn find_item(
 ) -> trc::Result<HttpResponse> {
     let account_id = ctx.account.account_id;
     let tree = ctx.folder_tree(server).await?;
-    let cache = server.get_cached_messages(account_id).await?;
-    let ids = EmailIds::load(server, ctx).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let mut shape = MailShape::new(&request.shape, ShapeUse::List);
     let mut receiver_loaded = false;
     let mut rows = MailRows::new();
@@ -140,7 +141,13 @@ pub(crate) async fn find_item(
         }
         if request.query_string.is_some()
             && (request.traversal == ItemQueryTraversal::Associated
-                || mailbox_of(parent.node).is_none())
+                || matches!(
+                    parent.node,
+                    FolderNode::Stored(FolderRef {
+                        kind: FolderKind::Calendar | FolderKind::AddressBook,
+                        ..
+                    })
+                ))
         {
             messages.message(&MessageResult::<FindItemMessage> {
                 status: Status::error(
@@ -534,7 +541,7 @@ async fn rank(
     order: &[(SortSource, SortDirection)],
     candidates: &mut [Candidate],
 ) -> trc::Result<()> {
-    let mut fields = SmallVec::<[MessageSortField; 3]>::new();
+    let mut fields = SmallVec::<MessageSortField, 3>::new();
     for (source, _) in order {
         if let SortSource::Ranked(field) = source
             && !fields.contains(field)
@@ -575,6 +582,14 @@ fn item_value<'x>(
 ) -> Option<PropValue<'x>> {
     match prop {
         ItemProp::Location => location.map(PropValue::Text),
+        ItemProp::Received | ItemProp::LastModified => {
+            mail.value(view, prop).map(|value| match value {
+                PropValue::Time(time) => {
+                    PropValue::Time(time.checked_add(PAST_WHOLE_SECOND).unwrap_or(time))
+                }
+                value => value,
+            })
+        }
         prop => mail.value(view, prop),
     }
 }

@@ -52,7 +52,7 @@ use exchange_proto::{
     ids::ews::{EwsChangeKey, EwsObjectId},
 };
 use groupware::cache::GroupwareCache;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::{borrow::Cow, sync::Arc};
 use types::{collection::SyncCollection, keyword::SEEN, type_state::DataType};
 
@@ -241,7 +241,10 @@ fn mailbox_item_not_found() -> Status<'static> {
 #[cold]
 fn non_existent_mailbox(address: &str) -> Status<'static> {
     Status::error(ResponseCode::ErrorNonExistentMailbox, NON_EXISTENT_MAILBOX).with_message_xml(
-        MessageXml::Values(smallvec![(SMTP_ADDRESS, Cow::Owned(address.to_owned()))]),
+        MessageXml::Values(SmallVec::from([(
+            SMTP_ADDRESS,
+            Cow::Owned(address.to_owned()),
+        )])),
     )
 }
 
@@ -689,7 +692,7 @@ impl<'t> FolderRenderer<'t> {
             out.effective_rights = Some(restrict_effective_rights(rights, self.caller, entry));
         }
         if fields.has(FolderFieldSet::DISTINGUISHED) && !matches!(self.face, Face::Group { .. }) {
-            out.distinguished_folder_id = entry.special.and_then(distinguished_of);
+            out.distinguished_folder_id = self.tree.special_of(entry).and_then(distinguished_of);
         }
         if let Some(permissions) = &self.permissions {
             out.permission_set = permissions.render(entry.node, kind == FolderVariant::Calendar);

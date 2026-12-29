@@ -5,7 +5,7 @@
  */
 
 use super::{
-    EventView, GroupwareFields, GroupwareKind, ItemFile, VersionedArchives, archived_send_state,
+    EventReader, GroupwareFields, GroupwareKind, ItemFile, StoredState, VersionedArchives,
     change_id_of,
 };
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         folder::{folder_id, item_effective_rights},
         item::ItemError,
     },
-    folders::{FolderNode, access::ViewRights},
+    folders::{FolderNode, access::ViewRights, event_rights::ShareeEventRights},
     groupware_write::event_flags_send_state,
     identity::{account_zone, org_dn},
     store::FolderRef,
@@ -26,6 +26,7 @@ use common::{
     auth::{AccessToken, AccountInfo},
 };
 use exchange_proto::{
+    common::UtcSeconds,
     convert::{
         context::{BodyPreference, ConvertOptions, TnefPolicy},
         ical::{EventOccurrences, EventParts, SendState},
@@ -35,6 +36,7 @@ use exchange_proto::{
         common::EffectiveRights,
         ids::{BaseItemId, EwsIdStr, FolderId, ItemId},
         item::Item,
+        value::DateTime,
     },
     ids::{
         essdn::OrgDn,
@@ -45,10 +47,9 @@ use groupware::{
     cache::GroupwareCache,
     calendar::{
         CalendarEventContent, EVENT_HIDE_ATTENDEES,
-        attendee_view::AttendeeView,
-        identity::{CalendarAddresses, ParticipantIdentityAddresses},
-        privacy::EventViewer,
-        rights::EventAcl,
+        event::view::{LoadedAudience, ViewRules},
+        identity::{CalendarAddresses, EventOwnership, ParticipantIdentityAddresses},
+        privacy::{EventPrivacy, EventViewer},
     },
 };
 use std::{marker::PhantomData, sync::Arc};
@@ -71,15 +72,12 @@ pub(crate) struct GroupwareRef {
 pub(crate) struct LoadedItem {
     pub item: GroupwareRef,
     pub change_id: u64,
+    pub size: Option<u32>,
     pub content: Option<MessageContent>,
+    pub ownership: Option<EventOwnership>,
     pub occurrences: Option<Box<EventOccurrences>>,
     pub mime: Option<Bytes>,
     pub files: Vec<ItemFile>,
-}
-
-struct HiddenAttendees {
-    access_token: AccessToken,
-    identities: CalendarAddresses,
 }
 
 pub(crate) struct GroupwareItems<F> {
@@ -89,7 +87,7 @@ pub(crate) struct GroupwareItems<F> {
     pub zone: Tz,
     view: ViewRights,
     caller: AccessToken,
-    hidden_attendees: Option<HiddenAttendees>,
+    identities: OnceCell<Arc<CalendarAddresses>>,
     account_info: OnceCell<AccountInfo>,
     org: OrgDn,
     fields: PhantomData<F>,
@@ -114,19 +112,18 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         let resources = server
             .fetch_groupware_resources(account_id, account_id, F::KIND.sync_collection())
             .await?;
-        let hidden_attendees = if ctx.access.is_delegate()
+        let identities = if ctx.access.is_delegate()
             && !matches!(F::KIND, GroupwareKind::Contact)
             && resources.resources.iter().any(|item| {
                 item.event_flags()
                     .is_some_and(|flags| flags & EVENT_HIDE_ATTENDEES != 0)
             }) {
-            Some(HiddenAttendees {
-                access_token: ctx.caller.clone(),
-                identities: server
+            Some(Arc::new(
+                server
                     .account_identity_addresses(ctx.caller.account_id())
                     .await
                     .caused_by(trc::location!())?,
-            })
+            ))
         } else {
             None
         };
@@ -139,7 +136,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             resources,
             request_zone: ctx.time_zone,
             zone,
-            hidden_attendees,
+            identities: OnceCell::new_with(identities),
             view: ctx.access.clone(),
             caller: ctx.caller.clone(),
             account_info: OnceCell::new(),
@@ -194,46 +191,11 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         !matches!(F::KIND, GroupwareKind::Contact) && self.view.hides(&self.resources, document_id)
     }
 
-    pub fn event_view(&self, document_id: u32) -> EventView<'_> {
-        match F::KIND {
-            GroupwareKind::Contact => EventView::Full,
-            GroupwareKind::Task | GroupwareKind::Event => {
-                match EventView::of(self.view.privacy(&self.resources, document_id)) {
-                    EventView::Full => self.hidden_attendees_view(document_id),
-                    view => view,
-                }
-            }
-        }
-    }
-
     fn cached_send_state(&self, document_id: u32) -> SendState {
         self.resources
             .item_by_id(document_id)
             .and_then(|item| item.event_flags())
             .map_or(SendState::Unrecorded, event_flags_send_state)
-    }
-
-    fn hidden_attendees_view(&self, document_id: u32) -> EventView<'_> {
-        let Some(hidden) = &self.hidden_attendees else {
-            return EventView::Full;
-        };
-        let Some(item) = self.resources.item_by_id(document_id) else {
-            return EventView::Full;
-        };
-        let acl = EventAcl::for_calendars(
-            &self.resources,
-            &hidden.access_token,
-            item.child_names().iter().map(|name| name.parent_id),
-        );
-        if AttendeeView::is_restricted(
-            item.event_flags().unwrap_or_default(),
-            EventViewer::Sharee,
-            &acl,
-        ) {
-            EventView::HiddenAttendees(acl, &hidden.identities)
-        } else {
-            EventView::Full
-        }
     }
 
     pub async fn listed(
@@ -263,7 +225,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 |document_id, archive| {
                     if archive
                         .unarchive::<CalendarEventContent>()?
-                        .data
+                        .unfiltered()
                         .event
                         .components
                         .iter()
@@ -286,11 +248,63 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             .caused_by(trc::location!())
     }
 
-    pub async fn prepare(&self, server: &Server, fields: F) -> trc::Result<()> {
+    pub async fn prepare(
+        &self,
+        server: &Server,
+        fields: F,
+        items: impl IntoIterator<Item = GroupwareRef>,
+    ) -> trc::Result<bool> {
+        let needs_ownership = self.needs_ownership(fields, items);
         if fields.needs_owner() {
             self.account_info(server).await?;
         }
-        Ok(())
+        if needs_ownership {
+            self.identities
+                .get_or_try_init(|| async {
+                    server
+                        .account_identity_addresses(self.caller.account_id())
+                        .await
+                        .map(Arc::new)
+                })
+                .await
+                .caused_by(trc::location!())?;
+        }
+        Ok(needs_ownership)
+    }
+
+    fn needs_ownership(&self, fields: F, items: impl IntoIterator<Item = GroupwareRef>) -> bool {
+        fields.shows_rights()
+            && items.into_iter().any(|item| {
+                self.event_rights(item)
+                    .is_some_and(ShareeEventRights::needs_ownership)
+            })
+    }
+
+    fn event_rights(&self, item: GroupwareRef) -> Option<ShareeEventRights> {
+        (self.view.is_delegate() && !matches!(F::KIND, GroupwareKind::Contact)).then(|| {
+            ShareeEventRights::of(
+                &self.resources,
+                &self.caller,
+                item.container,
+                item.document_id,
+            )
+        })
+    }
+
+    pub fn event_reader(&self, document_id: u32) -> EventReader<'_> {
+        let identities = self.identities.get();
+        EventReader {
+            account_id: self.account_id,
+            viewer: EventViewer::new(matches!(self.view, ViewRights::Owner | ViewRights::Member)),
+            audience: LoadedAudience::new(
+                &self.caller,
+                &self.resources,
+                identities,
+                ViewRules::EXCHANGE,
+            ),
+            cached: self.resources.item_by_id(document_id),
+            identities: identities.map(Arc::as_ref),
+        }
     }
 
     pub fn owner(&self) -> &[String] {
@@ -305,7 +319,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         item: GroupwareRef,
         fields: F,
     ) -> trc::Result<Result<LoadedItem, ItemError>> {
-        self.prepare(server, fields).await?;
+        self.prepare(server, fields, [item]).await?;
         if !fields.needs_content() {
             return Ok(self
                 .load_many(server, &[item], fields)
@@ -325,19 +339,22 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         let (Some(archive), Some(content)) = (archive, content) else {
             return Ok(Err(ItemError::NotFound));
         };
+        let state = StoredState::of(F::KIND.collection(), &archive)?;
         Ok(
             match F::KIND.convert(
                 &content,
-                self.event_view(item.document_id),
+                self.event_reader(item.document_id),
                 fields.event_parts(),
-                archived_send_state(F::KIND.collection(), &archive)?,
+                state.send,
                 &self.options(),
                 self.zone,
             ) {
                 Some(converted) => Ok(LoadedItem {
                     item,
                     change_id: change_id_of(archive.version),
+                    size: state.size,
                     content: Some(converted.content),
+                    ownership: converted.ownership,
                     occurrences: converted.occurrences,
                     mime: converted.mime,
                     files: converted.files,
@@ -353,7 +370,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
         items: &[GroupwareRef],
         fields: F,
     ) -> trc::Result<Vec<LoadedItem>> {
-        self.prepare(server, fields).await?;
+        let needs_ownership = self.prepare(server, fields, items.iter().copied()).await?;
         let documents = items
             .iter()
             .map(|item| item.document_id)
@@ -364,7 +381,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             F::KIND.collection(),
             F::KIND.content(),
             &documents,
-            fields.needs_content() || fields.needs_kind(),
+            fields.needs_content() || fields.needs_kind() || needs_ownership,
         )
         .await?;
         let options = self.options();
@@ -373,13 +390,14 @@ impl<F: GroupwareFields> GroupwareItems<F> {
             let Some(change_id) = archives.change_id(item.document_id) else {
                 continue;
             };
-            let (content, occurrences, mime, files) = if fields.needs_content() {
+            let state = archives.state(item.document_id);
+            let (content, ownership, occurrences, mime, files) = if fields.needs_content() {
                 let Some(converted) = archives.content(item.document_id).and_then(|content| {
                     F::KIND.convert(
                         content,
-                        self.event_view(item.document_id),
+                        self.event_reader(item.document_id),
                         fields.event_parts(),
-                        archives.send_state(item.document_id),
+                        state.send,
                         &options,
                         self.zone,
                     )
@@ -388,6 +406,7 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 };
                 (
                     Some(converted.content),
+                    converted.ownership,
                     converted.occurrences,
                     converted.mime,
                     converted.files,
@@ -399,21 +418,38 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                         .and_then(|content| F::KIND.kind_only(content)),
                     None,
                     None,
+                    None,
                     Vec::new(),
                 )
             } else {
-                (None, None, None, Vec::new())
+                let ownership = archives
+                    .content(item.document_id)
+                    .and_then(|content| self.archived_ownership(content));
+                (None, ownership, None, None, Vec::new())
             };
             loaded.push(LoadedItem {
                 item: *item,
                 change_id,
+                size: state.size,
                 content,
+                ownership,
                 occurrences,
                 mime,
                 files,
             });
         }
         Ok(loaded)
+    }
+
+    fn archived_ownership(&self, content: &Archive<ArchiveBytes>) -> Option<EventOwnership> {
+        let identities = self.identities.get()?;
+        match content.unarchive::<CalendarEventContent>() {
+            Ok(content) => Some(identities.archived_event_ownership(&content.unfiltered().event)),
+            Err(err) => {
+                trc::error!(err.caused_by(trc::location!()));
+                None
+            }
+        }
     }
 
     pub async fn scan(
@@ -436,7 +472,10 @@ impl<F: GroupwareFields> GroupwareItems<F> {
                 |document_id, archive| {
                     if let Some(converted) = F::KIND.convert(
                         &archive,
-                        self.event_view(document_id),
+                        EventReader {
+                            identities: None,
+                            ..self.event_reader(document_id)
+                        },
                         EventParts::NO_DATA,
                         self.cached_send_state(document_id),
                         &options,
@@ -538,7 +577,59 @@ impl<F: GroupwareFields> GroupwareItems<F> {
     }
 
     pub fn effective_rights(&self, loaded: &LoadedItem) -> EffectiveRights {
-        item_effective_rights(&self.view, &self.caller, self.container(loaded))
+        self.rights_of(loaded, self.event_rights(loaded.item))
+    }
+
+    pub fn occurrence_rights(&self, loaded: &LoadedItem) -> EffectiveRights {
+        self.rights_of(
+            loaded,
+            self.event_rights(loaded.item)
+                .map(ShareeEventRights::for_part),
+        )
+    }
+
+    fn rights_of(&self, loaded: &LoadedItem, event: Option<ShareeEventRights>) -> EffectiveRights {
+        let rights = item_effective_rights(&self.view, &self.caller, self.container(loaded));
+        let Some(event) = event else {
+            return rights;
+        };
+        let ownership = loaded.ownership.unwrap_or(EventOwnership::NotOwner);
+        EffectiveRights {
+            modify: Some(event.edits(ownership)),
+            delete: Some(event.deletes(ownership)),
+            ..rights
+        }
+    }
+
+    pub fn stored_size(&self, loaded: &LoadedItem) -> Option<i32> {
+        loaded
+            .size
+            .filter(|_| {
+                matches!(self.view, ViewRights::Owner | ViewRights::Member)
+                    || self
+                        .resources
+                        .item_by_id(loaded.item.document_id)
+                        .and_then(|item| item.event_flags())
+                        .is_none_or(|flags| {
+                            EventPrivacy::from_flags(flags).is_public()
+                                && flags & EVENT_HIDE_ATTENDEES == 0
+                        })
+            })
+            .map(|size| i32::try_from(size).unwrap_or(i32::MAX))
+    }
+
+    pub fn created_time(&self, loaded: &LoadedItem) -> Option<DateTime> {
+        self.resources
+            .item_by_id(loaded.item.document_id)
+            .and_then(|resource| resource.created_at())
+            .map(|created| DateTime::utc(UtcSeconds(created)))
+    }
+
+    pub fn modified_time(&self, loaded: &LoadedItem) -> Option<DateTime> {
+        self.resources
+            .item_by_id(loaded.item.document_id)
+            .and_then(|resource| resource.modified_at())
+            .map(|modified| DateTime::utc(UtcSeconds(modified)))
     }
 
     pub fn render<'c>(&self, loaded: &'c LoadedItem, fields: F) -> Item<'c> {

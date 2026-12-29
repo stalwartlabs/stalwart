@@ -12,10 +12,9 @@ use crate::{
     DavError,
     common::{
         CalendarQueryFilter, DavQuery, EventContent,
-        propfind::PropFindRequestHandler,
         search::{QueryScope, TextIndex},
-        uri::DavUriResource,
     },
+    request::DavRequest,
 };
 use calcard::{
     common::{PartialDateTime, timezone::Tz},
@@ -23,45 +22,29 @@ use calcard::{
         ICalendar, ICalendarComponentType, ICalendarEntry, ICalendarProperty, ICalendarValue,
     },
 };
-use common::{DavResourcePath, GroupwareResource, Server, auth::AccessToken};
+use common::{DavResourcePath, GroupwareResource};
 use compact_str::ToCompactString;
-use dav_proto::{
-    RequestHeaders,
-    schema::{
-        property::{CalDavProperty, CalendarData, DavProperty},
-        request::{CalendarQuery, PropFind, Timezone},
-        response::MultiStatus,
-    },
+use dav_proto::schema::{
+    property::{CalDavProperty, CalendarData, DavProperty},
+    request::{CalendarQuery, PropFind, Timezone},
+    response::MultiStatus,
 };
-use groupware::{
-    cache::GroupwareCache,
-    calendar::{
-        ArchivedCalendarEvent, ArchivedCalendarEventContent,
-        ArchivedCalendarEventNotificationContent, CalendarEventContent, CalendarEventData,
-        EVENT_HAS_UNBOUNDED_TODO, EVENT_SECRET,
-        expand::{CalendarEventExpansion, MAX_UTC_OFFSET},
-    },
+use groupware::calendar::{
+    ArchivedCalendarEvent, ArchivedCalendarEventContent, ArchivedCalendarEventNotificationContent,
+    CalendarEventData, EVENT_HAS_UNBOUNDED_TODO,
+    expand::{CalendarEventExpansion, MAX_UTC_OFFSET},
+    privacy::{CachedEventPrivacy, EventPrivacy},
 };
 use http_proto::HttpResponse;
 use hyper::StatusCode;
 use std::{fmt::Write, slice::Iter, str::FromStr};
 use store::write::{SearchIndex, serialize::rkyv_deserialize};
-use trc::AddContext;
 use types::{
     OverlapCondition, OverlapRule, TimeRange,
     acl::Acl,
     collection::{Collection, SyncCollection},
 };
 use utils::map::bitmap::Bitmap;
-
-pub(crate) trait CalendarQueryRequestHandler: Sync + Send {
-    fn handle_calendar_query_request(
-        &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
-        request: CalendarQuery,
-    ) -> impl Future<Output = crate::Result<HttpResponse>> + Send;
-}
 
 pub(crate) trait QueryTimezone {
     fn resolve(&self) -> Option<Tz>;
@@ -75,18 +58,12 @@ pub(crate) trait CalendarDataRange {
     fn calendar_data_range(&self) -> Option<TimeRange>;
 }
 
-impl CalendarQueryRequestHandler for Server {
-    async fn handle_calendar_query_request(
+impl DavRequest<'_> {
+    pub(crate) async fn handle_calendar_query_request(
         &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
         request: CalendarQuery,
     ) -> crate::Result<HttpResponse> {
-        // Validate URI
-        let resource_ = self
-            .validate_uri(access_token, headers.uri)
-            .await?
-            .into_owned_uri()?;
+        let resource_ = self.request_uri().await?;
         let account_id = resource_.account_id;
         let collection = if resource_.collection == Collection::CalendarEventNotification {
             Collection::CalendarEventNotification
@@ -94,28 +71,31 @@ impl CalendarQueryRequestHandler for Server {
             Collection::Calendar
         };
         let resources = self
-            .fetch_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::from(collection),
-            )
-            .await
-            .caused_by(trc::location!())?;
+            .groupware_resources(account_id, SyncCollection::from(collection))
+            .await?;
         let Some(resource) = resources.by_path(
             resource_
                 .resource
                 .ok_or(DavError::Code(StatusCode::METHOD_NOT_ALLOWED))?,
         ) else {
             return Ok(HttpResponse::new(StatusCode::MULTI_STATUS)
-                .with_xml_body(MultiStatus::not_found(headers.uri).to_string()));
+                .with_xml_body(MultiStatus::not_found(self.headers.uri).into_xml()));
         };
 
-        let is_owner = access_token.is_member(account_id);
+        let is_owner = self.access_token.is_member(account_id);
         let read_items = Bitmap::from_iter([Acl::ReadItems]);
         let is_visible = |item: &DavResourcePath<'_>| {
             is_owner
-                || (item.resource.event_flags().unwrap_or_default() & EVENT_SECRET == 0
-                    && resources.is_shared_item(&item.resource, access_token, &read_items, false))
+                || (item
+                    .resource
+                    .event_privacy()
+                    .is_some_and(|privacy| privacy != EventPrivacy::Secret)
+                    && resources.is_shared_item(
+                        &item.resource,
+                        self.access_token,
+                        &read_items,
+                        false,
+                    ))
         };
         let scope = if resource.is_container() {
             QueryScope::new(
@@ -135,10 +115,10 @@ impl CalendarQueryRequestHandler for Server {
         let items = match &request.filter {
             Some(filter) if collection == Collection::Calendar && !scope.is_empty() => {
                 let candidates =
-                    filter.candidates(&scope, TextIndex::new(self, SearchIndex::Calendar));
+                    filter.candidates(&scope, TextIndex::new(self.server, SearchIndex::Calendar));
                 scope
                     .resolve(
-                        self,
+                        self.server,
                         SearchIndex::Calendar,
                         account_id,
                         candidates,
@@ -158,10 +138,13 @@ impl CalendarQueryRequestHandler for Server {
             filter: request.filter,
         };
 
-        self.handle_dav_query(
-            access_token,
-            DavQuery::calendar_query(request.properties, filter, collection, items, headers),
-        )
+        self.handle_dav_query(DavQuery::calendar_query(
+            request.properties,
+            filter,
+            collection,
+            items,
+            self.headers,
+        ))
         .await
     }
 }
@@ -236,14 +219,11 @@ impl CalendarQueryFilter {
             return Ok(CalendarQueryHandler::for_scheduling(default_tz).matches(ical, filter));
         }
 
-        let content = CalendarEventContent {
-            data: CalendarEventData::new(rkyv_deserialize(ical)?, Tz::Floating, max_instances),
-            ..Default::default()
-        };
-        let mut handler = CalendarQueryHandler::for_event_data(&content, time_ranges, default_tz);
+        let data = CalendarEventData::new(rkyv_deserialize(ical)?, Tz::Floating, max_instances);
+        let mut handler = CalendarQueryHandler::for_event_data(&data, time_ranges, default_tz);
         handler.dateless_events_match = true;
 
-        Ok(handler.matches(&content, filter))
+        Ok(handler.matches(&data, filter))
     }
 }
 
@@ -265,15 +245,15 @@ impl CalendarQueryHandler {
             expanded_times: expansion_range
                 .map(|expansion_range| {
                     event
-                        .data
+                        .unfiltered()
                         .expand(default_tz, expansion_range, OverlapRule::CalDav)
                         .unwrap_or_else(|| {
                             trc::event!(
                                 Calendar(trc::CalendarEvent::RuleExpansionError),
                                 Reason = "Failed to expand stored time ranges",
-                                Contents = event.data.event.to_compact_string(),
+                                Contents = event.unfiltered().event.to_compact_string(),
                                 ResourceUid = event
-                                    .data
+                                    .unfiltered()
                                     .event
                                     .uids()
                                     .next()
@@ -290,17 +270,17 @@ impl CalendarQueryHandler {
     }
 
     pub fn for_event_data(
-        content: &CalendarEventContent,
+        data: &CalendarEventData,
         expansion: FilterTimeRanges,
         default_tz: Tz,
     ) -> Self {
         CalendarQueryHandler {
             default_tz,
             expanded_times: expansion
-                .expansion_range(content)
-                .and_then(|range| content.data.expand(default_tz, range, OverlapRule::CalDav))
+                .expansion_range(data)
+                .and_then(|range| data.expand(default_tz, range, OverlapRule::CalDav))
                 .unwrap_or_default(),
-            undated_todos: content.data.undated_todos().collect(),
+            undated_todos: data.undated_todos().collect(),
             dateless_events_match: false,
         }
         .indexed()
@@ -328,7 +308,9 @@ impl CalendarQueryHandler {
         };
         let mut handler = Self::new(stored, expansion_range, default_tz);
         if event.flags.to_native() & EVENT_HAS_UNBOUNDED_TODO != 0 {
-            handler.undated_todos.extend(stored.data.undated_todos());
+            handler
+                .undated_todos
+                .extend(stored.unfiltered().undated_todos());
         }
         if let Some(merged_overrides) = content
             .merged_overrides()
@@ -360,27 +342,26 @@ impl CalendarQueryHandler {
         self.expanded_times.get(from..to).unwrap_or_default()
     }
 
-    pub fn serialize_content(
+    pub fn write_content(
         &self,
         content: &EventContent<'_>,
-        size: u32,
         data: &CalendarData,
         instances_limit: &mut usize,
-    ) -> Option<String> {
+        out: &mut String,
+    ) -> bool {
         match content.view() {
-            Some(view) => self.serialize_ical(view, size, data, instances_limit),
-            None => self.serialize_ical(content.stored(), size, data, instances_limit),
+            Some(view) => self.write_ical(view, data, instances_limit, out),
+            None => self.write_ical(content.stored(), data, instances_limit, out),
         }
     }
 
-    pub fn serialize_ical<V: CalendarView>(
+    pub fn write_ical<V: CalendarView>(
         &self,
         event: &V,
-        size: u32,
         data: &CalendarData,
         instances_limit: &mut usize,
-    ) -> Option<String> {
-        let mut out = String::with_capacity(size as usize);
+        out: &mut String,
+    ) -> bool {
         let root = [ChildIdOf::<V>::from(0u32)];
         let mut component_iter: Iter<'_, ChildIdOf<V>> = root.iter();
         let mut component_stack: Vec<(&V::Component, Iter<'_, ChildIdOf<V>>)> =
@@ -402,7 +383,6 @@ impl CalendarQueryHandler {
                 };
                 let is_todo = component.is_type(ICalendarComponentType::VTodo);
 
-                // Limit recurrence override
                 if let Some(limit_recurrence) = &data.limit_recurrence
                     && component.is_recurrence_override()
                     && !self.expansions_of(component_id).iter().any(|expansion| {
@@ -416,7 +396,6 @@ impl CalendarQueryHandler {
                     continue;
                 }
 
-                // Limit freebusy
                 let is_freebusy = component.is_type(ICalendarComponentType::VFreebusy);
                 if let Some(limit_freebusy) = &data.limit_freebusy
                     && is_freebusy
@@ -431,7 +410,6 @@ impl CalendarQueryHandler {
                     continue;
                 }
 
-                // Filter entries
                 let is_calendar = component.is_type(ICalendarComponentType::VCalendar);
                 let mut entries = component
                     .entries()
@@ -455,7 +433,6 @@ impl CalendarQueryHandler {
                     })
                     .peekable();
 
-                // Expand recurrences
                 let component_name = component.type_name();
                 if let Some(expand) = &data.expand.filter(|_| {
                     component.has_time_ranges() && !self.undated_todos.contains(&component_id)
@@ -488,14 +465,21 @@ impl CalendarQueryHandler {
                             }
                         })
                         .collect::<Vec<_>>();
-                    let end_property =
-                        if has_duration || component.is_type(ICalendarComponentType::VJournal) {
-                            None
-                        } else if is_todo {
-                            Some(ICalendarProperty::Due)
-                        } else {
-                            Some(ICalendarProperty::Dtend)
-                        };
+                    let has_both_ends = has_duration
+                        && component.is_type(ICalendarComponentType::VEvent)
+                        && component
+                            .entries()
+                            .iter()
+                            .any(|entry| entry.is_named(&ICalendarProperty::Dtend));
+                    let end_property = if (has_duration && !has_both_ends)
+                        || component.is_type(ICalendarComponentType::VJournal)
+                    {
+                        None
+                    } else if is_todo {
+                        Some(ICalendarProperty::Due)
+                    } else {
+                        Some(ICalendarProperty::Dtend)
+                    };
                     let mut date_entry = ICalendarEntry {
                         name: ICalendarProperty::Dtstart,
                         params: vec![],
@@ -522,15 +506,14 @@ impl CalendarQueryHandler {
                             if *instances_limit > 0 {
                                 *instances_limit -= 1;
                             } else {
-                                return None;
+                                return false;
                             }
-                            let _ = write!(&mut out, "BEGIN:{component_name}\r\n");
+                            let _ = write!(out, "BEGIN:{component_name}\r\n");
 
-                            // Write DTSTART, DTEND and RECURRENCE-ID
-                            write_date(&mut out, ICalendarProperty::Dtstart, expansion.start);
+                            write_date(out, ICalendarProperty::Dtstart, expansion.start);
                             if is_recurrent_or_override {
                                 write_date(
-                                    &mut out,
+                                    out,
                                     ICalendarProperty::RecurrenceId,
                                     expansion.recurrence_id().utc,
                                 );
@@ -546,39 +529,42 @@ impl CalendarQueryHandler {
                                     expansion.end > expansion.start
                                 }
                             {
-                                write_date(&mut out, end_property.clone(), expansion.end);
+                                write_date(out, end_property.clone(), expansion.end);
                             }
 
-                            // Write other component entries
+                            let ends_by_date = has_both_ends && expansion.end > expansion.start;
                             for (entry, with_value) in &entries {
-                                entry.write_value(&mut out, *with_value);
+                                if ends_by_date && entry.is_named(&ICalendarProperty::Duration) {
+                                    continue;
+                                }
+                                entry.write_value(out, *with_value);
                             }
-                            let _ = write!(&mut out, "END:{component_name}\r\n");
+                            let _ = write!(out, "END:{component_name}\r\n");
                         }
                     }
                 } else if entries.peek().is_some()
                     || (is_calendar && !component.child_ids().is_empty())
                 {
-                    let _ = write!(&mut out, "BEGIN:{component_name}\r\n");
+                    let _ = write!(out, "BEGIN:{component_name}\r\n");
 
                     match data.limit_freebusy {
                         Some(range) if is_freebusy => {
-                            // Filter freebusy
                             for (entry, with_value) in entries {
                                 if entry.is_named(&ICalendarProperty::Freebusy) {
-                                    if let Some(entry) =
-                                        entry.freebusy_in_range(&range, self.default_tz)
-                                    {
-                                        let _ = entry.write_to(&mut out);
+                                    if let Some(entry) = entry.freebusy_in_range(
+                                        &range,
+                                        event.zone_of_entry(entry, self.default_tz),
+                                    ) {
+                                        let _ = entry.write_to(out);
                                     }
                                 } else {
-                                    entry.write_value(&mut out, with_value);
+                                    entry.write_value(out, with_value);
                                 }
                             }
                         }
                         _ => {
                             for (entry, with_value) in entries {
-                                entry.write_value(&mut out, with_value);
+                                entry.write_value(out, with_value);
                             }
                         }
                     }
@@ -587,18 +573,18 @@ impl CalendarQueryHandler {
                         component_stack.push((component, component_iter));
                         component_iter = component.child_ids().iter();
                     } else {
-                        let _ = write!(&mut out, "END:{component_name}\r\n");
+                        let _ = write!(out, "END:{component_name}\r\n");
                     }
                 }
             } else if let Some((component, iter)) = component_stack.pop() {
-                let _ = write!(&mut out, "END:{}\r\n", component.type_name());
+                let _ = write!(out, "END:{}\r\n", component.type_name());
                 component_iter = iter;
             } else {
                 break;
             }
         }
 
-        Some(out)
+        true
     }
 }
 

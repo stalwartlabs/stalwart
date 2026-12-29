@@ -30,6 +30,11 @@ impl MetadataContainers {
             .map(|(_, container)| container)
     }
 
+    pub fn stored_len(&self, document_id: u32) -> u64 {
+        self.get(document_id)
+            .map_or(0, |container| u64::from(container.stored_len()))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (u32, &MetadataBuf)> {
         self.containers
             .iter()

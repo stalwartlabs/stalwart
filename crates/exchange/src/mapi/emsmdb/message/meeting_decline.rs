@@ -26,7 +26,8 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{EventWriteError, EventWriter, ItipMode},
+    calendar::event::writer::{EventWriteError, EventWriter, ItipMode},
+    write::WriteContext,
 };
 use jiff::civil::Date;
 use trc::AddContext;
@@ -176,13 +177,13 @@ impl DeclinedMeeting {
         {
             return Ok(());
         }
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server,
             access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         for (calendar_id, document_id) in candidates {
             let response = MeetingResponse {
                 calendar_id,

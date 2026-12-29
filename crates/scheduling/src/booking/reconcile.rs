@@ -68,10 +68,15 @@ impl Scheduler<'_> {
                 let content = archive
                     .unarchive::<CalendarEventContent>()
                     .caused_by(trc::location!())?;
-                if !content.data.event.uids().any(|event_uid| event_uid == uid) {
+                if !content
+                    .unfiltered()
+                    .event
+                    .uids()
+                    .any(|event_uid| event_uid == uid)
+                {
                     EventState::Deleted
                 } else {
-                    match content.data.event_range() {
+                    match content.unfiltered().event_range() {
                         Some((start, duration))
                             if start != item.start.timestamp()
                                 || start + i64::from(duration) != item.end.timestamp() =>
@@ -87,7 +92,18 @@ impl Scheduler<'_> {
             }
             None => EventState::Deleted,
         };
+        Box::pin(self.adopt_event_state(booking, page, state, now, lease)).await
+    }
 
+    async fn adopt_event_state(
+        &self,
+        booking: Loaded<Booking>,
+        page: Option<&BookingPage>,
+        state: EventState,
+        now: u64,
+        lease: BookingLease,
+    ) -> trc::Result<Loaded<Booking>> {
+        let item = &booking.object;
         let loaded;
         let page = match page {
             Some(page) => page,
@@ -102,7 +118,7 @@ impl Scheduler<'_> {
                 &loaded.object
             }
         };
-        let item = &booking.object;
+        let account_id = item.event_account_id;
         let at = UTCDateTime::from_timestamp(now as i64);
         let mut updated = item.clone();
         let moved = matches!(state, EventState::Moved { .. });
@@ -117,7 +133,7 @@ impl Scheduler<'_> {
                         at,
                         actor: BookingActor::Host,
                         action: BookingHistoryAction::Rescheduled,
-                        account_id: Some(account),
+                        account_id,
                         note: None,
                     },
                 );
@@ -140,7 +156,7 @@ impl Scheduler<'_> {
                         at,
                         actor: BookingActor::Host,
                         action: BookingHistoryAction::Cancelled,
-                        account_id: Some(account),
+                        account_id,
                         note: None,
                     },
                 );
@@ -155,7 +171,7 @@ impl Scheduler<'_> {
                 None => return Ok(booking),
             },
         };
-        let written = Box::pin(self.save(booking, updated)).await;
+        let written = self.save(booking, updated).await;
         if let Some(acquired) = acquired {
             acquired.release().await;
         }
@@ -163,7 +179,8 @@ impl Scheduler<'_> {
         match written.saved {
             Saved::Done => {
                 if moved {
-                    Box::pin(self.schedule_booking_tasks(id, &written.new, page, now)).await;
+                    self.schedule_booking_tasks(id, &written.new, page, now)
+                        .await;
                 }
                 Ok(self.load_fresh::<Booking>(id).await?.unwrap_or(Loaded {
                     id,

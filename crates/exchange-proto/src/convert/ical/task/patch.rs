@@ -15,7 +15,7 @@ use calcard::{
     },
 };
 use jiff::{Span, Timestamp, civil::Date, tz::TimeZone};
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{
     DEFERRED, PERCENT_COMPLETE, PERCENT_DONE, STATUS_EXTENSION, TASK_COMPLETE, TASK_DATE_COMPLETED,
@@ -344,7 +344,7 @@ fn set_recurrence(
         component.entries.push(ICalendarEntry {
             name: ICalendarProperty::Rrule,
             params: Vec::new(),
-            values: smallvec![ICalendarValue::RecurrenceRule(Box::new(rule))],
+            values: SmallVec::from([ICalendarValue::RecurrenceRule(Box::new(rule))]),
         });
     }
     Ok(())
@@ -510,7 +510,7 @@ fn apply(
                 component.entries.push(ICalendarEntry {
                     name: ICalendarProperty::Other(STATUS_EXTENSION.into()),
                     params: Vec::new(),
-                    values: smallvec![ICalendarValue::Text(extension.into())],
+                    values: SmallVec::from([ICalendarValue::Text(extension.into())]),
                 });
             }
         }

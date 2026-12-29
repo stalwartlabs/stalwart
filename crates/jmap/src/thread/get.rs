@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::changes::state::StateManager;
 use common::{Server, auth::AccessToken};
 use email::cache::{MessageCacheFetch, email::MessageAccess, mailbox::MailboxCacheAccess};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse, all_ids},
     object::thread::{Thread, ThreadProperty, ThreadValue},
     request::MaybeInvalid,
+    types::state::State,
 };
 use jmap_tools::Map;
 use std::future::Future;
@@ -33,8 +33,13 @@ impl ThreadGet for Server {
         access_token: &AccessToken,
     ) -> trc::Result<GetResponse<Thread>> {
         let account_id = request.account_id.document_id();
+        let change_id = self
+            .store()
+            .get_last_change_id(account_id, SyncCollection::Thread.into())
+            .await
+            .caused_by(trc::location!())?;
         let cache = self
-            .get_cached_messages(account_id)
+            .get_messages_at(account_id, change_id.unwrap_or_default())
             .await
             .caused_by(trc::location!())?;
         let access = if access_token.is_shared(account_id) {
@@ -79,10 +84,7 @@ impl ThreadGet for Server {
         });
         let mut response = GetResponse {
             account_id: request.account_id.into(),
-            state: self
-                .get_state(account_id, SyncCollection::Thread)
-                .await?
-                .into(),
+            state: State::from(change_id).into(),
             list: Vec::with_capacity(ids.len()),
             not_found: not_found_ids,
         };

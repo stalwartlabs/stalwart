@@ -8,9 +8,12 @@ use super::{ManageSieveSessionManager, Session, State};
 use crate::SERVER_GREETING;
 use common::{
     BuildServer,
-    network::{SessionData, SessionManager, SessionResult, SessionStream},
+    network::{
+        CLOSE_TIMEOUT, SessionData, SessionManager, SessionResult, SessionStream, ready_or_timeout,
+    },
 };
 use imap_proto::receiver::{self, MAX_UNAUTHENTICATED_REQUEST_SIZE, Receiver};
+use tokio::io::AsyncWriteExt;
 use tokio_rustls::server::TlsStream;
 
 impl SessionManager for ManageSieveSessionManager {
@@ -43,12 +46,16 @@ impl SessionManager for ManageSieveSessionManager {
                 .is_ok()
                 && session.handle_conn().await
                 && session.instance.acceptor.is_tls()
-                && let Ok(mut session) = session.into_tls().await
             {
-                let _ = session
-                    .write(&session.handle_capability(SERVER_GREETING).await.unwrap())
-                    .await;
-                session.handle_conn().await;
+                if let Ok(mut session) = session.into_tls().await {
+                    let _ = session
+                        .write(&session.handle_capability(SERVER_GREETING).await.unwrap())
+                        .await;
+                    session.handle_conn().await;
+                    ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
+                }
+            } else {
+                ready_or_timeout(CLOSE_TIMEOUT, session.stream.shutdown()).await;
             }
         }
     }

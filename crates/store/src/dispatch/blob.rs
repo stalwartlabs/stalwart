@@ -6,6 +6,7 @@
 
 use crate::{
     BlobStore, Store,
+    dispatch::macros::dispatch,
     write::blob_codec::{BlobKeyring, BlobOpts},
 };
 use std::{ops::Range, time::Instant};
@@ -61,27 +62,10 @@ impl BlobStore {
     }
 
     pub async fn get_raw_blob(&self, key: &[u8]) -> trc::Result<Option<Vec<u8>>> {
-        match &self {
-            BlobStore::Store(store) => match store {
-                #[cfg(feature = "sqlite")]
-                Store::SQLite(store) => store.get_blob(key, 0..usize::MAX).await,
-                #[cfg(feature = "foundation")]
-                Store::FoundationDb(store) => store.get_blob(key, 0..usize::MAX).await,
-                #[cfg(feature = "postgres")]
-                Store::PostgreSQL(store) => store.get_blob(key, 0..usize::MAX).await,
-                #[cfg(feature = "mysql")]
-                Store::MySQL(store) => store.get_blob(key, 0..usize::MAX).await,
-                #[cfg(feature = "rocks")]
-                Store::RocksDb(store) => store.get_blob(key, 0..usize::MAX).await,
-                Store::Ephemeral(store) => store.get_blob(key, 0..usize::MAX).await,
-                // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                // SPDX-License-Identifier: LicenseRef-SEL
-                #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-                Store::SQLReadReplica(store) => store.get_blob(key, 0..usize::MAX).await,
-                // SPDX-SnippetEnd
-                Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-            },
+        match self.shard_for(key) {
+            BlobStore::Store(store) => {
+                dispatch!(store, store => store.get_blob(key, 0..usize::MAX).await)
+            }
             BlobStore::Fs(store) => store.get_blob(key, 0..usize::MAX).await,
             #[cfg(feature = "s3")]
             BlobStore::S3(store) => store.get_blob(key, 0..usize::MAX).await,
@@ -91,7 +75,7 @@ impl BlobStore {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            BlobStore::Sharded(store) => store.get_blob(key, 0..usize::MAX).await,
+            BlobStore::Sharded(_) => Err(trc::StoreEvent::NotSupported.into()),
             #[cfg(feature = "enterprise")]
             BlobStore::Mirrored(store) => Box::pin(store.get_blob(key)).await,
             // SPDX-SnippetEnd
@@ -111,7 +95,7 @@ impl BlobStore {
         let data = opts.encode(key, data)?;
         match self.shard_for(key) {
             BlobStore::Fs(store) => store
-                .replace_blob(key, &data)
+                .replace_blob(key, data)
                 .await
                 .caused_by(trc::location!()),
             // SPDX-SnippetBegin
@@ -165,11 +149,11 @@ impl BlobStore {
     }
 
     pub(crate) async fn put_raw_blob(&self, key: &[u8], data: Vec<u8>) -> trc::Result<()> {
-        match self {
+        match self.shard_for(key) {
             BlobStore::Store(store) => match store {
                 #[cfg(feature = "sqlite")]
                 Store::SQLite(store) => store.put_blob(key, data).await,
-                #[cfg(feature = "foundation")]
+                #[cfg(feature = "foundationdb")]
                 Store::FoundationDb(store) => store.put_blob(key, &data).await,
                 #[cfg(feature = "postgres")]
                 Store::PostgreSQL(store) => store.put_blob(key, &data).await,
@@ -186,7 +170,7 @@ impl BlobStore {
                 // SPDX-SnippetEnd
                 Store::None => Err(trc::StoreEvent::NotConfigured.into()),
             },
-            BlobStore::Fs(store) => store.put_blob(key, &data).await,
+            BlobStore::Fs(store) => store.put_blob(key, data).await,
             #[cfg(feature = "s3")]
             BlobStore::S3(store) => store.put_blob(key, data).await,
             #[cfg(feature = "azure")]
@@ -195,7 +179,7 @@ impl BlobStore {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            BlobStore::Sharded(store) => store.put_blob(key, data).await,
+            BlobStore::Sharded(_) => Err(trc::StoreEvent::NotSupported.into()),
             #[cfg(feature = "enterprise")]
             BlobStore::Mirrored(store) => Box::pin(store.put_blob(key, data)).await,
             // SPDX-SnippetEnd
@@ -219,27 +203,8 @@ impl BlobStore {
     }
 
     pub(crate) async fn delete_raw_blob(&self, key: &[u8]) -> trc::Result<bool> {
-        match self {
-            BlobStore::Store(store) => match store {
-                #[cfg(feature = "sqlite")]
-                Store::SQLite(store) => store.delete_blob(key).await,
-                #[cfg(feature = "foundation")]
-                Store::FoundationDb(store) => store.delete_blob(key).await,
-                #[cfg(feature = "postgres")]
-                Store::PostgreSQL(store) => store.delete_blob(key).await,
-                #[cfg(feature = "mysql")]
-                Store::MySQL(store) => store.delete_blob(key).await,
-                #[cfg(feature = "rocks")]
-                Store::RocksDb(store) => store.delete_blob(key).await,
-                Store::Ephemeral(store) => store.delete_blob(key).await,
-                // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                // SPDX-License-Identifier: LicenseRef-SEL
-                #[cfg(all(feature = "enterprise", any(feature = "postgres", feature = "mysql")))]
-                Store::SQLReadReplica(store) => store.delete_blob(key).await,
-                // SPDX-SnippetEnd
-                Store::None => Err(trc::StoreEvent::NotConfigured.into()),
-            },
+        match self.shard_for(key) {
+            BlobStore::Store(store) => dispatch!(store, store => store.delete_blob(key).await),
             BlobStore::Fs(store) => store.delete_blob(key).await,
             #[cfg(feature = "s3")]
             BlobStore::S3(store) => store.delete_blob(key).await,
@@ -249,7 +214,7 @@ impl BlobStore {
             // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
-            BlobStore::Sharded(store) => store.delete_blob(key).await,
+            BlobStore::Sharded(_) => Err(trc::StoreEvent::NotSupported.into()),
             #[cfg(feature = "enterprise")]
             BlobStore::Mirrored(store) => Box::pin(store.delete_blob(key)).await,
             // SPDX-SnippetEnd

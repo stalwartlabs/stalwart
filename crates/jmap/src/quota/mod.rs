@@ -20,8 +20,14 @@ pub(crate) const QUOTA_TYPES: [DataType; 5] = [
     DataType::ContactCard,
 ];
 
-pub(crate) fn quota_types(using: CapabilityIds) -> impl Iterator<Item = DataType> {
-    QUOTA_TYPES.into_iter().filter(move |typ| {
-        Capability::for_data_type(*typ).is_some_and(|capability| using.contains(capability))
-    })
+pub(crate) trait QuotaTypes {
+    fn quota_types(self) -> impl Iterator<Item = DataType>;
+}
+
+impl QuotaTypes for CapabilityIds {
+    fn quota_types(self) -> impl Iterator<Item = DataType> {
+        QUOTA_TYPES.into_iter().filter(move |typ| {
+            Capability::for_data_type(*typ).is_some_and(|capability| self.contains(capability))
+        })
+    }
 }

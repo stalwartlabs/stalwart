@@ -23,7 +23,7 @@ use jiff::{
     civil::{Date, DateTime, Time},
 };
 use mail_parser::decoders::html::html_to_text;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{
     RecurrenceId, RecurrenceSet,
@@ -36,8 +36,8 @@ use super::{
     series::{Series, TimeForm, recurrence_rules, time_form},
     signal::SignalEdit,
     to_message::{
-        alarm_fire, first_text, html_description, other_text, reminder as reminder_delta,
-        tz_definition,
+        alarm_fire, draft_marker, first_text, html_description, other_text,
+        reminder as reminder_delta, tz_definition,
     },
 };
 use crate::{
@@ -150,6 +150,66 @@ fn field(key: PropKeyRef<'_>) -> Option<Field> {
             (set == PS_PUBLIC_STRINGS && name == KEYWORDS_NAME).then_some(Field::Keywords)
         }
     }
+}
+
+pub fn keep_own_changes(changes: &mut PropBag) {
+    changes.retain(|key| {
+        matches!(
+            field(key),
+            Some(
+                Field::Keywords
+                    | Field::BusyStatus
+                    | Field::ReminderSet
+                    | Field::ReminderDelta
+                    | Field::ReminderSignal
+            )
+        ) || key == RESPONSE_STATUS.key().as_ref()
+    });
+}
+
+pub fn stored_marks(stored: &PropBag) -> PropBag {
+    let mut marks = stored.clone();
+    marks.retain(|key| {
+        matches!(
+            field(key),
+            Some(Field::Keywords | Field::ReminderSet | Field::ReminderDelta)
+        )
+    });
+    if marks.get_any(REMINDER_DELTA.key().as_ref()).is_none() {
+        marks.retain(|key| field(key) == Some(Field::Keywords));
+    }
+    marks
+}
+
+pub fn keep_stored_marks(changes: &mut PropBag, uploaded: &PropBag, stored: &PropBag) -> bool {
+    let keywords = PropKeyRef::Name {
+        set: PS_PUBLIC_STRINGS,
+        name: KEYWORDS_NAME,
+    };
+    let has_categories = stored.get_any(keywords).is_some();
+    let has_reminder = stored.get_any(REMINDER_DELTA.key().as_ref()).is_some();
+    let differing = changes.len();
+    changes.retain(|key| match field(key) {
+        Some(Field::Keywords) => !has_categories,
+        Some(Field::ReminderSet | Field::ReminderDelta | Field::ReminderSignal) => !has_reminder,
+        _ => true,
+    });
+    let missing = (has_categories && uploaded.get_any(keywords).is_none())
+        || (has_reminder
+            && [REMINDER_SET, REMINDER_DELTA]
+                .iter()
+                .any(|lid| uploaded.get_any(lid.key().as_ref()).is_none()));
+    let rearmed = has_reminder
+        && changes.get_any(START_WHOLE.key().as_ref()).is_some()
+        && matches!(
+            stored.get_any(REMINDER_SET.key().as_ref()),
+            Some(OwnedPropValue::Bool(false))
+        );
+    let kept = missing || rearmed || changes.len() != differing;
+    if rearmed {
+        changes.set(REMINDER_SET.key(), OwnedPropValue::Bool(true));
+    }
+    kept
 }
 
 #[derive(Clone)]
@@ -873,9 +933,9 @@ fn set_trigger(
     let trigger = ICalendarEntry {
         name: ICalendarProperty::Trigger,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Duration(ICalendarDuration::from_seconds(
-            -i64::from(delta).saturating_mul(SECONDS_PER_MINUTE)
-        ))],
+        values: SmallVec::from([ICalendarValue::Duration(ICalendarDuration::from_seconds(
+            -i64::from(delta).saturating_mul(SECONDS_PER_MINUTE),
+        ))]),
     };
     match display.and_then(|id| ical.components.get_mut(id)) {
         Some(alarm) => {
@@ -896,12 +956,12 @@ fn set_trigger(
                     ICalendarEntry {
                         name: ICalendarProperty::Action,
                         params: Vec::new(),
-                        values: smallvec![ICalendarValue::Action(ICalendarAction::Display)],
+                        values: SmallVec::from([ICalendarValue::Action(ICalendarAction::Display)]),
                     },
                     ICalendarEntry {
                         name: ICalendarProperty::Description,
                         params: Vec::new(),
-                        values: smallvec![ICalendarValue::Text(REMINDER_DESCRIPTION.into())],
+                        values: SmallVec::from([ICalendarValue::Text(REMINDER_DESCRIPTION.into())]),
                     },
                     trigger,
                 ],
@@ -1236,7 +1296,7 @@ fn recurrence(
         component.entries.push(ICalendarEntry {
             name: ICalendarProperty::Rrule,
             params: Vec::new(),
-            values: smallvec![ICalendarValue::RecurrenceRule(Box::new(rule))],
+            values: SmallVec::from([ICalendarValue::RecurrenceRule(Box::new(rule))]),
         });
     }
     component
@@ -1896,7 +1956,7 @@ impl TimeTarget {
         ICalendarEntry {
             name,
             params,
-            values: smallvec![ICalendarValue::PartialDateTime(value)],
+            values: SmallVec::from([ICalendarValue::PartialDateTime(value)]),
         }
     }
 }
@@ -1908,10 +1968,10 @@ fn date_entry(name: ICalendarProperty, date: Date) -> ICalendarEntry {
             name: ICalendarParameterName::Value,
             value: ICalendarParameterValue::Value(ICalendarValueType::Date),
         }],
-        values: smallvec![ICalendarValue::PartialDateTime(date_time(
+        values: SmallVec::from([ICalendarValue::PartialDateTime(date_time(
             date.into(),
-            DateForm::Date
-        ))],
+            DateForm::Date,
+        ))]),
     }
 }
 
@@ -1994,6 +2054,9 @@ pub(super) fn set_text(component: &mut ICalendarComponent, name: ICalendarProper
     if text.is_empty() {
         component.entries.retain(|entry| entry.name != name);
     } else {
+        if name == ICalendarProperty::Location {
+            detach_location(component, text);
+        }
         set_value(component, name, ICalendarValue::Text(text.into()));
     }
 }
@@ -2064,6 +2127,17 @@ fn push_derived_description(component: &mut ICalendarComponent, text: String) {
     }
 }
 
+fn detach_location(component: &mut ICalendarComponent, text: &str) {
+    if let Some(entry) = component.property_mut(&ICalendarProperty::Location)
+        && entry.jsid().is_none()
+        && entry.values.first().and_then(|value| value.as_text()) != Some(text)
+    {
+        entry
+            .params
+            .retain(|param| param.name != ICalendarParameterName::Derived);
+    }
+}
+
 fn detach_description(component: &mut ICalendarComponent, text: &str) -> bool {
     if let Some(entry) = component.property_mut(&ICalendarProperty::Description) {
         if entry.values.first().and_then(|v| v.as_text()) == Some(text) {
@@ -2085,11 +2159,11 @@ pub(super) fn set_value(
     value: ICalendarValue,
 ) {
     match component.property_mut(&name) {
-        Some(entry) => entry.values = smallvec![value],
+        Some(entry) => entry.values = SmallVec::from([value]),
         None => component.entries.push(ICalendarEntry {
             name,
             params: Vec::new(),
-            values: smallvec![value],
+            values: SmallVec::from([value]),
         }),
     }
 }
@@ -2098,6 +2172,13 @@ pub(super) fn clear_draft(ical: &mut ICalendar) {
     for component in vevents_mut(ical) {
         remove_other(component, DRAFT_NAME);
     }
+}
+
+pub(super) fn is_marked_sent(ical: &ICalendar) -> bool {
+    ical.components.iter().any(|component| {
+        component.component_type == ICalendarComponentType::VEvent
+            && draft_marker(component) == Some(false)
+    })
 }
 
 pub(super) fn drop_unscheduled_draft(ical: &mut ICalendar) {

@@ -541,7 +541,7 @@ impl FunctionMap {
     ) -> Self {
         self.map
             .insert(name.into(), (self.functions.len() as u32, num_args));
-        self.functions.push(fnc);
+        self.functions.push((fnc, num_args));
         self
     }
 

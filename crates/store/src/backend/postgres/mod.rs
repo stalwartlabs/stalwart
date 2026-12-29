@@ -6,6 +6,7 @@
 
 use self::pool::PgPool;
 use crate::{
+    backend::sql::search::SqlSearchField,
     search::{
         CalendarSearchField, ContactSearchField, EmailSearchField, FileSearchField, SearchField,
         TracingSearchField,
@@ -33,6 +34,7 @@ pub mod probe;
 pub mod read;
 pub mod search;
 pub mod sql;
+mod stop_words;
 pub mod tls;
 pub mod write;
 
@@ -57,11 +59,6 @@ fn into_error(err: tokio_postgres::error::Error) -> trc::Error {
     }
     local_err
 }
-
-pub(crate) const DELETE_CHUNK_SIZE: usize = 1000;
-pub(crate) const MIN_DELETE_CHUNK_SIZE: usize = 10;
-pub(crate) const ITERATE_CHUNK_SIZE: usize = 1000;
-pub(crate) const MIN_ITERATE_CHUNK_SIZE: usize = 10;
 
 #[inline(always)]
 pub(crate) fn is_timeout_error(err: &tokio_postgres::Error) -> bool {
@@ -90,17 +87,6 @@ impl PostgresStore {
 }
 
 impl SearchIndex {
-    pub fn psql_table(&self) -> &'static str {
-        match self {
-            SearchIndex::Email => "s_email",
-            SearchIndex::Calendar => "s_cal",
-            SearchIndex::Contacts => "s_card",
-            SearchIndex::File => "s_file",
-            SearchIndex::Tracing => "s_trace",
-            SearchIndex::InMemory => "",
-        }
-    }
-
     fn reads_account_first(&self) -> bool {
         matches!(self, SearchIndex::Calendar | SearchIndex::Contacts)
     }
@@ -116,25 +102,11 @@ impl SearchField {
     }
 }
 
-trait PsqlSearchField {
-    fn column(&self) -> &'static str;
+trait PsqlSearchField: SqlSearchField {
     fn column_type(&self) -> &'static str;
 }
 
 impl PsqlSearchField for EmailSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            EmailSearchField::From => "fadr",
-            EmailSearchField::To => "tadr",
-            EmailSearchField::Cc => "cc",
-            EmailSearchField::Bcc => "bcc",
-            EmailSearchField::Subject => "subj",
-            EmailSearchField::Body => "body",
-            EmailSearchField::Attachment => "atta",
-            EmailSearchField::Headers => "hdrs",
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         match self {
             EmailSearchField::Headers => "JSONB",
@@ -144,37 +116,12 @@ impl PsqlSearchField for EmailSearchField {
 }
 
 impl PsqlSearchField for CalendarSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            CalendarSearchField::Title => "titl",
-            CalendarSearchField::Description => "dscd",
-            CalendarSearchField::Location => "locn",
-            CalendarSearchField::Owner => "ownr",
-            CalendarSearchField::Attendee => "atnd",
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         "TSVECTOR"
     }
 }
 
 impl PsqlSearchField for ContactSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            ContactSearchField::Member => "mmbr",
-            ContactSearchField::Name => "name",
-            ContactSearchField::Nickname => "nick",
-            ContactSearchField::Organization => "orgn",
-            ContactSearchField::Email => "eml",
-            ContactSearchField::Phone => "phon",
-            ContactSearchField::OnlineService => "olsv",
-            ContactSearchField::Address => "addr",
-            ContactSearchField::Note => "note",
-            ContactSearchField::Kind => "kind",
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         match self {
             ContactSearchField::Kind => "TEXT",
@@ -184,25 +131,11 @@ impl PsqlSearchField for ContactSearchField {
 }
 
 impl PsqlSearchField for FileSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            FileSearchField::Content => "body",
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         "TSVECTOR"
     }
 }
 impl PsqlSearchField for TracingSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            TracingSearchField::QueueId => "qid",
-            TracingSearchField::EventType => "etyp",
-            TracingSearchField::Keywords => "kwds",
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         match self {
             TracingSearchField::EventType => "BIGINT",
@@ -213,19 +146,6 @@ impl PsqlSearchField for TracingSearchField {
 }
 
 impl PsqlSearchField for SearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            SearchField::AccountId => "accid",
-            SearchField::DocumentId => "docid",
-            SearchField::Id => "id",
-            SearchField::Email(field) => field.column(),
-            SearchField::Calendar(field) => field.column(),
-            SearchField::Contact(field) => field.column(),
-            SearchField::File(field) => field.column(),
-            SearchField::Tracing(field) => field.column(),
-        }
-    }
-
     fn column_type(&self) -> &'static str {
         match self {
             SearchField::AccountId => "INTEGER NOT NULL",

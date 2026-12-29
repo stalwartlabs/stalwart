@@ -7,45 +7,35 @@
 #![warn(clippy::large_futures)]
 #![recursion_limit = "256"]
 
-use jmap_proto::object::JmapObjectId;
-use jmap_tools::{Element, Property, Value};
-use std::str::FromStr;
-use types::id::Id;
+use std::fmt::{self, Display, Formatter};
 
-pub(crate) fn matches_id<P: Property, E: Element + JmapObjectId>(
-    value: &Value<'_, P, E>,
-    id: Id,
-) -> bool {
-    match value {
-        Value::Element(element) => element.as_id() == Some(id),
-        Value::Str(value) => Id::from_str(value.as_ref()).is_ok_and(|value| value == id),
-        _ => false,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RandomUuid(u128);
+
+impl RandomUuid {
+    const VERSION_MASK: u128 = 0xf << 76;
+    const VERSION_4: u128 = 0x4 << 76;
+    const VARIANT_MASK: u128 = 0b11 << 62;
+    const VARIANT: u128 = 0b10 << 62;
+
+    pub fn generate() -> Self {
+        let bits = rand::random::<u128>() & !(Self::VERSION_MASK | Self::VARIANT_MASK);
+        RandomUuid(bits | Self::VERSION_4 | Self::VARIANT)
     }
 }
 
-pub(crate) fn generate_uid() -> String {
-    let mut bytes = rand::random::<[u8; 16]>();
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0],
-        bytes[1],
-        bytes[2],
-        bytes[3],
-        bytes[4],
-        bytes[5],
-        bytes[6],
-        bytes[7],
-        bytes[8],
-        bytes[9],
-        bytes[10],
-        bytes[11],
-        bytes[12],
-        bytes[13],
-        bytes[14],
-        bytes[15],
-    )
+impl Display for RandomUuid {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            self.0 >> 96,
+            (self.0 >> 80) & 0xffff,
+            (self.0 >> 64) & 0xffff,
+            (self.0 >> 48) & 0xffff,
+            self.0 & 0xffff_ffff_ffff
+        )
+    }
 }
 
 pub mod addressbook;

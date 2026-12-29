@@ -6,6 +6,7 @@
 
 use crate::{
     error::set::SetError,
+    method::JmapObjects,
     object::{JmapObject, JmapObjectId, blob::BlobProperty},
     request::{
         MaybeInvalid,
@@ -29,6 +30,8 @@ pub struct CopyRequest<'x, T: JmapObject> {
     pub on_success_destroy_original: Option<bool>,
     pub destroy_from_if_in_state: Option<State>,
     pub arguments: T::CopyArguments,
+    pub not_created: VecMap<String, SetError<T::Property>>,
+    pub refused_creates: Vec<Value<'x, T::Property, T::Element>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -101,7 +104,7 @@ impl<'de, T: JmapObject> DeserializeArguments<'de> for CopyRequest<'de, T> {
                 self.if_from_in_state = map.next_value::<ExpectedState>()?.0;
             },
             b"create" => {
-                self.create = map.next_value()?;
+                self.create = map.next_value::<JmapObjects<_, _, _>>()?.0;
             },
             b"onSuccessDestroyOriginal" => {
                 self.on_success_destroy_original = map.next_value()?;
@@ -171,6 +174,20 @@ impl<'de, T: JmapObject> Default for CopyRequest<'de, T> {
             on_success_destroy_original: None,
             destroy_from_if_in_state: None,
             arguments: T::CopyArguments::default(),
+            not_created: VecMap::new(),
+            refused_creates: Vec::new(),
+        }
+    }
+}
+
+impl<T: JmapObject> CopyRequest<'_, T> {
+    pub fn assert_accounts_differ(&self) -> trc::Result<()> {
+        if self.account_id.document_id() != self.from_account_id.document_id() {
+            Ok(())
+        } else {
+            Err(trc::JmapEvent::InvalidArguments
+                .into_err()
+                .details("accountId must differ from fromAccountId"))
         }
     }
 }
@@ -207,6 +224,10 @@ impl<T: JmapObject> CopyResponse<T> {
             }
         }
     }
+}
+
+impl CopyBlobResponse {
+    pub(crate) fn update_created_ids(&self, _: &mut Response) {}
 }
 
 pub trait CopySourceId<P: Property> {

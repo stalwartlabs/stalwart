@@ -12,7 +12,7 @@ use crate::{
     ews::context::EwsContext,
     folders::{
         AclWriteError, FolderEntry, FolderNode, FolderWriteError, FolderWrites, FolderWritten,
-        rights::{AclTarget, FOLDER_CONTACT, FolderRights, MemberChange, RowMode, member_rights},
+        rights::{AclTarget, FOLDER_CONTACT, FolderRights, MemberChange, RowMode},
     },
     identity::primary_address,
     store::{FolderKind, FolderRef},
@@ -104,9 +104,8 @@ impl Role {
     }
 
     fn stored(self, target: AclTarget, free_busy: bool) -> i32 {
-        member_rights(
+        target.shown_rights(
             target.apply(Bitmap::new(), self.rights(), free_busy),
-            target.visible(),
             free_busy,
         )
     }
@@ -577,12 +576,11 @@ impl FolderPermissions {
         permissions.push(distinguished(DistinguishedUser::Anonymous, kind));
         if let Some(folder) = folder {
             let free_busy = calendar && folder.target == AclTarget::Calendar;
-            let visible = folder.target.visible();
             for grant in grants {
                 let Some(user_id) = self.members.get(&grant.account_id) else {
                     continue;
                 };
-                let rights = member_rights(grant.grants, visible, free_busy);
+                let rights = folder.target.shown_rights(grant.grants, free_busy);
                 let role = Role::of_rights(rights, folder.target, free_busy);
                 permissions.push(permission_of(user_id.clone(), rights, role, kind));
             }

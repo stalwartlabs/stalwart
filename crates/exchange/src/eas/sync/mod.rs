@@ -345,7 +345,7 @@ impl EasSync for Server {
             match run_jobs(self, ctx, &jobs, body.window_size).await? {
                 JobsOutcome::Global(status_code) => return Ok(status(status_code)),
                 JobsOutcome::Collections(mut results) if !results.is_empty() => {
-                    let mut accounts: SmallVec<[u32; 4]> = SmallVec::new();
+                    let mut accounts: SmallVec<u32, 4> = SmallVec::new();
                     for result in results.iter().filter(|result| result.cache.is_some()) {
                         if !accounts.contains(&result.account_id) {
                             accounts.push(result.account_id);
@@ -391,7 +391,7 @@ async fn run_jobs(
         items: window.map_or(usize::MAX, |window| window_size(Some(window))),
         bytes: MAX_RESPONSE_BYTES,
     };
-    let mut caches: SmallVec<[AccountCaches; 2]> = SmallVec::new();
+    let mut caches: SmallVec<AccountCaches, 2> = SmallVec::new();
     let scoped = jobs
         .iter()
         .map(|job| scope_job(ctx, job))
@@ -410,7 +410,7 @@ async fn run_jobs(
             Some((ctx, FolderNode::Stored(folder))) => Some((ctx.account_id, *folder)),
             _ => None,
         })
-        .collect::<SmallVec<[_; 4]>>();
+        .collect::<SmallVec<_, 4>>();
     let _own_sync = (!written.is_empty())
         .then(|| OwnSyncGuard::begin(server, ctx, &written))
         .flatten();
@@ -442,7 +442,7 @@ async fn probe_jobs(
     probes: &mut WatchProbes,
 ) -> trc::Result<()> {
     probes.clear();
-    let mut trees: SmallVec<[(u32, FolderTree); 2]> = SmallVec::new();
+    let mut trees: SmallVec<(u32, FolderTree), 2> = SmallVec::new();
     for (slot, job) in jobs.iter().enumerate() {
         let Some((ctx, node)) = ctx
             .resolve_collection(&job.collection_id)
@@ -507,7 +507,7 @@ struct AccountCaches {
 }
 
 impl AccountCaches {
-    fn of(caches: &mut SmallVec<[AccountCaches; 2]>, account_id: u32) -> &mut AccountCaches {
+    fn of(caches: &mut SmallVec<AccountCaches, 2>, account_id: u32) -> &mut AccountCaches {
         let index = match caches
             .iter()
             .position(|cached| cached.account_id == account_id)
@@ -549,7 +549,7 @@ async fn hierarchy_changed<'x>(
     server: &Server,
     ctx: &EasContext<'x>,
     scoped: &[ScopedJob<'_, 'x>],
-    caches: &mut SmallVec<[AccountCaches; 2]>,
+    caches: &mut SmallVec<AccountCaches, 2>,
 ) -> trc::Result<bool> {
     for scoped in scoped {
         let (ctx, folder) = match job_folder(ctx, scoped) {

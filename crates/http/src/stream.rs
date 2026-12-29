@@ -9,6 +9,10 @@ use std::{
     future::Future,
     io::{self, IoSlice},
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -22,17 +26,43 @@ const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(stalwart_tests)]
 const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Default, Clone)]
+#[repr(transparent)]
+pub struct DisconnectHold(Arc<AtomicBool>);
+
+#[must_use]
+pub(crate) struct HeldDisconnect<'x>(&'x DisconnectHold);
+
 pub(crate) struct InFlightStream<T> {
     stream: T,
+    hold: DisconnectHold,
     write_stall: Option<Pin<Box<Sleep>>>,
     is_write_stalled: bool,
     _in_flight: InFlight,
 }
 
+impl DisconnectHold {
+    pub(crate) fn hold(&self) -> HeldDisconnect<'_> {
+        self.0.store(true, Ordering::Relaxed);
+        HeldDisconnect(self)
+    }
+
+    fn is_held(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for HeldDisconnect<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::Relaxed);
+    }
+}
+
 impl<T> InFlightStream<T> {
-    pub(crate) fn new(stream: T, in_flight: InFlight) -> Self {
+    pub(crate) fn new(stream: T, in_flight: InFlight, hold: DisconnectHold) -> Self {
         Self {
             stream,
+            hold,
             write_stall: None,
             is_write_stalled: false,
             _in_flight: in_flight,
@@ -78,7 +108,19 @@ impl<T: AsyncRead + Unpin> AsyncRead for InFlightStream<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_read(cx, buf)
+        let this = self.get_mut();
+        let filled = buf.filled().len();
+        let result = Pin::new(&mut this.stream).poll_read(cx, buf);
+        let is_disconnected = match &result {
+            Poll::Ready(Ok(())) => buf.filled().len() == filled,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if is_disconnected && this.hold.is_held() {
+            Poll::Pending
+        } else {
+            result
+        }
     }
 }
 

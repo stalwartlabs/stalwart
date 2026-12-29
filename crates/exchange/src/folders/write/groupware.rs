@@ -19,24 +19,22 @@ use crate::{
         },
     },
 };
-use common::{
-    DavName, GroupwareResources, Server, auth::AccessToken, sharing::EffectiveAcl,
-    storage::metadata::ContainerCleanup,
-};
+use common::{DavName, Server, auth::AccessToken, sharing::EffectiveAcl};
 use groupware::{
-    DestroyArchive,
     cache::GroupwareCache,
     calendar::{
-        CALENDAR_SUBSCRIBED, Calendar, CalendarPreferences, EVENT_HAS_ALARMS, SupportedComponent,
-        privacy::EventPrivacy,
+        CALENDAR_SUBSCRIBED, Calendar, CalendarPreferences, SupportedComponent,
+        attendee_view::AttendeeView,
+        container::CalendarContents,
+        privacy::{EventPrivacy, EventViewer},
     },
-    contact::{AddressBook, AddressBookPreferences},
+    contact::{AddressBook, AddressBookPreferences, container::AddressBookContents},
+    removal::ContainerRemoval,
 };
 use registry::schema::enums::StorageQuota;
 use std::ops::RangeInclusive;
 use store::{
     ValueKey,
-    roaring::RoaringBitmap,
     write::{
         Archive, ArchiveBytes, BatchBuilder, PendingId, ValueClass, assert::AssertValue,
         metadata::ExchangeClass,
@@ -225,7 +223,15 @@ pub(super) async fn create_calendar(
     let mut batch = BatchBuilder::new();
     let slot = batch.reserve_document_id(account_id, Collection::Calendar);
     calendar
-        .insert(access_token.changed_by(), account_id, slot, &mut batch)
+        .insert(
+            server
+                .charged_to(access_token.changed_by(), account_id)
+                .await
+                .caused_by(trc::location!())?,
+            account_id,
+            slot,
+            &mut batch,
+        )
         .caused_by(trc::location!())?;
     if let Err(err) = stage_parent(
         server,
@@ -308,7 +314,15 @@ pub(super) async fn create_address_book(
     let mut batch = BatchBuilder::new();
     let slot = batch.reserve_document_id(account_id, Collection::AddressBook);
     address_book
-        .insert(access_token.changed_by(), account_id, slot, &mut batch)
+        .insert(
+            server
+                .charged_to(access_token.changed_by(), account_id)
+                .await
+                .caused_by(trc::location!())?,
+            account_id,
+            slot,
+            &mut batch,
+        )
         .caused_by(trc::location!())?;
     if let Err(err) = stage_parent(
         server,
@@ -363,7 +377,10 @@ pub(super) async fn update(
     if is_shared && parent.is_some() {
         return Ok(Err(FolderWriteError::Forbidden));
     }
-    let changed_by = access_token.changed_by();
+    let changed_by = server
+        .charged_to(access_token.changed_by(), account_id)
+        .await
+        .caused_by(trc::location!())?;
     let personal_id = access_token.personal_id(account_id, kind.collection());
     let mut batch = BatchBuilder::new();
     let mut renamed = false;
@@ -405,9 +422,12 @@ pub(super) async fn update(
         if is_shared && !may_read(address_book.inner.acls.effective_acl(access_token)) {
             return Ok(Err(FolderWriteError::NotFound));
         }
-        if let Some(name) =
-            name.filter(|name| address_book.inner.preferences(personal_id).name.as_str() != *name)
-        {
+        if let Some(name) = name.filter(|name| {
+            address_book
+                .inner
+                .preferences(personal_id)
+                .is_none_or(|preferences| preferences.name.as_str() != *name)
+        }) {
             let mut new_address_book = address_book
                 .deserialize::<AddressBook>()
                 .caused_by(trc::location!())?;
@@ -576,45 +596,35 @@ pub(super) async fn destroy_calendar(
     if has_visible_children && contents == FolderContents::Keep {
         return Ok(Err(FolderWriteError::HasItems));
     }
-    if is_shared && has_restricted_children {
+    if is_shared
+        && (has_restricted_children
+            || AttendeeView::removable_calendars(
+                EventViewer::Sharee,
+                &cache,
+                access_token,
+                [document_id],
+            )
+            .is_empty())
+    {
         return Ok(Err(FolderWriteError::Forbidden));
     }
 
-    let (children_ids, cleanup) = children_cleanup(
-        server,
-        access_token,
-        account_id,
-        &cache,
-        document_id,
-        Collection::CalendarEvent,
-    )
-    .await?;
-    let account_info = server
-        .account_info(access_token.account_id())
-        .await
-        .caused_by(trc::location!())?;
     let mut batch = BatchBuilder::new();
-    DestroyArchive(calendar)
-        .delete_with_events(
-            server,
-            access_token,
-            &account_info,
-            account_id,
-            document_id,
-            children_ids,
-            &cache.event_ids_with_flags(EVENT_HAS_ALARMS),
-            &cleanup,
-            delete_path(&cache, document_id),
-            false,
+    CalendarContents::new(server, access_token, account_id, &cache, &[document_id])
+        .remove_calendars(
+            &ContainerRemoval::new(
+                server,
+                server
+                    .charged_to(access_token.changed_by(), account_id)
+                    .await
+                    .caused_by(trc::location!())?,
+                account_id,
+            ),
+            std::slice::from_ref(&archive),
             &mut batch,
         )
         .await
         .caused_by(trc::location!())?;
-    batch
-        .with_account_id(account_id)
-        .with_collection(Collection::Principal)
-        .with_document(0)
-        .clear_if_equals(PrincipalField::DefaultCalendarId, document_id);
     clear_folder_aliases(server, &mut batch, account_id, kind, &[document_id]).await?;
     commit(server, account_id, kind, batch, |_| document_id).await
 }
@@ -657,34 +667,19 @@ pub(super) async fn destroy_address_book(
         return Ok(Err(FolderWriteError::HasItems));
     }
 
-    let (children_ids, cleanup) = children_cleanup(
-        server,
-        access_token,
-        account_id,
-        &cache,
-        document_id,
-        Collection::ContactCard,
-    )
-    .await?;
+    let changed_by = server
+        .charged_to(access_token.changed_by(), account_id)
+        .await
+        .caused_by(trc::location!())?;
     let mut batch = BatchBuilder::new();
-    DestroyArchive(address_book)
-        .delete_with_cards(
-            server,
-            access_token.changed_by(),
-            account_id,
-            document_id,
-            children_ids,
-            &cleanup,
-            delete_path(&cache, document_id),
+    AddressBookContents::new(server, changed_by, account_id, &cache, &[document_id])
+        .remove_address_books(
+            &ContainerRemoval::new(server, changed_by, account_id),
+            std::slice::from_ref(&archive),
             &mut batch,
         )
         .await
         .caused_by(trc::location!())?;
-    batch
-        .with_account_id(account_id)
-        .with_collection(Collection::Principal)
-        .with_document(0)
-        .clear_if_equals(PrincipalField::DefaultAddressBookId, document_id);
     clear_folder_aliases(server, &mut batch, account_id, kind, &[document_id]).await?;
     commit(server, account_id, kind, batch, |_| document_id).await
 }
@@ -755,34 +750,4 @@ pub(super) async fn read_container(
         ))
         .await
         .caused_by(trc::location!())
-}
-
-async fn children_cleanup(
-    server: &Server,
-    access_token: &AccessToken,
-    account_id: u32,
-    cache: &GroupwareResources,
-    document_id: u32,
-    collection: Collection,
-) -> trc::Result<(Vec<u32>, ContainerCleanup)> {
-    let mut children_ids = Vec::new();
-    let mut flagged = RoaringBitmap::new();
-    for child in cache.children(document_id) {
-        let child_id = child.document_id();
-        children_ids.push(child_id);
-        if !child.resource.metadata_kinds().is_empty() {
-            flagged.insert(child_id);
-        }
-    }
-    let cleanup = server
-        .preload_container_cleanup(access_token.changed_by(), account_id, collection, &flagged)
-        .await
-        .caused_by(trc::location!())?;
-    Ok((children_ids, cleanup))
-}
-
-fn delete_path(cache: &GroupwareResources, document_id: u32) -> Option<String> {
-    cache
-        .container_resource_path_by_id(document_id)
-        .map(|resource| cache.format_resource(resource))
 }

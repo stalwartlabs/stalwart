@@ -9,10 +9,7 @@ use crate::{
         mailstore::jmap::{BLOB_MAX_DATA_SOURCES, JmapConfig},
         metadata::MetadataConfig,
     },
-    storage::dav::{
-        FORBIDDEN_FILE_NAME_CHARS, FORBIDDEN_FILE_NODE_NAMES, MAX_DAV_FILE_NAME_LEN,
-        MAX_FILE_NODE_DEPTH,
-    },
+    storage::dav::{FORBIDDEN_FILE_NAME_CHARS, MAX_DAV_FILE_NAME_LEN, MAX_FILE_NODE_DEPTH},
 };
 use ahash::AHashSet;
 use calcard::icalendar::ICalendarDuration;
@@ -177,13 +174,8 @@ impl JmapConfig {
                 max_file_node_depth: Some(MAX_FILE_NODE_DEPTH as u64),
                 max_size_file_node_name: MAX_DAV_FILE_NAME_LEN as u64,
                 forbidden_name_chars: Some(FORBIDDEN_FILE_NAME_CHARS.to_string()),
-                forbidden_node_names: Some(
-                    FORBIDDEN_FILE_NODE_NAMES
-                        .iter()
-                        .map(|name| name.to_string())
-                        .collect(),
-                ),
                 file_node_query_sort_options: vec![
+                    FileNodeComparator::Id,
                     FileNodeComparator::Name,
                     FileNodeComparator::Size,
                     FileNodeComparator::Created,

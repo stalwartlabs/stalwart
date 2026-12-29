@@ -374,6 +374,14 @@ impl<T: SessionStream> Session<T> {
         Err(())
     }
 
+    pub async fn refresh_authenticated_as(&mut self) -> trc::Result<()> {
+        if let Some(access_token) = &self.data.access_token {
+            let account_info = self.server.account_info(access_token.account_id()).await?;
+            self.data.authenticated_as = Some(account_info);
+        }
+        Ok(())
+    }
+
     pub fn authenticated_as(&self) -> Option<&str> {
         self.data
             .authenticated_as

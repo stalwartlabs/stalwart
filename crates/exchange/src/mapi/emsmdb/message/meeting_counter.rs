@@ -33,8 +33,9 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{EventWriteError, EventWriter, ItipMode},
+    calendar::event::writer::{EventWriteError, EventWriter, ItipMode},
     scheduling::{ItipError, ItipMessage, counter::TimeProposal},
+    write::WriteContext,
 };
 use jiff::Timestamp;
 use std::borrow::Cow;
@@ -121,13 +122,13 @@ impl RopContext<'_, '_> {
         let note = response_note(&content.props)?;
         let instance = meeting_instance(&content.props).ok().flatten();
         let occurrence_date = meeting_instance_date(&content.props);
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server,
             access_token: self.request.access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         for (calendar_id, document_id) in candidates {
             let response = MeetingResponse {
                 calendar_id,

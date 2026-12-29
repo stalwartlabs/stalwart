@@ -4,12 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::FdbStore;
-use crate::{
-    Store,
-    backend::foundationdb_config::{ClusterLocation, ManualTls, OpenReport, Pem, cluster_opened},
-    registry::bootstrap::Bootstrap,
+use super::{
+    FdbStore,
+    config::{ClusterLocation, ManualTls, OpenReport, Pem, cluster_opened},
 };
+use crate::{Store, registry::bootstrap::Bootstrap};
 use fdb::{
     ClusterConfig, ClusterSource, ConnectPhase, ConnectionString, Database, Locality, PemSource,
     Plaintext, ProtocolPolicy, Series, TlsConfig, TlsMode, TransactionDefaults,
@@ -162,7 +161,7 @@ fn database_opened(db: &Database) -> trc::Error {
     cluster_opened(
         db.cluster_file()
             .map(|path| path.to_string_lossy().into_owned()),
-        Some(db.connection_string().to_string()),
+        db.connection_string().to_string(),
     )
 }
 

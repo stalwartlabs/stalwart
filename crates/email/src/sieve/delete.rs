@@ -67,6 +67,9 @@ impl SieveScriptDelete for Server {
             .await?
         {
             // Delete record
+            let changed_by = self
+                .charged_to(access_token.changed_by(), account_id)
+                .await?;
             let script = obj_
                 .to_unarchived::<SieveScript>()
                 .caused_by(trc::location!())?;
@@ -75,7 +78,7 @@ impl SieveScriptDelete for Server {
                 .with_collection(Collection::SieveScript);
             if !script.inner.metadata_kinds().is_empty() {
                 self.preload_container_cleanup(
-                    access_token.changed_by(),
+                    changed_by,
                     account_id,
                     Collection::SieveScript,
                     &RoaringBitmap::from_iter([document_id]),
@@ -95,7 +98,7 @@ impl SieveScriptDelete for Server {
                 .custom(
                     ObjectIndexBuilder::<_, ()>::new()
                         .with_current(script)
-                        .with_changed_by(access_token.changed_by()),
+                        .with_changed_by(changed_by),
                 )
                 .caused_by(trc::location!())?
                 .commit_point();

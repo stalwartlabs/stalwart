@@ -135,8 +135,8 @@ impl ArchiveCompression for EasSharedState {}
 pub const EAS_DEVICE_SEEN_INTERVAL: u64 = 24 * 60 * 60;
 pub const EAS_DEVICE_EVICTION_IDLE: u64 = 7 * EAS_DEVICE_SEEN_INTERVAL;
 
-type DevicesSeen = SmallVec<[(u16, u64); 16]>;
-type Evicted = SmallVec<[u16; 1]>;
+type DevicesSeen = SmallVec<(u16, u64), 16>;
+type Evicted = SmallVec<u16, 1>;
 
 impl ArchiveCompression for EasDeviceState {}
 impl ArchiveCompression for EasFolderState {}

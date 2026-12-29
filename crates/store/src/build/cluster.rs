@@ -14,6 +14,7 @@ use crate::{
     },
 };
 use compact_str::CompactString;
+use parking_lot::Mutex;
 use registry::{
     schema::{enums::ClusterNodeStatus, structs::ClusterNode},
     types::datetime::UTCDateTime,
@@ -25,6 +26,9 @@ use utils::snowflake::MAX_NODE_ID;
 const STALE_NODE_TIMEOUT: u64 = 60 * 60; // 1 hour
 const DEAD_NODE_TIMEOUT: u64 = 60 * 60 * 24; // 24 hours
 const MAX_LEASE_RETRIES: u32 = 5;
+
+#[derive(Default)]
+pub struct NodePeers(Mutex<Vec<NodeSlot>>);
 
 struct NodeSlot {
     node_id: u16,
@@ -134,6 +138,15 @@ impl RegistryStore {
             .map(|_| ())
     }
 
+    pub async fn renewed_peers(&self, peers: &NodePeers) -> trc::Result<Vec<String>> {
+        let mut slots = NodeSlot::list(&self.0.store, now())
+            .await
+            .caused_by(trc::location!())?;
+        slots.retain(|slot| slot.node_id != self.0.node_id);
+
+        Ok(peers.renewed(slots))
+    }
+
     pub async fn purge_dead_nodes(&self) -> trc::Result<()> {
         let node_id = self.0.node_id;
         let slots = NodeSlot::list(&self.0.store, now())
@@ -153,6 +166,19 @@ impl RegistryStore {
             )
             .await
         }
+    }
+}
+
+impl NodePeers {
+    fn renewed(&self, slots: Vec<NodeSlot>) -> Vec<String> {
+        let mut known = self.0.lock();
+        let renewed = slots
+            .iter()
+            .filter(|slot| known.iter().any(|known| slot.is_renewal_of(known)))
+            .map(|slot| slot.hostname.clone())
+            .collect();
+        *known = slots;
+        renewed
     }
 }
 
@@ -272,6 +298,12 @@ impl NodeSlot {
 
     fn is_owned_by(&self, hostname: &str) -> bool {
         self.hostname == hostname
+    }
+
+    fn is_renewal_of(&self, earlier: &NodeSlot) -> bool {
+        self.node_id == earlier.node_id
+            && self.hostname == earlier.hostname
+            && self.last_renewal != earlier.last_renewal
     }
 
     fn is_stale(&self) -> bool {

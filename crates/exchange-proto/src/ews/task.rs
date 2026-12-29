@@ -73,15 +73,20 @@ impl TaskFieldSet {
     pub const REMINDER_NEXT_TIME: u32 = 1 << 21;
     pub const ATTACHMENTS: u32 = 1 << 23;
     pub const EFFECTIVE_RIGHTS: u32 = 1 << 24;
+    pub const SIZE: u32 = 1 << 25;
+    pub const CREATED: u32 = 1 << 26;
+    pub const LAST_MODIFIED: u32 = 1 << 27;
 
     const LAST: u32 = Self::RECURRENCE;
+    const STORED: u32 = Self::SIZE | Self::CREATED | Self::LAST_MODIFIED;
     const ALL: u32 = ((Self::LAST << 1) - 1)
         | Self::REMINDER_IS_SET
         | Self::REMINDER_MINUTES
         | Self::REMINDER_DUE_BY
         | Self::REMINDER_NEXT_TIME
         | Self::ATTACHMENTS
-        | Self::EFFECTIVE_RIGHTS;
+        | Self::EFFECTIVE_RIGHTS
+        | Self::STORED;
     const DEFAULT: u32 = Self::ALL
         & !(Self::BODY
             | Self::REMINDER_IS_SET
@@ -89,7 +94,8 @@ impl TaskFieldSet {
             | Self::REMINDER_DUE_BY
             | Self::REMINDER_NEXT_TIME
             | Self::ATTACHMENTS
-            | Self::EFFECTIVE_RIGHTS);
+            | Self::EFFECTIVE_RIGHTS
+            | Self::STORED);
     const GET_ONLY: u32 = Self::BODY | Self::RECURRENCE | Self::ATTACHMENTS;
 
     pub fn from_shape(shape: &ItemShape<'_>) -> Self {
@@ -133,7 +139,8 @@ impl TaskFieldSet {
                 | Self::PARENT
                 | Self::BODY_HTML
                 | Self::BODY_TEXT
-                | Self::EFFECTIVE_RIGHTS)
+                | Self::EFFECTIVE_RIGHTS
+                | Self::STORED)
             != 0
     }
 
@@ -150,6 +157,9 @@ impl TaskFieldSet {
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
             UnindexedField::ItemAttachments => Self::ATTACHMENTS,
             UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
+            UnindexedField::ItemSize => Self::SIZE,
+            UnindexedField::ItemDateTimeCreated => Self::CREATED,
+            UnindexedField::ItemLastModifiedTime => Self::LAST_MODIFIED,
             UnindexedField::ItemReminderIsSet => Self::REMINDER_IS_SET,
             UnindexedField::ItemReminderMinutesBeforeStart => Self::REMINDER_MINUTES,
             UnindexedField::ItemReminderDueBy => Self::REMINDER_DUE_BY,

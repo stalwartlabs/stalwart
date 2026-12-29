@@ -18,6 +18,7 @@ pub const JSCONTACT_VERSION: &str = "1.0";
 
 pub mod export;
 pub mod import;
+mod mapping;
 pub mod parser;
 pub mod types;
 

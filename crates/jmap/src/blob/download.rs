@@ -115,6 +115,41 @@ impl DownloadedBlob {
     }
 }
 
+pub(crate) trait SharedItems {
+    fn is_shared_item_readable(
+        &self,
+        item: GroupwareResourceRef<'_>,
+        access_token: &AccessToken,
+    ) -> bool;
+}
+
+trait StoredVerbatim {
+    fn is_stored_verbatim(&self) -> bool;
+}
+
+impl SharedItems for GroupwareResources {
+    fn is_shared_item_readable(
+        &self,
+        item: GroupwareResourceRef<'_>,
+        access_token: &AccessToken,
+    ) -> bool {
+        item.child_names()
+            .iter()
+            .any(|name| self.has_access_to_container(access_token, name.parent_id, Acl::ReadItems))
+    }
+}
+
+impl StoredVerbatim for BlobId {
+    fn is_stored_verbatim(&self) -> bool {
+        self.section.is_none()
+            && match &self.class {
+                BlobClass::Linked { collection, .. } => *collection != Collection::Email as u8,
+                BlobClass::Reserved { .. } | BlobClass::Queued { .. } => true,
+                BlobClass::Embedded { .. } => false,
+            }
+    }
+}
+
 pub trait BlobDownload: Sync + Send {
     fn blob_download(
         &self,
@@ -146,6 +181,20 @@ pub trait BlobDownload: Sync + Send {
         blob_id: &BlobId,
         access_token: &AccessToken,
     ) -> impl Future<Output = trc::Result<BlobAccess>> + Send;
+
+    fn has_access_linked_blob(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+        collection: Collection,
+        document_id: u32,
+    ) -> impl Future<Output = trc::Result<bool>> + Send;
+
+    fn has_access_queued_blob(
+        &self,
+        access_token: &AccessToken,
+        queue_id: u64,
+    ) -> impl Future<Output = trc::Result<bool>> + Send;
 
     fn read_blob_contents(
         &self,
@@ -200,7 +249,7 @@ impl BlobDownload for Server {
             return Ok(None);
         };
 
-        if let Some(total) = size.filter(|_| is_stored_verbatim(blob_id)) {
+        if let Some(total) = size.filter(|_| blob_id.is_stored_verbatim()) {
             let Some(resolved) = range.resolve(total) else {
                 return Ok(Some(RangedContents::Unsatisfiable { total }));
             };
@@ -282,61 +331,21 @@ impl BlobDownload for Server {
                 collection,
                 document_id,
             } => {
-                if access_token.is_member(*account_id) {
-                    true
-                } else {
-                    match Collection::from(*collection) {
-                        Collection::Email => {
-                            let cache = self
-                                .get_cached_messages(*account_id)
-                                .await
-                                .caused_by(trc::location!())?;
-                            cache.email_by_id(document_id).is_some_and(|message| {
-                                message.mailboxes().iter().any(|mailbox| {
-                                    cache.mailbox_by_id(&mailbox.mailbox_id).is_some_and(
-                                        |mailbox| {
-                                            mailbox
-                                                .acls
-                                                .as_slice()
-                                                .effective_acl(access_token)
-                                                .contains(Acl::ReadItems)
-                                        },
-                                    )
-                                })
-                            })
-                        }
-                        Collection::FileNode => self
-                            .fetch_groupware_resources(
-                                access_token.account_id(),
-                                *account_id,
-                                SyncCollection::FileNode,
-                            )
-                            .await
-                            .caused_by(trc::location!())?
-                            .file_acl(access_token, *document_id)
-                            .contains(Acl::ReadItems),
-                        collection @ (Collection::ContactCard | Collection::CalendarEvent) => {
-                            let resources = self
-                                .fetch_groupware_resources(
-                                    access_token.account_id(),
-                                    *account_id,
-                                    SyncCollection::from(collection),
-                                )
-                                .await
-                                .caused_by(trc::location!())?;
-                            resources.item_by_id(*document_id).is_some_and(|item| {
-                                is_shared_item_readable(&resources, item, access_token)
-                            })
-                        }
-                        _ => false,
-                    }
-                }
+                access_token.is_member(*account_id)
+                    || self
+                        .has_access_linked_blob(
+                            access_token,
+                            *account_id,
+                            Collection::from(*collection),
+                            *document_id,
+                        )
+                        .await?
             }
             BlobClass::Reserved { account_id, .. } => access_token.is_member(*account_id),
             BlobClass::Embedded { .. } => false,
             BlobClass::Queued { queue_id } => {
                 access_token.has_permission(Permission::SysQueuedMessageGet)
-                    && is_queued_blob_visible(self, access_token, *queue_id).await?
+                    && self.has_access_queued_blob(access_token, *queue_id).await?
             }
         };
 
@@ -347,6 +356,91 @@ impl BlobDownload for Server {
         } else {
             BlobAccess::Denied
         })
+    }
+
+    async fn has_access_linked_blob(
+        &self,
+        access_token: &AccessToken,
+        account_id: u32,
+        collection: Collection,
+        document_id: u32,
+    ) -> trc::Result<bool> {
+        match collection {
+            Collection::Email => {
+                let cache = self
+                    .get_cached_messages(account_id)
+                    .await
+                    .caused_by(trc::location!())?;
+                Ok(cache.email_by_id(&document_id).is_some_and(|message| {
+                    message.mailboxes().iter().any(|mailbox| {
+                        cache
+                            .mailbox_by_id(&mailbox.mailbox_id)
+                            .is_some_and(|mailbox| {
+                                mailbox
+                                    .acls
+                                    .as_slice()
+                                    .effective_acl(access_token)
+                                    .contains(Acl::ReadItems)
+                            })
+                    })
+                }))
+            }
+            Collection::FileNode => Ok(self
+                .fetch_groupware_resources(
+                    access_token.account_id(),
+                    account_id,
+                    SyncCollection::FileNode,
+                )
+                .await
+                .caused_by(trc::location!())?
+                .file_acl(access_token, document_id)
+                .contains(Acl::ReadItems)),
+            Collection::ContactCard | Collection::CalendarEvent => {
+                let resources = self
+                    .fetch_groupware_resources(
+                        access_token.account_id(),
+                        account_id,
+                        SyncCollection::from(collection),
+                    )
+                    .await
+                    .caused_by(trc::location!())?;
+                Ok(resources
+                    .item_by_id(document_id)
+                    .is_some_and(|item| resources.is_shared_item_readable(item, access_token)))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    async fn has_access_queued_blob(
+        &self,
+        access_token: &AccessToken,
+        queue_id: u64,
+    ) -> trc::Result<bool> {
+        let Some(tenant_id) = access_token.tenant_id() else {
+            return Ok(true);
+        };
+        match self
+            .read_message_archive(queue_id)
+            .await
+            .caused_by(trc::location!())?
+        {
+            Some(archive) => Ok(archive
+                .unarchive::<Message>()
+                .caused_by(trc::location!())?
+                .has_tenant(tenant_id)),
+            None => Ok(false),
+        }
+    }
+    // SPDX-SnippetEnd
+
+    #[cfg(not(feature = "enterprise"))]
+    async fn has_access_queued_blob(&self, _: &AccessToken, _: u64) -> trc::Result<bool> {
+        Ok(true)
     }
 
     async fn read_blob_contents(
@@ -413,15 +507,6 @@ impl BlobDownload for Server {
     }
 }
 
-fn is_stored_verbatim(blob_id: &BlobId) -> bool {
-    blob_id.section.is_none()
-        && match &blob_id.class {
-            BlobClass::Linked { collection, .. } => *collection != Collection::Email as u8,
-            BlobClass::Reserved { .. } | BlobClass::Queued { .. } => true,
-            BlobClass::Embedded { .. } => false,
-        }
-}
-
 fn usize_range(range: Range<u64>) -> Range<usize> {
     usize::try_from(range.start).unwrap_or(usize::MAX)
         ..usize::try_from(range.end).unwrap_or(usize::MAX)
@@ -439,51 +524,6 @@ fn slice_http_parts(
     let body_end = range.end.saturating_sub(prefix_len).min(body.len());
     let body_start = range.start.saturating_sub(prefix_len).min(body_end);
     (prefix, body.slice(body_start..body_end))
-}
-
-// SPDX-SnippetBegin
-// SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-// SPDX-License-Identifier: LicenseRef-SEL
-#[cfg(feature = "enterprise")]
-async fn is_queued_blob_visible(
-    server: &Server,
-    access_token: &AccessToken,
-    queue_id: u64,
-) -> trc::Result<bool> {
-    let Some(tenant_id) = access_token.tenant_id() else {
-        return Ok(true);
-    };
-    match server
-        .read_message_archive(queue_id)
-        .await
-        .caused_by(trc::location!())?
-    {
-        Some(archive) => Ok(archive
-            .unarchive::<Message>()
-            .caused_by(trc::location!())?
-            .has_tenant(tenant_id)),
-        None => Ok(false),
-    }
-}
-// SPDX-SnippetEnd
-
-#[cfg(not(feature = "enterprise"))]
-async fn is_queued_blob_visible(
-    _server: &Server,
-    _access_token: &AccessToken,
-    _queue_id: u64,
-) -> trc::Result<bool> {
-    Ok(true)
-}
-
-pub(crate) fn is_shared_item_readable(
-    resources: &GroupwareResources,
-    item: GroupwareResourceRef<'_>,
-    access_token: &AccessToken,
-) -> bool {
-    item.child_names()
-        .iter()
-        .any(|name| resources.has_access_to_container(access_token, name.parent_id, Acl::ReadItems))
 }
 
 #[cfg(all(test, stalwart_tests))]

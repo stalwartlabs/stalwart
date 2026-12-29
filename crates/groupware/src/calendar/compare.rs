@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{expand::NaiveTimestamp, user::UserDataEntry};
+use super::user::UserDataEntry;
 use ahash::AHashMap;
 use calcard::{
-    common::PartialDateTime,
+    common::{PartialDateTime, timezone::NaiveTimestamp},
     icalendar::{
         ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarEntry, ICalendarParameter,
         ICalendarParameterName, ICalendarParameterValue, ICalendarProperty, ICalendarValue,
@@ -15,57 +15,102 @@ use calcard::{
     },
 };
 
+const SNOOZE_TIME: &str = "X-MOZ-SNOOZE-TIME";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComparisonScope {
+    AllData,
     SharedData,
+    VisibleData,
     SchedulingData,
+    SchedulingDataWithoutExclusions,
 }
 
 impl ComparisonScope {
     pub fn component_eq(self, a: &ICalendar, a_id: u32, b: &ICalendar, b_id: u32) -> bool {
-        let (Some(a_component), Some(b_component)) =
-            (a.component_by_id(a_id), b.component_by_id(b_id))
-        else {
-            return false;
-        };
-        a_component.component_type == b_component.component_type
-            && self
-                .entries(a_component)
-                .same_entries(&self.entries(b_component))
-            && self.children_eq(a, a_component, b, b_component)
+        let [a, b] = [a, b].map(|ical| ScopedCalendar { ical, scope: self });
+        a.component_eq(a_id, &b, b_id)
+    }
+}
+
+pub trait ComparedCalendar {
+    fn ical(&self) -> &ICalendar;
+
+    fn entries<'x>(
+        &self,
+        comp_id: u32,
+        component: &'x ICalendarComponent,
+    ) -> Vec<&'x ICalendarEntry>;
+
+    fn children(&self, comp_id: u32, component: &ICalendarComponent) -> Vec<u32>;
+
+    fn entries_eq(&self, entries: &[&ICalendarEntry], other: &[&ICalendarEntry]) -> bool {
+        entries.same_entries(other)
     }
 
-    fn children_eq(
-        self,
-        a: &ICalendar,
-        a_component: &ICalendarComponent,
-        b: &ICalendar,
-        b_component: &ICalendarComponent,
-    ) -> bool {
-        let (a_children, b_children) =
-            (self.children(a, a_component), self.children(b, b_component));
-        if a_children.len() != b_children.len() {
+    fn redundant_overrides(&self) -> Vec<u32>
+    where
+        Self: Sized,
+    {
+        let Some(overrides) = RedundantOverrides::new(self) else {
+            return Vec::new();
+        };
+        self.ical()
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(id, component)| {
+                component.component_type.is_event_or_todo()
+                    && component.is_recurrence_override()
+                    && overrides.is_redundant(*id as u32)
+            })
+            .map(|(id, _)| id as u32)
+            .collect()
+    }
+
+    fn component_eq(&self, comp_id: u32, other: &Self, other_id: u32) -> bool {
+        let (Some(component), Some(other_component)) = (
+            self.ical().component_by_id(comp_id),
+            other.ical().component_by_id(other_id),
+        ) else {
+            return false;
+        };
+        component.component_type == other_component.component_type
+            && self.entries_eq(
+                &self.entries(comp_id, component),
+                &other.entries(other_id, other_component),
+            )
+            && self.children_eq(
+                self.children(comp_id, component),
+                other,
+                other.children(other_id, other_component),
+            )
+    }
+
+    fn children_eq(&self, children: Vec<u32>, other: &Self, other_children: Vec<u32>) -> bool {
+        if children.len() != other_children.len() {
             return false;
         }
         let mut candidates: AHashMap<ChildKey<'_>, Vec<u32>> =
-            AHashMap::with_capacity(b_children.len());
-        for b_child in b_children {
-            let Some(key) = b.child_key(b_child) else {
+            AHashMap::with_capacity(other_children.len());
+        for other_child in other_children {
+            let Some(key) = other.ical().child_key(other_child) else {
                 return false;
             };
-            candidates.entry(key).or_default().push(b_child);
+            candidates.entry(key).or_default().push(other_child);
         }
 
-        a_children.into_iter().all(|a_child| {
-            let Some(candidates) = a
-                .child_key(a_child)
+        children.into_iter().all(|child| {
+            let Some(candidates) = self
+                .ical()
+                .child_key(child)
                 .and_then(|key| candidates.get_mut(&key))
             else {
                 return false;
             };
             match candidates
                 .iter()
-                .position(|b_child| self.component_eq(a, a_child, b, *b_child))
+                .position(|other_child| self.component_eq(child, other, *other_child))
             {
                 Some(index) => {
                     candidates.swap_remove(index);
@@ -75,34 +120,74 @@ impl ComparisonScope {
             }
         })
     }
+}
 
-    fn entries(self, component: &ICalendarComponent) -> Vec<&ICalendarEntry> {
+pub struct ScopedCalendar<'x> {
+    ical: &'x ICalendar,
+    scope: ComparisonScope,
+}
+
+impl<'x> ScopedCalendar<'x> {
+    pub fn new(ical: &'x ICalendar, scope: ComparisonScope) -> Self {
+        ScopedCalendar { ical, scope }
+    }
+
+    pub fn shared_data(ical: &'x ICalendar) -> Self {
+        ScopedCalendar::new(ical, ComparisonScope::SharedData)
+    }
+}
+
+impl ComparedCalendar for ScopedCalendar<'_> {
+    fn ical(&self) -> &ICalendar {
+        self.ical
+    }
+
+    fn entries<'x>(&self, _: u32, component: &'x ICalendarComponent) -> Vec<&'x ICalendarEntry> {
         let mut entries = component
             .entries
             .iter()
-            .filter(|entry| match self {
+            .filter(|entry| match self.scope {
+                ComparisonScope::AllData => true,
                 ComparisonScope::SharedData => !entry.name.is_volatile(),
-                ComparisonScope::SchedulingData => {
+                ComparisonScope::VisibleData => {
+                    !entry.name.is_bookkeeping() && !entry.is_user_data()
+                }
+                ComparisonScope::SchedulingData
+                | ComparisonScope::SchedulingDataWithoutExclusions => {
                     !entry.name.is_volatile()
                         && !entry.is_user_data()
-                        && entry.name != ICalendarProperty::Sequence
+                        && !matches!(
+                            entry.name,
+                            ICalendarProperty::Sequence | ICalendarProperty::Prodid
+                        )
+                        && (self.scope == ComparisonScope::SchedulingData
+                            || entry.name != ICalendarProperty::Exdate)
+                        && (entry.name != ICalendarProperty::Duration
+                            || !self.ical.ends_by_date(component))
                 }
             })
             .collect::<Vec<_>>();
+        if self.scope != ComparisonScope::SharedData {
+            self.ical.remove_location_names(component, &mut entries);
+        }
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         entries
     }
 
-    fn children(self, ical: &ICalendar, component: &ICalendarComponent) -> Vec<u32> {
+    fn children(&self, _: u32, component: &ICalendarComponent) -> Vec<u32> {
+        let is_complete = matches!(
+            self.scope,
+            ComparisonScope::AllData | ComparisonScope::SharedData
+        );
         component
             .component_ids
             .iter()
             .copied()
             .filter(|id| {
-                self == ComparisonScope::SharedData
-                    || ical
-                        .component_by_id(*id)
-                        .is_some_and(|c| c.component_type != ICalendarComponentType::VAlarm)
+                self.ical.component_by_id(*id).map_or(is_complete, |child| {
+                    !child.is_iana_timezone()
+                        && (is_complete || child.component_type != ICalendarComponentType::VAlarm)
+                })
             })
             .collect()
     }
@@ -128,6 +213,63 @@ impl ChildComponentKey for ICalendar {
     }
 }
 
+pub trait LocationNames {
+    fn derives_location_names(
+        &self,
+        component: &ICalendarComponent,
+        entry: &ICalendarEntry,
+    ) -> bool;
+
+    fn remove_location_names(
+        &self,
+        component: &ICalendarComponent,
+        entries: &mut Vec<&ICalendarEntry>,
+    );
+}
+
+impl LocationNames for ICalendar {
+    fn derives_location_names(
+        &self,
+        component: &ICalendarComponent,
+        entry: &ICalendarEntry,
+    ) -> bool {
+        if entry.name != ICalendarProperty::Location
+            || !entry.is_derived()
+            || entry.jsid().is_some()
+        {
+            return false;
+        }
+        let names = entry.values.first();
+        let mut locations = component
+            .component_ids
+            .iter()
+            .filter_map(|id| self.component_by_id(*id))
+            .filter(|child| child.component_type == ICalendarComponentType::VLocation)
+            .map(|location| {
+                location
+                    .property(&ICalendarProperty::Name)
+                    .and_then(|name| name.values.first())
+            })
+            .peekable();
+        locations.peek().is_some() && locations.all(|name| name != names)
+    }
+
+    fn remove_location_names(
+        &self,
+        component: &ICalendarComponent,
+        entries: &mut Vec<&ICalendarEntry>,
+    ) {
+        if component
+            .component_ids
+            .iter()
+            .filter_map(|id| self.component_by_id(*id))
+            .any(|child| child.component_type == ICalendarComponentType::VLocation)
+        {
+            entries.retain(|entry| !self.derives_location_names(component, entry));
+        }
+    }
+}
+
 pub trait RecurrenceComponents {
     fn base_component_id(&self) -> Option<u32>;
 }
@@ -143,26 +285,30 @@ impl RecurrenceComponents for ICalendar {
     }
 }
 
-pub struct RedundantOverrides<'x> {
-    ical: &'x ICalendar,
+pub struct RedundantOverrides<'x, C> {
+    calendar: &'x C,
+    base_id: u32,
     base: &'x ICalendarComponent,
     base_start: &'x ICalendarEntry,
     base_entries: Vec<&'x ICalendarEntry>,
 }
 
-impl<'x> RedundantOverrides<'x> {
-    pub fn new(ical: &'x ICalendar) -> Option<Self> {
-        let base = ical.component_by_id(ical.base_component_id()?)?;
+impl<'x, C: ComparedCalendar> RedundantOverrides<'x, C> {
+    pub fn new(calendar: &'x C) -> Option<Self> {
+        let ical = calendar.ical();
+        let base_id = ical.base_component_id()?;
+        let base = ical.component_by_id(base_id)?;
         Some(RedundantOverrides {
-            ical,
+            calendar,
+            base_id,
             base,
             base_start: base.property(&ICalendarProperty::Dtstart)?,
-            base_entries: base.occurrence_entries(),
+            base_entries: calendar.entries(base_id, base).into_occurrence_entries(),
         })
     }
 
     pub fn is_redundant(&self, override_id: u32) -> bool {
-        let Some(component) = self.ical.component_by_id(override_id) else {
+        let Some(component) = self.calendar.ical().component_by_id(override_id) else {
             return false;
         };
         let (Some(recurrence_id), Some(start)) = (
@@ -188,10 +334,18 @@ impl<'x> RedundantOverrides<'x> {
                         _ => false,
                     },
                 )
-            && component
-                .occurrence_entries()
-                .same_entries(&self.base_entries)
-            && ComparisonScope::SharedData.children_eq(self.ical, component, self.ical, self.base)
+            && self.calendar.entries_eq(
+                &self
+                    .calendar
+                    .entries(override_id, component)
+                    .into_occurrence_entries(),
+                &self.base_entries,
+            )
+            && self.calendar.children_eq(
+                self.calendar.children(override_id, component),
+                self.calendar,
+                self.calendar.children(self.base_id, self.base),
+            )
     }
 }
 
@@ -292,31 +446,25 @@ impl EntryList for [&ICalendarEntry] {
 }
 
 trait OccurrenceEntries {
-    fn occurrence_entries(&self) -> Vec<&ICalendarEntry>;
+    fn into_occurrence_entries(self) -> Self;
 }
 
-impl OccurrenceEntries for ICalendarComponent {
-    fn occurrence_entries(&self) -> Vec<&ICalendarEntry> {
-        let mut entries = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                !entry.name.is_volatile()
-                    && !matches!(
-                        entry.name,
-                        ICalendarProperty::RecurrenceId
-                            | ICalendarProperty::Rrule
-                            | ICalendarProperty::Rdate
-                            | ICalendarProperty::Exrule
-                            | ICalendarProperty::Exdate
-                            | ICalendarProperty::Dtstart
-                            | ICalendarProperty::Dtend
-                            | ICalendarProperty::Due
-                    )
-            })
-            .collect::<Vec<_>>();
-        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        entries
+impl OccurrenceEntries for Vec<&ICalendarEntry> {
+    fn into_occurrence_entries(mut self) -> Self {
+        self.retain(|entry| {
+            !matches!(
+                entry.name,
+                ICalendarProperty::RecurrenceId
+                    | ICalendarProperty::Rrule
+                    | ICalendarProperty::Rdate
+                    | ICalendarProperty::Exrule
+                    | ICalendarProperty::Exdate
+                    | ICalendarProperty::Dtstart
+                    | ICalendarProperty::Dtend
+                    | ICalendarProperty::Due
+            )
+        });
+        self
     }
 }
 
@@ -394,6 +542,8 @@ impl ValueClass for ICalendarValue {
 pub trait PropertyClass {
     fn is_volatile(&self) -> bool;
 
+    fn is_bookkeeping(&self) -> bool;
+
     fn is_calendar_address(&self) -> bool;
 }
 
@@ -403,6 +553,52 @@ impl PropertyClass for ICalendarProperty {
             self,
             ICalendarProperty::Dtstamp | ICalendarProperty::LastModified
         )
+    }
+
+    fn is_bookkeeping(&self) -> bool {
+        match self {
+            ICalendarProperty::Dtstamp
+            | ICalendarProperty::LastModified
+            | ICalendarProperty::Created
+            | ICalendarProperty::Sequence
+            | ICalendarProperty::Prodid
+            | ICalendarProperty::Version
+            | ICalendarProperty::Calscale
+            | ICalendarProperty::Method => true,
+            ICalendarProperty::Other(name) => {
+                hashify::set_ignore_case!(
+                    name.as_bytes(),
+                    "X-MOZ-GENERATION",
+                    "X-MOZ-LASTACK",
+                    "X-MOZ-SEND-INVITATIONS",
+                    "X-MOZ-SEND-INVITATIONS-UNDISCLOSED",
+                    "X-MOZ-INVITED-ATTENDEE",
+                    "X-MOZ-RECEIVED-SEQUENCE",
+                    "X-MOZ-RECEIVED-DTSTAMP",
+                    "X-MOZ-RECEIVED-ENCRYPTED",
+                    "X-MOZ-FAKED-MASTER",
+                    "X-MICROSOFT-DISALLOW-COUNTER",
+                    "X-MICROSOFT-CDO-REPLYTIME",
+                    "X-MICROSOFT-CDO-OWNER-CRITICAL-CHANGE",
+                    "X-MICROSOFT-CDO-ATTENDEE-CRITICAL-CHANGE",
+                    "X-MICROSOFT-CDO-APPT-SEQUENCE",
+                    "X-MICROSOFT-CDO-OWNERAPPTID",
+                    "X-MICROSOFT-CDO-INSTTYPE",
+                    "X-MS-OLK-APPTSEQTIME",
+                    "X-MS-OLK-APPTLASTSEQUENCE",
+                    "X-KDE-ICAL-IMPLEMENTATION-VERSION",
+                    "X-KDE-LIBKCAL-ID",
+                    "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR",
+                    "X-APPLE-NEEDS-REPLY",
+                    "X-APPLE-CREATOR-IDENTITY",
+                    "X-APPLE-CREATOR-TEAM-IDENTITY",
+                    "X-SOGO-SEND-APPOINTMENT-NOTIFICATIONS"
+                ) || name
+                    .get(..SNOOZE_TIME.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SNOOZE_TIME))
+            }
+            _ => false,
+        }
     }
 
     fn is_calendar_address(&self) -> bool {

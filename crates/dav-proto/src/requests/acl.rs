@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    parser::{DavParser, Token, tokenizer::Tokenizer},
+    parser::{DavParser, Token, requested::RequestedProperties, tokenizer::Tokenizer},
     schema::{
         Element, NamedElement, Namespace,
         property::{DavValue, Privilege},
@@ -275,7 +275,7 @@ impl Privilege {
 
 impl DavParser for AclPrincipalPropSet {
     fn parse(stream: &mut Tokenizer<'_>) -> crate::parser::Result<Self> {
-        let mut acps = AclPrincipalPropSet { properties: vec![] };
+        let mut properties = RequestedProperties::default();
 
         loop {
             match stream.token()? {
@@ -287,7 +287,7 @@ impl DavParser for AclPrincipalPropSet {
                         },
                     ..
                 } => {
-                    acps.properties = stream.collect_properties(acps.properties)?;
+                    properties.extend(stream)?;
                 }
                 Token::ElementEnd => {
                     break;
@@ -301,7 +301,9 @@ impl DavParser for AclPrincipalPropSet {
             }
         }
 
-        Ok(acps)
+        Ok(AclPrincipalPropSet {
+            properties: properties.finish()?,
+        })
     }
 }
 
@@ -311,6 +313,7 @@ impl DavParser for PrincipalMatch {
             principal_properties: PrincipalMatchProperties::Self_,
             properties: vec![],
         };
+        let mut properties = RequestedProperties::default();
 
         loop {
             match stream.token()? {
@@ -345,7 +348,7 @@ impl DavParser for PrincipalMatch {
                         },
                     ..
                 } => {
-                    pm.properties = stream.collect_properties(pm.properties)?;
+                    properties.extend(stream)?;
                 }
                 Token::ElementEnd => {
                     break;
@@ -359,6 +362,7 @@ impl DavParser for PrincipalMatch {
             }
         }
 
+        pm.properties = properties.finish()?;
         Ok(pm)
     }
 }
@@ -371,6 +375,7 @@ impl DavParser for PrincipalPropertySearch {
             apply_to_principal_collection_set: false,
             test: FilterTest::AllOf,
         };
+        let mut properties = RequestedProperties::default();
 
         loop {
             match stream.token()? {
@@ -394,7 +399,7 @@ impl DavParser for PrincipalPropertySearch {
                         },
                     ..
                 } => {
-                    pps.properties = stream.collect_properties(pps.properties)?;
+                    properties.extend(stream)?;
                 }
                 Token::ElementStart {
                     name:
@@ -419,6 +424,7 @@ impl DavParser for PrincipalPropertySearch {
             }
         }
 
+        pps.properties = properties.finish()?;
         Ok(pps)
     }
 }

@@ -9,7 +9,11 @@ use crate::{
     outbound::error::{AssertReply, ClientError, ClientResult},
     queue::{Error, ErrorDetails, HostResponse, MessageWrapper, Status},
 };
-use common::Server;
+use common::{
+    Server,
+    network::{CLOSE_TIMEOUT, ready_or_timeout},
+};
+use compact_str::format_compact;
 use directory::Credentials;
 use encodify::base64::STANDARD;
 use memchr::memchr_iter;
@@ -17,10 +21,7 @@ use rustls::ClientConnection;
 use rustls_pki_types::ServerName;
 use smtp_proto::{
     AUTH_LOGIN, AUTH_OAUTHBEARER, AUTH_PLAIN, AUTH_XOAUTH2, EXT_START_TLS, EhloResponse, Response,
-    response::{
-        generate::BitToString,
-        parser::{MAX_RESPONSE_LENGTH, ResponseReceiver},
-    },
+    response::{generate::BitToString, parser::ResponseReceiver},
 };
 use std::{
     borrow::Cow,
@@ -38,6 +39,12 @@ use types::blob_hash::BlobHash;
 const READ_BUFFER_SIZE: usize = 8192;
 const WRITE_BUFFER_SIZE: usize = 65536;
 const WRITE_PREFIX_SIZE: usize = 16384;
+const END_OF_DATA: &[u8] = b".\r\n";
+const LINE_END_OF_DATA: &[u8] = b"\r\n.\r\n";
+const CRLF: &str = "\r\n";
+const MAX_COMMAND_LENGTH: usize = 512;
+const REDACTED: &str = "[redacted]";
+const ECHO_PREFIX_LENGTH: usize = 16;
 
 pub struct SmtpClient<T: AsyncRead + AsyncWrite> {
     pub stream: T,
@@ -95,33 +102,54 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
         mechanism: u64,
         credentials: &Credentials,
     ) -> ClientResult<()> {
+        let mut command = format!("AUTH {}", mechanism.to_mechanism());
+        let mut response = String::new();
+        let mut is_pending = false;
         let mut reply = if (mechanism & (AUTH_PLAIN | AUTH_XOAUTH2 | AUTH_OAUTHBEARER)) != 0 {
-            let mut command = format!("AUTH {} ", mechanism.to_mechanism());
-            encode_credentials(credentials, mechanism, "", &mut command)?;
-            command.push_str("\r\n");
-            self.cmd(command.as_bytes()).await?
+            encode_credentials(credentials, mechanism, "", &mut response)?;
+            let visible_len = command.len() + 1;
+            if visible_len + response.len() + CRLF.len() <= MAX_COMMAND_LENGTH {
+                command.push(' ');
+                command.push_str(&response);
+                command.push_str(CRLF);
+                self.cmd_redacted(&command, visible_len).await?
+            } else {
+                is_pending = true;
+                command.push_str(CRLF);
+                self.cmd(&command).await?
+            }
         } else {
-            self.cmd(format!("AUTH {}\r\n", mechanism.to_mechanism()).as_bytes())
-                .await?
+            command.push_str(CRLF);
+            self.cmd(&command).await?
         };
 
         for _ in 0..3 {
             match reply.code() {
                 334 => {
-                    let mut command = String::new();
-                    encode_credentials(credentials, mechanism, reply.message(), &mut command)?;
-                    command.push_str("\r\n");
-                    reply = self.cmd(command.as_bytes()).await?;
+                    command.clear();
+                    if std::mem::take(&mut is_pending) {
+                        command.push_str(&response);
+                    } else if mechanism == AUTH_LOGIN {
+                        response.clear();
+                        encode_credentials(credentials, mechanism, reply.message(), &mut response)?;
+                        command.push_str(&response);
+                    } else {
+                        encode_credentials(credentials, mechanism, reply.message(), &mut command)?;
+                    }
+                    command.push_str(CRLF);
+                    reply = self.cmd_redacted(&command, 0).await?;
                 }
                 235 => {
                     return Ok(());
                 }
-                _ => {
-                    return Err(ClientError::UnexpectedReply(Box::new(reply)));
-                }
+                _ => break,
             }
         }
 
+        let echo = response.get(..ECHO_PREFIX_LENGTH).unwrap_or(&response);
+        if !echo.is_empty() && reply.message.contains(echo) {
+            reply.message = REDACTED.into();
+        }
         Err(ClientError::UnexpectedReply(Box::new(reply)))
     }
 
@@ -312,16 +340,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
             }
         })
         .await;
+        ready_or_timeout(CLOSE_TIMEOUT, self.stream.shutdown()).await;
     }
 
     pub async fn read_ehlo(&mut self) -> ClientResult<EhloResponse<String>> {
         self.discard_buffered();
-        let buf = &mut self.buf;
-        let mut buf_concat = Vec::with_capacity(0);
+        let mut len = 0;
 
         loop {
-            let br = self.stream.read(buf).await?;
-
+            let unread = self.buf.get_mut(len..).unwrap_or_default();
+            if unread.is_empty() {
+                return Err(ClientError::UnparseableReply);
+            }
+            let br = self.stream.read(unread).await?;
             if br == 0 {
                 return Err(ClientError::UnparseableReply);
             }
@@ -329,44 +360,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
             trc::event!(
                 Delivery(DeliveryEvent::RawInput),
                 SpanId = self.session_id,
-                Contents = trc::Value::from_maybe_string(&buf[..br]),
+                Contents = trc::Value::from_maybe_string(unread.get(..br).unwrap_or_default()),
                 Size = br,
             );
 
-            let mut iter = if buf_concat.is_empty() {
-                buf[..br].iter()
-            } else if br + buf_concat.len() < MAX_RESPONSE_LENGTH {
-                buf_concat.extend_from_slice(&buf[..br]);
-                buf_concat.iter()
-            } else {
-                return Err(ClientError::UnparseableReply);
-            };
+            len += br;
+            let mut iter = self.buf.get(..len).unwrap_or_default().iter();
 
             match EhloResponse::parse(&mut iter) {
                 Ok(reply) => return Ok(reply),
-                Err(err) => match err {
-                    smtp_proto::Error::NeedsMoreData { .. } => {
-                        if buf_concat.is_empty() {
-                            buf_concat = buf[..br].to_vec();
+                Err(smtp_proto::Error::NeedsMoreData { .. }) => (),
+                Err(smtp_proto::Error::InvalidResponse { code }) => {
+                    match ResponseReceiver::from_code(code).parse(&mut iter) {
+                        Ok(response) => {
+                            return Err(ClientError::UnexpectedReply(Box::new(response)));
                         }
+                        Err(smtp_proto::Error::NeedsMoreData { .. }) => (),
+                        Err(_) => return Err(ClientError::UnparseableReply),
                     }
-                    smtp_proto::Error::InvalidResponse { code } => {
-                        match ResponseReceiver::from_code(code).parse(&mut iter) {
-                            Ok(response) => {
-                                return Err(ClientError::UnexpectedReply(Box::new(response)));
-                            }
-                            Err(smtp_proto::Error::NeedsMoreData { .. }) => {
-                                if buf_concat.is_empty() {
-                                    buf_concat = buf[..br].to_vec();
-                                }
-                            }
-                            Err(_) => return Err(ClientError::UnparseableReply),
-                        }
-                    }
-                    _ => {
-                        return Err(ClientError::UnparseableReply);
-                    }
-                },
+                }
+                Err(_) => return Err(ClientError::UnparseableReply),
             }
         }
     }
@@ -427,17 +440,40 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
 
     /// Sends a command to the SMTP server and waits for a reply.
     pub async fn cmd(&mut self, cmd: impl AsRef<[u8]>) -> ClientResult<Response<String>> {
+        let cmd = cmd.as_ref();
+
+        trc::event!(
+            Delivery(DeliveryEvent::RawOutput),
+            SpanId = self.session_id,
+            Contents = trc::Value::from_maybe_string(cmd),
+            Size = cmd.len()
+        );
+
+        self.exchange(cmd).await
+    }
+
+    async fn cmd_redacted(
+        &mut self,
+        cmd: &str,
+        visible_len: usize,
+    ) -> ClientResult<Response<String>> {
+        let contents = format_compact!(
+            "{}{REDACTED}{CRLF}",
+            cmd.get(..visible_len).unwrap_or_default()
+        );
+        trc::event!(
+            Delivery(DeliveryEvent::RawOutput),
+            SpanId = self.session_id,
+            Size = contents.len(),
+            Contents = contents
+        );
+
+        self.exchange(cmd.as_bytes()).await
+    }
+
+    async fn exchange(&mut self, cmd: &[u8]) -> ClientResult<Response<String>> {
         self.discard_buffered();
         tokio::time::timeout(self.timeout, async {
-            let cmd = cmd.as_ref();
-
-            trc::event!(
-                Delivery(DeliveryEvent::RawOutput),
-                SpanId = self.session_id,
-                Contents = trc::Value::from_maybe_string(cmd),
-                Size = cmd.len()
-            );
-
             self.stream.write_all(cmd).await?;
             self.stream.flush().await?;
             self.read_buffered().await
@@ -458,20 +494,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
         // CR and LF MUST only occur together as CRLF; they MUST NOT appear
         // independently in the body.
         // For this reason, we apply the transparency procedure when there is
-        // a CR or LF followed by a dot.
+        // a CR or LF followed by a dot, or a dot that starts the message.
+
+        let end_of_data = if message.is_empty() || message.ends_with(b"\r\n") {
+            END_OF_DATA
+        } else {
+            LINE_END_OF_DATA
+        };
 
         trc::event!(
             Delivery(DeliveryEvent::RawOutput),
             SpanId = self.session_id,
             Contents = "[message]",
-            Size = message.len() + 5
+            Size = message.len() + end_of_data.len()
         );
 
         let mut last_pos = 0;
         for pos in memchr_iter(b'.', message) {
             if matches!(
                 message.get(..pos).and_then(<[u8]>::last),
-                Some(b'\n' | b'\r')
+                None | Some(b'\n' | b'\r')
             ) && let Some(bytes) = message.get(last_pos..pos)
             {
                 self.write_buffered(bytes).await?;
@@ -482,7 +524,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> SmtpClient<T> {
         if let Some(bytes) = message.get(last_pos..) {
             self.write_buffered(bytes).await?;
         }
-        self.write_buffered(b"\r\n.\r\n").await?;
+        self.write_buffered(end_of_data).await?;
         self.flush_buffered().await
     }
 }
@@ -835,3 +877,8 @@ impl MessageWrapper {
         }
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../stalwart-tests/unit/smtp/src/outbound/client/tests.rs"]
+mod tests;

@@ -39,7 +39,7 @@ const ALIAS_WEIGHT: u64 = 24;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     All,
-    Folders(SmallVec<[FolderNode; 4]>),
+    Folders(SmallVec<FolderNode, 4>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,7 @@ struct Entered {
 }
 
 impl Scope {
-    pub fn folders(mut nodes: SmallVec<[FolderNode; 4]>) -> Self {
+    pub fn folders(mut nodes: SmallVec<FolderNode, 4>) -> Self {
         nodes.sort_unstable_by_key(|node| node_key(*node));
         nodes.dedup();
         Scope::Folders(nodes)

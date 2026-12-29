@@ -4,203 +4,156 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::mail_rule::{
-    Outcome, ServerSetProperties, patch_object, rule_error, save_changes, validate_object,
-};
-use crate::{
-    api::query::QueryResponseBuilder,
-    registry::{
-        mapping::{RegistryGetResponse, RegistryQueryResponse, RegistrySetResponse},
-        query::RegistryQueryFilters,
+use crate::registry::{
+    error::IntoSetError,
+    mapping::{
+        RegistryGetResponse, RegistryQueryResponse, RegistrySetResponse,
+        managed_script::{ScriptChanges, ServerSetProperties},
     },
+    patch::{CheckObject, PatchObject, PatchOptions},
+    query::RegistryQueryFilters,
 };
-use compact_str::format_compact;
 use email::sieve::rules::{RuleError, SenderListKind, managed::ManagedSieveScript};
-use jmap_proto::{error::set::SetError, types::state::State};
-use jmap_tools::JsonPointer;
+use jmap_proto::{error::set::SetError, method::query::QueryResponse};
 use registry::{
-    jmap::{IntoValue, JmapValue, RegistryJsonPatch},
+    jmap::{IntoValue, JmapValue},
     schema::{
         prelude::Property,
         structs::{BlockedSender, SafeSender},
     },
-    types::ObjectImpl,
 };
 use store::registry::RegistryFilterOp;
 use types::id::Id;
 
-pub(crate) async fn sender_list_get(
-    mut get: RegistryGetResponse<'_>,
-    kind: SenderListKind,
-) -> trc::Result<RegistryGetResponse<'_>> {
-    let script = get.server.managed_script_read(get.account_id).await?;
-    let mut ids = get.ids.take();
-    if let Some(ids) = &mut ids {
-        ids.sort_unstable();
-        ids.dedup();
-    }
-
-    for entry in script.into_senders(kind) {
-        let id = Id::from(entry.id);
-        if let Some(ids) = &mut ids {
-            let Ok(idx) = ids.binary_search(&id) else {
-                continue;
-            };
-            ids.remove(idx);
-        }
-        let address = entry.entry;
-        get.insert(
-            id,
-            match kind {
-                SenderListKind::Blocked => BlockedSender { address }.into_value(),
-                SenderListKind::Safe => SafeSender { address }.into_value(),
-            },
-        );
-    }
-
-    for id in ids.into_iter().flatten() {
-        get.not_found(id);
-    }
-
-    Ok(get)
+trait ParseSender {
+    fn parse_address(self, value: JmapValue<'_>) -> Result<String, SetError<Property>>;
 }
 
-pub(crate) async fn sender_list_set(
-    mut set: RegistrySetResponse<'_>,
-    kind: SenderListKind,
-) -> trc::Result<RegistrySetResponse<'_>> {
-    set.fail_all_update("Entries cannot be changed, remove the entry and add a new one.");
-    let create = std::mem::take(&mut set.create);
-    let destroy = std::mem::take(&mut set.destroy);
+trait ParseEntry: Sized {
+    fn parse_entry(value: JmapValue<'_>) -> Result<Self, SetError<Property>>;
+}
 
-    let mut state = set.server.managed_script_load(set.account_id).await?;
-    let list = state.script.senders_mut(kind);
-    let mut outcomes = Vec::with_capacity(create.len() + destroy.len());
-    let mut changed = false;
-
-    for id in destroy {
-        outcomes.push(match list.remove(id.id()) {
-            Some(_) => {
-                changed = true;
-                Outcome::Destroyed(id)
+impl RegistryGetResponse<'_> {
+    pub(crate) async fn sender_list(mut self, kind: SenderListKind) -> trc::Result<Self> {
+        let script = self.server.managed_script_read(self.account_id).await?;
+        let mut ids = self.take_ids();
+        for entry in script.into_senders(kind) {
+            let id = Id::from(entry.id);
+            if ids.take(id) {
+                let address = entry.entry;
+                self.insert(
+                    id,
+                    match kind {
+                        SenderListKind::Blocked => BlockedSender { address }.into_value(),
+                        SenderListKind::Safe => SafeSender { address }.into_value(),
+                    },
+                );
             }
-            None => Outcome::NotDestroyed(id, SetError::not_found()),
-        });
+        }
+        self.not_found_ids(ids);
+        Ok(self)
     }
+}
 
-    for (client_id, value) in create {
-        outcomes.push(
-            match parse_address(kind, value)
-                .and_then(|address| list.insert(&address).map_err(entry_error))
+impl RegistrySetResponse<'_> {
+    pub(crate) async fn sender_list(mut self, kind: SenderListKind) -> trc::Result<Self> {
+        self.fail_all_update("Entries cannot be changed, remove the entry and add a new one.");
+
+        let mut state = self.server.managed_script_load(self.account_id).await?;
+        let list = state.script.senders_mut(kind);
+        let mut changes = ScriptChanges::with_capacity(self.create.len() + self.destroy.len());
+        for id in self.destroy.drain(..) {
+            changes.destroyed(id, list.remove(id.id()).is_some());
+        }
+        for (client_id, value) in self.create.drain() {
+            let result = kind.parse_address(value).and_then(|address| {
+                list.insert(&address)
+                    .map(|id| (id, ServerSetProperties::new()))
+                    .map_err(|err| match err {
+                        RuleError::EntryExists(id) => SetError::already_exists()
+                            .with_existing_id(Id::from(id))
+                            .with_description(err.to_string()),
+                        RuleError::TooManyEntries => {
+                            SetError::over_quota().with_description(err.to_string())
+                        }
+                        err => err.into_set_error().with_property(Property::Address),
+                    })
+            });
+            changes.created(client_id, result);
+        }
+        self.save_script(state, changes).await
+    }
+}
+
+impl RegistryQueryResponse<'_> {
+    pub(crate) async fn sender_list(mut self, kind: SenderListKind) -> trc::Result<QueryResponse> {
+        let mut needle = None;
+        self.request.extract_filters(|property, op, value| {
+            if property == Property::Address
+                && op == RegistryFilterOp::Equal
+                && needle.is_none()
+                && let Some(value) = value.as_str()
             {
-                Ok(id) => {
-                    changed = true;
-                    Outcome::Created(client_id, Id::from(id), ServerSetProperties::new())
-                }
-                Err(err) => Outcome::NotCreated(client_id, err),
-            },
-        );
-    }
+                needle = Some(value.trim().to_lowercase());
+                true
+            } else {
+                false
+            }
+        })?;
+        let has_sort = self
+            .request
+            .sort
+            .as_ref()
+            .is_some_and(|sort| !sort.is_empty());
+        let params = self
+            .request
+            .extract_parameters(self.server.core.jmap.query_max_results, None)?;
+        let (sort_by_id, is_ascending) = match params.sort_by {
+            Property::Id if has_sort => (true, params.sort_ascending),
+            Property::Id => (false, true),
+            Property::Address => (false, params.sort_ascending),
+            _ => return Err(params.unsupported_sort()),
+        };
 
-    save_changes(set, state, outcomes, changed).await
+        let script = self
+            .server
+            .managed_script_read(self.request.account_id.document_id())
+            .await?;
+        let mut matches = script
+            .senders(kind)
+            .iter()
+            .filter(|entry| {
+                needle
+                    .as_deref()
+                    .is_none_or(|needle| entry.entry.contains(needle))
+            })
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>();
+        if sort_by_id {
+            matches.sort_unstable();
+        }
+        if !is_ascending {
+            matches.reverse();
+        }
+
+        self.respond(matches, None)
+    }
 }
 
-pub(crate) async fn sender_list_query(
-    mut query: RegistryQueryResponse<'_>,
-    kind: SenderListKind,
-) -> trc::Result<QueryResponseBuilder> {
-    let mut needle = None;
-    query.request.extract_filters(|property, op, value| {
-        if property == Property::Address
-            && op == RegistryFilterOp::Equal
-            && needle.is_none()
-            && let Some(value) = value.as_str()
-        {
-            needle = Some(value.trim().to_lowercase());
-            true
-        } else {
-            false
-        }
-    })?;
-    let has_sort = query
-        .request
-        .sort
-        .as_ref()
-        .is_some_and(|sort| !sort.is_empty());
-    let params = query
-        .request
-        .extract_parameters(query.server.core.jmap.query_max_results, None)?;
-    let (sort_by_id, is_ascending) = match params.sort_by {
-        Property::Id if has_sort => (true, params.sort_ascending),
-        Property::Id => (false, true),
-        Property::Address => (false, params.sort_ascending),
-        property => {
-            return Err(trc::JmapEvent::UnsupportedSort
-                .into_err()
-                .details(format_compact!(
-                    "Property {} is not supported for sorting",
-                    property
-                )));
-        }
-    };
-
-    let script = query
-        .server
-        .managed_script_read(query.request.account_id.document_id())
-        .await?;
-    let mut matches = script
-        .senders(kind)
-        .iter()
-        .filter(|entry| {
-            needle
-                .as_deref()
-                .is_none_or(|needle| entry.entry.contains(needle))
-        })
-        .map(|entry| entry.id)
-        .collect::<Vec<_>>();
-    if sort_by_id {
-        matches.sort_unstable();
-    }
-    if !is_ascending {
-        matches.reverse();
-    }
-
-    let mut response = QueryResponseBuilder::new(
-        matches.len(),
-        query.server.core.jmap.query_max_results,
-        State::Initial,
-        &query.request,
-    );
-    for id in matches {
-        if !response.add_id(Id::from(id)) {
-            break;
+impl ParseSender for SenderListKind {
+    fn parse_address(self, value: JmapValue<'_>) -> Result<String, SetError<Property>> {
+        match self {
+            SenderListKind::Blocked => BlockedSender::parse_entry(value).map(|entry| entry.address),
+            SenderListKind::Safe => SafeSender::parse_entry(value).map(|entry| entry.address),
         }
     }
-    Ok(response)
 }
 
-fn parse_address(kind: SenderListKind, value: JmapValue<'_>) -> Result<String, SetError<Property>> {
-    match kind {
-        SenderListKind::Blocked => parse_entry::<BlockedSender>(value).map(|entry| entry.address),
-        SenderListKind::Safe => parse_entry::<SafeSender>(value).map(|entry| entry.address),
-    }
-}
-
-fn parse_entry<T: RegistryJsonPatch + ObjectImpl>(
-    value: JmapValue<'_>,
-) -> Result<T, SetError<Property>> {
-    let mut entry = T::default();
-    patch_object(&mut entry, &JsonPointer::new(vec![]), value, true)?;
-    validate_object(&entry)?;
-    Ok(entry)
-}
-
-fn entry_error(err: RuleError) -> SetError<Property> {
-    match err {
-        RuleError::EntryExists(id) => SetError::already_exists()
-            .with_existing_id(Id::from(id))
-            .with_description(err.to_string()),
-        RuleError::TooManyEntries => SetError::over_quota().with_description(err.to_string()),
-        err => rule_error(err).with_property(Property::Address),
+impl<T: PatchObject + CheckObject + Default> ParseEntry for T {
+    fn parse_entry(value: JmapValue<'_>) -> Result<Self, SetError<Property>> {
+        let mut entry = T::default();
+        entry.set_from(value, PatchOptions::REFUSING_UNPATCHED)?;
+        entry.check()?;
+        Ok(entry)
     }
 }

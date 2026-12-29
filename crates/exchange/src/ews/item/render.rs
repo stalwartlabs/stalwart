@@ -25,7 +25,7 @@ use crate::{
         calendar::invitation::{MeetingMethod, meeting_part, within_limit},
         delegate::Principal,
         filter::PropValue,
-        folder::{folder_id, props::change_time},
+        folder::folder_id,
     },
     folders::FolderNode,
     mail::AccountCategories,
@@ -531,7 +531,9 @@ impl<'c> LoadedMail<'c> {
     pub fn value<'x>(&'x self, view: &'x MailView<'x>, prop: ItemProp) -> Option<PropValue<'x>> {
         Some(match prop {
             ItemProp::Size => PropValue::Int(i64::from(self.size)),
-            ItemProp::Received => PropValue::Time(timestamp(seconds(self.received_at))?),
+            ItemProp::Received | ItemProp::LastModified => {
+                PropValue::Time(timestamp(seconds(self.received_at))?)
+            }
             ItemProp::Sent => PropValue::Time(timestamp(self.sent_at)?),
             ItemProp::IsRead => PropValue::Bool(self.has_keyword(SEEN)),
             ItemProp::ImapUid => PropValue::Int(i64::from(self.uid?)),
@@ -548,7 +550,6 @@ impl<'c> LoadedMail<'c> {
                     None => return None,
                 })
             }
-            ItemProp::LastModified => return change_time(self.change_id),
             ItemProp::ContentClass => PropValue::Text(CONTENT_CLASS),
             ItemProp::ImapDeleted => {
                 if !self.has_keyword(DELETED) {
@@ -908,10 +909,7 @@ pub(crate) fn render<'x>(
         }
     }
     if fields.has(ItemFieldSet::LAST_MODIFIED) {
-        item.last_modified_time = change_time(mail.change_id).and_then(|value| match value {
-            PropValue::Time(time) => Some(DateTime::utc(UtcSeconds(time.as_second()))),
-            _ => None,
-        });
+        item.last_modified_time = mail.received();
     }
     if fields.has(ItemFieldSet::CONVERSATION_ID) {
         item.conversation_id = Some(ids.conversation_id(mail.thread_id));

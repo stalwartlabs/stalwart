@@ -95,10 +95,6 @@ impl<C, N> ObjectIndexBuilder<C, N> {
         self.changes.as_ref()
     }
 
-    pub fn changes_mut(&mut self) -> Option<&mut N> {
-        self.changes.as_mut()
-    }
-
     pub fn current(&self) -> Option<&C> {
         self.current.as_ref()
     }

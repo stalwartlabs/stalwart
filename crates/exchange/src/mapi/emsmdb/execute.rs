@@ -32,7 +32,7 @@ use common::{
     auth::AccountInfo,
     cache::exchange::{ExchangeAccountCache, ItemKey},
 };
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
 use exchange_proto::convert::model::PropBag as ContentBag;
 use exchange_proto::ids::{Eid, ReplId};
 use exchange_proto::mapi::{
@@ -47,7 +47,7 @@ use exchange_proto::mapi::{
     },
     rpc_ext::decode_single_buffer,
 };
-use groupware::calendar::attendee_view::AttendeeViewResolver;
+use groupware::calendar::event::view::{EventAudience, ViewRules};
 use smallvec::SmallVec;
 use std::sync::Arc;
 use types::type_state::DataType;
@@ -150,8 +150,8 @@ pub struct RopContext<'x, 'o> {
     pub writer: RopWriter<'o>,
     pub types: Bitmap<DataType>,
     pub session: u128,
-    handles: SmallVec<[u32; 16]>,
-    mailboxes: SmallVec<[MailboxView; 2]>,
+    handles: SmallVec<u32, 16>,
+    mailboxes: SmallVec<MailboxView, 2>,
     pub loaded: Option<LoadedContent>,
     pub envelopes: AHashMap<(u32, u64), ContentBag>,
     pub rows: Option<RowCache>,
@@ -160,8 +160,8 @@ pub struct RopContext<'x, 'o> {
     account_info: Option<AccountInfo>,
     zone: Option<(u32, Tz)>,
     pub(crate) representing: Representing,
-    pub completed_searches: SmallVec<[(u32, MapiId); 1]>,
-    pub(super) attendee_views: AttendeeViewResolver,
+    pub completed_searches: SmallVec<(u32, MapiId), 1>,
+    pub(super) event_audience: EventAudience<'x>,
 }
 
 #[derive(Clone)]
@@ -297,11 +297,11 @@ impl<'o> RopContext<'_, 'o> {
             return Ok(view.clone());
         }
         let server = self.request.server;
-        let exchange = server.get_cached_exchange(id).await?;
-        let messages = if self.types.contains(DataType::Email) {
-            Some(server.get_cached_messages(id).await?)
+        let (exchange, messages) = if self.types.contains(DataType::Email) {
+            let (exchange, messages) = server.get_cached_mail(id).await?;
+            (exchange, Some(messages))
         } else {
-            None
+            (server.get_cached_exchange(id).await?, None)
         };
         let view = MailboxView {
             id,
@@ -575,7 +575,11 @@ pub async fn run(
         zone: None,
         representing: Representing::default(),
         completed_searches: SmallVec::new(),
-        attendee_views: AttendeeViewResolver::default(),
+        event_audience: EventAudience::new(
+            request.server,
+            request.access_token,
+            ViewRules::EXCHANGE,
+        ),
     };
     let mut logons = ctx.state.logon_kinds();
     let mut rops = buffer.rops();

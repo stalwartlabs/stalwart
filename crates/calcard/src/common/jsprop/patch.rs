@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::common::jsprop::ordered::SCAN_LIMIT;
+use crate::common::jsprop::ordered::MEMBER_SCAN_LIMIT;
 use ahash::{AHashMap, RandomState};
 use jmap_tools::{Element, JsonPointerItem, Key, Property, Value};
 use smallvec::SmallVec;
@@ -19,7 +19,7 @@ pub(crate) struct PatchIndex {
 #[derive(Debug, Default)]
 struct KeyPositions {
     state: RandomState,
-    positions: AHashMap<u64, SmallVec<[usize; 1]>>,
+    positions: AHashMap<u64, SmallVec<usize, 1>>,
     indexed: usize,
 }
 
@@ -38,21 +38,25 @@ impl PatchIndex {
         }
     }
 
-    fn key_position<P: Property, V>(
+    pub(crate) fn key_position<P: Property, V>(
         &mut self,
         entries: &[(Key<'_, P>, V)],
         key: &Key<'_, P>,
     ) -> Option<usize> {
-        if self.keys.is_none() && entries.len() <= SCAN_LIMIT {
+        if self.keys.is_none() && entries.len() <= MEMBER_SCAN_LIMIT {
             return entries
                 .iter()
                 .enumerate()
                 .find(|(position, (item, _))| item == key && !self.removed.contains(position))
                 .map(|(position, _)| position);
         }
+        let removed_unindexed = match &self.keys {
+            Some(_) => &[][..],
+            None => &self.removed[..],
+        };
         let keys = self.keys.get_or_insert_default();
         for (position, (item, _)) in entries.iter().enumerate().skip(keys.indexed) {
-            if !self.removed.contains(&position) {
+            if !removed_unindexed.contains(&position) {
                 keys.positions
                     .entry(keys.state.hash_one(item))
                     .or_default()
@@ -69,6 +73,15 @@ impl PatchIndex {
 
     pub(crate) fn child(&mut self, position: usize) -> &mut PatchIndex {
         self.children.entry(position).or_default()
+    }
+
+    pub(crate) fn step(&mut self, position: usize, is_last: bool) -> Option<&mut PatchIndex> {
+        if is_last {
+            self.children.remove(&position);
+            None
+        } else {
+            Some(self.child(position))
+        }
     }
 
     pub(crate) fn replace<P: Property, E: Element<Property = P>>(
@@ -131,11 +144,17 @@ impl PatchIndex {
     }
 }
 
-pub(crate) fn pointer_key<P: Property>(item: &JsonPointerItem<P>) -> Option<Key<'static, P>> {
-    match item {
-        JsonPointerItem::Key(key) => Some(key.clone()),
-        JsonPointerItem::Number(number) => Some(Key::Owned(number.to_string())),
-        JsonPointerItem::Root | JsonPointerItem::Wildcard | JsonPointerItem::Invalid(_) => None,
+pub(crate) trait PointerItemExt<P: Property> {
+    fn member_key(&self) -> Option<Key<'static, P>>;
+}
+
+impl<P: Property> PointerItemExt<P> for JsonPointerItem<P> {
+    fn member_key(&self) -> Option<Key<'static, P>> {
+        match self {
+            JsonPointerItem::Key(key) => Some(key.clone()),
+            JsonPointerItem::Number(number) => Some(Key::Owned(number.to_string())),
+            JsonPointerItem::Root | JsonPointerItem::Wildcard | JsonPointerItem::Invalid(_) => None,
+        }
     }
 }
 

@@ -387,6 +387,7 @@ pub enum Error {
     InvalidSenderAddress,
     InvalidRecipientAddress,
     SyntaxError { syntax: &'static str },
+    InvalidChunk { chunk_size: Option<usize> },
     InvalidParameter { param: &'static str },
     UnsupportedParameter { param: String },
     ResponseTooLong,
@@ -453,6 +454,13 @@ impl Display for Error {
             Error::InvalidSenderAddress => write!(f, "Invalid sender address"),
             Error::InvalidRecipientAddress => write!(f, "Invalid recipient address"),
             Error::SyntaxError { syntax } => write!(f, "Syntax error: {}", syntax),
+            Error::InvalidChunk { chunk_size } => {
+                write!(f, "Invalid BDAT command")?;
+                if let Some(chunk_size) = chunk_size {
+                    write!(f, " for a chunk of {chunk_size} bytes")?;
+                }
+                Ok(())
+            }
             Error::InvalidParameter { param } => write!(f, "Invalid parameter: {}", param),
             Error::UnsupportedParameter { param } => {
                 write!(f, "Unsupported parameter: {}", param)

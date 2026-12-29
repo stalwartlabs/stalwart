@@ -5,7 +5,10 @@
  */
 
 use super::message::{body::TextForm, headers::HeaderRef};
-use super::{RuntimeError, Variable};
+use super::{
+    RuntimeError, Variable,
+    tests::{ScanMeter, lookup_bytes},
+};
 use crate::{
     Context, Envelope, Sieve,
     bytecode::{
@@ -21,7 +24,7 @@ use mail_parser::{
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
-pub(crate) type Values<'x> = SmallVec<[Variable<'x>; 4]>;
+pub(crate) type Values<'x> = SmallVec<Variable<'x>, 4>;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ValueRef<'x> {
@@ -311,7 +314,7 @@ impl<'x> Context<'x> {
             }
             _ => self
                 .current_part()
-                .and_then(|part| self.part_text(part, TextForm::Raw)),
+                .and_then(|part| self.kept_raw_text(part)),
         };
         text.map(Variable::borrowed)
     }
@@ -334,7 +337,7 @@ impl<'x> Context<'x> {
         &self,
         script: &'x Sieve<'x>,
         range: Range,
-    ) -> Result<SmallVec<[&'x str; 4]>, RuntimeError> {
+    ) -> Result<SmallVec<&'x str, 4>, RuntimeError> {
         let mut result = SmallVec::with_capacity(range.len as usize);
         let mut iter = script.recs(range)?;
         while let Some(rec) = iter.next() {
@@ -386,15 +389,19 @@ impl<'x> Context<'x> {
         let Some(part) = self.current_part() else {
             return Ok(None);
         };
+        let mut meter = self.scan_meter(1);
         if !header.names.is_empty() {
-            let mut names: SmallVec<[&HeaderName<'static>; 2]> = SmallVec::new();
+            let mut names: SmallVec<&HeaderName<'static>, 2> = SmallVec::new();
             for rec in script.recs(header.names)? {
                 names.push(script.header_name(rec.c)?);
+            }
+            if !meter.charge_lookups(lookup_bytes(names.iter().copied()), self.num_headers(part)) {
+                return self.settle_scan(meter).map(|()| None);
             }
             match (header.index_hdr.cmp(&0), names.as_slice()) {
                 (Ordering::Less, [name]) if header.index_hdr == -1 => {
                     if let Some(h) = self.last_header(part, name) {
-                        self.eval_header_part(header, h, &mut result);
+                        self.eval_header_part(header, h, &mut meter, &mut result);
                     }
                 }
                 (Ordering::Less, [name]) => {
@@ -404,7 +411,7 @@ impl<'x> Context<'x> {
                         .filter(|h| h.is_named(name))
                         .nth((header.index_hdr.unsigned_abs() - 1) as usize)
                     {
-                        self.eval_header_part(header, h, &mut result);
+                        self.eval_header_part(header, h, &mut meter, &mut result);
                     }
                 }
                 (Ordering::Greater, [name]) => {
@@ -412,12 +419,12 @@ impl<'x> Context<'x> {
                         .named_headers(part, name)
                         .nth((header.index_hdr - 1) as usize)
                     {
-                        self.eval_header_part(header, h, &mut result);
+                        self.eval_header_part(header, h, &mut meter, &mut result);
                     }
                 }
                 (Ordering::Equal, [name]) => {
                     for h in self.named_headers(part, name) {
-                        self.eval_header_part(header, h, &mut result);
+                        self.eval_header_part(header, h, &mut meter, &mut result);
                     }
                 }
                 (index, names) => {
@@ -430,13 +437,13 @@ impl<'x> Context<'x> {
                             .nth((header.index_hdr.unsigned_abs() - 1) as usize),
                         Ordering::Equal => {
                             for h in &matching {
-                                self.eval_header_part(header, *h, &mut result);
+                                self.eval_header_part(header, *h, &mut meter, &mut result);
                             }
                             None
                         }
                     };
                     if let Some(h) = selected {
-                        self.eval_header_part(header, *h, &mut result);
+                        self.eval_header_part(header, *h, &mut meter, &mut result);
                     }
                 }
             }
@@ -471,11 +478,13 @@ impl<'x> Context<'x> {
                         }
                     }
                     _ => {
-                        self.eval_header_part(header, h, &mut result);
+                        self.eval_header_part(header, h, &mut meter, &mut result);
                     }
                 }
             }
         }
+
+        self.settle_scan(meter)?;
 
         match result.len() {
             1 if header.index_hdr != 0 && header.index_part != 0 => Ok(result.pop()),
@@ -486,7 +495,14 @@ impl<'x> Context<'x> {
         }
     }
 
-    fn eval_header_part(&self, header: &HeaderVar<'x>, h: HeaderRef<'x>, result: &mut Values<'x>) {
+    fn eval_header_part(
+        &self,
+        header: &HeaderVar<'x>,
+        h: HeaderRef<'x>,
+        meter: &mut ScanMeter,
+        result: &mut Values<'x>,
+    ) {
+        meter.charge(h.len());
         let index_part = header.index_part;
         let var = match &header.part {
             HeaderPartRef::Text => match h.value() {

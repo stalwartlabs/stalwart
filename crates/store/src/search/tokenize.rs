@@ -6,22 +6,35 @@
 
 use crate::backend::MAX_TOKEN_LENGTH;
 use nlp::{
-    language::{Language, stemmer::Stemmer},
+    language::{Language, stemmer::WordStemmer},
     tokenizers::{space::SpaceTokenizer, word::WordTokenizer},
 };
 use std::borrow::Cow;
 use utils::cheeky_hash::CheekyHash;
 
-pub struct QueryToken<'x> {
+pub struct QueryToken<'x, 'y> {
     pub word: Cow<'x, str>,
-    pub stem: Option<Cow<'x, str>>,
+    stemmer: Option<&'y WordStemmer>,
 }
 
-pub fn tokenize<'x>(text: &'x str, language: Language, mut cb: impl FnMut(QueryToken<'x>) -> bool) {
+impl QueryToken<'_, '_> {
+    pub fn stem(&self) -> Option<String> {
+        self.stemmer?.stem(&self.word)
+    }
+}
+
+pub fn tokenize<'x>(
+    text: &'x str,
+    language: Language,
+    mut cb: impl FnMut(QueryToken<'x, '_>) -> bool,
+) {
     match language {
         Language::None => {
             for word in SpaceTokenizer::new(text, MAX_TOKEN_LENGTH) {
-                if !cb(QueryToken { word, stem: None }) {
+                if !cb(QueryToken {
+                    word,
+                    stemmer: None,
+                }) {
                     return;
                 }
             }
@@ -30,17 +43,18 @@ pub fn tokenize<'x>(text: &'x str, language: Language, mut cb: impl FnMut(QueryT
             for token in WordTokenizer::new(text, MAX_TOKEN_LENGTH) {
                 if !cb(QueryToken {
                     word: token.word,
-                    stem: None,
+                    stemmer: None,
                 }) {
                     return;
                 }
             }
         }
         _ => {
-            for token in Stemmer::new(text, language, MAX_TOKEN_LENGTH) {
+            let stemmer = WordStemmer::new(language);
+            for token in language.tokenize_text(text, MAX_TOKEN_LENGTH) {
                 if !cb(QueryToken {
                     word: token.word,
-                    stem: token.stemmed_word,
+                    stemmer: Some(&stemmer),
                 }) {
                     return;
                 }

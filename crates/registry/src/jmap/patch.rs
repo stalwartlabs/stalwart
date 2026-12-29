@@ -183,6 +183,10 @@ impl<'x> JsonPointerPatch<'x> {
         ))
     }
 
+    pub fn removed_property(self, reason: &'static str) -> PatchResult<'static> {
+        Err(PatchError::new(self.cloned(), reason))
+    }
+
     // SPDX-SnippetBegin
     // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
     // SPDX-License-Identifier: LicenseRef-SEL

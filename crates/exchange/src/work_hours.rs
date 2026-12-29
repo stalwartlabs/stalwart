@@ -19,8 +19,8 @@ use exchange_proto::{
     ews::{schema::DayOfWeek, types::recurrence::DaysOfWeek},
 };
 use groupware::calendar::working_hours::{
-    MINUTES_PER_DAY, WorkingHoursChange, WorkingHoursHandler, WorkingHoursUpdate, is_active,
-    resolve_tz,
+    MINUTES_PER_DAY, ResolveTz, WorkingHoursChange, WorkingHoursHandler, WorkingHoursState,
+    WorkingHoursUpdate,
 };
 use jiff::{Timestamp, tz::Offset};
 use registry::{
@@ -68,7 +68,7 @@ pub(crate) async fn save_work_hours(
 ) -> trc::Result<()> {
     for _ in 0..MAX_STATE_ATTEMPTS {
         let (current, account_tz) = stored_hours(server, account_id).await?;
-        if is_active(&current)
+        if current.is_active()
             && reduce(&current, account_tz, year).is_some_and(|hours| same_hours(&hours, saved))
         {
             return Ok(());
@@ -131,7 +131,7 @@ pub(crate) async fn target_work_hours(
         return Ok(None);
     }
     let (current, account_tz) = stored_hours(server, account_id).await?;
-    if !is_active(&current) {
+    if !current.is_active() {
         return Ok(None);
     }
     let Some(hours) = reduce(&current, account_tz, current_year()) else {
@@ -284,7 +284,8 @@ pub(crate) fn reduce(
 }
 
 fn zone_rule(time_zone: Option<TimeZone>, year: i16) -> TzRule {
-    resolve_tz(time_zone)
+    time_zone
+        .resolve_tz()
         .time_zone()
         .and_then(|zone| {
             TzDefinition::from_time_zone("", zone, year..=year)

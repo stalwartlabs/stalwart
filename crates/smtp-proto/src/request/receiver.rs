@@ -6,9 +6,9 @@
 
 use crate::{Error, Request};
 use memchr::{memchr, memchr2, memmem};
-use std::{borrow::Cow, slice::Iter};
+use std::{borrow::Cow, slice::Iter, sync::LazyLock};
 
-pub const MAX_LINE_LENGTH: usize = 4096;
+pub const MAX_LINE_LENGTH: usize = 12288;
 
 #[derive(Default)]
 pub struct RequestReceiver {
@@ -37,6 +37,9 @@ struct DataState {
     last_ch: u8,
     prev_last_ch: u8,
 }
+
+static STUFFED_NEWLINE: LazyLock<memmem::Finder<'static>> =
+    LazyLock::new(|| memmem::Finder::new(b"\n."));
 
 struct Discard;
 
@@ -83,8 +86,8 @@ impl DataState {
     fn new() -> Self {
         Self {
             crlf_dot: false,
-            last_ch: 0,
-            prev_last_ch: 0,
+            last_ch: b'\n',
+            prev_last_ch: b'\r',
         }
     }
 
@@ -97,6 +100,7 @@ impl DataState {
 
     fn ingest<S: DataSink>(&mut self, bytes: &mut Iter<'_, u8>, sink: &mut S) -> bool {
         let mut rest = bytes.as_slice();
+        let stuffed_newline = &*STUFFED_NEWLINE;
 
         loop {
             if self.last_ch == b'\n'
@@ -123,12 +127,12 @@ impl DataState {
                 }
 
                 sink.push_byte(ch);
-                self.crlf_dot = ch == b'\r';
+                self.crlf_dot = ch == b'\r' && self.last_ch == b'.';
                 self.prev_last_ch = self.last_ch;
                 self.last_ch = ch;
             }
 
-            let Some(pos) = find_stuffed_newline(rest) else {
+            let Some(pos) = stuffed_newline.find(rest) else {
                 sink.push_slice(rest);
                 self.advance(rest);
                 *bytes = [].iter();
@@ -141,11 +145,6 @@ impl DataState {
             rest = tail;
         }
     }
-}
-
-#[inline(always)]
-fn find_stuffed_newline(haystack: &[u8]) -> Option<usize> {
-    memmem::find(haystack, b"\n.")
 }
 
 #[derive(Default)]
@@ -189,7 +188,13 @@ impl RequestReceiver {
                         }
                     }
                 }
-                result => return result,
+                result => {
+                    if buf.len() - bytes.len() > MAX_LINE_LENGTH {
+                        *bytes = buf.split_at(MAX_LINE_LENGTH).1.iter();
+                        return Err(Error::ResponseTooLong);
+                    }
+                    return result;
+                }
             }
         } else {
             let rest = bytes.as_slice();
@@ -226,6 +231,10 @@ impl DataReceiver {
 
     pub fn ingest(&mut self, bytes: &mut Iter<'_, u8>, buf: &mut Vec<u8>) -> bool {
         self.state.ingest(bytes, buf)
+    }
+
+    pub fn has_pending_cr(&self) -> bool {
+        self.state.crlf_dot && self.state.last_ch == b'\r'
     }
 }
 

@@ -5,34 +5,36 @@
  */
 
 pub mod alarm;
-pub mod alerts;
 pub mod attendee_view;
 pub mod availability;
 pub mod booking;
 pub mod color;
 pub mod compare;
+pub mod container;
 pub mod dates;
+pub mod event;
 pub mod expand;
 pub mod hidden;
 pub mod identity;
 pub mod index;
 pub mod instance_filter;
-pub mod itip;
+pub(crate) mod jsprop;
+mod kept_dates;
 pub mod notification;
 pub mod overlap;
 pub mod participants;
 pub mod privacy;
+pub mod publish;
 pub mod rights;
-pub mod schedule;
 pub mod sequence;
-pub mod storage;
+pub mod unfiltered;
 pub mod user;
 pub mod working_hours;
-pub mod write;
 
-use crate::metadata::tracked_kinds;
+use crate::{SizeWriter, metadata::tracked_kinds};
 use calcard::icalendar::{
-    ArchivedICalendar, ICalendar, ICalendarComponent, ICalendarComponentType, ICalendarDuration,
+    ArchivedICalendar, ArchivedICalendarComponentType, ICalendar, ICalendarComponent,
+    ICalendarComponentType, ICalendarDuration,
 };
 use color::CssColor;
 use common::{DavName, NO_ID, storage::dav::PresenceBits};
@@ -54,21 +56,21 @@ pub struct Calendar {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupportedComponent {
-    VCalendar,     // [RFC5545, Section 3.4]
-    VEvent,        // [RFC5545, Section 3.6.1]
-    VTodo,         // [RFC5545, Section 3.6.2]
-    VJournal,      // [RFC5545, Section 3.6.3]
-    VFreebusy,     // [RFC5545, Section 3.6.4]
-    VTimezone,     // [RFC5545, Section 3.6.5]
-    VAlarm,        // [RFC5545, Section 3.6.6]
-    Standard,      // [RFC5545, Section 3.6.5]
-    Daylight,      // [RFC5545, Section 3.6.5]
-    VAvailability, // [RFC7953, Section 3.1]
-    Available,     // [RFC7953, Section 3.1]
-    Participant,   // [RFC9073, Section 7.1]
-    VLocation,     // [RFC9073, Section 7.2] [RFC Errata 7381]
-    VResource,     // [RFC9073, Section 7.3]
-    VStatus,       // draft-ietf-calext-ical-tasks-17
+    VCalendar,
+    VEvent,
+    VTodo,
+    VJournal,
+    VFreebusy,
+    VTimezone,
+    VAlarm,
+    Standard,
+    Daylight,
+    VAvailability,
+    Available,
+    Participant,
+    VLocation,
+    VResource,
+    VStatus,
     Other,
 }
 
@@ -199,8 +201,8 @@ pub struct CalendarEvent {
     rkyv::Archive, rkyv::Deserialize, rkyv::Serialize, Debug, Default, Clone, PartialEq, Eq,
 )]
 pub struct CalendarEventContent {
-    pub data: CalendarEventData,
-    pub preferences: Vec<EventPreferences>,
+    pub(crate) data: CalendarEventData,
+    pub(crate) preferences: Vec<EventPreferences>,
 }
 
 #[derive(
@@ -278,6 +280,14 @@ impl CalendarEventNotificationContent {
                 current,
             } => [Some(message), previous.as_ref(), current.as_ref()],
         }
+    }
+
+    pub(crate) fn stored_size(&self) -> u64 {
+        self.snapshots()
+            .into_iter()
+            .flatten()
+            .map(|ical| SizeWriter::ical(ical) as u64)
+            .sum()
     }
 }
 
@@ -563,18 +573,8 @@ impl CalendarEvent {
         self.flags = PresenceBits::CALENDAR_EVENT.apply(self.flags, kinds);
     }
 
-    pub fn calendar_ids(&self) -> impl Iterator<Item = u32> {
+    pub fn calendar_ids(&self) -> impl Iterator<Item = u32> + Clone {
         self.names.iter().map(DavName::parent_id)
-    }
-
-    pub fn all_calendar_ids(&self, prev_data: &ArchivedCalendarEvent) -> Vec<u32> {
-        let mut calendar_ids = self.calendar_ids().collect::<Vec<_>>();
-        for calendar_id in prev_data.calendar_ids() {
-            if !calendar_ids.contains(&calendar_id) {
-                calendar_ids.push(calendar_id);
-            }
-        }
-        calendar_ids
     }
 
     pub fn added_calendar_ids(
@@ -614,7 +614,7 @@ impl ArchivedCalendarEvent {
         PresenceBits::CALENDAR_EVENT.kinds(self.flags.to_native())
     }
 
-    pub fn calendar_ids(&self) -> impl Iterator<Item = u32> {
+    pub fn calendar_ids(&self) -> impl Iterator<Item = u32> + Clone {
         self.names.iter().map(|name| name.parent_id.to_native())
     }
 }
@@ -626,6 +626,22 @@ impl Default for ChangedBy {
 }
 
 impl SupportedComponent {
+    pub fn of_object(ical: &ArchivedICalendar) -> Self {
+        ical.components
+            .iter()
+            .find_map(|component| match component.component_type {
+                ArchivedICalendarComponentType::VEvent => Some(SupportedComponent::VEvent),
+                ArchivedICalendarComponentType::VTodo => Some(SupportedComponent::VTodo),
+                ArchivedICalendarComponentType::VJournal => Some(SupportedComponent::VJournal),
+                ArchivedICalendarComponentType::VFreebusy => Some(SupportedComponent::VFreebusy),
+                ArchivedICalendarComponentType::VAvailability => {
+                    Some(SupportedComponent::VAvailability)
+                }
+                _ => None,
+            })
+            .unwrap_or(SupportedComponent::Other)
+    }
+
     pub fn is_storable(&self) -> bool {
         !matches!(
             self,

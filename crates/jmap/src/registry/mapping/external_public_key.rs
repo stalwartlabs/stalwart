@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::registry::mapping::{ObjectResponse, ValidationResult};
+use crate::registry::{
+    mapping::ObjectResponse,
+    prepare::{PrepareContext, PrepareObject, PrepareResult},
+};
 use common::{
-    Server,
     gateway::{
         discovery::DiscoveryMethod,
         store::{ExternalPublicKeyData, KeySourceKind, RegistryKeyCapabilities, RegistryKeyKind},
@@ -19,25 +21,26 @@ use registry::{
     schema::{
         enums::{ExternalPublicKeyStatus, KeyTrust},
         prelude::Property,
-        structs::{ExternalPublicKey, KeySource, SmimeTrustAnchor},
+        structs::{
+            ExternalPublicKey, KeySource, SmimeTrustAnchor, Task, TaskExternalPublicKeyMaintenance,
+            TaskStatus,
+        },
     },
     types::{datetime::UTCDateTime, map::Map},
 };
-use std::future::Future;
 use store::write::now;
-use types::id::Id;
 
-pub(crate) trait ExternalPublicKeyManagement: Sync + Send {
-    fn validate_external_public_key(
-        &self,
-        key: &mut ExternalPublicKey,
-        current: Option<(Id, &ExternalPublicKey)>,
-    ) -> impl Future<Output = ValidationResult> + Send;
+trait KeyLifecycle {
+    fn prepare_new(&mut self, now: u64) -> Result<(), SetError<Property>>;
 
-    fn validate_trust_anchor(
-        &self,
-        anchor: &mut SmimeTrustAnchor,
-    ) -> impl Future<Output = ValidationResult> + Send;
+    fn prepare_update(
+        &mut self,
+        current: &ExternalPublicKey,
+        cx: &PrepareContext<'_>,
+        now: u64,
+    ) -> Result<(), SetError<Property>>;
+
+    fn check_at(&mut self, at: UTCDateTime);
 }
 
 trait KeyMaterialUpdate {
@@ -50,99 +53,118 @@ trait KeyMaterialUpdate {
     fn apply_status(&mut self, current: &ExternalPublicKey);
 }
 
-impl ExternalPublicKeyManagement for Server {
-    async fn validate_external_public_key(
-        &self,
-        key: &mut ExternalPublicKey,
-        current: Option<(Id, &ExternalPublicKey)>,
-    ) -> ValidationResult {
-        let time = now();
-        let date = UTCDateTime::from_timestamp(time as i64);
-        let gateway = self.core.email.gateway.as_deref();
-        match current {
-            Some((_, current)) => {
-                if key.source != current.source {
-                    return Ok(Err(SetError::invalid_properties()
-                        .with_property(Property::Source)
-                        .with_description(
-                            "The source of an external public key cannot be changed.",
-                        )));
-                }
-                let readdressed = key.email_address != current.email_address;
-                if readdressed && key.source.harvested_kind().is_some() {
-                    return Ok(Err(SetError::invalid_properties()
-                        .with_property(Property::EmailAddress)
-                        .with_description(
-                            "The address of a harvested key cannot be changed.",
-                        )));
-                }
-                let moved = readdressed && key.source.is_automatic();
-                key.copy_server_data(current);
-                if !matches!(key.source, KeySource::Manual) || key.key == current.key {
-                    key.copy_key_data(current);
-                } else if let Err(err) = key.apply_key_data(time) {
-                    return Ok(Err(err));
-                }
-                key.apply_status(current);
-                if moved {
-                    key.clear_next_key();
-                    key.clear_key();
-                    key.next_check_at =
-                        (key.status != ExternalPublicKeyStatus::Disabled).then_some(date);
-                } else if key.status != current.status || key.pinned != current.pinned {
-                    if key.status != ExternalPublicKeyStatus::Disabled
-                        && key.source.is_automatic()
-                        && current.status == ExternalPublicKeyStatus::Disabled
-                    {
-                        key.next_check_at = Some(date);
-                    } else if let Some(gateway) = gateway {
-                        key.schedule_next_check(gateway, time);
-                    } else {
-                        key.next_check_at =
-                            (key.status != ExternalPublicKeyStatus::Disabled).then_some(date);
-                    }
-                }
-            }
-            None => {
-                key.first_seen = date;
-                key.last_seen = date;
-                if key.status != ExternalPublicKeyStatus::Disabled {
-                    key.status = ExternalPublicKeyStatus::Active;
-                }
-                match &key.source {
-                    KeySource::Manual => {
-                        if let Err(err) = key.apply_key_data(time) {
-                            return Ok(Err(err));
-                        }
-                        key.trust = KeyTrust::Manual;
-                    }
-                    KeySource::Automatic(source) => {
-                        let method = source.method;
-                        key.clear_key();
-                        key.trust = method.trust();
-                        key.next_check_at =
-                            (key.status != ExternalPublicKeyStatus::Disabled).then_some(date);
-                    }
-                    KeySource::HarvestedSmime | KeySource::HarvestedPgp | KeySource::Autocrypt => {
-                        return Ok(Err(SetError::invalid_properties()
-                            .with_property(Property::Source)
-                            .with_description("Harvested keys are created by the server.")));
-                    }
-                }
+impl PrepareObject for ExternalPublicKey {
+    async fn prepare(&mut self, old: Option<&Self>, cx: &mut PrepareContext<'_>) -> PrepareResult {
+        let now = now();
+        if let Some(current) = old {
+            self.prepare_update(current, cx, now)?;
+        } else {
+            self.prepare_new(now)?;
+            if matches!(self.source, KeySource::Automatic(_)) {
+                cx.tasks.push(Task::ExternalPublicKeyMaintenance(
+                    TaskExternalPublicKeyMaintenance {
+                        status: TaskStatus::now(),
+                    },
+                ));
             }
         }
-        Ok(Ok(ObjectResponse::default()))
+        Ok(ObjectResponse::default())
+    }
+}
+
+impl PrepareObject for SmimeTrustAnchor {
+    async fn prepare(
+        &mut self,
+        _old: Option<&Self>,
+        _cx: &mut PrepareContext<'_>,
+    ) -> PrepareResult {
+        let details = TrustAnchors::inspect(self.certificate.as_bytes()).map_err(|_| {
+            SetError::invalid_property(Property::Certificate, "Must be a single CA certificate.")
+        })?;
+        self.subject = details.subject;
+        self.expires_at = UTCDateTime::from_timestamp(details.expires_at as i64);
+        Ok(ObjectResponse::default())
+    }
+}
+
+impl KeyLifecycle for ExternalPublicKey {
+    fn prepare_new(&mut self, now: u64) -> Result<(), SetError<Property>> {
+        let date = UTCDateTime::from_timestamp(now as i64);
+        self.first_seen = date;
+        self.last_seen = date;
+        if self.status != ExternalPublicKeyStatus::Disabled {
+            self.status = ExternalPublicKeyStatus::Active;
+        }
+        match &self.source {
+            KeySource::Manual => {
+                self.apply_key_data(now)?;
+                self.trust = KeyTrust::Manual;
+            }
+            KeySource::Automatic(source) => {
+                let method = source.method;
+                self.clear_key();
+                self.trust = method.trust();
+                self.check_at(date);
+            }
+            KeySource::HarvestedSmime | KeySource::HarvestedPgp | KeySource::Autocrypt => {
+                return Err(SetError::invalid_property(
+                    Property::Source,
+                    "Harvested keys are created by the server.",
+                ));
+            }
+        }
+        Ok(())
     }
 
-    async fn validate_trust_anchor(&self, anchor: &mut SmimeTrustAnchor) -> ValidationResult {
-        let Ok(details) = TrustAnchors::inspect(anchor.certificate.as_bytes()) else {
-            return Ok(Err(SetError::invalid_properties()
-                .with_property(Property::Certificate)
-                .with_description("Must be a single CA certificate.")));
-        };
-        anchor.subject = details.subject;
-        anchor.expires_at = UTCDateTime::from_timestamp(details.expires_at as i64);
-        Ok(Ok(ObjectResponse::default()))
+    fn prepare_update(
+        &mut self,
+        current: &ExternalPublicKey,
+        cx: &PrepareContext<'_>,
+        now: u64,
+    ) -> Result<(), SetError<Property>> {
+        if self.source != current.source {
+            return Err(SetError::invalid_property(
+                Property::Source,
+                "The source of an external public key cannot be changed.",
+            ));
+        }
+        let is_readdressed = self.email_address != current.email_address;
+        if is_readdressed && self.source.harvested_kind().is_some() {
+            return Err(SetError::invalid_property(
+                Property::EmailAddress,
+                "The address of a harvested key cannot be changed.",
+            ));
+        }
+        self.copy_server_data(current);
+        if !matches!(self.source, KeySource::Manual) || self.key == current.key {
+            self.copy_key_data(current);
+        } else {
+            self.apply_key_data(now)?;
+        }
+        self.apply_status(current);
+
+        let date = UTCDateTime::from_timestamp(now as i64);
+        if is_readdressed && self.source.is_automatic() {
+            self.clear_next_key();
+            self.clear_key();
+            self.check_at(date);
+        } else if self.status != current.status || self.pinned != current.pinned {
+            if self.status != ExternalPublicKeyStatus::Disabled
+                && self.source.is_automatic()
+                && current.status == ExternalPublicKeyStatus::Disabled
+            {
+                self.next_check_at = Some(date);
+            } else if let Some(gateway) = cx.server.core.email.gateway.as_deref() {
+                self.schedule_next_check(gateway, now);
+            } else {
+                self.check_at(date);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_at(&mut self, at: UTCDateTime) {
+        self.next_check_at = (self.status != ExternalPublicKeyStatus::Disabled).then_some(at);
     }
 }
 

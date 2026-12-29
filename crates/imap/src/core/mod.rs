@@ -51,6 +51,7 @@ impl ImapSessionManager {
 }
 
 pub const MAX_CONCURRENT_OPS: u32 = 5;
+pub(crate) const INBOX_NAME: &str = "INBOX";
 const SESSION_REVOKED_BYE: &[u8] = b"* BYE Account access changed, please log in again.\r\n";
 
 pub type SessionWriter<T> = Arc<tokio::sync::Mutex<DeflateWriter<WriteHalf<T>>>>;
@@ -342,6 +343,12 @@ impl<T: SessionStream> SessionData<T> {
     }
 }
 
+pub(crate) fn strip_mixed_case_inbox(path: &str) -> Option<&str> {
+    path.split_at_checked(INBOX_NAME.len())
+        .filter(|(root, _)| *root != INBOX_NAME && root.eq_ignore_ascii_case(INBOX_NAME))
+        .map(|(_, rest)| rest)
+}
+
 impl AccountView {
     pub fn mailbox(&self, mailbox_id: u32) -> Option<&MailboxCache> {
         self.mailboxes
@@ -361,6 +368,19 @@ impl AccountView {
     }
 
     pub fn entry_by_name(&self, name: &str) -> Option<&MailboxName> {
+        self.entry_by_exact_name(name).or_else(|| {
+            let path = match &self.prefix {
+                Some(prefix) => name.strip_prefix(prefix.as_str())?.strip_prefix('/')?,
+                None => name,
+            };
+            let children = strip_mixed_case_inbox(path)
+                .filter(|children| children.is_empty() || children.starts_with('/'))?;
+            let parent = name.strip_suffix(path)?;
+            self.entry_by_exact_name(&[parent, INBOX_NAME, children].concat())
+        })
+    }
+
+    pub fn entry_by_exact_name(&self, name: &str) -> Option<&MailboxName> {
         self.names
             .binary_search_by(|entry| entry.name.as_str().cmp(name))
             .ok()

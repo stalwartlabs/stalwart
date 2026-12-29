@@ -375,18 +375,16 @@ impl RopContext<'_, '_> {
         ImportHeader::of_version(source, uploaded).resolve(Some(&server), flags)
     }
 
-    async fn stored_versions(
+    pub(in crate::mapi::emsmdb) async fn stored_change(
         &self,
-        view: &MailboxView,
+        account_id: u32,
         (groupware, document_id): (GroupwareKind, u32),
-        change_space: ChangeSpace,
-        guids: &StoreGuids,
-    ) -> Result<(u64, Versions), RopError> {
+    ) -> Result<Option<u64>, RopError> {
         let mut change_id = None;
         self.request
             .server
             .archives(
-                view.id,
+                account_id,
                 groupware.collection(),
                 Field::ARCHIVE,
                 &document_id,
@@ -397,7 +395,20 @@ impl RopContext<'_, '_> {
             )
             .await
             .caused_by(trc::location!())?;
-        let change_id = change_id.ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
+        Ok(change_id)
+    }
+
+    async fn stored_versions(
+        &self,
+        view: &MailboxView,
+        (groupware, document_id): (GroupwareKind, u32),
+        change_space: ChangeSpace,
+        guids: &StoreGuids,
+    ) -> Result<(u64, Versions), RopError> {
+        let change_id = self
+            .stored_change(view.id, (groupware, document_id))
+            .await?
+            .ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;
         let cn = change_space
             .cn(change_id.max(1))
             .ok_or(ErrorCode::SYNC_OBJECT_DELETED)?;

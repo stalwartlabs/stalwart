@@ -285,7 +285,9 @@ impl Scheduler<'_> {
             Endpoint::BookingPage => reply(ctx, self.booking_page(ctx, parse(body)?).await),
             Endpoint::BookingSlots => reply(ctx, self.booking_slots(ctx, parse(body)?).await),
             Endpoint::BookingHold => reply(ctx, self.booking_hold(ctx, parse(body)?).await),
-            Endpoint::BookingBook => reply(ctx, self.booking_book(ctx, parse(body)?).await),
+            Endpoint::BookingBook => {
+                reply(ctx, Box::pin(self.booking_book(ctx, parse(body)?)).await)
+            }
             Endpoint::BookingVerify => reply(ctx, self.booking_verify(ctx, parse(body)?).await),
             Endpoint::BookingResend => reply(ctx, self.booking_resend(ctx, parse(body)?).await),
             Endpoint::BookingManage => reply(ctx, self.booking_manage(ctx, parse(body)?).await),

@@ -7,6 +7,7 @@
 use crate::context::bounded;
 use http_proto::HttpResponse;
 use hyper::{StatusCode, header};
+use jmap::api::set::SetFailure;
 use jmap_proto::error::set::{SetError, SetErrorType};
 use registry::{schema::prelude::Property, types::EnumImpl};
 use scim_proto::{CONTENT_TYPE, ResourceType, message::error::Error as ScimError};
@@ -36,6 +37,15 @@ impl std::fmt::Display for Error {
 impl From<ScimError> for Error {
     fn from(error: ScimError) -> Self {
         Error::Scim(error)
+    }
+}
+
+impl From<SetFailure<Property>> for Error {
+    fn from(error: SetFailure<Property>) -> Self {
+        match error {
+            SetFailure::Rejected(error) => Error::Scim(error.into_scim_error()),
+            SetFailure::Internal(error) => Error::Internal(error),
+        }
     }
 }
 
@@ -185,7 +195,10 @@ impl IntoScimError for &trc::Error {
 
         match self.as_ref() {
             trc::EventType::Auth(
-                trc::AuthEvent::Failed | trc::AuthEvent::Error | trc::AuthEvent::TokenExpired,
+                trc::AuthEvent::Failed
+                | trc::AuthEvent::CredentialsRequired
+                | trc::AuthEvent::Error
+                | trc::AuthEvent::TokenExpired,
             ) => ScimError::unauthorized(),
             trc::EventType::Auth(trc::AuthEvent::Unavailable) => ScimError::new(503).with_detail(
                 "The authentication service is temporarily unavailable, retry the request later.",

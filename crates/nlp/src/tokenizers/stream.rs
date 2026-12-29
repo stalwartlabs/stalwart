@@ -13,9 +13,15 @@ use crate::{
     },
     tokenizers::{chinese::JIEBA, japanese},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell};
 
-pub struct WordStemTokenizer {
+pub struct WordStemTokenizer<'t> {
+    text: &'t str,
+    language: OnceCell<LanguageStemmer>,
+}
+
+struct LanguageStemmer {
+    language: Language,
     stemmer: Stemmer,
     stop_words: Option<StopwordFnc>,
 }
@@ -27,9 +33,8 @@ enum Stemmer {
     None,
 }
 
-impl WordStemTokenizer {
-    pub fn new(text: &str) -> Self {
-        // Detect language
+impl LanguageStemmer {
+    fn detect(text: &str) -> Self {
         let (mut language, score) =
             LanguageDetector::detect_single(text).unwrap_or((Language::English, 1.0));
         if score < MIN_LANGUAGE_SCORE {
@@ -37,6 +42,7 @@ impl WordStemTokenizer {
         }
 
         Self {
+            language,
             stemmer: match language {
                 Language::Mandarin => Stemmer::Mandarin,
                 Language::Japanese => Stemmer::Japanese,
@@ -47,12 +53,35 @@ impl WordStemTokenizer {
             stop_words: STOP_WORDS[language as usize],
         }
     }
+}
+
+impl<'t> WordStemTokenizer<'t> {
+    pub fn new(text: &'t str) -> Self {
+        WordStemTokenizer {
+            text,
+            language: OnceCell::new(),
+        }
+    }
+
+    pub fn language(&self) -> Language {
+        self.stemmer().language
+    }
+
+    pub fn used_language(&self) -> Option<Language> {
+        self.language.get().map(|stemmer| stemmer.language)
+    }
+
+    fn stemmer(&self) -> &LanguageStemmer {
+        self.language
+            .get_or_init(|| LanguageStemmer::detect(self.text))
+    }
 
     pub fn tokenize<'x>(&self, word: &'x str, mut cb: impl FnMut(Cow<'x, str>)) {
-        if self.stop_words.is_some_and(|sw| sw(word)) {
+        let language = self.stemmer();
+        if language.stop_words.is_some_and(|sw| sw(word)) {
             return;
         }
-        match &self.stemmer {
+        match &language.stemmer {
             Stemmer::IndoEuropean(stemmer) => {
                 cb(stemmer.stem(word));
             }

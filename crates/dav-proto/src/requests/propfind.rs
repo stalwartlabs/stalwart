@@ -5,7 +5,7 @@
  */
 
 use crate::{
-    parser::{DavParser, Token, tokenizer::Tokenizer},
+    parser::{DavParser, Token, requested::RequestedProperties, tokenizer::Tokenizer},
     schema::{Element, NamedElement, Namespace, request::PropFind},
 };
 
@@ -46,7 +46,7 @@ impl DavParser for PropFind {
                             element: Element::Prop,
                         },
                     ..
-                } => return stream.collect_properties(Vec::new()).map(PropFind::Prop),
+                } => return RequestedProperties::collect(stream).map(PropFind::Prop),
                 Token::ElementStart { .. } | Token::UnknownElement(_) => {
                     stream.seek_element_end()?;
                 }
@@ -68,7 +68,7 @@ impl PropFind {
                             element: Element::Include,
                         },
                     ..
-                } => return stream.collect_properties(Vec::new()).map(PropFind::AllProp),
+                } => return RequestedProperties::collect(stream).map(PropFind::AllProp),
                 Token::ElementStart { .. } | Token::UnknownElement(_) => {
                     stream.seek_element_end()?;
                 }

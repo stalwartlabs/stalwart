@@ -9,7 +9,7 @@ pub mod pox;
 pub mod soap;
 
 use crate::{cache::ExchangeCacheFetch, identity, mapi::http::endpoint_path};
-use common::{Server, auth::AccessToken};
+use common::{Server, auth::AccessToken, network::autoconfig::EWS_PATH};
 use exchange_proto::{
     common::{Braces, HexCase},
     mapi::http::Endpoint,
@@ -17,7 +17,6 @@ use exchange_proto::{
 use types::type_state::DataType;
 use utils::map::bitmap::Bitmap;
 
-const EWS_PATH: &str = "/EWS/Exchange.asmx";
 const EAS_PATH: &str = "/Microsoft-Server-ActiveSync";
 const MAILBOX_ID_QUERY: &str = "/?MailboxId=";
 const GUID_TEXT_LEN: usize = 36;

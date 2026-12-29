@@ -5,10 +5,11 @@
  */
 
 use super::MetadataSupport;
-use common::Server;
+use common::{Server, storage::metadata::MetadataViewer};
 use jmap_proto::object::metadata::{MetadataCondition, MetadataFilter, MetadataRoot};
 use memchr::memmem::Finder;
 use store::roaring::RoaringBitmap;
+use trc::AddContext;
 use types::{
     collation::unicode_casemap,
     collection::Collection,
@@ -54,6 +55,24 @@ enum LeafCondition {
     Equals(Box<str>),
 }
 
+impl PrivateCandidates {
+    pub(super) async fn fetch(
+        server: &Server,
+        viewer: MetadataViewer,
+        owner_id: u32,
+        collection: Collection,
+    ) -> trc::Result<Option<Self>> {
+        let state = server
+            .metadata_viewer_state(viewer, owner_id, collection)
+            .await
+            .caused_by(trc::location!())?;
+        Ok((state.containers > 0).then_some(PrivateCandidates {
+            viewer_id: viewer.account_id(),
+            containers: state.containers,
+        }))
+    }
+}
+
 impl MetadataQuery {
     pub fn new<'x>(
         support: Option<&MetadataSupport>,
@@ -62,7 +81,7 @@ impl MetadataQuery {
         let mut filters = filters.into_iter().peekable();
         let Some(support) = support else {
             return match filters.peek() {
-                Some(filter) => Err(unsupported_filter(filter.as_str())),
+                Some(filter) => Err(filter.unsupported()),
                 None => Ok(MetadataQuery {
                     collection: Collection::None,
                     max_scan: 0,
@@ -211,7 +230,7 @@ impl QueryLeaf {
         scratch: &mut String,
     ) -> trc::Result<Self> {
         if filter.root() == MetadataRoot::Private && !support.supports_private() {
-            return Err(unsupported_filter(filter.as_str()));
+            return Err(filter.unsupported());
         }
         let (root, path, condition) = match filter {
             MetadataFilter::Condition {
@@ -300,8 +319,4 @@ impl LeafNamespace {
             LeafNamespace::Vendor(name) => Namespace::Vendor(name),
         }
     }
-}
-
-fn unsupported_filter(name: &'static str) -> trc::Error {
-    trc::JmapEvent::UnsupportedFilter.into_err().details(name)
 }

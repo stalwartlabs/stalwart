@@ -10,7 +10,6 @@ use crate::outbound::client::{
     SmtpClient, from_error_details, from_error_status, from_mail_send_error,
 };
 use crate::outbound::dane::dnssec::{DnssecStatus, TlsaLookup, TlsaResult};
-use crate::outbound::error::ClientError;
 use crate::outbound::lookup::{DnsLookup, SourceIp};
 use crate::outbound::mta_sts::lookup::MtaStsLookup;
 use crate::outbound::mta_sts::verify::VerifyPolicy;
@@ -20,8 +19,8 @@ use crate::queue::lease::{FinalWrite, QueueLease};
 use crate::queue::spool::{DSN_RETRY, EventLock, SmtpSpool};
 use crate::queue::throttle::IsAllowed;
 use crate::queue::{
-    Error, FROM_REPORT, HostResponse, Message, MessageWrapper, Metadata, QueueEnvelope,
-    QueuedMessage, RecipientBlob, Status, eval_strategy,
+    Error, FROM_REPORT, FROM_TLS_REPORT, HostResponse, Message, MessageWrapper, Metadata,
+    QueueEnvelope, QueuedMessage, RecipientBlob, Status, eval_strategy,
 };
 use crate::reporting::send::MtaReportSend;
 use crate::{queue::ErrorDetails, reporting::tls::TlsRptOptions};
@@ -506,8 +505,20 @@ impl QueuedMessage {
                 None
             };
 
+            let ignore_tls_policy =
+                mx_config.is_some() && message.message.flags & FROM_TLS_REPORT != 0;
+            let is_tls_retry = ignore_tls_policy
+                && matches!(
+                    &envelope.rcpt.status,
+                    Status::TemporaryFailure(err) if matches!(err.details, Error::TlsError(_))
+                );
+
             // Obtain MTA-STS policy for domain
-            let mta_sts_policy = if mx_config.is_some() && tls_strategy.try_mta_sts() && is_smtp {
+            let mta_sts_policy = if mx_config.is_some()
+                && !ignore_tls_policy
+                && tls_strategy.try_mta_sts()
+                && is_smtp
+            {
                 let time = Instant::now();
                 match server
                     .lookup_mta_sts_policy(domain, tls_strategy.timeout_mta_sts)
@@ -660,7 +671,8 @@ impl QueuedMessage {
             };
 
             // Obtain remote hosts list
-            let mx_unvalidated = mx_config.is_some() && !tls_strategy.try_dane();
+            let mx_unvalidated =
+                mx_config.is_some() && (ignore_tls_policy || !tls_strategy.try_dane());
             let mx_list;
             if let Some(mx_config) = mx_config {
                 // Lookup MX
@@ -744,6 +756,7 @@ impl QueuedMessage {
 
             // Try delivering message
             let mut last_status: Status<HostResponse<Box<str>>, ErrorDetails> = Status::Scheduled;
+            let mut report_tls_failure = None;
             'next_host: for remote_host in &remote_hosts {
                 // Validate MTA-STS
                 envelope.mx = remote_host.hostname();
@@ -821,8 +834,9 @@ impl QueuedMessage {
                 )
                 .await;
 
+                let try_dane = !ignore_tls_policy && tls_strategy.try_dane();
                 let validated_host;
-                let remote_host = if mx_unvalidated && tls_strategy.try_dane() {
+                let remote_host = if mx_unvalidated && try_dane {
                     let time = Instant::now();
                     let dnssec_status = match server.mx_lookup(domain).await {
                         Ok(mx) => mx.dnssec_status,
@@ -851,7 +865,7 @@ impl QueuedMessage {
                 // Obtain source and remote IPs
                 let time = Instant::now();
                 let validate_addresses = server.core.smtp.resolvers.dnssec_available
-                    && tls_strategy.try_dane()
+                    && try_dane
                     && is_smtp
                     && remote_host.dnssec_status() == DnssecStatus::Secure;
                 let (remote_ips, addresses_dnssec_status) = match server
@@ -892,7 +906,7 @@ impl QueuedMessage {
 
                 // Lookup DANE policy
                 let mut dane_requires_encryption = false;
-                let dane_policy = if tls_strategy.try_dane()
+                let dane_policy = if try_dane
                     && is_smtp
                     && (matches!(remote_host, NextHop::MX { .. })
                         || tls_strategy.is_dane_required())
@@ -1356,11 +1370,16 @@ impl QueuedMessage {
                     let is_mta_sts_enforced = mta_sts_policy
                         .as_ref()
                         .is_some_and(|policy| policy.enforce());
-                    let is_strict_tls = tls_strategy.is_tls_required()
-                        || (message.message.flags & MAIL_REQUIRETLS) != 0
+                    let is_tls_required = if ignore_tls_policy {
+                        tls_strategy.is_start_tls_required()
+                    } else {
+                        tls_strategy.is_tls_required()
+                    };
+                    let is_policy_tls = message.has_flag(MAIL_REQUIRETLS)
                         || is_mta_sts_enforced
                         || dane_policy.is_some()
                         || dane_requires_encryption;
+                    let is_strict_tls = is_tls_required || is_policy_tls;
                     let tls_connectors = match remote_host.tls_connectors() {
                         Ok(Some(connectors)) => connectors,
                         Ok(None) => &server.inner.data.smtp_connectors,
@@ -1372,10 +1391,12 @@ impl QueuedMessage {
                             continue 'next_host;
                         }
                     };
-                    let tls_connector = if dane_policy.is_some()
-                        || (dane_requires_encryption && !is_mta_sts_enforced)
+                    let tls_connector = if dane_policy.is_some() {
+                        &tls_connectors.dane_verify
+                    } else if (dane_requires_encryption && !is_mta_sts_enforced)
                         || remote_host.allow_invalid_certs()
                         || (tls_strategy.allow_invalid_certs && !is_mta_sts_enforced)
+                        || ignore_tls_policy
                     {
                         &tls_connectors.dummy_verify
                     } else {
@@ -1429,7 +1450,9 @@ impl QueuedMessage {
                         };
 
                         // Try starting TLS
-                        if tls_strategy.try_start_tls() {
+                        if is_policy_tls
+                            || (tls_strategy.try_start_tls() && (!is_tls_retry || is_tls_required))
+                        {
                             let time = Instant::now();
                             smtp_client.timeout = tls_strategy.timeout_tls;
                             match smtp_client
@@ -1599,8 +1622,8 @@ impl QueuedMessage {
                                     );
 
                                     // Report TLS failure
-                                    if let (Some(tls_report), ClientError::Tls(error)) =
-                                        (&tls_report, &error)
+                                    if let Some(tls_report) = &tls_report
+                                        && let Some(failure) = error.tls_failure()
                                     {
                                         server
                                             .schedule_report(TlsEvent {
@@ -1609,10 +1632,7 @@ impl QueuedMessage {
                                                 failure: FailureDetails {
                                                     receiving_mx_hostname: Some(envelope.mx.into()),
                                                     receiving_ip: Some(remote_ip),
-                                                    failure_reason_code: Some(error.to_string()),
-                                                    ..FailureDetails::new(
-                                                        FailureType::CertificateNotTrusted,
-                                                    )
+                                                    ..failure
                                                 }
                                                 .into(),
                                                 tls_record: tls_report.record.clone(),
@@ -1622,11 +1642,16 @@ impl QueuedMessage {
                                             .await;
                                     }
 
-                                    last_status = if is_strict_tls {
+                                    let status = if is_strict_tls {
                                         Status::from_tls_error(envelope.mx, error)
                                     } else {
                                         Status::from_tls_error(envelope.mx, error).into_temporary()
                                     };
+                                    if ignore_tls_policy {
+                                        report_tls_failure = Some(status);
+                                    } else {
+                                        last_status = status;
+                                    }
                                     continue 'next_host;
                                 }
                             }
@@ -1639,6 +1664,7 @@ impl QueuedMessage {
                                 Hostname = CompactString::from(envelope.mx),
                             );
 
+                            params.capabilities = Some(capabilities);
                             message
                                 .deliver(
                                     smtp_client,
@@ -1702,7 +1728,10 @@ impl QueuedMessage {
             }
 
             // Update status
-            delivery_results.push(DeliveryResult::domain(last_status, rcpt_idxs));
+            delivery_results.push(DeliveryResult::domain(
+                report_tls_failure.unwrap_or(last_status),
+                rcpt_idxs,
+            ));
         }
         drop(message_blob);
 

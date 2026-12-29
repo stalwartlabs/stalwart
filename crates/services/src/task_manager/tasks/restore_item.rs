@@ -17,9 +17,12 @@ use email::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::write::{EventCreate, EventWriteError, EventWriter, ItipMode},
-    contact::write::{CardCreate, CardWriteError, CardWriter},
-    file::{FileNode, FileNodeContent, FileProperties},
+    calendar::event::writer::{
+        AttendeeLimit, CreateOptions, EventCreate, EventWriteError, EventWriter, ItipMode,
+    },
+    contact::writer::{CardCreate, CardWriteError, CardWriter},
+    file::{FileNode, FileNodeContent, FileProperties, storage::ServerTimes},
+    write::WriteContext,
 };
 use mail_parser::MessageParser;
 use registry::schema::{
@@ -227,23 +230,27 @@ impl ArchiveRestore for Server {
         let resources = self
             .fetch_groupware_resources(account_id, account_id, SyncCollection::Calendar)
             .await?;
-        let writer = EventWriter {
+        let writer = EventWriter::new(WriteContext {
             server: self,
             access_token,
             account_id,
             resources: &resources,
             account_info: &account_info,
-        };
+        });
         let written = match writer.prepare_create(calendar_id, &ical).await {
             Ok(new) => {
                 writer
-                    .create(
+                    .create_with(
                         new,
                         EventCreate {
                             name: DavName::new_with_rand_name(calendar_id).name,
                             ical,
                             size: None,
                             itip: ItipMode::Suppress,
+                        },
+                        CreateOptions {
+                            attendee_limit: AttendeeLimit::Ignored,
+                            ..Default::default()
                         },
                     )
                     .await
@@ -391,8 +398,10 @@ impl ArchiveRestore for Server {
             access_token.changed_by(),
             account_id,
             document_id,
-            false,
-            true,
+            ServerTimes {
+                created: false,
+                ..ServerTimes::ALL
+            },
             &mut batch,
         )
         .caused_by(trc::location!())?;

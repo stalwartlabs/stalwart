@@ -55,8 +55,8 @@ pub enum FilterFit {
 pub struct SyncOptions {
     pub class: Option<Class>,
     pub filter_type: Option<u8>,
-    pub body_preferences: SmallVec<[BodyPreference; 2]>,
-    pub body_part_preferences: SmallVec<[BodyPreference; 1]>,
+    pub body_preferences: SmallVec<BodyPreference, 2>,
+    pub body_part_preferences: SmallVec<BodyPreference, 1>,
     pub conflict: Option<u8>,
     pub mime_support: Option<u8>,
     pub mime_truncation: Option<u8>,
@@ -126,7 +126,7 @@ impl SyncOptions {
 
     pub fn encode_state(&self, out: &mut Vec<u8>) {
         let mut flags = 0u8;
-        let mut scalars = SmallVec::<[u8; 4]>::new();
+        let mut scalars = SmallVec::<u8, 4>::new();
         for (value, flag) in [
             (self.filter_type, HAS_FILTER),
             (self.conflict, HAS_CONFLICT),
@@ -202,13 +202,10 @@ impl SyncOptions {
 }
 
 fn push_preference<const N: usize>(
-    list: &mut SmallVec<[BodyPreference; N]>,
+    list: &mut SmallVec<BodyPreference, N>,
     dec: &mut Decoder<'_>,
     tag: Tag,
-) -> Result<(), CommandError>
-where
-    [BodyPreference; N]: smallvec::Array<Item = BodyPreference>,
-{
+) -> Result<(), CommandError> {
     let preference = read_body_preference(dec)?;
     if list
         .iter()
@@ -254,10 +251,7 @@ fn encode_preferences(list: &[BodyPreference], out: &mut Vec<u8>) {
 
 fn decode_preferences<const N: usize>(
     reader: &mut LeReader<'_>,
-) -> Option<SmallVec<[BodyPreference; N]>>
-where
-    [BodyPreference; N]: smallvec::Array<Item = BodyPreference>,
-{
+) -> Option<SmallVec<BodyPreference, N>> {
     let count = reader.u8().ok()?;
     if count > MAX_BODY_PREFERENCES {
         return None;
@@ -295,7 +289,7 @@ pub fn encode_tag_state(tags: &[Tag], out: &mut Vec<u8>) {
     }
 }
 
-pub fn decode_tag_state(state: &[u8]) -> Option<SmallVec<[Tag; 16]>> {
+pub fn decode_tag_state(state: &[u8]) -> Option<SmallVec<Tag, 16>> {
     let mut reader = LeReader::new(state);
     if reader.u8().ok()? != STATE_VERSION {
         return None;

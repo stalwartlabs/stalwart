@@ -45,6 +45,10 @@ impl GroupwareFields for TaskFieldSet {
         TaskFieldSet::needs_content(self)
     }
 
+    fn shows_rights(self) -> bool {
+        self.has(TaskFieldSet::EFFECTIVE_RIGHTS)
+    }
+
     fn value<'p>(_: &Tasks, _: u32, prop: TaskProp, props: &'p PropBag) -> Option<PropValue<'p>> {
         prop.value(TaskProps::new(props))
     }
@@ -68,6 +72,15 @@ impl GroupwareFields for TaskFieldSet {
         }
         if self.has(TaskFieldSet::ATTACHMENTS) {
             item.item.attachments = tasks.file_list(loaded);
+        }
+        if self.has(TaskFieldSet::SIZE) {
+            item.item.size = tasks.stored_size(loaded);
+        }
+        if self.has(TaskFieldSet::CREATED) {
+            item.item.date_time_created = tasks.created_time(loaded);
+        }
+        if self.has(TaskFieldSet::LAST_MODIFIED) {
+            item.item.last_modified_time = tasks.modified_time(loaded);
         }
         Item::Task(Box::new(item))
     }

@@ -52,11 +52,13 @@ use exchange_proto::{
 };
 use groupware::{
     cache::GroupwareCache,
-    calendar::{
-        itip::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
-        write::{EventWriter, ItipMode},
+    calendar::event::writer::{EventWriter, ItipMode},
+    scheduling::{
+        ItipError,
+        counter::TimeProposal,
+        ingest::{ItipAutoAdd, ItipIngest, ItipIngestError, ItipOrigin},
     },
-    scheduling::{ItipError, counter::TimeProposal},
+    write::WriteContext,
 };
 use jiff::Timestamp;
 use smallvec::SmallVec;
@@ -166,13 +168,13 @@ impl EasMeetingResponse for Server {
                     .and_then(|collection_id| ctx.resolve_collection(collection_id))
                     .map(|scoped| scoped.owner)
             })
-            .collect::<SmallVec<[Option<FolderOwner>; 8]>>();
+            .collect::<SmallVec<Option<FolderOwner>, 8>>();
         let mut answers = request
             .requests
             .iter()
             .map(|_| Answered::status(MeetingResponseStatus::INVALID_REQUEST))
             .collect::<Vec<_>>();
-        let mut accounts: SmallVec<[FolderOwner; 2]> = SmallVec::new();
+        let mut accounts: SmallVec<FolderOwner, 2> = SmallVec::new();
         for owner in owners.iter().flatten() {
             if !accounts.contains(owner) {
                 accounts.push(*owner);
@@ -189,7 +191,7 @@ impl EasMeetingResponse for Server {
                 resources: OnceCell::new(),
                 account_info: OnceCell::new(),
             };
-            let mut retired = SmallVec::<[EasServerId; 8]>::new();
+            let mut retired = SmallVec::<EasServerId, 8>::new();
             for ((item, item_owner), answer) in
                 request.requests.iter().zip(&owners).zip(&mut answers)
             {
@@ -593,13 +595,13 @@ impl Responder<'_> {
         &'r self,
         resources: &'r Arc<GroupwareResources>,
     ) -> trc::Result<EventWriter<'r>> {
-        Ok(EventWriter {
+        Ok(EventWriter::new(WriteContext {
             server: self.server,
             access_token: &self.ctx.access_token,
             account_id: self.ctx.account_id,
             resources,
             account_info: self.account_info().await?,
-        })
+        }))
     }
 }
 

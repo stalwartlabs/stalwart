@@ -16,7 +16,7 @@ pub use form_urlencoded;
 
 use common::network::ServerInstance;
 use hyper::{StatusCode, body::Bytes};
-use std::{net::IpAddr, sync::Arc};
+use std::{io, net::IpAddr, sync::Arc};
 
 pub type HttpRequest = hyper::Request<hyper::body::Incoming>;
 
@@ -35,7 +35,7 @@ pub enum HttpResponseBody {
     Text(String),
     Binary(Bytes),
     Prefixed(body::PrefixedBody),
-    Stream(http_body_util::combinators::BoxBody<hyper::body::Bytes, hyper::Error>),
+    Stream(http_body_util::combinators::BoxBody<hyper::body::Bytes, io::Error>),
     WebsocketUpgrade(String),
     Empty,
 }

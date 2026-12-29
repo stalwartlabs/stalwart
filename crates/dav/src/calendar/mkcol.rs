@@ -4,25 +4,21 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::proppatch::CalendarPropPatchRequestHandler;
 use crate::{
     DavError, DavMethod, PropStatBuilder,
     common::{
         ExtractETag,
         dead::{DeadPatch, DeadTarget, DisplayName},
-        lock::{LockRequestHandler, ResourceState},
-        uri::DavUriResource,
+        precondition::ResourceState,
     },
+    request::DavRequest,
 };
-use common::{Server, auth::AccessToken, storage::index::PresenceFlags};
+use common::storage::index::PresenceFlags;
 use dav_proto::{
-    RequestHeaders, Return,
+    Return,
     schema::{Namespace, request::MkCol, response::MkColResponse},
 };
-use groupware::{
-    cache::GroupwareCache,
-    calendar::{CALENDAR_SUBSCRIBED, Calendar, CalendarPreferences},
-};
+use groupware::calendar::{CALENDAR_SUBSCRIBED, Calendar, CalendarPreferences};
 use http_proto::HttpResponse;
 use hyper::StatusCode;
 use registry::schema::enums::StorageQuota;
@@ -33,71 +29,43 @@ use types::{
     metadata::MetadataKinds,
 };
 
-pub(crate) trait CalendarMkColRequestHandler: Sync + Send {
-    fn handle_calendar_mkcol_request(
+impl DavRequest<'_> {
+    pub(crate) async fn handle_calendar_mkcol_request(
         &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
-        request: Option<MkCol>,
-    ) -> impl Future<Output = crate::Result<HttpResponse>> + Send;
-}
-
-impl CalendarMkColRequestHandler for Server {
-    async fn handle_calendar_mkcol_request(
-        &self,
-        access_token: &AccessToken,
-        headers: &RequestHeaders<'_>,
         request: Option<MkCol>,
     ) -> crate::Result<HttpResponse> {
-        // Validate URI
-        let resource = self
-            .validate_uri(access_token, headers.uri)
-            .await?
-            .into_owned_uri()?;
+        let resource = self.request_uri().await?;
         let account_id = resource.account_id;
         let name = resource
             .resource
             .ok_or(DavError::Code(StatusCode::FORBIDDEN))?;
-        if !access_token.is_member(account_id) {
+        if !self.access_token.is_member(account_id) {
             return Err(DavError::Code(StatusCode::FORBIDDEN));
         }
         let resources = self
-            .fetch_groupware_resources(
-                access_token.account_id(),
-                account_id,
-                SyncCollection::Calendar,
-            )
-            .await
-            .caused_by(trc::location!())?;
+            .groupware_resources(account_id, SyncCollection::Calendar)
+            .await?;
         if name.contains('/') || resources.by_path(name).is_some() {
             return Err(DavError::Code(StatusCode::METHOD_NOT_ALLOWED));
         }
 
-        // Validate quota
-        self.assert_object_quota(
-            &*self.account(account_id).await?,
+        self.server.assert_object_quota(
+            &*self.server.account(account_id).await?,
             StorageQuota::MaxCalendars,
             1,
             || resources.resources.count(true),
         )?;
 
-        // Validate headers
         self.validate_headers(
-            access_token,
-            headers,
-            vec![ResourceState {
-                account_id,
-                collection: resource.collection,
-                document_id: Some(u32::MAX),
-                path: name,
-                ..Default::default()
-            }],
-            Default::default(),
             DavMethod::MKCOL,
+            &mut [ResourceState::missing(
+                account_id,
+                resource.collection,
+                name,
+            )],
         )
         .await?;
 
-        // Build file container
         let mut calendar = Calendar {
             name: name.to_string(),
             preferences: vec![CalendarPreferences {
@@ -109,8 +77,9 @@ impl CalendarMkColRequestHandler for Server {
             ..Default::default()
         };
 
-        // Apply MKCOL properties
-        let personal_id = access_token.personal_id(account_id, Collection::Calendar);
+        let personal_id = self
+            .access_token
+            .personal_id(account_id, Collection::Calendar);
         calendar.preferences_mut(personal_id).flags |= CALENDAR_SUBSCRIBED;
         let mut batch = BatchBuilder::new();
         let document_id = batch.reserve_document_id(account_id, Collection::Calendar);
@@ -130,7 +99,7 @@ impl CalendarMkColRequestHandler for Server {
             );
             dead_write = dead
                 .apply(
-                    self,
+                    self.server,
                     DeadTarget::container(
                         account_id,
                         Collection::Calendar,
@@ -149,15 +118,14 @@ impl CalendarMkColRequestHandler for Server {
                         .with_namespace(Namespace::CalDav)
                         .with_namespaces(namespaces)
                         .with_mkcalendar(is_mkcalendar)
-                        .to_string(),
+                        .to_xml(),
                 ));
             }
-            if headers.ret != Return::Minimal {
+            if self.headers.ret != Return::Minimal {
                 return_prop_stat = Some(prop_stat);
             }
         }
 
-        // Prepare write batch
         calendar.sync_owner_preferences(account_id, personal_id);
         if let Some(dead_write) = &dead_write {
             calendar.set_metadata_kinds(dead_write.kinds);
@@ -169,13 +137,14 @@ impl CalendarMkColRequestHandler for Server {
         }
         calendar
             .insert(
-                access_token.changed_by(),
+                self.changed_by(account_id).await?,
                 account_id,
                 document_id,
                 &mut batch,
             )
             .caused_by(trc::location!())?;
         let etag = self
+            .server
             .commit_batch(batch)
             .await
             .caused_by(trc::location!())?
@@ -189,7 +158,7 @@ impl CalendarMkColRequestHandler for Server {
                         .with_namespace(Namespace::CalDav)
                         .with_namespaces(namespaces)
                         .with_mkcalendar(is_mkcalendar)
-                        .to_string(),
+                        .to_xml(),
                 )
                 .with_etag_opt(etag))
         } else {

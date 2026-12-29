@@ -7,7 +7,11 @@
 use super::method::MethodName;
 use jmap_tools::{JsonPointer, Null};
 use serde::Deserialize;
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{
+    fmt::{self, Display},
+    str::FromStr,
+};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultReference {
@@ -35,12 +39,12 @@ fn deserialize_reference_name<'de, D>(deserializer: D) -> Result<MethodName, D::
 where
     D: serde::Deserializer<'de>,
 {
-    <Cow<'de, str>>::deserialize(deserializer)
-        .map(|name| MethodName::parse(name.as_ref()).unwrap_or_else(MethodName::error))
+    CowStr::deserialize(deserializer)
+        .map(|name| MethodName::parse(&name.0).unwrap_or_else(MethodName::error))
 }
 
 impl Display for ResultReference {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{{ resultOf: {}, name: {}, path: {} }}",
@@ -50,7 +54,7 @@ impl Display for ResultReference {
 }
 
 impl<V: FromStr + Display> Display for MaybeIdReference<V> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MaybeIdReference::Id(id) => write!(f, "{}", id),
             MaybeIdReference::Reference(str) => write!(f, "#{}", str),
@@ -64,7 +68,7 @@ impl<'de, V: FromStr> serde::Deserialize<'de> for MaybeIdReference<V> {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = <Cow<'de, str>>::deserialize(deserializer)?;
+        let CowStr(value) = CowStr::deserialize(deserializer)?;
 
         if let Some(reference) = value.strip_prefix('#') {
             if reference.is_empty() {

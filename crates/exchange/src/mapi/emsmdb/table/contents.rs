@@ -716,16 +716,13 @@ impl RopContext<'_, '_> {
         let parent = embedded(&root, &message.path).ok_or(ErrorCode::OBJECT_DELETED)?;
         let mailbox = self.mailbox(message.mailbox_id).await?;
         let named = AccountNamedProps::new(&mailbox.exchange);
-        let mid = message
-            .id()
-            .map(|id| i64::from_le_bytes(id.to_client_message().to_eid().to_wire()));
+        let stored = message.id().map(|id| id.to_client_message().to_eid());
         let mut rows = Vec::with_capacity(parent.attachments.len());
         for (number, item) in numbered_attachments(parent) {
             let mut bag = PropBag::default();
             if content != RowContent::Keys {
-                if let Some(mid) = mid {
-                    bag.push_i64(tags::MID, mid);
-                }
+                let mid = stored.unwrap_or_else(|| MapiId::unsaved_attachment_eid(number));
+                bag.push_i64(tags::MID, i64::from_le_bytes(mid.to_wire()));
                 push_attachment(&mut bag, number, item);
                 push_content(&mut bag, &item.props, &named);
             }

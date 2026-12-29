@@ -79,6 +79,10 @@ impl PropBag {
         self.props.drain(start..end);
     }
 
+    pub fn retain(&mut self, mut keep: impl FnMut(PropKeyRef<'_>) -> bool) {
+        self.props.retain(|(key, _)| keep(key.as_ref()));
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&PropKey, &OwnedPropValue)> {
         self.props.iter().map(|(key, value)| (key, value))
     }

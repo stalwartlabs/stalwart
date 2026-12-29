@@ -139,7 +139,9 @@ impl MirroredBlob {
         };
 
         let first_missed = match self
-            .call(first, self.read_timeout, self.side(first).get_raw_blob(key))
+            .call(first, self.read_timeout, || {
+                self.side(first).get_raw_blob(key)
+            })
             .await
         {
             Ok(Some(data)) if !data.is_empty() => return Ok(Some(data)),
@@ -150,11 +152,9 @@ impl MirroredBlob {
         let second = first.other();
         match (
             first_missed,
-            self.call(
-                second,
-                self.read_timeout,
-                self.side(second).get_raw_blob(key),
-            )
+            self.call(second, self.read_timeout, || {
+                self.side(second).get_raw_blob(key)
+            })
             .await,
         ) {
             (Ok(()), Ok(Some(data))) => {
@@ -189,29 +189,17 @@ impl MirroredBlob {
         {
             let copy = data.clone();
             tokio::join!(
-                self.call(
-                    Side::Primary,
-                    timeout,
-                    primary.side_write_owned(key, copy, mode)
-                ),
-                self.call(
-                    Side::Secondary,
-                    timeout,
-                    secondary.side_write_owned(key, data, mode)
-                ),
+                self.call(Side::Primary, timeout, || primary
+                    .side_write_owned(key, copy, mode)),
+                self.call(Side::Secondary, timeout, || secondary
+                    .side_write_owned(key, data, mode)),
             )
         } else {
             tokio::join!(
-                self.call(
-                    Side::Primary,
-                    timeout,
-                    primary.side_write_borrowed(key, &data, mode)
-                ),
-                self.call(
-                    Side::Secondary,
-                    timeout,
-                    secondary.side_write_borrowed(key, &data, mode)
-                ),
+                self.call(Side::Primary, timeout, || primary
+                    .side_write_borrowed(key, &data, mode)),
+                self.call(Side::Secondary, timeout, || secondary
+                    .side_write_borrowed(key, &data, mode)),
             )
         };
         let discard = match (&primary_result, &secondary_result) {
@@ -245,16 +233,12 @@ impl MirroredBlob {
 
     pub async fn delete_blob(&self, key: &[u8]) -> trc::Result<bool> {
         let (primary, secondary) = tokio::join!(
-            self.call(
-                Side::Primary,
-                self.write_timeout,
-                self.primary().delete_raw_blob(key)
-            ),
-            self.call(
-                Side::Secondary,
-                self.write_timeout,
-                self.side(Side::Secondary).delete_raw_blob(key)
-            ),
+            self.call(Side::Primary, self.write_timeout, || self
+                .primary()
+                .delete_raw_blob(key)),
+            self.call(Side::Secondary, self.write_timeout, || self
+                .side(Side::Secondary)
+                .delete_raw_blob(key)),
         );
         let deleted = matches!(primary, Ok(true)) || matches!(secondary, Ok(true));
         self.settle(&[key], primary, secondary)
@@ -269,12 +253,10 @@ impl MirroredBlob {
                 .max(1),
         );
         let (primary, secondary) = tokio::join!(
-            self.call(Side::Primary, timeout, self.primary().delete_blobs(keys)),
-            self.call(
-                Side::Secondary,
-                timeout,
-                self.side(Side::Secondary).delete_blobs(keys)
-            ),
+            self.call(Side::Primary, timeout, || self.primary().delete_blobs(keys)),
+            self.call(Side::Secondary, timeout, || self
+                .side(Side::Secondary)
+                .delete_blobs(keys)),
         );
         self.settle(keys, primary, secondary).await
     }
@@ -305,16 +287,19 @@ impl MirroredBlob {
             .saturating_add(Duration::from_secs((len / BYTES_PER_EXTRA_SECOND) as u64))
     }
 
-    async fn call<T>(
+    async fn call<T, F>(
         &self,
         side: Side,
         timeout: Duration,
-        op: impl Future<Output = trc::Result<T>>,
-    ) -> Result<T, SideError> {
+        op: impl FnOnce() -> F,
+    ) -> Result<T, SideError>
+    where
+        F: Future<Output = trc::Result<T>>,
+    {
         if self.is_down(side) && !self.is_down(side.other()) {
             return Err(SideError::Skipped);
         }
-        match tokio::time::timeout(timeout, op).await {
+        match tokio::time::timeout(timeout, op()).await {
             Ok(Ok(value)) => {
                 if self.health(side).record_success() {
                     trc::event!(Store(StoreEvent::BlobMirrorUp), Id = side.name());
@@ -326,12 +311,15 @@ impl MirroredBlob {
         }
     }
 
-    async fn try_call<T>(
+    async fn try_call<T, F>(
         &self,
         side: Side,
         timeout: Duration,
-        op: impl Future<Output = trc::Result<T>>,
-    ) -> trc::Result<T> {
+        op: impl FnOnce() -> F,
+    ) -> trc::Result<T>
+    where
+        F: Future<Output = trc::Result<T>>,
+    {
         self.call(side, timeout, op)
             .await
             .map_err(|err| err.into_error(side))

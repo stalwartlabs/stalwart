@@ -137,7 +137,9 @@ fn retry_delay(retry_count: u32) -> Duration {
 impl BroadcastReceiver {
     async fn catch_up(&self) {
         let inner = &self.inner;
-        inner.build_server().invalidate_all_local_caches();
+        let server = inner.build_server();
+        server.store().invalidate_read_snapshot();
+        server.invalidate_all_local_caches();
         inner.ipc.task_tx.notify(TaskTypes::ALL);
         inner.ipc.index_tx.notify_one();
         if inner.shared_core.load().network.roles.outbound_mta {

@@ -7,14 +7,14 @@
 use crate::{
     auth::ScimConditional,
     context::{ScimContext, account_of, bounded, revision_of, user_account},
-    error::{IntoScimError, Result, no_content},
+    error::{Result, no_content},
     request::respond_with_etag,
     users,
 };
 use compact_str::ToCompactString;
 use http_proto::{HttpRequest, HttpResponse};
 use hyper::{StatusCode, header};
-use jmap::registry::mapping::principal::{AccountUpdate, validate_account};
+use jmap::registry::mapping::principal::{AccountManagement, AccountUpdate};
 use registry::{
     schema::{
         enums::Permission,
@@ -254,9 +254,9 @@ impl ScimContext<'_> {
     }
 
     pub async fn validate(&self, account: &mut Account, update: AccountUpdate<'_>) -> Result<()> {
-        match validate_account(self.server, self.access_token, account, update).await? {
-            Ok(_) => Ok(()),
-            Err(error) => Err(error.into_scim_error().into()),
-        }
+        self.server
+            .validate_account(self.access_token, account, update)
+            .await?;
+        Ok(())
     }
 }

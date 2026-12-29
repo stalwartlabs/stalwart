@@ -47,11 +47,11 @@ const COPY_MOVE: u8 = 0x01;
 const COPY_NO_OVERWRITE: u8 = 0x02;
 const COPY_VALID: u8 = COPY_MOVE | COPY_NO_OVERWRITE;
 
-type Problems = SmallVec<[PropertyProblem; 8]>;
+type Problems = SmallVec<PropertyProblem, 8>;
 
 enum Selection {
-    Only(SmallVec<[PropTag; 16]>),
-    Except(SmallVec<[PropId; 16]>),
+    Only(SmallVec<PropTag, 16>),
+    Except(SmallVec<PropId, 16>),
 }
 
 impl Selection {
@@ -216,7 +216,7 @@ impl RopContext<'_, '_> {
                 let content = embedded(&root, &source.path).ok_or(ErrorCode::OBJECT_DELETED)?;
                 let mailbox = self.mailbox(source.mailbox_id).await?;
                 let names = AccountNamedProps::new(&mailbox.exchange);
-                let mut found = SmallVec::<[PropId; 16]>::new();
+                let mut found = SmallVec::<PropId, 16>::new();
                 let mut items = Vec::new();
                 select_props(
                     &content.props,
@@ -270,7 +270,7 @@ impl RopContext<'_, '_> {
                     .ok_or(ErrorCode::OBJECT_DELETED)?;
                 let names = self.mailbox(source.mailbox_id).await?.exchange;
                 let names = AccountNamedProps::new(&names);
-                let mut found = SmallVec::<[PropId; 16]>::new();
+                let mut found = SmallVec::<PropId, 16>::new();
                 let mut items = Vec::new();
                 select_props(
                     &item.props,
@@ -368,8 +368,8 @@ impl RopContext<'_, '_> {
     ) -> RopResult {
         let names = self.mailbox(source.mailbox_id).await?.exchange;
         let names = AccountNamedProps::new(&names);
-        let mut found = SmallVec::<[PropId; 16]>::new();
-        let mut edits = SmallVec::<[RowEdit; 8]>::new();
+        let mut found = SmallVec::<PropId, 16>::new();
+        let mut edits = SmallVec::<RowEdit, 8>::new();
         if let Some(row) = self.folder_row(source.mailbox_id, source.node).await? {
             for property in row.unarchive::<ExchangeObject>()?.properties.iter() {
                 let Some((key, value)) =
@@ -414,7 +414,7 @@ fn select_props(
     props: &ContentBag,
     selection: &Selection,
     names: &AccountNamedProps<'_>,
-    found: &mut SmallVec<[PropId; 16]>,
+    found: &mut SmallVec<PropId, 16>,
     items: &mut Vec<CopyItem>,
 ) {
     for (key, value) in props.iter() {
@@ -444,7 +444,7 @@ fn overlay_email_state(
     touched: TouchedFlags,
     props: &ContentBag,
     selection: &Selection,
-    found: &mut SmallVec<[PropId; 16]>,
+    found: &mut SmallVec<PropId, 16>,
     items: &mut Vec<CopyItem>,
 ) {
     let keywords = item.keywords();
@@ -477,7 +477,7 @@ fn overlay_email_state(
             .filter(|_| !touched.contains(tag) && selection.allows(tag.id()))
             .map(|value| (PropKey::tag(tag.id()), tag.id(), value))
     })
-    .collect::<SmallVec<[(PropKey, PropId, OwnedPropValue); 3]>>();
+    .collect::<SmallVec<(PropKey, PropId, OwnedPropValue), 3>>();
     items.retain(|item| {
         !matches!(item, CopyItem::Prop(key, _) if state.iter().any(|(overlaid, _, _)| overlaid == key))
     });

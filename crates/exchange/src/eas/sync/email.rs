@@ -256,7 +256,7 @@ pub async fn apply_mail_commands(
             .mailbox_by_role(&SpecialUse::Junk)
             .is_none_or(|junk| junk.document_id != target.mailbox_id);
     let mut receipts = ReceiptBatch::new(ReceiptAction::Send);
-    let mut sent = SmallVec::<[u32; 4]>::new();
+    let mut sent = SmallVec::<u32, 4>::new();
     for _ in 0..MAX_STATE_ATTEMPTS {
         replies.clear();
         planned.clear();
@@ -310,7 +310,7 @@ pub async fn apply_mail_commands(
                             let names = names
                                 .iter()
                                 .map(|name| name.as_ref())
-                                .collect::<SmallVec<[&str; 8]>>();
+                                .collect::<SmallVec<&str, 8>>();
                             match cache.message_data(document_id) {
                                 Some(data) => {
                                     let exchange: &ExchangeAccountCache = match exchange {
@@ -452,7 +452,7 @@ pub async fn apply_mail_commands(
                                             .0
                                             .iter()
                                             .map(|name| name.as_ref())
-                                            .collect::<SmallVec<[&str; 8]>>();
+                                            .collect::<SmallVec<&str, 8>>();
                                         let categories = AccountCategories::new(exchange);
                                         let mut outcome = edits.set_categories(
                                             limits,

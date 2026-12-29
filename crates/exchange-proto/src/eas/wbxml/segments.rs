@@ -17,11 +17,11 @@ pub enum Part {
 #[derive(Debug, Clone, Default)]
 pub struct Segments {
     inline: Vec<u8>,
-    parts: SmallVec<[Part; 4]>,
+    parts: SmallVec<Part, 4>,
 }
 
 impl Segments {
-    pub(crate) fn new(inline: Vec<u8>, parts: SmallVec<[Part; 4]>) -> Self {
+    pub(crate) fn new(inline: Vec<u8>, parts: SmallVec<Part, 4>) -> Self {
         Segments { inline, parts }
     }
 

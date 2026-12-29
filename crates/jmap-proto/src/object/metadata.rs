@@ -4,46 +4,39 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use jmap_tools::{Element, JsonPointer, JsonPointerItem, Property, Value};
+use crate::object::pointer::PointerProperty;
+use jmap_tools::{Element, JsonPointer, JsonPointerItem, Null, Property, Value};
 use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::{borrow::Cow, fmt, str::FromStr};
-
-macro_rules! property_names {
-    ($property:ident, $($name:literal => $value:expr,)*) => {
-        fn parse_name(value: &str) -> Option<Self> {
-            hashify::fnc_map!(value.as_bytes(),
-                $($name => Some($value),)*
-                "metadata" => Some($property::Metadata),
-                "privateMetadata" => Some($property::PrivateMetadata),
-                _ => None,
-            )
-        }
-
-        fn parse_nested_name(value: &str) -> Option<Self> {
-            hashify::fnc_map!(value.as_bytes(),
-                $($name => Some($value),)*
-                _ => None,
-            )
-        }
-    };
-}
-
-pub(crate) use property_names;
+use types::metadata::{MetadataScope, Namespace};
 
 #[derive(
-    rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
 )]
 pub enum MetadataRoot {
     Shared,
     Private,
 }
 
-pub trait MetadataProperty: Property {
+pub trait MetadataProperty: PointerProperty {
     fn as_metadata_root(&self) -> Option<MetadataRoot>;
 
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>>;
-
     fn from_metadata_root(root: MetadataRoot) -> Self;
+
+    fn from_metadata_selector(selector: &str) -> Option<Self> {
+        MetadataRoot::from_selector(selector)
+            .map(|_| Self::from_pointer(JsonPointer::parse(selector)))
+    }
 
     fn metadata_pointer(&self) -> Option<(MetadataRoot, &JsonPointer<Self>)> {
         let pointer = self.as_pointer()?;
@@ -114,30 +107,40 @@ enum FilterArgument<'de> {
 
 struct FilterArgumentVisitor;
 
+static_names!(MetadataRoot {
+    "metadata" => Shared,
+    "privateMetadata" => Private,
+});
+
 impl MetadataRoot {
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::fnc_map!(value.as_bytes(),
-            b"metadata" => Some(MetadataRoot::Shared),
-            b"privateMetadata" => Some(MetadataRoot::Private),
-            _ => None,
-        )
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            MetadataRoot::Shared => "metadata",
-            MetadataRoot::Private => "privateMetadata",
-        }
-    }
-
     pub fn from_selector(value: &str) -> Option<Self> {
         value
             .split_once('/')
             .and_then(|(root, _)| MetadataRoot::parse(root))
     }
+
+    pub fn namespace_path(self, name: &str) -> String {
+        JsonPointer::<Null>::encode([self.as_str(), name])
+    }
+}
+
+impl From<MetadataRoot> for MetadataScope {
+    fn from(root: MetadataRoot) -> Self {
+        match root {
+            MetadataRoot::Shared => MetadataScope::Shared,
+            MetadataRoot::Private => MetadataScope::Private,
+        }
+    }
 }
 
 impl Selection {
+    pub fn storable(mut self) -> Self {
+        if let Selection::Namespaces(names) = &mut self {
+            names.retain(|name| Namespace::parse(name).is_ok());
+        }
+        self
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Selection::None)
     }
@@ -242,30 +245,10 @@ impl MetadataSelection {
 
 impl MetadataPath {
     fn unescape(segment: &str) -> Option<Box<str>> {
-        let Some((literal, mut rest)) = segment.split_once('~') else {
-            return Some(segment.into());
-        };
-        let mut unescaped = String::with_capacity(segment.len());
-        unescaped.push_str(literal);
-
-        loop {
-            let (escaped, tail) = rest
-                .strip_prefix('0')
-                .map(|tail| ('~', tail))
-                .or_else(|| rest.strip_prefix('1').map(|tail| ('/', tail)))?;
-            unescaped.push(escaped);
-            rest = tail;
-
-            match rest.split_once('~') {
-                Some((literal, tail)) => {
-                    unescaped.push_str(literal);
-                    rest = tail;
-                }
-                None => {
-                    unescaped.push_str(rest);
-                    return Some(unescaped.into_boxed_str());
-                }
-            }
+        if segment.contains('~') {
+            JsonPointer::<Null>::unescape(segment).map(String::into_boxed_str)
+        } else {
+            Some(segment.into())
         }
     }
 }
@@ -387,6 +370,13 @@ impl MetadataFilter {
         match self {
             MetadataFilter::Condition { root, .. } | MetadataFilter::Invalid { root, .. } => *root,
         }
+    }
+
+    #[cold]
+    pub fn unsupported(&self) -> trc::Error {
+        trc::JmapEvent::UnsupportedFilter
+            .into_err()
+            .details(self.as_str())
     }
 
     pub fn as_str(&self) -> &'static str {

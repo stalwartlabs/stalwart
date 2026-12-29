@@ -77,8 +77,8 @@ pub fn write_bounded_response(out: &mut Vec<u8>, trailer: &DoneTrailer, body: &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedStream<'a> {
-    pub tags: SmallVec<[MetaTag; 4]>,
-    pub headers: SmallVec<[(&'a str, &'a str); 4]>,
+    pub tags: SmallVec<MetaTag, 4>,
+    pub headers: SmallVec<(&'a str, &'a str), 4>,
     pub body: &'a [u8],
 }
 

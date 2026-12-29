@@ -4,37 +4,100 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ArchivedFileNode, FileNode};
+use super::{ArchivedFileNode, FileNode, index::RemovedNode};
 #[cfg(feature = "enterprise")]
 use crate::archive::{ArchiveExpiry, GroupwareArchive};
-use crate::{DestroyArchive, Disposal};
+use crate::{Disposal, removal::ContainerRemoval};
 use common::{
     Server,
     auth::ChangedBy,
-    storage::{batch::MAX_BATCH_DOCUMENTS, index::ObjectIndexBuilder, metadata::ContainerCleanup},
+    storage::{
+        batch::MAX_BATCH_DOCUMENTS,
+        index::{ObjectIndexBuilder, UniqueClaim},
+    },
 };
-use store::write::{Archive, BatchBuilder, PendingId, Slot, now};
+use store::{
+    ValueKey,
+    write::{Archive, ArchiveBytes, BatchBuilder, PendingId, Slot, now},
+};
 use trc::AddContext;
-use types::collection::{Collection, VanishedCollection};
+use types::collection::{Collection, SyncCollection, VanishedCollection};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerTimes {
+    pub created: bool,
+    pub modified: bool,
+    pub accessed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifiedTime {
+    Keep,
+    Now,
+}
+
+impl ServerTimes {
+    pub const ALL: Self = ServerTimes {
+        created: true,
+        modified: true,
+        accessed: true,
+    };
+}
 
 impl FileNode {
-    pub fn stamp_insert(&mut self, set_created: bool, set_modified: bool, set_accessed: bool) {
+    pub async fn read(
+        server: &Server,
+        account_id: u32,
+        document_id: u32,
+    ) -> trc::Result<Option<Archive<ArchiveBytes>>> {
+        server
+            .store()
+            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
+                account_id,
+                Collection::FileNode,
+                document_id,
+            ))
+            .await
+            .caused_by(trc::location!())
+    }
+
+    pub async fn read_many(
+        server: &Server,
+        account_id: u32,
+        mut document_ids: Vec<u32>,
+    ) -> trc::Result<Vec<(u32, Archive<ArchiveBytes>)>> {
+        document_ids.sort_unstable();
+        document_ids.dedup();
+        let mut files = Vec::with_capacity(document_ids.len());
+        for chunk in document_ids.chunks(MAX_BATCH_DOCUMENTS) {
+            let mut archives = server
+                .archive_chunk(account_id, Collection::FileNode, chunk, None)
+                .await
+                .caused_by(trc::location!())?;
+            files.extend(chunk.iter().filter_map(|&document_id| {
+                Some((document_id, archives.take_archive(document_id)?))
+            }));
+        }
+        Ok(files)
+    }
+
+    pub fn stamp_insert(&mut self, times: ServerTimes) {
         let now = now() as i64;
-        if set_created {
+        if times.created {
             self.created = now;
         }
-        if set_modified {
+        if times.modified {
             self.modified = now;
         }
-        if set_accessed {
+        if times.accessed {
             self.accessed = now;
         }
         self.changed = now;
     }
 
-    pub fn stamp_update(&mut self, set_modified: bool) {
+    pub fn stamp_update(&mut self, modified: ModifiedTime) {
         let now = now() as i64;
-        if set_modified {
+        if modified == ModifiedTime::Now {
             self.modified = now;
         }
         self.changed = now;
@@ -45,15 +108,12 @@ impl FileNode {
         changed_by: ChangedBy,
         account_id: u32,
         document_id: impl Into<PendingId>,
-        set_created: bool,
-        set_modified: bool,
+        times: ServerTimes,
         batch: &mut BatchBuilder,
     ) -> trc::Result<&mut BatchBuilder> {
         let mut node = self;
-        let set_accessed = node.accessed == 0;
-        node.stamp_insert(set_created, set_modified, set_accessed);
+        node.stamp_insert(times);
 
-        // Prepare write batch
         batch
             .with_account_id(account_id)
             .with_collection(Collection::FileNode)
@@ -84,7 +144,6 @@ impl FileNode {
                     .with_changed_by(changed_by)
                     .with_pending_id_opt(parent_id),
             )
-            .map(|b| b.commit_point())
     }
 
     pub fn update<'x>(
@@ -93,11 +152,11 @@ impl FileNode {
         node: Archive<&ArchivedFileNode>,
         account_id: u32,
         document_id: u32,
-        set_modified: bool,
+        modified: ModifiedTime,
         batch: &'x mut BatchBuilder,
     ) -> trc::Result<&'x mut BatchBuilder> {
         let mut new_node = self;
-        new_node.stamp_update(set_modified);
+        new_node.stamp_update(modified);
         batch
             .with_account_id(account_id)
             .with_collection(Collection::FileNode)
@@ -133,178 +192,122 @@ impl FileNode {
     }
 }
 
-impl DestroyArchive<Archive<&ArchivedFileNode>> {
-    pub async fn delete(
-        self,
-        server: &Server,
-        changed_by: ChangedBy,
-        account_id: u32,
-        document_id: u32,
-        batch: &mut BatchBuilder,
-        path: String,
-    ) -> trc::Result<()> {
-        self.delete_with_cleanup(
-            server,
-            changed_by,
-            account_id,
-            document_id,
-            batch,
-            path,
-            &ContainerCleanup::empty(Collection::FileNode),
-            Disposal::Archive,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
+impl ContainerRemoval<'_> {
     #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
-    pub async fn delete_with_cleanup(
-        self,
-        server: &Server,
-        changed_by: ChangedBy,
-        account_id: u32,
+    pub async fn remove_file(
+        &self,
         document_id: u32,
-        batch: &mut BatchBuilder,
+        node: Archive<&ArchivedFileNode>,
         path: String,
-        cleanup: &ContainerCleanup,
         disposal: Disposal,
+        batch: &mut BatchBuilder,
     ) -> trc::Result<()> {
-        server
-            .release_or_read(
-                cleanup,
-                batch,
-                changed_by,
-                account_id,
-                document_id,
-                self.0.inner.metadata_kinds(),
-            )
-            .await?;
+        self.release_metadata(
+            Collection::FileNode,
+            document_id,
+            node.inner.metadata_kinds(),
+            batch,
+        )
+        .await?;
 
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
-        if let Some(retention) = disposal.retention(server, Collection::FileNode) {
-            server.archive_file(batch, account_id, now() + retention.as_secs(), self.0.inner);
+        if let Some(retention) = disposal.retention(self.server, Collection::FileNode) {
+            self.server.archive_file(
+                batch,
+                self.account_id,
+                now() + retention.as_secs(),
+                node.inner,
+            );
         }
         // SPDX-SnippetEnd
 
-        // Prepare write batch
         batch
-            .with_account_id(account_id)
+            .with_account_id(self.account_id)
             .with_collection(Collection::FileNode)
             .with_document(document_id)
             .custom(
                 ObjectIndexBuilder::<_, ()>::new()
-                    .with_current(self.0)
-                    .with_changed_by(changed_by),
+                    .with_current(node)
+                    .with_changed_by(self.changed_by),
             )?
             .log_vanished_item(VanishedCollection::FileNode, path)
             .commit_point();
         Ok(())
     }
-}
 
-impl DestroyArchive<Vec<u32>> {
-    pub async fn delete(
-        self,
-        server: &Server,
-        changed_by: ChangedBy,
-        account_id: u32,
-        cleanup: &ContainerCleanup,
-        delete_path: Option<String>,
-    ) -> trc::Result<()> {
-        // Process deletions
-        let mut batch = BatchBuilder::new();
-        self.delete_batch(
-            server,
-            changed_by,
-            account_id,
-            cleanup,
-            delete_path,
-            &mut batch,
-        )
-        .await?;
-        // Write changes
-        if !batch.is_empty() {
-            server
-                .commit_batch(batch)
-                .await
-                .caused_by(trc::location!())?;
-        }
-
-        Ok(())
-    }
-
-    pub async fn delete_batch(
-        self,
-        server: &Server,
-        changed_by: ChangedBy,
-        account_id: u32,
-        cleanup: &ContainerCleanup,
-        delete_path: Option<String>,
+    pub async fn remove_files(
+        &self,
+        files: Vec<(u32, Archive<ArchiveBytes>)>,
+        mut path: Option<String>,
+        released: Option<&UniqueClaim>,
         batch: &mut BatchBuilder,
     ) -> trc::Result<()> {
-        // Process deletions
+        let account_id = self.account_id;
         batch
             .with_account_id(account_id)
             .with_collection(Collection::FileNode);
-        let mut document_ids = self.0;
-        document_ids.sort_unstable();
-        document_ids.dedup();
         // SPDX-SnippetBegin
         // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
         // SPDX-License-Identifier: LicenseRef-SEL
         #[cfg(feature = "enterprise")]
         let mut archive = Disposal::Archive
-            .retention(server, Collection::FileNode)
+            .retention(self.server, Collection::FileNode)
             .map(|retention| ArchiveExpiry::new(now() + retention.as_secs()));
         // SPDX-SnippetEnd
-        for chunk in document_ids.chunks(MAX_BATCH_DOCUMENTS) {
-            let mut archives = server
-                .archive_chunk(account_id, Collection::FileNode, chunk, None)
-                .await
+        if files.len() > 1
+            && let Some(path) = &path
+        {
+            batch.log_vanishing_path(account_id, VanishedCollection::FileNode, path.clone());
+        }
+        let last_id = files.last().map(|(document_id, _)| *document_id);
+        for (document_id, node_) in files {
+            let node = node_
+                .to_unarchived::<FileNode>()
                 .caused_by(trc::location!())?;
-            for &document_id in chunk {
-                let Some(node_) = archives.take_archive(document_id) else {
-                    continue;
-                };
-                let node = node_
-                    .to_unarchived::<FileNode>()
-                    .caused_by(trc::location!())?;
-                server
-                    .release_or_read(
-                        cleanup,
-                        batch,
-                        changed_by,
-                        account_id,
-                        document_id,
-                        node.inner.metadata_kinds(),
-                    )
-                    .await?;
+            self.release_metadata(
+                Collection::FileNode,
+                document_id,
+                node.inner.metadata_kinds(),
+                batch,
+            )
+            .await?;
 
-                // SPDX-SnippetBegin
-                // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-                // SPDX-License-Identifier: LicenseRef-SEL
-                #[cfg(feature = "enterprise")]
-                if let Some(archive) = &mut archive
-                    && let Some(file) = node.inner.file()
-                {
-                    let until = archive.until(&file.blob_hash);
-                    server.archive_file(batch, account_id, until, node.inner);
-                }
-                // SPDX-SnippetEnd
+            // SPDX-SnippetBegin
+            // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+            // SPDX-License-Identifier: LicenseRef-SEL
+            #[cfg(feature = "enterprise")]
+            if let Some(archive) = &mut archive
+                && let Some(file) = node.inner.file()
+            {
+                let until = archive.until(&file.blob_hash);
+                self.server
+                    .archive_file(batch, account_id, until, node.inner);
+            }
+            // SPDX-SnippetEnd
 
-                // Delete record
-                batch
-                    .with_document(document_id)
-                    .custom(
-                        ObjectIndexBuilder::<_, ()>::new()
-                            .with_changed_by(changed_by)
-                            .with_current(node),
-                    )
-                    .caused_by(trc::location!())?
-                    .commit_point();
+            batch.with_document(document_id);
+            if node.inner.is_directory() {
+                batch.log_container_delete(SyncCollection::FileNode);
+            }
+            if last_id == Some(document_id)
+                && let Some(path) = path.take()
+            {
+                batch.log_vanished_item(VanishedCollection::FileNode, path);
+            }
+            batch
+                .custom(
+                    ObjectIndexBuilder::<_, ()>::new()
+                        .with_changed_by(self.changed_by)
+                        .with_current(RemovedNode { node, released }),
+                )
+                .caused_by(trc::location!())?;
+            if self.in_bulk {
+                batch.bulk_commit_point();
+            } else {
+                batch.commit_point();
             }
         }
         batch
@@ -312,9 +315,9 @@ impl DestroyArchive<Vec<u32>> {
             .with_collection(Collection::FileNode);
 
         if !batch.is_empty()
-            && let Some(delete_path) = delete_path
+            && let Some(path) = path
         {
-            batch.log_vanished_item(VanishedCollection::FileNode, delete_path);
+            batch.log_vanished_item(VanishedCollection::FileNode, path);
         }
 
         Ok(())

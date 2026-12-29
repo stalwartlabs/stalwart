@@ -32,7 +32,7 @@ use crate::{
 use calcard::vcard::VCardVersion;
 use common::{MessageStoreCache, Server};
 use email::{
-    cache::{MessageCacheFetch, email::MessageCacheAccess},
+    cache::email::MessageCacheAccess,
     message::messagedata::{KEYWORD_BITS, SERVER_SET_KEYWORDS},
 };
 use exchange_proto::ews::{
@@ -44,7 +44,7 @@ use exchange_proto::ews::{
     schema::ResponseCode,
     types::ids::ItemId,
 };
-use groupware::{calendar::CalendarEventContent, contact::ContactCardContent};
+use groupware::contact::ContactCardContent;
 use http_proto::HttpResponse;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -69,10 +69,7 @@ pub(crate) async fn export_items(
         .iter()
         .any(|parsed| matches!(parsed, Ok(Parsed::Mail)))
     {
-        Some((
-            EmailIds::load(server, ctx).await?,
-            server.get_cached_messages(ctx.account.account_id).await?,
-        ))
+        Some(EmailIds::load_with_messages(server, ctx).await?)
     } else {
         None
     };
@@ -163,7 +160,7 @@ async fn export_mail(
         .map(|object| object.unarchive::<ExchangeObject>())
         .transpose()?;
     let mut bits = data.keywords & KEYWORD_BITS & !SERVER_SET_KEYWORDS;
-    let mut system = SmallVec::<[Keyword; 8]>::new();
+    let mut system = SmallVec::<Keyword, 8>::new();
     while bits != 0 {
         if let Ok(keyword) = Keyword::try_from_id(bits.trailing_zeros() as usize) {
             system.push(keyword);
@@ -222,17 +219,17 @@ async fn export_calendar<F: GroupwareFields>(
             return Ok(());
         }
     };
-    let content = match archive.deserialize::<CalendarEventContent>() {
-        Ok(content) => content,
+    let ical = match items.event_reader(item.document_id).read_ical(&archive) {
+        Ok(Some(ical)) => ical.to_string(),
+        Ok(None) => {
+            failed(messages, ItemError::NotFound);
+            return Ok(());
+        }
         Err(err) => {
             failed(messages, unreadable(err));
             return Ok(());
         }
     };
-    let ical = items
-        .event_view(item.document_id)
-        .apply(content.data.event)
-        .to_string();
     let record = match F::KIND {
         GroupwareKind::Task => BulkRecord::Task { ical: &ical },
         GroupwareKind::Event | GroupwareKind::Contact => BulkRecord::Event { ical: &ical },

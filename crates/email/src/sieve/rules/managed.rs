@@ -14,7 +14,7 @@ use crate::sieve::{
 };
 use common::{
     Server,
-    auth::{AccessToken, AccountInfo},
+    auth::{AccessToken, AccountInfo, ChangedBy},
     ipc::CacheInvalidation,
     storage::index::ObjectIndexBuilder,
 };
@@ -301,9 +301,10 @@ impl ManagedSieveScript for Server {
         batch
             .with_account_id(account_id)
             .with_collection(Collection::SieveScript);
+        let changed_by = access_token.changed_by().charged_to(account.account());
         let recovered = match (&decode_failure, &current) {
             (Some((_, true)), Some(current)) => {
-                keep_recovered_copy(self, &mut batch, access_token, &account, current.inner).await?
+                keep_recovered_copy(self, &mut batch, changed_by, &account, current.inner).await?
             }
             _ => false,
         };
@@ -330,7 +331,7 @@ impl ManagedSieveScript for Server {
                 ObjectIndexBuilder::new()
                     .with_current_opt(current)
                     .with_changes(changes)
-                    .with_changed_by(access_token.changed_by()),
+                    .with_changed_by(changed_by),
             )
             .caused_by(trc::location!())?;
         blob_hold.release(&mut batch);
@@ -432,7 +433,7 @@ impl ManagedScriptState {
 async fn keep_recovered_copy(
     server: &Server,
     batch: &mut BatchBuilder,
-    access_token: &AccessToken,
+    changed_by: ChangedBy,
     account: &AccountInfo,
     current: &ArchivedSieveScript,
 ) -> trc::Result<bool> {
@@ -472,7 +473,7 @@ async fn keep_recovered_copy(
                     script: current.script.to_vec(),
                     metadata_flags: 0,
                 })
-                .with_changed_by(access_token.changed_by()),
+                .with_changed_by(changed_by),
         )
         .caused_by(trc::location!())?;
     Ok(true)

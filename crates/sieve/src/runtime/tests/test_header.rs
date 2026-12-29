@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ScanMeter, TestResult};
+use super::{ScanMeter, TestResult, header_bytes, lookup_bytes};
 use crate::{
     Context, Sieve,
     bytecode::{
@@ -29,8 +29,14 @@ use ahash::AHashSet;
 use mail_parser::{HeaderForm, HeaderKey, HeaderName, HeaderValue, MessagePart, PartId};
 use smallvec::SmallVec;
 
-pub(crate) type HeaderNames<'x> = SmallVec<[HeaderName<'x>; 4]>;
-pub(crate) type HeaderKeys<'x> = SmallVec<[HeaderKey<'x>; 4]>;
+pub(crate) enum HeaderNames<'x> {
+    Constant(SmallVec<&'x HeaderName<'static>, 4>),
+    Evaluated(SmallVec<HeaderName<'x>, 1>),
+}
+
+pub(crate) const MAX_UNMETERED_NAMES: usize = 4;
+
+pub(crate) type KeyedNames<'s, 'x> = SmallVec<(&'s HeaderName<'x>, HeaderKey<'s>), 4>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InvalidHeaderNames {
@@ -44,7 +50,33 @@ pub(crate) enum MimeOptsRef<'x> {
     Type,
     Subtype,
     ContentType,
-    Param(SmallVec<[&'x str; 2]>),
+    Param(SmallVec<&'x str, 2>),
+}
+
+impl MimeOptsRef<'_> {
+    fn len(&self) -> usize {
+        match self {
+            MimeOptsRef::Param(params) => params.len(),
+            _ => 1,
+        }
+    }
+}
+
+impl<'x> HeaderNames<'x> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            HeaderNames::Constant(names) => names.len(),
+            HeaderNames::Evaluated(names) => names.len(),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &HeaderName<'x>> {
+        let (constant, evaluated) = match self {
+            HeaderNames::Constant(names) => (names.as_slice(), &[][..]),
+            HeaderNames::Evaluated(names) => (&[][..], names.as_slice()),
+        };
+        constant.iter().copied().chain(evaluated)
+    }
 }
 
 impl<'x> Context<'x> {
@@ -54,34 +86,23 @@ impl<'x> Context<'x> {
         test: &ops::TestHeader,
         handler: &mut H,
     ) -> Result<TestResult, RuntimeError> {
-        let key_list = self.eval_keys(script, test.key_list)?;
-        let header_list = self
-            .parse_header_names(script, test.header_list, InvalidHeaderNames::Skip)?
-            .unwrap_or_default();
-        let mime_opts = self.mime_opts(script, &test.mime_opts)?;
         let comparator = Comparator::from_code(test.comparator);
         let match_type = test.match_type.match_type();
 
         let result = match &match_type {
             MatchType::Is | MatchType::Contains | MatchType::Value(_) => {
-                let mut meter = self.scan_meter(key_list.len());
+                let key_list = self.key_list(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
+                let mime_opts = self.mime_opts(script, &test.mime_opts)?;
+                let mut meter = self.scan_meter(key_list.len().saturating_mul(mime_opts.len()));
                 let result = self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
                     |header, _| {
                         self.find_header_values(header, &mime_opts, |value| {
-                            key_list.iter().any(|key| match &match_type {
-                                MatchType::Is => comparator.is(&value, &key.value),
-                                MatchType::Contains => {
-                                    comparator.contains(value, key.value.to_string().as_ref())
-                                }
-                                MatchType::Value(rel_match) => {
-                                    comparator.relational(rel_match, &value, &key.value)
-                                }
-                                _ => false,
-                            })
+                            key_list.any_compares(&comparator, &match_type, value)
                         })
                     },
                 );
@@ -89,13 +110,16 @@ impl<'x> Context<'x> {
                 result
             }
             MatchType::Matches(capture_positions) | MatchType::Regex(capture_positions) => {
-                let mut meter = self.scan_meter(key_list.len());
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
+                let mime_opts = self.mime_opts(script, &test.mime_opts)?;
+                let mut meter = self.scan_meter(key_list.len().saturating_mul(mime_opts.len()));
                 let mut captured_values = Vec::new();
                 let is_matches = matches!(&match_type, MatchType::Matches(_));
                 let to_lower = comparator.is_casemap();
                 let mut error = None;
                 let result = self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -137,16 +161,17 @@ impl<'x> Context<'x> {
                 if let Some(err) = error {
                     return Err(err);
                 }
-                if !captured_values.is_empty() {
-                    self.set_match_variables(captured_values);
-                }
+                self.set_match_variables(&match_type, result, captured_values);
                 result
             }
             MatchType::Count(rel_match) => {
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
+                let mime_opts = self.mime_opts(script, &test.mime_opts)?;
                 let mut count: i64 = 0;
-                let mut meter = self.scan_meter(1);
+                let mut meter = self.scan_meter(mime_opts.len());
                 self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -182,11 +207,14 @@ impl<'x> Context<'x> {
                     .any(|key| rel_match.cmp(&Number::from(count), &key.value.to_number()))
             }
             MatchType::List => {
+                let key_list = self.eval_keys(script, test.key_list)?;
+                let header_list = self.valid_header_names(script, test.header_list)?;
+                let mime_opts = self.mime_opts(script, &test.mime_opts)?;
                 let mut values: Vec<&str> = Vec::new();
                 let mut seen: AHashSet<&str> = AHashSet::new();
-                let mut meter = self.scan_meter(1);
+                let mut meter = self.scan_meter(mime_opts.len());
                 self.find_headers(
-                    &header_list,
+                    header_list.iter(),
                     test.index,
                     test.mime_anychild,
                     &mut meter,
@@ -204,7 +232,7 @@ impl<'x> Context<'x> {
                 self.settle_scan(meter)?;
 
                 if !values.is_empty() {
-                    let lists: SmallVec<[&str; 4]> = key_list
+                    let lists: SmallVec<&str, 4> = key_list
                         .iter()
                         .map(|key| self.intern_cow(key.value.clone().into_string()))
                         .collect();
@@ -239,30 +267,51 @@ impl<'x> Context<'x> {
         })
     }
 
+    pub(crate) fn valid_header_names(
+        &self,
+        script: &'x Sieve<'x>,
+        header_names: Range,
+    ) -> Result<HeaderNames<'x>, RuntimeError> {
+        self.parse_header_names(script, header_names, InvalidHeaderNames::Skip)
+            .map(|names| names.unwrap_or(HeaderNames::Evaluated(SmallVec::new())))
+    }
+
     pub(crate) fn parse_header_names(
         &self,
         script: &'x Sieve<'x>,
         header_names: Range,
         invalid: InvalidHeaderNames,
     ) -> Result<Option<HeaderNames<'x>>, RuntimeError> {
-        let mut result = HeaderNames::with_capacity(header_names.len as usize);
         let mut iter = script.recs(header_names)?;
+        let mut names = SmallVec::with_capacity(header_names.len as usize);
+        for rec in script.recs(header_names)? {
+            if rec.tag != tag::HEADER {
+                break;
+            }
+            names.push(script.header_name(rec.c)?);
+        }
+        if names.len() == header_names.len as usize {
+            return Ok(Some(HeaderNames::Constant(names)));
+        }
+        let mut result = SmallVec::with_capacity(header_names.len as usize);
         while let Some(rec) = iter.next() {
             if rec.tag == tag::HEADER {
                 result.push(borrow_header_name(script.header_name(rec.c)?));
             } else {
                 let value = ValueRef::decode(script, rec, &mut iter)?;
                 let value = self.eval_value_ref(script, value)?;
-                if let Some(header_name) =
-                    self.parse_header_name_str(self.intern_cow(value.into_string()))
-                {
+                let name = self.intern_cow(value.into_string());
+                if header_names.len as usize > MAX_UNMETERED_NAMES {
+                    self.charge_scan(1, name.len())?;
+                }
+                if let Some(header_name) = self.parse_header_name_str(name) {
                     result.push(header_name);
                 } else if invalid == InvalidHeaderNames::Fail {
                     return Ok(None);
                 }
             }
         }
-        Ok(Some(result))
+        Ok(Some(HeaderNames::Evaluated(result)))
     }
 
     #[inline(always)]
@@ -283,9 +332,9 @@ impl<'x> Context<'x> {
         HeaderName::parse(name)
     }
 
-    pub(crate) fn find_headers(
+    pub(crate) fn find_headers<'s, 'n: 's>(
         &self,
-        header_names: &[HeaderName<'_>],
+        header_names: impl Iterator<Item = &'s HeaderName<'n>>,
         index: Option<i32>,
         any_child: bool,
         meter: &mut ScanMeter,
@@ -294,28 +343,71 @@ impl<'x> Context<'x> {
         let Some(part) = self.current_part() else {
             return false;
         };
-        if !any_child {
-            return self.edits.hidden_end(part.id()).is_none()
-                && (!meter.charge_headers(part)
-                    || self.find_part_headers(
-                        part,
-                        header_names.iter().map(|name| (name, name.key())),
-                        index,
-                        &mut visitor_fnc,
-                    ));
+        let names: KeyedNames<'_, '_> = header_names.map(|name| (name, name.key())).collect();
+        if names.len() > MAX_UNMETERED_NAMES {
+            return self.find_metered_headers(
+                part,
+                &names,
+                index,
+                any_child,
+                meter,
+                &mut visitor_fnc,
+            );
         }
-        let keys: HeaderKeys<'_> = header_names.iter().map(HeaderName::key).collect();
-        let mut parts = PartCursor::subtree(part, true, Scope::Message);
-        while let Some(part) = self.advance(&mut parts) {
-            if !meter.charge_headers(part) {
+        self.visit_parts(part, any_child, |part| {
+            !(meter.charge_visit() && meter.charge(self.scanned_header_bytes(part)))
+                || self.find_part_headers(part, &names, index, &mut visitor_fnc)
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_metered_headers(
+        &self,
+        part: MessagePart<'x>,
+        names: &[(&HeaderName<'_>, HeaderKey<'_>)],
+        index: Option<i32>,
+        any_child: bool,
+        meter: &mut ScanMeter,
+        visitor_fnc: &mut impl FnMut(HeaderRef<'x>, PartId) -> bool,
+    ) -> bool {
+        let lookup_bytes = lookup_bytes(names.iter().map(|(name, _)| *name));
+        self.visit_parts(part, any_child, |part| {
+            let mut prepaid = self.scanned_header_bytes(part);
+            if !meter.charge_visit()
+                || !meter.charge(prepaid)
+                || !meter.charge_lookups(lookup_bytes, self.num_headers(part))
+            {
                 return true;
             }
-            if self.find_part_headers(
-                part,
-                header_names.iter().zip(keys.iter().copied()),
-                index,
-                &mut visitor_fnc,
-            ) {
+            self.find_part_headers(part, names, index, &mut |header, id| {
+                !meter.charge_revisit(&mut prepaid, header) || visitor_fnc(header, id)
+            })
+        })
+    }
+
+    #[inline(always)]
+    fn scanned_header_bytes(&self, part: MessagePart<'x>) -> usize {
+        let bytes = header_bytes(part);
+        match self.edits.headers(part.id()) {
+            Some(headers) => bytes.max(headers.iter().map(HeaderRef::len).sum()),
+            None => bytes,
+        }
+    }
+
+    #[inline(always)]
+    fn visit_parts(
+        &self,
+        part: MessagePart<'x>,
+        any_child: bool,
+        mut visit: impl FnMut(MessagePart<'x>) -> bool,
+    ) -> bool {
+        if !any_child {
+            return self.edits.hidden_end(part.id()).is_none() && visit(part);
+        }
+        let mut parts = PartCursor::subtree(part, true, Scope::Message);
+        while let Some(part) = self.advance(&mut parts) {
+            if visit(part) {
                 return true;
             }
         }
@@ -323,10 +415,10 @@ impl<'x> Context<'x> {
     }
 
     #[inline(always)]
-    fn find_part_headers<'s, 'n: 's>(
+    fn find_part_headers(
         &self,
         part: MessagePart<'x>,
-        mut names: impl Iterator<Item = (&'s HeaderName<'n>, HeaderKey<'s>)>,
+        names: &[(&HeaderName<'_>, HeaderKey<'_>)],
         index: Option<i32>,
         visitor_fnc: &mut impl FnMut(HeaderRef<'x>, PartId) -> bool,
     ) -> bool {
@@ -334,15 +426,15 @@ impl<'x> Context<'x> {
         match self.edits.headers(id) {
             None => {
                 let headers = part.headers();
-                names.any(|(_, key)| {
+                names.iter().any(|(_, key)| {
                     visit_indexed(
-                        || headers.all_key(key).map(HeaderRef::Parsed),
+                        || headers.all_key(*key).map(HeaderRef::Parsed),
                         index,
                         |header| visitor_fnc(header, id),
                     )
                 })
             }
-            Some(edited) => names.any(|(name, _)| {
+            Some(edited) => names.iter().any(|(name, _)| {
                 visit_indexed(
                     || {
                         edited

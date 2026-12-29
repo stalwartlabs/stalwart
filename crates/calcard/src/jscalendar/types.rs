@@ -77,6 +77,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
         "id" => Id,
         "interval" => Interval,
         "invitedBy" => InvitedBy,
+        "isOwner" => IsOwner,
         "isDraft" => IsDraft,
         "isOrigin" => IsOrigin,
         "keywords" => Keywords,
@@ -109,7 +110,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
         "relativeTo" => RelativeTo,
         "replyTo" => ReplyTo,
         "requestStatus" => RequestStatus,
-        "roles" => Roles,
+        "role" => Role,
         "rscale" => Rscale,
         "sentBy" => SentBy,
         "scheduleAgent" => ScheduleAgent,
@@ -256,6 +257,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             JSCalendarProperty::Id => "id",
             JSCalendarProperty::Interval => "interval",
             JSCalendarProperty::InvitedBy => "invitedBy",
+            JSCalendarProperty::IsOwner => "isOwner",
             JSCalendarProperty::IsDraft => "isDraft",
             JSCalendarProperty::IsOrigin => "isOrigin",
             JSCalendarProperty::Keywords => "keywords",
@@ -288,7 +290,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             JSCalendarProperty::RelativeTo => "relativeTo",
             JSCalendarProperty::ReplyTo => "replyTo",
             JSCalendarProperty::RequestStatus => "requestStatus",
-            JSCalendarProperty::Roles => "roles",
+            JSCalendarProperty::Role => "role",
             JSCalendarProperty::Rscale => "rscale",
             JSCalendarProperty::SentBy => "sentBy",
             JSCalendarProperty::ScheduleAgent => "scheduleAgent",
@@ -332,7 +334,6 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             JSCalendarProperty::PrivateMetadata => "privateMetadata",
             JSCalendarProperty::LinkDisplay(v) => v.as_str(),
             JSCalendarProperty::VirtualLocationFeature(v) => v.as_str(),
-            JSCalendarProperty::ParticipantRole(v) => v.as_str(),
             JSCalendarProperty::RelationValue(v) => v.as_str(),
             JSCalendarProperty::LinkRelation(v) => v.as_str(),
             JSCalendarProperty::DateTime(dt) => return dt.to_rfc3339().into(),
@@ -364,7 +365,6 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             JSCalendarProperty::DateTime(_)
             | JSCalendarProperty::LinkDisplay(_)
             | JSCalendarProperty::VirtualLocationFeature(_)
-            | JSCalendarProperty::ParticipantRole(_)
             | JSCalendarProperty::RelationValue(_)
             | JSCalendarProperty::LinkRelation(_)
             | JSCalendarProperty::Pointer(_)
@@ -424,6 +424,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             | JSCalendarProperty::Href
             | JSCalendarProperty::Interval
             | JSCalendarProperty::InvitedBy
+            | JSCalendarProperty::IsOwner
             | JSCalendarProperty::Keywords
             | JSCalendarProperty::Kind
             | JSCalendarProperty::Links
@@ -452,7 +453,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
             | JSCalendarProperty::RelativeTo
             | JSCalendarProperty::ReplyTo
             | JSCalendarProperty::RequestStatus
-            | JSCalendarProperty::Roles
+            | JSCalendarProperty::Role
             | JSCalendarProperty::Rscale
             | JSCalendarProperty::SentBy
             | JSCalendarProperty::ScheduleAgent
@@ -503,6 +504,7 @@ impl<I: JSCalendarId> JSCalendarProperty<I> {
                 | JSCalendarProperty::RecurrenceIdTimeZone
                 | JSCalendarProperty::SentBy
                 | JSCalendarProperty::Uid
+                | JSCalendarProperty::Version
                 | JSCalendarProperty::RecurrenceOverrides
                 | JSCalendarProperty::RecurrenceRule
         )
@@ -870,7 +872,6 @@ impl FromStr for JSCalendarParticipantRole {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         hashify::map!(s.as_bytes(), JSCalendarParticipantRole,
-            "owner" => JSCalendarParticipantRole::Owner,
             "optional" => JSCalendarParticipantRole::Optional,
             "informational" => JSCalendarParticipantRole::Informational,
             "chair" => JSCalendarParticipantRole::Chair,
@@ -884,7 +885,6 @@ impl FromStr for JSCalendarParticipantRole {
 impl JSCalendarParticipantRole {
     pub fn as_str(&self) -> &'static str {
         match self {
-            JSCalendarParticipantRole::Owner => "owner",
             JSCalendarParticipantRole::Optional => "optional",
             JSCalendarParticipantRole::Informational => "informational",
             JSCalendarParticipantRole::Chair => "chair",
@@ -942,7 +942,7 @@ impl JSCalendarEventStatus {
 }
 
 impl ICalendarFrequency {
-    pub fn as_js_str(&self) -> &'static str {
+    pub(crate) fn as_js_str(&self) -> &'static str {
         match self {
             ICalendarFrequency::Secondly => "secondly",
             ICalendarFrequency::Minutely => "minutely",
@@ -956,7 +956,7 @@ impl ICalendarFrequency {
 }
 
 impl ICalendarSkip {
-    pub fn as_js_str(&self) -> &'static str {
+    pub(crate) fn as_js_str(&self) -> &'static str {
         match self {
             ICalendarSkip::Omit => "omit",
             ICalendarSkip::Backward => "backward",
@@ -966,7 +966,7 @@ impl ICalendarSkip {
 }
 
 impl ICalendarWeekday {
-    pub fn as_js_str(&self) -> &'static str {
+    pub(crate) fn as_js_str(&self) -> &'static str {
         match self {
             ICalendarWeekday::Sunday => "su",
             ICalendarWeekday::Monday => "mo",
@@ -980,7 +980,7 @@ impl ICalendarWeekday {
 }
 
 impl ICalendarMethod {
-    pub fn as_js_str(&self) -> &'static str {
+    pub(crate) fn as_js_str(&self) -> &'static str {
         match self {
             ICalendarMethod::Publish => "publish",
             ICalendarMethod::Request => "request",

@@ -122,7 +122,7 @@ impl<'a> Iterator for AuxBlocks<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AuxOut {
-    bytes: SmallVec<[u8; 36]>,
+    bytes: SmallVec<u8, 36>,
 }
 
 impl AuxOut {
@@ -150,16 +150,16 @@ impl AuxOut {
             .map(|(_, fields)| block_size(fields))
             .fold(0, u16::saturating_add);
         let mut bytes = SmallVec::new();
-        bytes.extend_from_slice(&0u16.to_le_bytes());
-        bytes.extend_from_slice(&RpcHeaderExt::LAST.to_le_bytes());
-        bytes.extend_from_slice(&size.to_le_bytes());
-        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice_copy(&0u16.to_le_bytes());
+        bytes.extend_from_slice_copy(&RpcHeaderExt::LAST.to_le_bytes());
+        bytes.extend_from_slice_copy(&size.to_le_bytes());
+        bytes.extend_from_slice_copy(&size.to_le_bytes());
         for (block_type, fields) in BLOCKS {
-            bytes.extend_from_slice(&block_size(fields).to_le_bytes());
+            bytes.extend_from_slice_copy(&block_size(fields).to_le_bytes());
             bytes.push(AUX_VERSION_1);
             bytes.push(block_type);
             for field in fields {
-                bytes.extend_from_slice(&field.to_le_bytes());
+                bytes.extend_from_slice_copy(&field.to_le_bytes());
             }
         }
         AuxOut { bytes }

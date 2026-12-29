@@ -798,7 +798,7 @@ impl AccountView {
                 }
             }
             for entry in previous {
-                if self.entry_by_name(&entry.name).is_none() {
+                if self.entry_by_exact_name(&entry.name).is_none() {
                     changes.deleted.push(entry.into_change(account_id));
                 }
             }

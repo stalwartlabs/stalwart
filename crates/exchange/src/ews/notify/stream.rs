@@ -34,7 +34,7 @@ use hyper::{
     StatusCode,
     body::{Bytes, Frame},
 };
-use std::{borrow::Cow, sync::Arc, time::Duration};
+use std::{borrow::Cow, io, sync::Arc, time::Duration};
 use store::write::now;
 use tokio::time::{Instant, sleep_until};
 use utils::map::bitmap::Bitmap;
@@ -182,7 +182,7 @@ pub(crate) async fn get_streaming_events(
                 stream.chunk(wake).await
             };
             if separate {
-                yield Ok::<_, hyper::Error>(Frame::data(Bytes::from_static(STREAM_SEPARATOR)));
+                yield Ok::<_, io::Error>(Frame::data(Bytes::from_static(STREAM_SEPARATOR)));
             }
             separate = true;
             yield Ok(Frame::data(chunk));

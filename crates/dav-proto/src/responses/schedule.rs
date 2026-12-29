@@ -5,13 +5,12 @@
  */
 
 use crate::{
-    responses::{XmlCdataEscape, XmlEscape},
+    responses::{WriteXml, XmlCdataEscape, XmlEscape},
     schema::{
         Namespaces,
         response::{ScheduleResponse, ScheduleResponseItem},
     },
 };
-use std::fmt::Display;
 
 const NAMESPACE: Namespaces = Namespaces {
     cal: true,
@@ -20,31 +19,35 @@ const NAMESPACE: Namespaces = Namespaces {
     ical: false,
 };
 
-impl Display for ScheduleResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
-        write!(
-            f,
-            "<A:schedule-response {NAMESPACE}>{}</A:schedule-response>",
-            self.items
-        )
+impl ScheduleResponse {
+    pub fn to_xml(&self) -> String {
+        self.to_document()
     }
 }
 
-impl Display for ScheduleResponseItem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<A:response>")?;
-        write!(f, "<A:recipient>{}</A:recipient>", self.recipient)?;
+impl WriteXml for ScheduleResponse {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<A:schedule-response ");
+        NAMESPACE.write_xml(out);
+        out.push('>');
+        self.items.write_xml(out);
+        out.push_str("</A:schedule-response>");
+    }
+}
 
-        write!(f, "<A:request-status>")?;
-        self.request_status.write_escaped_to(f)?;
-        write!(f, "</A:request-status>")?;
+impl WriteXml for ScheduleResponseItem {
+    fn write_xml(&self, out: &mut String) {
+        out.push_str("<A:response><A:recipient>");
+        self.recipient.write_xml(out);
+        out.push_str("</A:recipient><A:request-status>");
+        self.request_status.write_escaped_to(out);
+        out.push_str("</A:request-status>");
 
         if let Some(calendar_data) = &self.calendar_data {
-            write!(f, "<A:calendar-data>")?;
-            calendar_data.write_cdata_escaped_to(f)?;
-            write!(f, "</A:calendar-data>")?;
+            out.push_str("<A:calendar-data>");
+            calendar_data.write_cdata_escaped_to(out);
+            out.push_str("</A:calendar-data>");
         }
-        write!(f, "</A:response>")
+        out.push_str("</A:response>");
     }
 }

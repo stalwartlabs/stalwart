@@ -9,6 +9,7 @@
 mod json;
 mod pointer;
 
+pub use json::de::Scratch as ValueScratch;
 pub use json::key::Key;
 pub use json::object_vec::{ObjectAsVec, ObjectAsVec as Map};
 pub use json::value::{Element, Null, Property, Value};

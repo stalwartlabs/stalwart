@@ -91,7 +91,7 @@ impl<T: SessionStream> Session<T> {
                 {
                     self.data.spf_ehlo = spf_output.into();
                 } else {
-                    self.data.mail_from = None;
+                    self.reset();
                     self.data.helo_domain = prev_helo_domain;
                     return Ok(());
                 }
@@ -110,7 +110,7 @@ impl<T: SessionStream> Session<T> {
                     .run_script(script_id, script, self.build_script_parameters("ehlo"))
                     .await
             {
-                self.data.mail_from = None;
+                self.reset();
                 self.data.helo_domain = prev_helo_domain;
                 self.data.spf_ehlo = None;
                 return self.write(message.as_bytes()).await;
@@ -118,23 +118,23 @@ impl<T: SessionStream> Session<T> {
 
             // Milter filtering
             if let Err(message) = self.run_milters(Stage::Ehlo, None, None).await {
-                self.data.mail_from = None;
+                self.reset();
                 self.data.helo_domain = prev_helo_domain;
                 self.data.spf_ehlo = None;
-                return self.write(message.message.as_bytes()).await;
+                return self.write_filter_response(message).await;
             }
 
             // MTAHook filtering
             if let Err(message) = self.run_mta_hooks(Stage::Ehlo, None, None).await {
-                self.data.mail_from = None;
+                self.reset();
                 self.data.helo_domain = prev_helo_domain;
                 self.data.spf_ehlo = None;
-                return self.write(message.message.as_bytes()).await;
+                return self.write_filter_response(message).await;
             }
         }
 
         // Reset
-        if self.data.mail_from.is_some() {
+        if self.data.mail_from.is_some() || self.data.rcpt_oks != 0 {
             self.reset();
         }
 
@@ -145,9 +145,9 @@ impl<T: SessionStream> Session<T> {
         }
 
         let mut response = EhloResponse::new(self.hostname.as_str());
-        response.capabilities =
-            EXT_ENHANCED_STATUS_CODES | EXT_8BIT_MIME | EXT_BINARY_MIME | EXT_SMTP_UTF8;
-        if !self.stream.is_tls() && self.instance.acceptor.is_tls() {
+        response.capabilities = EXT_ENHANCED_STATUS_CODES | EXT_8BIT_MIME | EXT_SMTP_UTF8;
+        let is_tls = self.stream.is_tls();
+        if !is_tls && self.instance.acceptor.is_tls() {
             response.capabilities |= EXT_START_TLS;
         }
         let ec = &self.server.core.smtp.session.extensions;
@@ -159,8 +159,8 @@ impl<T: SessionStream> Session<T> {
         }
 
         // Chunking
-        if self.eval_if(&ec.chunking).await.unwrap_or(true) {
-            response.capabilities |= EXT_CHUNKING;
+        if self.is_chunking_enabled().await {
+            response.capabilities |= EXT_CHUNKING | EXT_BINARY_MIME;
         }
 
         // Address Expansion
@@ -174,7 +174,7 @@ impl<T: SessionStream> Session<T> {
         }
 
         // Require TLS
-        if self.eval_if(&ec.requiretls).await.unwrap_or(true) {
+        if is_tls && self.eval_if(&ec.requiretls).await.unwrap_or(true) {
             response.capabilities |= EXT_REQUIRE_TLS;
         }
 
@@ -234,7 +234,7 @@ impl<T: SessionStream> Session<T> {
         }
 
         // Generate response
-        let mut buf = Vec::with_capacity(64);
+        let mut buf = Vec::with_capacity(256);
         response.write(&mut buf).ok();
         self.write(&buf).await
     }

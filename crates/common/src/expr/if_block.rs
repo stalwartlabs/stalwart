@@ -6,6 +6,7 @@
 
 use super::{
     ExpressionItem,
+    functions::FUNCTIONS,
     parser::ExpressionParser,
     program::{Program, ProgramBuilder},
     tokenizer::{TokenMap, Tokenizer},
@@ -109,6 +110,22 @@ impl IfBlock {
             .iter()
             .flat_map(|if_then| if_then.expr.items().iter().chain(if_then.then.items()))
             .chain(self.default.items())
+    }
+
+    pub fn is_repeatable(&self) -> bool {
+        self.all_items().all(|item| match item {
+            ExpressionItem::Global(_) | ExpressionItem::System(_) => false,
+            ExpressionItem::Function { id, .. } => (*id as usize) < FUNCTIONS.len(),
+            ExpressionItem::Variable(_)
+            | ExpressionItem::Capture(_)
+            | ExpressionItem::Constant(_)
+            | ExpressionItem::BinaryOperator(_)
+            | ExpressionItem::UnaryOperator(_)
+            | ExpressionItem::Regex(_)
+            | ExpressionItem::JmpIf { .. }
+            | ExpressionItem::ArrayAccess
+            | ExpressionItem::ArrayBuild(_) => true,
+        })
     }
 }
 

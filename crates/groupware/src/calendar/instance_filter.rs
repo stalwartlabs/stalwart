@@ -91,8 +91,8 @@ impl InstanceTextFilter {
                 let mut words = Vec::new();
                 tokenize(value, *language, |token| {
                     words.push(QueryWord {
+                        stem: token.stem(),
                         word: token.word.into_owned(),
-                        stem: token.stem.map(Cow::into_owned),
                     });
                     true
                 });
@@ -135,19 +135,19 @@ impl InstanceTextFilter {
             .any(|field| field.is_language_detected())
         {
             let mut detector = LanguageDetector::new();
-            for value in event
-                .components
-                .iter()
-                .filter(|component| component.component_type.is_scheduling_object())
-                .flat_map(|component| {
-                    field_values(component, CalendarSearchField::Title, AttendeeSearch::All).chain(
-                        field_values(
-                            component,
-                            CalendarSearchField::Description,
-                            AttendeeSearch::All,
-                        ),
-                    )
-                })
+            for value in
+                event
+                    .components
+                    .iter()
+                    .filter(|component| component.component_type.is_scheduling_object())
+                    .flat_map(|component| {
+                        component
+                            .field_values(CalendarSearchField::Title, AttendeeSearch::All)
+                            .chain(component.field_values(
+                                CalendarSearchField::Description,
+                                AttendeeSearch::All,
+                            ))
+                    })
             {
                 detector.detect(value, MIN_LANGUAGE_SCORE);
             }
@@ -193,16 +193,18 @@ impl<'a> ComponentTokens<'a, '_> {
 
         let keep_order = self.ordered_fields.contains(&field);
         let mut tokens = FieldTokens::default();
-        for value in field_values(component, field, self.attendees) {
+        for value in component.field_values(field, self.attendees) {
             tokenize(value, language, |token| {
                 if keep_order {
                     tokens.ordered.push(token.word.clone());
                 }
-                if let Some(stem) = token.stem {
-                    tokens.stemmed.insert(stem);
+                if !tokens.words.contains(&token.word) {
+                    if let Some(stem) = token.stem() {
+                        tokens.stemmed.insert(stem.into());
+                    }
+                    tokens.stemmed.insert(token.word.clone());
+                    tokens.words.insert(token.word);
                 }
-                tokens.stemmed.insert(token.word.clone());
-                tokens.words.insert(token.word);
                 true
             });
         }
@@ -279,61 +281,80 @@ impl DetectedLanguage for CalendarSearchField {
     }
 }
 
-fn field_values<'x>(
-    component: &'x ArchivedICalendarComponent,
-    field: CalendarSearchField,
-    attendees: AttendeeSearch<'_>,
-) -> impl Iterator<Item = &'x str> {
-    component
-        .entries
-        .iter()
-        .filter_map(move |entry| {
-            let all_texts = match (&entry.name, field) {
-                (ArchivedICalendarProperty::Summary, CalendarSearchField::Title)
-                | (ArchivedICalendarProperty::Description, CalendarSearchField::Description)
-                | (ArchivedICalendarProperty::Location, CalendarSearchField::Location)
-                | (ArchivedICalendarProperty::Organizer, CalendarSearchField::Owner) => true,
-                (ArchivedICalendarProperty::Attendee, CalendarSearchField::Owner)
-                    if entry.has_owner_role() =>
-                {
-                    false
-                }
-                (ArchivedICalendarProperty::Attendee, CalendarSearchField::Attendee) => {
-                    match attendees {
-                        AttendeeSearch::All => true,
-                        AttendeeSearch::VisibleTo(identities)
-                            if entry.is_visible_participant(identities) =>
-                        {
-                            false
-                        }
-                        AttendeeSearch::VisibleTo(_) => return None,
-                    }
-                }
-                _ => return None,
-            };
-            Some((entry, all_texts))
-        })
-        .flat_map(|(entry, all_texts)| entry_texts(entry, all_texts))
-        .map(strip_mailto_scheme)
+trait SearchableComponent {
+    fn field_values<'x>(
+        &'x self,
+        field: CalendarSearchField,
+        attendees: AttendeeSearch<'_>,
+    ) -> impl Iterator<Item = &'x str>;
 }
 
-fn entry_texts(entry: &ArchivedICalendarEntry, all_texts: bool) -> impl Iterator<Item = &str> {
-    entry.name_and_address().filter(move |_| !all_texts).chain(
-        entry
-            .values
+trait SearchableEntry {
+    fn texts(&self, all_texts: bool) -> impl Iterator<Item = &str>;
+}
+
+impl SearchableComponent for ArchivedICalendarComponent {
+    fn field_values<'x>(
+        &'x self,
+        field: CalendarSearchField,
+        attendees: AttendeeSearch<'_>,
+    ) -> impl Iterator<Item = &'x str> {
+        let has_stated_owner = field == CalendarSearchField::Owner && self.has_stated_owner();
+        self.entries
             .iter()
-            .filter_map(|value| match value {
-                ArchivedICalendarValue::Text(value) => Some(value.as_str()),
-                ArchivedICalendarValue::Uri(uri) => uri.as_str(),
-                _ => None,
+            .filter_map(move |entry| {
+                let all_texts = match (&entry.name, field) {
+                    (ArchivedICalendarProperty::Summary, CalendarSearchField::Title)
+                    | (ArchivedICalendarProperty::Description, CalendarSearchField::Description)
+                    | (ArchivedICalendarProperty::Location, CalendarSearchField::Location) => true,
+                    (ArchivedICalendarProperty::Organizer, CalendarSearchField::Owner)
+                        if entry.organizer_is_participant(has_stated_owner) =>
+                    {
+                        true
+                    }
+                    (ArchivedICalendarProperty::Attendee, CalendarSearchField::Owner)
+                        if entry.is_owner() =>
+                    {
+                        false
+                    }
+                    (ArchivedICalendarProperty::Attendee, CalendarSearchField::Attendee) => {
+                        match attendees {
+                            AttendeeSearch::All => true,
+                            AttendeeSearch::VisibleTo(identities)
+                                if entry.is_visible_participant(identities) =>
+                            {
+                                false
+                            }
+                            AttendeeSearch::VisibleTo(_) => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                Some((entry, all_texts))
             })
-            .chain(entry.params.iter().filter_map(|param| match &param.value {
-                ArchivedICalendarParameterValue::Text(value) => Some(value.as_str()),
-                ArchivedICalendarParameterValue::Uri(uri) => uri.as_str(),
-                _ => None,
-            }))
-            .filter(move |_| all_texts),
-    )
+            .flat_map(|(entry, all_texts)| entry.texts(all_texts))
+            .map(strip_mailto_scheme)
+    }
+}
+
+impl SearchableEntry for ArchivedICalendarEntry {
+    fn texts(&self, all_texts: bool) -> impl Iterator<Item = &str> {
+        self.name_and_address().filter(move |_| !all_texts).chain(
+            self.values
+                .iter()
+                .filter_map(|value| match value {
+                    ArchivedICalendarValue::Text(value) => Some(value.as_str()),
+                    ArchivedICalendarValue::Uri(uri) => uri.as_str(),
+                    _ => None,
+                })
+                .chain(self.params.iter().filter_map(|param| match &param.value {
+                    ArchivedICalendarParameterValue::Text(value) => Some(value.as_str()),
+                    ArchivedICalendarParameterValue::Uri(uri) => uri.as_str(),
+                    _ => None,
+                }))
+                .filter(move |_| all_texts),
+        )
+    }
 }
 
 #[cfg(all(test, stalwart_tests))]

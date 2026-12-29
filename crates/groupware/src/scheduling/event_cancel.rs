@@ -5,11 +5,9 @@
  */
 
 use crate::scheduling::{
-    Email, InstanceId, ItipError, ItipMessage, ItipSummary,
-    attendee::attendee_decline,
-    itip::{itip_add_tz, itip_build_envelope},
-    recipient::{RecipientPolicy, itip_messages_per_recipient},
-    snapshot::itip_snapshot,
+    Email, InstanceId, ItipError, ItipMessage, ItipSnapshots, ItipSummary,
+    itip::ItipExport,
+    sender::{ItipSender, Unanswered},
 };
 use ahash::AHashSet;
 use calcard::{
@@ -27,114 +25,87 @@ pub(crate) enum CancelScope<'x> {
     Attendees(&'x [&'x str]),
 }
 
-pub fn itip_cancel(
-    ical: &ICalendar,
-    account_emails: &[String],
-    is_deletion: bool,
-    policy: RecipientPolicy,
-) -> Result<Vec<ItipMessage<ICalendar>>, ItipError> {
-    // Prepare iTIP message
-    let itip = itip_snapshot(ical, account_emails, false)?;
-    let dt_stamp = PartialDateTime::now();
-    let mut message = ICalendar {
-        components: Vec::with_capacity(2),
-    };
+impl ItipSender<'_> {
+    pub fn cancel(
+        &self,
+        ical: &ICalendar,
+        unanswered: Unanswered,
+    ) -> Result<Vec<ItipMessage<ICalendar>>, ItipError> {
+        let itip = ItipSnapshots::new(ical, self.addresses)?;
+        let dt_stamp = PartialDateTime::now();
 
-    if itip.organizer.email.is_local {
-        // Send cancel message
-        let mut comp = itip_build_envelope(ICalendarMethod::Cancel);
-        comp.component_ids.push(1);
-        message.components.push(comp);
+        if itip.organizer.email.is_local {
+            let mut recipients = AHashSet::new();
+            let mut component_type = &ICalendarComponentType::VEvent;
+            let mut sequence = 0;
+            for (instance_id, comp) in &itip.components {
+                component_type = &comp.comp.component_type;
+                for attendee in &comp.attendees {
+                    if attendee.send_update_messages() {
+                        recipients.insert(attendee.email.email.as_str());
+                    }
+                }
 
-        // Fetch guest emails
-        let mut recipients = AHashSet::new();
-        let mut component_type = &ICalendarComponentType::VEvent;
-        let mut sequence = 0;
-        for (instance_id, comp) in &itip.components {
-            component_type = &comp.comp.component_type;
-            for attendee in &comp.attendees {
-                if attendee.send_update_messages() {
-                    recipients.insert(attendee.email.email.as_str());
+                if instance_id == &InstanceId::Main {
+                    sequence = comp.sequence.unwrap_or_default() + 1;
                 }
             }
 
-            // Increment sequence if needed
-            if instance_id == &InstanceId::Main {
-                sequence = comp.sequence.unwrap_or_default() + 1;
-            }
-        }
+            if !recipients.is_empty() && component_type != &ICalendarComponentType::VFreebusy {
+                let instance = itip.main_instance_or_default();
+                let mut message = ICalendar::itip_message(ICalendarMethod::Cancel, 1);
+                message.add_itip_component(CancelScope::Event.build_component(
+                    instance.comp,
+                    sequence,
+                    dt_stamp,
+                ));
+                message.add_itip_timezones(ical);
 
-        if !recipients.is_empty() && component_type != &ICalendarComponentType::VFreebusy {
-            let instance = itip.main_instance_or_default();
-            message.components.push(CancelScope::Event.build_component(
-                instance.comp,
-                sequence,
-                dt_stamp,
-            ));
-
-            // Add timezones
-            itip_add_tz(&mut message, ical);
-
-            itip_messages_per_recipient(
-                vec![ItipMessage {
+                self.policy.split_messages(vec![ItipMessage {
                     to: recipients.into_iter().map(str::to_string).collect(),
                     summary: ItipSummary::Cancel(instance.build_summary(None, &[])),
                     from: itip.organizer.email.email,
                     from_organizer: true,
                     message,
-                }],
-                policy,
-            )
-        } else {
-            Err(ItipError::NothingToSend)
-        }
-    } else {
-        // Send decline message
-        message
-            .components
-            .push(itip_build_envelope(ICalendarMethod::Reply));
-
-        // Decline attendance for all instances that have local attendees
-        let mut mail_from = None;
-        let mut email_rcpt = AHashSet::new();
-        let mut declined_instances = Vec::with_capacity(itip.components.len());
-        for (instance_id, comp) in &itip.components {
-            if let Some((cancel_comp, attendee_email)) = attendee_decline(
-                instance_id,
-                &itip,
-                comp,
-                &dt_stamp,
-                &mut email_rcpt,
-                is_deletion,
-            ) {
-                // Add cancel component
-                let comp_id = message.components.len() as u32;
-                message.components[0].component_ids.push(comp_id);
-                message.components.push(cancel_comp);
-                mail_from = Some(&attendee_email.email);
-                declined_instances.push(instance_id);
+                }])
+            } else {
+                Err(ItipError::NothingToSend)
             }
-        }
-
-        if let Some(from) = mail_from {
-            declined_instances.sort_unstable();
-            // Add timezone information if needed
-            itip_add_tz(&mut message, ical);
-
-            email_rcpt.insert(&itip.organizer.email.email);
-
-            Ok(vec![ItipMessage {
-                from: from.to_string(),
-                from_organizer: false,
-                to: email_rcpt.into_iter().map(|e| e.to_string()).collect(),
-                summary: ItipSummary::Rsvp {
-                    part_stat: ICalendarParticipationStatus::Declined,
-                    current: itip.build_instances_summary(&declined_instances, None, &[]),
-                },
-                message,
-            }])
         } else {
-            Err(ItipError::NothingToSend)
+            let mut message =
+                ICalendar::itip_message(ICalendarMethod::Reply, itip.components.len());
+            let mut mail_from = None;
+            let mut email_rcpt = AHashSet::new();
+            let mut declined_instances = Vec::with_capacity(itip.components.len());
+            for (instance_id, comp) in &itip.components {
+                if let Some((cancel_comp, attendee_email)) =
+                    itip.decline(instance_id, comp, &dt_stamp, &mut email_rcpt, unanswered)
+                {
+                    message.add_itip_component(cancel_comp);
+                    mail_from = Some(&attendee_email.email);
+                    declined_instances.push(instance_id);
+                }
+            }
+
+            if let Some(from) = mail_from {
+                declined_instances.sort_unstable();
+                message.add_itip_timezones(ical);
+
+                email_rcpt.insert(&itip.organizer.email.email);
+
+                Ok(vec![ItipMessage {
+                    from: from.to_string(),
+                    from_organizer: false,
+                    to: email_rcpt.into_iter().map(|e| e.to_string()).collect(),
+                    summary: ItipSummary::Rsvp {
+                        part_stat: ICalendarParticipationStatus::Declined,
+                        current: itip.build_instances_summary(&declined_instances, None, &[]),
+                    },
+                    message,
+                }])
+            } else {
+                Err(ItipError::NothingToSend)
+            }
         }
     }
 }

@@ -20,6 +20,14 @@ pub enum ResourceScope {
     All,
 }
 
+pub trait MatchContainers {
+    fn matching_containers(
+        &self,
+        leaves: Vec<RoaringBitmap>,
+        readable: RoaringBitmap,
+    ) -> RoaringBitmap;
+}
+
 impl ResourceScope {
     fn includes(self, is_container: bool) -> bool {
         match self {
@@ -28,50 +36,52 @@ impl ResourceScope {
             ResourceScope::All => true,
         }
     }
+
+    pub fn flagged_documents(
+        self,
+        cache: &GroupwareResources,
+        readable: Option<&RoaringBitmap>,
+    ) -> RoaringBitmap {
+        cache
+            .resources
+            .iter()
+            .filter(|resource| {
+                self.includes(resource.is_container())
+                    && resource.metadata_kinds().contains(MetadataKinds::JMAP)
+                    && readable.is_none_or(|readable| readable.contains(resource.document_id()))
+            })
+            .map(|resource| resource.document_id())
+            .collect()
+    }
 }
 
-pub fn flagged_documents(
-    cache: &GroupwareResources,
-    scope: ResourceScope,
-    readable: Option<&RoaringBitmap>,
-) -> RoaringBitmap {
-    cache
-        .resources
-        .iter()
-        .filter(|resource| {
-            scope.includes(resource.is_container())
-                && resource.metadata_kinds().contains(MetadataKinds::JMAP)
-                && readable.is_none_or(|readable| readable.contains(resource.document_id()))
-        })
-        .map(|resource| resource.document_id())
-        .collect()
-}
-
-pub fn filter_containers<F>(
-    filters: &[Filter<F>],
-    leaves: Vec<RoaringBitmap>,
-    readable: RoaringBitmap,
-) -> RoaringBitmap
+impl<F> MatchContainers for [Filter<F>]
 where
     F: for<'de> DeserializeArguments<'de> + Default,
 {
-    if filters.is_empty() {
-        return readable;
+    fn matching_containers(
+        &self,
+        leaves: Vec<RoaringBitmap>,
+        readable: RoaringBitmap,
+    ) -> RoaringBitmap {
+        if self.is_empty() {
+            return readable;
+        }
+        let mut leaves = leaves.into_iter();
+        let filters = self
+            .iter()
+            .map(|filter| match filter {
+                Filter::Property(_) => SearchFilter::is_in_set(leaves.next().unwrap_or_default()),
+                Filter::And => SearchFilter::And,
+                Filter::Or => SearchFilter::Or,
+                Filter::Not => SearchFilter::Not,
+                Filter::Close => SearchFilter::End,
+            })
+            .collect();
+        SearchQuery::new(SearchIndex::InMemory)
+            .with_filters(filters)
+            .with_mask(readable)
+            .filter()
+            .into_bitmap()
     }
-    let mut leaves = leaves.into_iter();
-    let filters = filters
-        .iter()
-        .map(|filter| match filter {
-            Filter::Property(_) => SearchFilter::is_in_set(leaves.next().unwrap_or_default()),
-            Filter::And => SearchFilter::And,
-            Filter::Or => SearchFilter::Or,
-            Filter::Not => SearchFilter::Not,
-            Filter::Close => SearchFilter::End,
-        })
-        .collect();
-    SearchQuery::new(SearchIndex::InMemory)
-        .with_filters(filters)
-        .with_mask(readable)
-        .filter()
-        .into_bitmap()
 }

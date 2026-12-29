@@ -118,7 +118,7 @@ fn is_read_only_attachment(id: PropId) -> bool {
     READ_ONLY_ATTACHMENT.iter().any(|tag| tag.id() == id)
 }
 
-type Edits = SmallVec<[(PropKey, OwnedPropValue); 16]>;
+type Edits = SmallVec<(PropKey, OwnedPropValue), 16>;
 
 fn collapse_edits(edits: &mut Edits) {
     edits.reverse();
@@ -135,7 +135,7 @@ fn collapse_edits(edits: &mut Edits) {
             && x.ptype().storage_class().code() == y.ptype().storage_class().code()
     });
 }
-type Problems = SmallVec<[PropertyProblem; 8]>;
+type Problems = SmallVec<PropertyProblem, 8>;
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -289,8 +289,8 @@ impl RopContext<'_, '_> {
         let code_page = self.code_page();
         let mut problems = Problems::new();
         let mut edits = Edits::new();
-        let mut edited = SmallVec::<[PropId; 16]>::new();
-        let mut read_only = SmallVec::<[PropId; 4]>::new();
+        let mut edited = SmallVec::<PropId, 16>::new();
+        let mut read_only = SmallVec::<PropId, 4>::new();
         for (position, (tag, value)) in request.property_values.iter().enumerate() {
             if target.is_read_only(tag.id()) {
                 read_only.push(tag.id());
@@ -352,7 +352,7 @@ impl RopContext<'_, '_> {
     ) -> RopResult {
         let code_page = self.code_page();
         let mut edits = Edits::new();
-        let mut edited = SmallVec::<[PropId; 16]>::new();
+        let mut edited = SmallVec::<PropId, 16>::new();
         if attachment.is_none()
             && items
                 .iter()
@@ -557,8 +557,8 @@ impl RopContext<'_, '_> {
         let exchange = self.mailbox(message.mailbox_id).await?.exchange;
         let named = AccountNamedProps::new(&exchange);
         let mut problems = Problems::new();
-        let mut keys = SmallVec::<[(PropKey, PropType); 16]>::new();
-        let mut edited = SmallVec::<[PropId; 16]>::new();
+        let mut keys = SmallVec::<(PropKey, PropType), 16>::new();
+        let mut edited = SmallVec::<PropId, 16>::new();
         for (position, tag) in request.property_tags.iter().enumerate() {
             match item_key(tag, &named) {
                 Ok(key) => {
@@ -652,8 +652,8 @@ impl RopContext<'_, '_> {
         let columns = request
             .recipient_columns
             .iter()
-            .collect::<SmallVec<[PropTag; 32]>>();
-        let mut rows = SmallVec::<[(usize, Option<ContentBag>); 8]>::new();
+            .collect::<SmallVec<PropTag, 32>>();
+        let mut rows = SmallVec::<(usize, Option<ContentBag>), 8>::new();
         let mut extra = 0u64;
         for row in request.recipient_rows.iter() {
             let recipient = row

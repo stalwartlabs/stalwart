@@ -61,12 +61,12 @@ pub enum ProtocolError {
 pub struct SyncCollection<'a> {
     pub sync_key: SyncKeyStr<'a>,
     pub collection_id: Option<Cow<'a, str>>,
-    pub supported: Option<SmallVec<[Tag; 16]>>,
+    pub supported: Option<SmallVec<Tag, 16>>,
     pub deletes_as_moves: Option<bool>,
     pub get_changes: Option<bool>,
     pub window_size: Option<u32>,
     pub conversation_mode: Option<bool>,
-    pub options: SmallVec<[SyncOptions; 2]>,
+    pub options: SmallVec<SyncOptions, 2>,
     pub commands: Vec<ClientCommand<'a>>,
     pub protocol_error: Option<ProtocolError>,
 }
@@ -286,7 +286,7 @@ fn read_bool_or_empty(dec: &mut Decoder<'_>, tag: Tag) -> Result<bool, CommandEr
     }
 }
 
-fn parse_supported(dec: &mut Decoder<'_>) -> Result<SmallVec<[Tag; 16]>, CommandError> {
+fn parse_supported(dec: &mut Decoder<'_>) -> Result<SmallVec<Tag, 16>, CommandError> {
     let mut tags = SmallVec::new();
     let mut children = Children::of(dec);
     while let Some(tag) = children.next(dec)? {

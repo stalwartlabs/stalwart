@@ -521,7 +521,7 @@ impl EmsmdbState {
         })
     }
 
-    pub fn logon_mailboxes(&self, except: Option<u8>) -> SmallVec<[u32; MAX_LOGON_MAILBOXES]> {
+    pub fn logon_mailboxes(&self, except: Option<u8>) -> SmallVec<u32, MAX_LOGON_MAILBOXES> {
         let mut mailboxes = SmallVec::new();
         for (logon_id, logon) in self.logons() {
             if except != Some(logon_id) && !mailboxes.contains(&logon.mailbox_id) {
@@ -531,8 +531,8 @@ impl EmsmdbState {
         mailboxes
     }
 
-    pub fn notify_mailboxes(&self) -> SmallVec<[u32; MAX_LOGON_MAILBOXES]> {
-        let logons: SmallVec<[(u8, u32); MAX_LOGON_MAILBOXES]> = self
+    pub fn notify_mailboxes(&self) -> SmallVec<u32, MAX_LOGON_MAILBOXES> {
+        let logons: SmallVec<(u8, u32), MAX_LOGON_MAILBOXES> = self
             .logons()
             .map(|(logon_id, logon)| (logon_id, logon.mailbox_id))
             .collect();

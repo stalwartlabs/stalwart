@@ -263,7 +263,7 @@ async fn mailbox_search(
         rows.iter_mut().map(|row| &mut row.mail),
     )
     .await?;
-    let mut classes: SmallVec<[(u32, Class); 4]> = SmallVec::new();
+    let mut classes: SmallVec<(u32, Class), 4> = SmallVec::new();
     let mut results = Vec::with_capacity(rows.len());
     for row in &rows {
         let class = match classes.iter().find(|(id, _)| *id == row.mailbox_id) {
@@ -399,7 +399,7 @@ async fn groupware_scope(
     ctx: &EasContext<'_>,
     query: &SearchQuery<'_>,
 ) -> trc::Result<Result<Option<GroupwareScope>, SearchStatus>> {
-    let mut ids = SmallVec::<[&str; 2]>::new();
+    let mut ids = SmallVec::<&str, 2>::new();
     collection_ids(query, query.root, &mut ids);
     let mut tree: Option<FolderTree> = None;
     let mut scope: Option<GroupwareScope> = None;
@@ -436,7 +436,7 @@ fn search_owner(
     ctx: &EasContext<'_>,
     query: &SearchQuery<'_>,
 ) -> Result<FolderOwner, SearchStatus> {
-    let mut ids = SmallVec::<[&str; 2]>::new();
+    let mut ids = SmallVec::<&str, 2>::new();
     collection_ids(query, query.root, &mut ids);
     let mut owner = None;
     for scoped in ids.iter().filter_map(|id| ctx.resolve_collection(id)) {
@@ -448,7 +448,7 @@ fn search_owner(
     Ok(owner.unwrap_or(FolderOwner::Own))
 }
 
-fn collection_ids<'q>(query: &'q SearchQuery<'q>, index: u16, ids: &mut SmallVec<[&'q str; 2]>) {
+fn collection_ids<'q>(query: &'q SearchQuery<'q>, index: u16, ids: &mut SmallVec<&'q str, 2>) {
     match query.node(index) {
         Some(QueryNode::And(children)) => {
             for child in children {

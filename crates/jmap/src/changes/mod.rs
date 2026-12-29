@@ -7,7 +7,9 @@
 pub mod get;
 pub mod page;
 pub mod query;
+pub mod response;
 pub mod state;
+pub mod target;
 
 #[cfg(all(test, stalwart_tests))]
 #[rustfmt::skip]

@@ -33,7 +33,7 @@ use exchange_proto::{
         },
     },
 };
-use groupware::calendar::write::ItipMode;
+use groupware::calendar::event::writer::{AttendeeLimit, ItipMode};
 use jiff::Timestamp;
 
 pub(crate) type TaskWriter<'x> = CalendarWriter<'x, TaskFieldSet>;
@@ -54,7 +54,13 @@ impl CalendarWriter<'_, TaskFieldSet> {
             return Ok(Err(edit_error(err)));
         }
         Ok(self
-            .create_ical(task_list, &uid, ical, ItipMode::Suppress)
+            .create_ical(
+                task_list,
+                &uid,
+                ical,
+                ItipMode::Suppress,
+                AttendeeLimit::Enforced,
+            )
             .await?
             .map(|(id, _)| id))
     }
@@ -74,29 +80,41 @@ impl CalendarWriter<'_, TaskFieldSet> {
         let options = self.items.options();
         let mut split = None;
         let committed = self
-            .commit_ical(task, expected_change, ItipMode::Suppress, |ical| {
-                let recurring = is_open_recurring_todo(ical);
-                edit.apply(ical, &options).map_err(edit_error)?;
-                split = None;
-                if let Some(at) = recurring.then(|| todo_completed_at(ical)).flatten() {
-                    let uid = new_uid();
-                    let copy = completed_copy(ical, at, &uid);
-                    if let Advance::Next(_) = advance_recurring_todo(ical, at) {
-                        if !self.may_create(task.container, &copy) {
-                            return Err(ItemError::AccessDenied);
+            .commit_ical(
+                task,
+                expected_change,
+                ItipMode::Suppress,
+                AttendeeLimit::Enforced,
+                |ical| {
+                    let recurring = is_open_recurring_todo(ical);
+                    edit.apply(ical, &options).map_err(edit_error)?;
+                    split = None;
+                    if let Some(at) = recurring.then(|| todo_completed_at(ical)).flatten() {
+                        let uid = new_uid();
+                        let copy = completed_copy(ical, at, &uid);
+                        if let Advance::Next(_) = advance_recurring_todo(ical, at) {
+                            if !self.may_create(task.container, &copy) {
+                                return Err(ItemError::AccessDenied);
+                            }
+                            split = Some((uid, copy));
                         }
-                        split = Some((uid, copy));
                     }
-                }
-                Ok(())
-            })
+                    Ok(())
+                },
+            )
             .await?;
         if let Err(err) = committed {
             return Ok(Err(err));
         }
         match split {
             Some((uid, copy)) => Ok(self
-                .create_ical(task.container, &uid, copy, ItipMode::Suppress)
+                .create_ical(
+                    task.container,
+                    &uid,
+                    copy,
+                    ItipMode::Suppress,
+                    AttendeeLimit::Ignored,
+                )
                 .await?
                 .map(|(id, _)| id)),
             None => {

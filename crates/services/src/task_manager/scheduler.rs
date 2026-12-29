@@ -27,7 +27,7 @@ use registry::{
     },
     types::EnumImpl,
 };
-use store::write::now;
+use store::{InMemoryStore, build::cluster::NodePeers, write::now};
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
@@ -95,6 +95,7 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
     tokio::spawn(async move {
         trc::event!(TaskManager(TaskManagerEvent::SchedulerStarted));
         let start_time = SystemTime::now();
+        let node_peers = Arc::new(NodePeers::default());
 
         // Add all events to queue
         let mut queue = Queue::default();
@@ -120,12 +121,10 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
             );
 
             // Node ID lease renewal
-            if server.core.storage.coordinator.is_enabled() {
-                queue.schedule(
-                    Instant::now() + server.registry().refresh_node_id_interval(),
-                    Event::RenewNodeIdLease,
-                );
-            }
+            queue.schedule(
+                Instant::now() + server.registry().refresh_node_id_interval(),
+                Event::RenewNodeIdLease,
+            );
 
             // Spam classifier training
             if let Some(train_interval) = server
@@ -324,9 +323,29 @@ pub fn spawn_task_scheduler(inner: Arc<Inner>) {
                         );
 
                         let server = server.clone();
+                        let node_peers = node_peers.clone();
                         tokio::spawn(async move {
                             if let Err(err) = server.registry().refresh_node_id_lease().await {
                                 trc::error!(err.details("Failed to renew node ID lease"));
+                            }
+                            if matches!(server.in_memory_store(), InMemoryStore::Local(_)) {
+                                match server.registry().renewed_peers(&node_peers).await {
+                                    Ok(hostnames) if !hostnames.is_empty() => {
+                                        trc::event!(
+                                            Cluster(ClusterEvent::InMemoryStoreNotShared),
+                                            NodeId = server.registry().node_id(),
+                                            Hostname = hostnames,
+                                            Details = concat!(
+                                                "Configure Stalwart Keep or Redis as the ",
+                                                "in-memory store on all nodes, and a coordinator"
+                                            ),
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        trc::error!(err.details("Failed to list node ID leases"));
+                                    }
+                                }
                             }
                         });
                     }

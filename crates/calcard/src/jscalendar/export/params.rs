@@ -10,16 +10,16 @@ use crate::{
         export::OutputBudget,
         jsprop::converted::ConvertedQuery,
         parser::Boolean,
-        timezone::{Tz, ZonedDateTime},
+        timezone::{NaiveTimestamp, Tz, ZonedDateTime},
     },
     icalendar::*,
     jscalendar::{
         JSCalendarDateTime, JSCalendarId, JSCalendarProperty, JSCalendarValue,
-        export::ConvertedComponent, ext::JSCalendarKeyExt,
+        export::ConvertedComponent, import::descriptions::DescriptionSource,
     },
     jscontact::export::params::ParamValue,
 };
-use jiff::{Timestamp, civil, tz::Offset};
+use jiff::civil;
 use jmap_tools::{Key, Value};
 use mail_parser::decoders::html::html_to_text;
 use std::{borrow::Cow, str::FromStr};
@@ -48,7 +48,6 @@ impl ICalendarEntry {
             return self;
         };
 
-        // Obtain jsid
         let value = self.values.first().and_then(|v| v.as_text());
         let jsid = if matches!(self.name, ICalendarProperty::RelatedTo) {
             value
@@ -58,17 +57,18 @@ impl ICalendarEntry {
 
         let mut matched_once = false;
 
-        let candidates = conversions.converted_lookup.candidates(
-            &conversions.converted_props,
-            None,
-            ConvertedQuery {
-                language: None,
-                path,
-                id: jsid,
-                excluded: None,
-            },
-        );
-        'outer: for (keys, value) in conversions
+        let query = ConvertedQuery {
+            language: None,
+            path,
+            id: jsid,
+            id_position: 1,
+            excluded: None,
+        };
+        let candidates =
+            conversions
+                .converted_lookup
+                .candidates(&conversions.converted_props, None, &query);
+        for (keys, value) in conversions
             .converted_props
             .get_mut(candidates)
             .unwrap_or_default()
@@ -77,34 +77,21 @@ impl ICalendarEntry {
                 continue;
             }
 
-            for (pos, item) in path.iter().enumerate() {
-                if !keys
-                    .iter()
-                    .any(|k| matches!(k, Key::Property(p) if p == item))
-                {
-                    if pos == 0 && matched_once {
-                        // Array is sorted, so if we didn't match the first item,
-                        // we won't match any further.
-                        break 'outer;
-                    } else {
-                        continue 'outer;
-                    }
-                } else {
-                    matched_once = true;
+            if !query.has_head(keys) {
+                if matched_once {
+                    break;
                 }
+                continue;
             }
+            matched_once = true;
 
-            if jsid
-                .map(Key::Borrowed)
-                .is_none_or(|prop_id| keys.iter().any(|k| k.same_key(&prop_id)))
-            {
+            if query.matches(keys) {
                 self.import_converted_properties(std::mem::take(value), output);
                 conversions.converted_props_count += 1;
                 break;
             }
         }
 
-        // Update binary contents
         if self
             .parameter(&ICalendarParameterName::Value)
             .is_some_and(|v| {
@@ -132,19 +119,37 @@ impl ICalendarEntry {
         props: Value<'_, JSCalendarProperty<I>, JSCalendarValue<I, B>>,
         output: &mut OutputBudget,
     ) {
+        let mut value_type = None;
         for (key, value) in props.into_expanded_object() {
             match key {
                 Key::Property(JSCalendarProperty::Name) => {
                     if let Some(name) = value.into_string() {
-                        self.name = ICalendarProperty::parse(name.as_bytes())
-                            .unwrap_or(ICalendarProperty::Other(name.to_ascii_uppercase()));
+                        let name = ICalendarProperty::parse(name.as_bytes())
+                            .unwrap_or_else(|| ICalendarProperty::Other(name.to_ascii_uppercase()));
+                        if !self.name.replaces_converted(&name) {
+                            self.name = name;
+                        }
                     }
                 }
                 Key::Property(JSCalendarProperty::Parameters) => {
                     self.import_jcal_params(value, output);
                 }
+                Key::Property(JSCalendarProperty::ValueType) => {
+                    value_type = value.into_string();
+                }
                 _ => {}
             }
+        }
+        if let Some(value_type) = value_type {
+            self.params
+                .retain(|param| param.name != ICalendarParameterName::Value);
+            self.params.push(ICalendarParameter {
+                name: ICalendarParameterName::Value,
+                value: ICalendarValueType::parse(value_type.as_bytes()).map_or_else(
+                    || ICalendarParameterValue::Text(value_type.to_ascii_uppercase()),
+                    ICalendarParameterValue::Value,
+                ),
+            });
         }
     }
 
@@ -184,6 +189,9 @@ impl ICalendarEntry {
 
                 continue;
             };
+            if param.yields_to_participant() && self.has_parameter(&param) {
+                continue;
+            }
 
             for value in values {
                 let value = match &param {
@@ -201,7 +209,9 @@ impl ICalendarEntry {
                             }
                         }
                     }
-                    ICalendarParameterName::Rsvp | ICalendarParameterName::Derived => {
+                    ICalendarParameterName::Rsvp
+                    | ICalendarParameterName::Derived
+                    | ICalendarParameterName::Owner => {
                         let value = value.into_string();
                         Boolean::parse(value.as_bytes())
                             .map(|v| ICalendarParameterValue::Bool(v.0))
@@ -309,11 +319,6 @@ impl ICalendarEntry {
 }
 
 impl ICalendarEntry {
-    /*
-     A DATE value has no time and no timezone: the TZID parameter MUST NOT be applied to
-     it (Section 3.2.19 of [RFC5545]).
-    */
-
     pub(super) fn with_date(mut self, dt: ZonedDateTime, is_date: bool) -> Self {
         if !is_date {
             return self.with_date_time(dt);
@@ -340,21 +345,8 @@ impl ICalendarEntry {
         self
     }
 
-    pub(super) fn with_date_time(mut self, dt: ZonedDateTime) -> Self {
-        debug_assert!(self.values.is_empty());
-
-        self.remove_non_date_time_value_type();
-
-        // Best effort to restore the original timezone
-        let tz_id = self.tz_id();
-        let has_tz_id = tz_id.is_some();
-        self.insert_date(
-            dt,
-            has_tz_id,
-            !has_tz_id,
-            tz_id.and_then(|id| Tz::from_str(id).ok()),
-        );
-        self
+    pub(super) fn with_date_time(self, dt: ZonedDateTime) -> Self {
+        self.with_date_times([dt])
     }
 
     pub(super) fn with_period(mut self, dt: ZonedDateTime, duration: ICalendarDuration) -> Self {
@@ -374,18 +366,49 @@ impl ICalendarEntry {
         self
     }
 
-    pub(super) fn with_date_times(mut self, dts: Vec<ZonedDateTime>) -> Self {
+    pub(super) fn with_date_times(mut self, dts: impl IntoIterator<Item = ZonedDateTime>) -> Self {
         debug_assert!(self.values.is_empty());
 
         self.remove_non_date_time_value_type();
-        let tz_id = self.tz_id();
-        let has_tz_id = tz_id.is_some();
-        let entry_tz = tz_id
+        let mut dts = dts.into_iter().peekable();
+        let mut has_tz_id = self.tz_id().is_some();
+        let mut zone = self
+            .tz_id()
             .and_then(|id| Tz::from_str(id).ok())
-            .or_else(|| dts.first().map(|dt| dt.timezone()));
+            .map(|tz| (tz, false));
+        if zone.is_some() && dts.peek().is_some_and(|dt| dt.timezone().is_floating()) {
+            self.params
+                .retain(|param| param.name != ICalendarParameterName::Tzid);
+            has_tz_id = false;
+            zone = None;
+        }
 
-        for (pos, dt) in dts.into_iter().enumerate() {
-            self.insert_date(dt, has_tz_id, pos == 0, entry_tz);
+        for dt in dts {
+            let (tz, is_utc) = *zone.get_or_insert_with(|| {
+                let tz = dt.timezone();
+                (tz, !has_tz_id && tz.is_utc())
+            });
+            let dt = if tz == dt.timezone() {
+                dt
+            } else {
+                dt.with_timezone(tz)
+            };
+            self.values.push(
+                if is_utc {
+                    PartialDateTime::from_utc_timestamp(dt.naive_timestamp())
+                } else {
+                    PartialDateTime::from_naive_timestamp(dt.naive_timestamp())
+                }
+                .into(),
+            );
+        }
+
+        if !has_tz_id
+            && let Some((tz, false)) = zone
+            && let Some(tz_name) = tz.name()
+        {
+            self.params
+                .push(ICalendarParameter::tzid(tz_name.into_owned()));
         }
 
         self
@@ -425,49 +448,22 @@ impl ICalendarEntry {
                 .push(ICalendarParameter::value(ICalendarValueType::Date));
         }
     }
+}
 
-    fn insert_date(
-        &mut self,
-        mut dt: ZonedDateTime,
-        has_tz_id: bool,
-        add_tz_id: bool,
-        entry_tz: Option<Tz>,
-    ) {
-        if let Some(tz) = entry_tz
-            && tz != dt.timezone()
-        {
-            dt = dt.with_timezone(tz);
-        }
-
-        let tz = dt.timezone();
-        if has_tz_id {
-            self.values
-                .push(PartialDateTime::from_naive_timestamp(dt.naive_timestamp()).into());
-        } else if tz.is_utc() {
-            self.values
-                .push(PartialDateTime::from_utc_timestamp(dt.timestamp()).into());
-        } else {
-            if add_tz_id && let Some(tz_name) = tz.name() {
-                self.params
-                    .push(ICalendarParameter::tzid(tz_name.into_owned()));
-            }
-            self.values
-                .push(PartialDateTime::from_naive_timestamp(dt.naive_timestamp()).into());
-        }
+impl ICalendarProperty {
+    fn replaces_converted(&self, converted: &Self) -> bool {
+        matches!(
+            (self, converted),
+            (Self::Dtend, Self::Duration)
+                | (Self::StyledDescription, Self::Description)
+                | (Self::Dtstamp, Self::LastModified)
+        )
     }
 }
 
 impl JSCalendarDateTime {
-    pub fn to_utc_date_time(&self) -> Option<ZonedDateTime> {
-        Timestamp::from_second(self.timestamp)
-            .ok()
-            .map(|timestamp| Tz::UTC.from_timestamp(timestamp))
-    }
-
     pub fn to_naive_date_time(&self) -> Option<civil::DateTime> {
-        Timestamp::from_second(self.timestamp)
-            .ok()
-            .map(|timestamp| Offset::UTC.to_datetime(timestamp))
+        civil::DateTime::from_naive_timestamp(self.timestamp)
     }
 }
 
@@ -514,6 +510,40 @@ impl DescriptionFormat {
 }
 
 impl ICalendarComponent {
+    pub(super) fn settle_descriptions(&mut self, converted: usize) {
+        let component_type = &self.component_type;
+        if converted >= self.entries.len()
+            || !self
+                .entries
+                .iter()
+                .skip(converted)
+                .any(|entry| entry.description_source(component_type).is_some())
+        {
+            return;
+        }
+
+        let mut preserved = self.entries.split_off(converted);
+        let is_styled = self
+            .entries
+            .iter()
+            .any(|entry| entry.name == ICalendarProperty::StyledDescription);
+        let mut has_plain = false;
+        preserved.retain(|entry| {
+            let Some(source) = entry.description_source(component_type) else {
+                return true;
+            };
+            let is_kept = is_styled && !source.is_derived();
+            has_plain |= is_kept && source == DescriptionSource::Plain;
+            is_kept
+        });
+        if has_plain {
+            self.entries.retain(|entry| {
+                entry.description_source(component_type) != Some(DescriptionSource::DerivedPlain)
+            });
+        }
+        self.entries.append(&mut preserved);
+    }
+
     pub(super) fn add_description<I: JSCalendarId, B: JSCalendarId>(
         &mut self,
         text: Cow<'_, str>,
@@ -524,12 +554,14 @@ impl ICalendarComponent {
         let (content_type, derived) = match content_type
             .map(|content_type| (DescriptionFormat::of(&content_type), content_type))
         {
-            None | Some((DescriptionFormat::Plain, _)) => {
-                self.entries.push(
-                    ICalendarEntry::new(ICalendarProperty::Description)
-                        .with_value(text.into_owned())
-                        .import_converted(&[JSCalendarProperty::Description], conversions, output),
-                );
+            plain @ (None | Some((DescriptionFormat::Plain, _))) => {
+                let mut entry = ICalendarEntry::new(ICalendarProperty::Description)
+                    .with_value(text.into_owned())
+                    .import_converted(&[JSCalendarProperty::Description], conversions, output);
+                if plain.is_some() {
+                    entry.name = ICalendarProperty::Description;
+                }
+                self.entries.push(entry);
                 return;
             }
             Some((DescriptionFormat::Html, content_type)) => {
@@ -541,12 +573,14 @@ impl ICalendarComponent {
             Some((DescriptionFormat::Other, content_type)) => (content_type, None),
         };
 
-        self.entries.push(
-            ICalendarEntry::new(ICalendarProperty::StyledDescription)
-                .with_param(ICalendarParameter::fmttype(content_type.into_owned()))
-                .with_value(text.into_owned())
-                .import_converted(&[JSCalendarProperty::Description], conversions, output),
-        );
+        let mut styled = ICalendarEntry::new(ICalendarProperty::StyledDescription)
+            .with_param(ICalendarParameter::fmttype(content_type.into_owned()))
+            .with_value(text.into_owned())
+            .import_converted(&[JSCalendarProperty::Description], conversions, output);
+        styled
+            .params
+            .retain(|param| param.name != ICalendarParameterName::Derived);
+        self.entries.push(styled);
         if let Some(mut derived) = derived {
             derived.truncate(derived.trim_end().len());
             if derived.is_empty() {

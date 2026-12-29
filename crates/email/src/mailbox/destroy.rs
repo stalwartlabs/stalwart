@@ -98,9 +98,12 @@ impl MailboxDestroy for Server {
                 // If the message is in multiple mailboxes, untag it from the current mailbox,
                 // otherwise delete it.
 
+                let changed_by = self
+                    .charged_to(access_token.changed_by(), account_id)
+                    .await?;
                 let message_containers = self
                     .preload_container_cleanup(
-                        access_token.changed_by(),
+                        changed_by,
                         account_id,
                         Collection::Email,
                         &flagged_ids,
@@ -138,7 +141,7 @@ impl MailboxDestroy for Server {
                             .with_document(message_id)
                             .custom(
                                 ObjectIndexBuilder::<_, ()>::new()
-                                    .with_changed_by(access_token.changed_by())
+                                    .with_changed_by(changed_by)
                                     .with_current(prev_message_data),
                             )
                             .caused_by(trc::location!())?
@@ -167,7 +170,7 @@ impl MailboxDestroy for Server {
                             .with_document(message_id)
                             .custom(
                                 ObjectIndexBuilder::new()
-                                    .with_changed_by(access_token.changed_by())
+                                    .with_changed_by(changed_by)
                                     .with_changes(new_message_data)
                                     .with_current(prev_message_data),
                             )

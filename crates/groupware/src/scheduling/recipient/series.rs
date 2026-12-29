@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::scheduling::{ItipTime, ItipTimeKind, itip::itip_date_entry};
+use crate::{
+    calendar::expand::SECONDS_PER_DAY,
+    scheduling::{ItipTime, ItipTimeKind, itip::ItipExportEntry},
+};
+use ahash::AHashSet;
 use calcard::{
     common::{
         PartialDateTime,
@@ -20,7 +24,6 @@ use std::{borrow::Cow, cell::OnceCell};
 
 mod occurrence;
 
-const SECONDS_PER_DAY: i64 = 86400;
 const EXPANSION_COMPONENT_ID: u32 = 1;
 
 pub(crate) struct Series<'x> {
@@ -190,6 +193,34 @@ impl<'x> Series<'x> {
         is_instance && !self.is_exdate(start)
     }
 
+    pub(crate) fn exdates_without(&self, starts: &AHashSet<i64>) -> Option<Vec<ICalendarEntry>> {
+        let master = self.master.as_ref()?;
+        let mut is_changed = false;
+        let entries = master
+            .component
+            .properties(&ICalendarProperty::Exdate)
+            .map(|entry| ICalendarEntry {
+                name: ICalendarProperty::Exdate,
+                params: entry.params.clone(),
+                values: entry
+                    .values
+                    .iter()
+                    .filter(|value| {
+                        let is_removed = value
+                            .as_partial_date_time()
+                            .and_then(|date| self.timestamp(date, entry.tz_id()))
+                            .is_some_and(|start| starts.contains(&start));
+                        is_changed |= is_removed;
+                        !is_removed
+                    })
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|entry| !entry.values.is_empty())
+            .collect::<Vec<_>>();
+        is_changed.then_some(entries)
+    }
+
     pub(crate) fn named_occurrence(
         &self,
         recurrence_id: &ICalendarEntry,
@@ -232,7 +263,7 @@ impl<'x> Series<'x> {
             .is_some_and(|master| master.rdates.binary_search(&start).is_ok())
     }
 
-    fn is_exdate(&self, start: i64) -> bool {
+    pub(crate) fn is_exdate(&self, start: i64) -> bool {
         self.master.as_ref().is_some_and(|master| {
             master
                 .component
@@ -502,7 +533,7 @@ impl<'x> SeriesPlan<'x> {
     pub(super) fn exdates(&self) -> impl Iterator<Item = ICalendarEntry> + '_ {
         self.exdates
             .iter()
-            .map(|entry| itip_date_entry(ICalendarProperty::Exdate, entry))
+            .map(|entry| entry.to_date_entry(ICalendarProperty::Exdate))
     }
 }
 

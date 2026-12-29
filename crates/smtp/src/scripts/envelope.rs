@@ -13,7 +13,7 @@ use std::mem;
 use utils::DomainPart;
 
 use crate::core::{SessionAddress, SessionData};
-use email::message::delivery::ORCPT_ADDR_TYPE;
+use email::message::delivery::{ORCPT_ADDR_TYPE, ORCPT_UTF8_ADDR_TYPE};
 
 impl SessionData {
     pub fn apply_envelope_modification(&mut self, envelope: Envelope, mut value: String) {
@@ -110,8 +110,11 @@ impl SessionData {
             }
             Envelope::Orcpt => {
                 if let Some(rcpt_to) = self.rcpt_to.last_mut() {
-                    if value.starts_with(ORCPT_ADDR_TYPE) {
-                        value.drain(..ORCPT_ADDR_TYPE.len());
+                    if let Some(addr_type) = [ORCPT_ADDR_TYPE, ORCPT_UTF8_ADDR_TYPE]
+                        .into_iter()
+                        .find(|addr_type| value.starts_with(addr_type))
+                    {
+                        value.drain(..addr_type.len());
                     }
                     rcpt_to.dsn_info = value.into();
                 }

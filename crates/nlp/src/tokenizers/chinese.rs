@@ -8,7 +8,7 @@ use std::{borrow::Cow, sync::LazyLock, vec::IntoIter};
 
 use jieba_rs::Jieba;
 
-use super::{InnerToken, Token};
+use super::{InnerToken, SourceOffsets, Token};
 
 pub(crate) static JIEBA: LazyLock<Jieba> = LazyLock::new(Jieba::new);
 
@@ -17,9 +17,9 @@ where
     T: Iterator<Item = Token<I>>,
     I: InnerToken<'x>,
 {
+    text: &'x str,
     tokenizer: T,
     tokens: IntoIter<Token<I>>,
-    phantom: std::marker::PhantomData<&'x str>,
 }
 
 impl<'x, T, I> ChineseTokenizer<'x, T, I>
@@ -27,11 +27,11 @@ where
     T: Iterator<Item = Token<I>>,
     I: InnerToken<'x>,
 {
-    pub fn new(tokenizer: T) -> Self {
+    pub fn new(text: &'x str, tokenizer: T) -> Self {
         ChineseTokenizer {
+            text,
             tokenizer,
             tokens: Vec::new().into_iter(),
-            phantom: std::marker::PhantomData,
         }
     }
 }
@@ -69,7 +69,7 @@ where
                                 .into_iter();
                         }
                         Cow::Owned(word) => {
-                            self.tokens = JIEBA
+                            let mut tokens = JIEBA
                                 .cut(&word, false)
                                 .into_iter()
                                 .map(|cut| {
@@ -81,8 +81,17 @@ where
                                         to: token_to,
                                     }
                                 })
-                                .collect::<Vec<_>>()
-                                .into_iter();
+                                .collect::<Vec<_>>();
+                            if let Some(mut offsets) =
+                                SourceOffsets::new(self.text, token.from..token.to, &word)
+                            {
+                                for token in &mut tokens {
+                                    let source = offsets.advance(token.to - token.from);
+                                    token.from = source.start;
+                                    token.to = source.end;
+                                }
+                            }
+                            self.tokens = tokens.into_iter();
                         }
                     }
                 } else {

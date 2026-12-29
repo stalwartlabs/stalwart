@@ -13,7 +13,10 @@ use compact_str::CompactString;
 use mail_auth::{IprevOutput, IprevResult, SpfOutput, SpfResult, spf::verify::SpfParameters};
 use mail_parser::DateTime;
 use registry::schema::structs::Rate;
-use smtp_proto::{MAIL_BY_NOTIFY, MAIL_BY_RETURN, MAIL_REQUIRETLS, MailFrom, MtPriority};
+use smtp_proto::{
+    MAIL_BODY_BINARYMIME, MAIL_BY_NOTIFY, MAIL_BY_RETURN, MAIL_REQUIRETLS, MAIL_RET_FULL,
+    MAIL_RET_HDRS, MailFrom, MtPriority,
+};
 use std::{
     borrow::Cow,
     time::{Duration, Instant, SystemTime},
@@ -120,8 +123,12 @@ impl<T: SessionStream> Session<T> {
             (String::new(), String::new(), String::new())
         };
 
-        let has_dsn = from.env_id.is_some();
+        let has_dsn = from.env_id.is_some() || from.flags & (MAIL_RET_FULL | MAIL_RET_HDRS) != 0;
         self.data.message_size = from.size;
+        self.data.rcpt_oks = 0;
+        self.data.priority = 0;
+        self.data.delivery_by = 0;
+        self.data.future_release = 0;
         self.data.mail_from = SessionAddress {
             received: address.as_str().into(),
             address,
@@ -181,13 +188,13 @@ impl<T: SessionStream> Session<T> {
         // Milter filtering
         if let Err(message) = self.run_milters(Stage::Mail, None, None).await {
             self.data.mail_from = None;
-            return self.write(message.message.as_bytes()).await;
+            return self.write_filter_response(message).await;
         }
 
         // MTAHook filtering
         if let Err(message) = self.run_mta_hooks(Stage::Mail, None, None).await {
             self.data.mail_from = None;
-            return self.write(message.message.as_bytes()).await;
+            return self.write_filter_response(message).await;
         }
 
         // Address rewriting
@@ -216,13 +223,24 @@ impl<T: SessionStream> Session<T> {
         }
 
         // Make sure that the authenticated user is allowed to send from this address
+        let must_match_sender = self.is_authenticated()
+            && self
+                .eval_if(&self.server.core.smtp.session.auth.must_match_sender)
+                .await
+                .unwrap_or(true);
+        if must_match_sender && let Err(err) = self.refresh_authenticated_as().await {
+            trc::error!(
+                err.span_id(self.data.session_id)
+                    .caused_by(trc::location!())
+                    .details("Failed to obtain the addresses of the account.")
+            );
+            self.data.mail_from = None;
+            return self
+                .write(b"451 4.4.3 Unable to verify address at this time.\r\n")
+                .await;
+        }
         match self.authenticated_as() {
-            Some(authenticated_as)
-                if self
-                    .eval_if(&self.server.core.smtp.session.auth.must_match_sender)
-                    .await
-                    .unwrap_or(true) =>
-            {
+            Some(authenticated_as) if must_match_sender => {
                 let address_lcase = self.data.mail_from.as_ref().unwrap().address_lcase.as_str();
                 let is_own_address = |address: &str| {
                     authenticated_as == address
@@ -273,16 +291,38 @@ impl<T: SessionStream> Session<T> {
         // Validate parameters
         let config = &self.server.core.smtp.session.extensions;
         let config_data = &self.server.core.smtp.session.data;
-        if (from.flags & MAIL_REQUIRETLS) != 0
-            && !self.eval_if(&config.requiretls).await.unwrap_or(false)
-        {
+        if (from.flags & MAIL_REQUIRETLS) != 0 {
+            let is_tls = self.stream.is_tls();
+            if !is_tls || !self.eval_if(&config.requiretls).await.unwrap_or(true) {
+                let (details, response): (_, &[u8]) = if is_tls {
+                    (
+                        "REQUIRETLS extension is disabled",
+                        b"501 5.5.4 REQUIRETLS has been disabled.\r\n",
+                    )
+                } else {
+                    (
+                        "REQUIRETLS requested without TLS",
+                        b"501 5.5.4 REQUIRETLS is only available over TLS.\r\n",
+                    )
+                };
+                trc::event!(
+                    Smtp(SmtpEvent::RequireTlsDisabled),
+                    SpanId = self.data.session_id,
+                    Details = details,
+                );
+                self.data.mail_from = None;
+                return self.write(response).await;
+            }
+        }
+        if (from.flags & MAIL_BODY_BINARYMIME) != 0 && !self.is_chunking_enabled().await {
             trc::event!(
-                Smtp(SmtpEvent::RequireTlsDisabled),
+                Smtp(SmtpEvent::UnsupportedParameter),
                 SpanId = self.data.session_id,
+                Value = "BODY=BINARYMIME",
             );
             self.data.mail_from = None;
             return self
-                .write(b"501 5.5.4 REQUIRETLS has been disabled.\r\n")
+                .write(b"501 5.5.4 BINARYMIME extension has been disabled.\r\n")
                 .await;
         }
         if (from.flags & (MAIL_BY_NOTIFY | MAIL_BY_RETURN)) != 0 {

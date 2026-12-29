@@ -25,11 +25,6 @@ impl VCardEntry {
         self
     }
 
-    pub fn with_group(mut self, group: Option<String>) -> Self {
-        self.group = group;
-        self
-    }
-
     pub fn with_value(mut self, value: impl Into<VCardValue>) -> Self {
         self.values.push(value.into());
         self
@@ -87,13 +82,6 @@ impl VCardParameter {
     pub fn pref(value: impl Into<VCardParameterValue>) -> Self {
         VCardParameter {
             name: VCardParameterName::Pref,
-            value: value.into(),
-        }
-    }
-
-    pub fn altid(value: impl Into<VCardParameterValue>) -> Self {
-        VCardParameter {
-            name: VCardParameterName::Altid,
             value: value.into(),
         }
     }
@@ -252,7 +240,7 @@ impl VCardParameter {
         }
     }
 
-    pub fn jscomps(value: impl Into<VCardParameterValue>) -> Self {
+    pub(crate) fn jscomps(value: impl Into<VCardParameterValue>) -> Self {
         VCardParameter {
             name: VCardParameterName::Jscomps,
             value: value.into(),

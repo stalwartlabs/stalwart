@@ -75,11 +75,11 @@ impl SoapOperation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoapAdRequest<'a> {
     GetUserSettings {
-        users: SmallVec<[Cow<'a, str>; 1]>,
+        users: SmallVec<Cow<'a, str>, 1>,
         settings: Vec<RequestedSetting<'a>>,
     },
     GetDomainSettings {
-        domains: SmallVec<[Cow<'a, str>; 1]>,
+        domains: SmallVec<Cow<'a, str>, 1>,
         settings: Vec<RequestedSetting<'a>>,
     },
     GetFederationInformation {

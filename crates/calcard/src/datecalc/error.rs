@@ -48,10 +48,6 @@ pub enum ValidationError {
         freq: ICalendarFrequency,
     },
     TooBigInterval(u16),
-    /// The rule is written in a calendar other than the Gregorian one.
-    ///
-    /// RFC 7529 scales place instances on entirely different dates, so a rule
-    /// naming one cannot be expanded by treating the scale as absent.
     UnsupportedCalendarScale(CalendarScale),
 }
 

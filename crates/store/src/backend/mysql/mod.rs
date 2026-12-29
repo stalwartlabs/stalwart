@@ -5,11 +5,11 @@
  */
 
 use crate::{
+    backend::sql::search::SqlSearchField,
     search::{
         CalendarSearchField, ContactSearchField, EmailSearchField, FileSearchField, SearchField,
         TracingSearchField,
     },
-    write::SearchIndex,
 };
 use mysql_async::Pool;
 use std::{fmt::Display, sync::Arc};
@@ -17,6 +17,7 @@ use std::{fmt::Display, sync::Arc};
 use self::sql::SqlStatements;
 
 pub mod blob;
+mod fulltext;
 pub mod lookup;
 pub mod main;
 mod pooled;
@@ -44,11 +45,6 @@ const ER_LOCK_TABLE_FULL: u16 = 1206;
 const ER_STATEMENT_TIMEOUT: u16 = 1969;
 const ER_QUERY_TIMEOUT: u16 = 3024;
 
-pub(crate) const DELETE_CHUNK_SIZE: usize = 1000;
-pub(crate) const MIN_DELETE_CHUNK_SIZE: usize = 10;
-pub(crate) const ITERATE_CHUNK_SIZE: usize = 1000;
-pub(crate) const MIN_ITERATE_CHUNK_SIZE: usize = 10;
-
 #[inline(always)]
 pub(crate) fn is_timeout_error(err: &mysql_async::Error) -> bool {
     matches!(err, mysql_async::Error::Server(err)
@@ -70,142 +66,98 @@ pub(crate) fn is_chunk_too_large_error(err: &mysql_async::Error) -> bool {
         )
 }
 
-impl SearchIndex {
-    pub fn mysql_table(&self) -> &'static str {
+#[inline(always)]
+pub(crate) fn is_deadlock_error(err: &mysql_async::Error) -> bool {
+    matches!(err, mysql_async::Error::Server(err) if err.code == ER_LOCK_DEADLOCK)
+}
+
+#[derive(Clone, Copy)]
+enum ColumnType {
+    Int,
+    BigInt,
+    Text,
+    MediumText,
+    Json,
+}
+
+impl ColumnType {
+    fn as_str(&self) -> &'static str {
         match self {
-            SearchIndex::Email => "s_email",
-            SearchIndex::Calendar => "s_cal",
-            SearchIndex::Contacts => "s_card",
-            SearchIndex::File => "s_file",
-            SearchIndex::Tracing => "s_trace",
-            SearchIndex::InMemory => "",
+            ColumnType::Int => "INT",
+            ColumnType::BigInt => "BIGINT",
+            ColumnType::Text => "TEXT",
+            ColumnType::MediumText => "MEDIUMTEXT",
+            ColumnType::Json => "JSON",
+        }
+    }
+
+    fn max_text_len(&self) -> usize {
+        match self {
+            ColumnType::Text => 65_535,
+            ColumnType::MediumText | ColumnType::Json | ColumnType::Int | ColumnType::BigInt => {
+                16_777_215
+            }
         }
     }
 }
 
-trait MysqlSearchField {
-    fn column(&self) -> &'static str;
-    fn column_type(&self) -> &'static str;
+trait MysqlSearchField: SqlSearchField {
+    fn column_type(&self) -> ColumnType;
 }
 
 impl MysqlSearchField for EmailSearchField {
-    fn column(&self) -> &'static str {
+    fn column_type(&self) -> ColumnType {
         match self {
-            EmailSearchField::From => "fadr",
-            EmailSearchField::To => "tadr",
-            EmailSearchField::Cc => "cc",
-            EmailSearchField::Bcc => "bcc",
-            EmailSearchField::Subject => "subj",
-            EmailSearchField::Body => "body",
-            EmailSearchField::Attachment => "atta",
-            EmailSearchField::Headers => "hdrs",
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        match self {
-            EmailSearchField::Headers => "JSON",
-            EmailSearchField::From => "TEXT",
-            EmailSearchField::To => "TEXT",
-            EmailSearchField::Cc => "TEXT",
-            EmailSearchField::Bcc => "TEXT",
-            EmailSearchField::Subject => "TEXT",
-            EmailSearchField::Body => "MEDIUMTEXT",
-            EmailSearchField::Attachment => "MEDIUMTEXT",
+            EmailSearchField::Headers => ColumnType::Json,
+            EmailSearchField::From => ColumnType::Text,
+            EmailSearchField::To => ColumnType::Text,
+            EmailSearchField::Cc => ColumnType::Text,
+            EmailSearchField::Bcc => ColumnType::Text,
+            EmailSearchField::Subject => ColumnType::Text,
+            EmailSearchField::Body => ColumnType::MediumText,
+            EmailSearchField::Attachment => ColumnType::MediumText,
         }
     }
 }
 
 impl MysqlSearchField for CalendarSearchField {
-    fn column(&self) -> &'static str {
-        match self {
-            CalendarSearchField::Title => "titl",
-            CalendarSearchField::Description => "dscd",
-            CalendarSearchField::Location => "locn",
-            CalendarSearchField::Owner => "ownr",
-            CalendarSearchField::Attendee => "atnd",
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        "TEXT"
+    fn column_type(&self) -> ColumnType {
+        ColumnType::Text
     }
 }
 
 impl MysqlSearchField for ContactSearchField {
-    fn column(&self) -> &'static str {
+    fn column_type(&self) -> ColumnType {
         match self {
-            ContactSearchField::Member => "mmbr",
-            ContactSearchField::Name => "name",
-            ContactSearchField::Nickname => "nick",
-            ContactSearchField::Organization => "orgn",
-            ContactSearchField::Email => "eml",
-            ContactSearchField::Phone => "phon",
-            ContactSearchField::OnlineService => "olsv",
-            ContactSearchField::Address => "addr",
-            ContactSearchField::Note => "note",
-            ContactSearchField::Kind => "kind",
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        match self {
-            ContactSearchField::Kind => "TEXT",
-            _ => "TEXT",
+            ContactSearchField::Kind => ColumnType::Text,
+            _ => ColumnType::Text,
         }
     }
 }
 
 impl MysqlSearchField for FileSearchField {
-    fn column(&self) -> &'static str {
+    fn column_type(&self) -> ColumnType {
         match self {
-            FileSearchField::Content => "body",
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        match self {
-            FileSearchField::Content => "MEDIUMTEXT",
+            FileSearchField::Content => ColumnType::MediumText,
         }
     }
 }
 impl MysqlSearchField for TracingSearchField {
-    fn column(&self) -> &'static str {
+    fn column_type(&self) -> ColumnType {
         match self {
-            TracingSearchField::QueueId => "qid",
-            TracingSearchField::EventType => "etyp",
-            TracingSearchField::Keywords => "kwds",
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        match self {
-            TracingSearchField::EventType => "BIGINT",
-            TracingSearchField::QueueId => "BIGINT",
-            TracingSearchField::Keywords => "TEXT",
+            TracingSearchField::EventType => ColumnType::BigInt,
+            TracingSearchField::QueueId => ColumnType::BigInt,
+            TracingSearchField::Keywords => ColumnType::Text,
         }
     }
 }
 
 impl MysqlSearchField for SearchField {
-    fn column(&self) -> &'static str {
+    fn column_type(&self) -> ColumnType {
         match self {
-            SearchField::AccountId => "accid",
-            SearchField::DocumentId => "docid",
-            SearchField::Id => "id",
-            SearchField::Email(field) => field.column(),
-            SearchField::Calendar(field) => field.column(),
-            SearchField::Contact(field) => field.column(),
-            SearchField::File(field) => field.column(),
-            SearchField::Tracing(field) => field.column(),
-        }
-    }
-
-    fn column_type(&self) -> &'static str {
-        match self {
-            SearchField::AccountId => "INT NOT NULL",
-            SearchField::DocumentId => "INT NOT NULL",
-            SearchField::Id => "BIGINT NOT NULL",
+            SearchField::AccountId => ColumnType::Int,
+            SearchField::DocumentId => ColumnType::Int,
+            SearchField::Id => ColumnType::BigInt,
             SearchField::Email(field) => field.column_type(),
             SearchField::Calendar(field) => field.column_type(),
             SearchField::Contact(field) => field.column_type(),

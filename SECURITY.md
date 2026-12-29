@@ -145,7 +145,6 @@ We believe in recognizing security researchers who help keep Stalwart secure:
 
 - **Security Advisory Credits**: We'll credit you in our GitHub Security Advisories (unless you prefer to remain anonymous)
 - **Hall of Fame**: Significant contributors may be listed in our security acknowledgments
-- **Swag**: We may send Stalwart merchandise for notable contributions
 
 ## Security Updates
 

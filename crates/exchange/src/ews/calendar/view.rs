@@ -7,7 +7,7 @@
 use super::Events;
 use crate::ews::{
     groupware::{
-        VersionedArchives, item_files,
+        StoredState, VersionedArchives, item_files,
         items::{GroupwareRef, LoadedItem},
     },
     item::ItemError,
@@ -18,7 +18,7 @@ use exchange_proto::{
     common::XsDateTime,
     convert::{
         context::{ConvertOptions, NoDirectory},
-        ical::{SendState, event_parts_to_message},
+        ical::event_parts_to_message,
     },
     ews::{
         MessageResult, Status,
@@ -122,6 +122,12 @@ pub(crate) async fn find_view(
         true,
     )
     .await?;
+    let fields = CalendarFieldSet::from_shape(&request.shape).for_list();
+    let items = documents.iter().map(|document_id| GroupwareRef {
+        container: calendar,
+        document_id,
+    });
+    events.prepare(server, fields, items).await?;
     let mut parsed = Vec::with_capacity(documents.len().try_into().unwrap_or_default());
     for document_id in &documents {
         let (Some(change_id), Some(content)) = (
@@ -130,20 +136,22 @@ pub(crate) async fn find_view(
         ) else {
             continue;
         };
-        match content.deserialize::<CalendarEventContent>() {
-            Ok(content) => parsed.push((
-                document_id,
-                change_id,
-                archives.send_state(document_id),
-                events.event_view(document_id).apply(content.data.event),
-            )),
+        match events.event_reader(document_id).read(content) {
+            Ok(Some((ical, ownership))) => {
+                parsed.push((
+                    document_id,
+                    change_id,
+                    archives.state(document_id),
+                    ical,
+                    ownership,
+                ));
+            }
+            Ok(None) => {}
             Err(err) => {
                 trc::error!(err.caused_by(trc::location!()));
             }
         }
     }
-    let fields = CalendarFieldSet::from_shape(&request.shape).for_list();
-    events.prepare(server, fields).await?;
     let options = events.options();
     let mut body = messages.begin_message(&Status::SUCCESS);
     let w = body.writer();
@@ -161,7 +169,7 @@ pub(crate) async fn find_view(
         let Ok(at) = parsed.binary_search_by_key(&instance.document_id, |(id, ..)| *id) else {
             continue;
         };
-        let Some((document_id, change_id, send, ical)) = parsed.get(at) else {
+        let Some((document_id, change_id, state, ical, ownership)) = parsed.get(at) else {
             continue;
         };
         let item = GroupwareRef {
@@ -171,13 +179,16 @@ pub(crate) async fn find_view(
         match instance.recurrence {
             Some(recurrence) => {
                 if let Some(loaded) =
-                    events.instance(ical, item, *change_id, *send, recurrence, fields)
+                    events.instance(ical, item, *change_id, *state, recurrence, fields)
                 {
-                    events.render_instance(&loaded, fields).write(w);
+                    events
+                        .render_instance(&loaded.with_ownership(*ownership), fields)
+                        .write(w);
                 }
             }
             None => {
-                if let Some(loaded) = master(ical, item, *change_id, *send, fields, &options) {
+                if let Some(mut loaded) = master(ical, item, *change_id, *state, fields, &options) {
+                    loaded.ownership = *ownership;
                     events.render(&loaded, fields).write(w);
                 }
             }
@@ -209,11 +220,14 @@ async fn expand(
             &documents,
             |document_id, archive| {
                 let content = archive.unarchive::<CalendarEventContent>()?;
-                let Some(expanded) = content.data.expand(Tz::UTC, range, OverlapRule::CalDav)
+                let Some(expanded) =
+                    content
+                        .unfiltered()
+                        .expand(Tz::UTC, range, OverlapRule::CalDav)
                 else {
                     return Ok(true);
                 };
-                let components = &content.data.event.components;
+                let components = &content.unfiltered().event.components;
                 for expansion in expanded {
                     let Some(component) = usize::try_from(expansion.comp_id)
                         .ok()
@@ -246,7 +260,7 @@ pub(crate) fn master(
     ical: &ICalendar,
     item: GroupwareRef,
     change_id: u64,
-    send: SendState,
+    state: StoredState,
     fields: CalendarFieldSet,
     options: &ConvertOptions<'_>,
 ) -> Option<LoadedItem> {
@@ -254,7 +268,7 @@ pub(crate) fn master(
         ical,
         None,
         fields.event_parts(),
-        send,
+        state.send,
         &NoDirectory,
         options,
     )
@@ -262,7 +276,9 @@ pub(crate) fn master(
     .map(|content| LoadedItem {
         item,
         change_id,
+        size: state.size,
         content: Some(content),
+        ownership: None,
         occurrences: None,
         mime: None,
         files: item_files(ical),

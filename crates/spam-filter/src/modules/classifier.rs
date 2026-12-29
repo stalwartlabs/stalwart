@@ -6,8 +6,8 @@
 
 use crate::analysis::domain::SpamFilterAnalyzeDomain;
 use crate::analysis::init::SpamFilterInit;
-use crate::analysis::is_trusted_domain;
 use crate::analysis::url::{SpamFilterAnalyzeUrl, UrlParsed};
+use crate::analysis::{TrustAnswers, is_trusted_domain};
 use crate::modules::html::{A, ALT, HREF, HtmlToken, IMG, SRC, TITLE};
 use crate::{Email, SpamFilterContext, TextPart};
 use crate::{Hostname, MessageTexts, SpamFilterInput};
@@ -24,6 +24,7 @@ use nlp::classifier::feature::{
 use nlp::classifier::ftrl::Ftrl;
 use nlp::classifier::reservoir::SampleReservoir;
 use nlp::classifier::train::{CcfhTrainer, FhTrainer};
+use nlp::language::Language;
 use nlp::tokenizers::types::TypesTokenizer;
 use nlp::tokenizers::{stream::WordStemTokenizer, types::TokenType};
 use registry::schema::prelude::{ObjectType, Property};
@@ -41,7 +42,8 @@ use store::ahash::{AHashMap, AHashSet, RandomState};
 use store::rand::SeedableRng;
 use store::rand::{rngs::StdRng, seq::SliceRandom};
 use store::write::{
-    ArchiveCompression, BlobLink, Compression, RegistryClass, blob_codec::BlobOpts, now,
+    ArchiveCompression, BlobLink, Compression, RegistryClass, blob::BlobLinkValue,
+    blob_codec::BlobOpts, now,
 };
 use store::{
     Deserialize, IterateParams, Serialize, ValueKey,
@@ -50,10 +52,10 @@ use store::{
         key::DeserializeBigEndian,
     },
 };
-use store::{SerializeInfallible, U16_LEN};
+use store::{SerializeInfallible, U16_LEN, U32_LEN, U64_LEN};
 use tokio::sync::{mpsc, oneshot};
 use trc::{AddContext, SpamEvent};
-use types::blob_hash::BlobHash;
+use types::blob_hash::{BLOB_HASH_LEN, BlobHash};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 use unicode_security::mixed_script::AugmentedScriptSet;
@@ -88,6 +90,8 @@ pub struct TrainingSample {
     hash: BlobHash,
     account_id: u32,
 }
+
+const SUPERSEDED_LOOKUP_CHUNK: usize = 256;
 
 #[derive(Debug)]
 struct TrainingTask {
@@ -200,6 +204,7 @@ impl SpamClassifier for Server {
         let mut duplicate_samples = Vec::new();
         let mut remove_entries = false;
         let object_id = ObjectType::SpamTrainingSample.to_id();
+        let last_trained_id = trainer.last_id;
         let from_key = ValueKey::from(ValueClass::Registry(RegistryClass::Item {
             object_id,
             item_id: trainer.last_id + 1,
@@ -331,6 +336,20 @@ impl SpamClassifier for Server {
             };
         }
 
+        if last_trained_id > 0 {
+            samples.sort_unstable_by(|a, b| a.sample.cmp(&b.sample));
+            trainer.reservoir.retain_samples(|sample, is_spam| {
+                samples
+                    .binary_search_by(|task| task.sample.cmp(sample))
+                    .ok()
+                    .and_then(|pos| samples.get(pos))
+                    .is_none_or(|task| task.is_spam == is_spam)
+            });
+            find_superseded_samples(self, &samples, last_trained_id, &mut duplicate_samples)
+                .await?;
+            remove_entries |= !duplicate_samples.is_empty();
+        }
+
         // Balance classes if needed
         if spam_count > ham_count {
             // We have too much spam this time. We need to replay old HAM.
@@ -380,6 +399,7 @@ impl SpamClassifier for Server {
         let is_fh = matches!(task, TrainTask::Fh { .. });
 
         // Train
+        let mut trust_answers = TrustAnswers::default();
         for chunk in samples.chunks(128) {
             let mut fh_samples = if is_fh {
                 Vec::with_capacity(chunk.len())
@@ -439,7 +459,7 @@ impl SpamClassifier for Server {
                 );
                 self.spam_filter_analyze_domain(&mut ctx).await;
                 self.spam_filter_analyze_url(&mut ctx).await;
-                let mut tokens = self.spam_build_tokens(&ctx).await.0;
+                let mut tokens = build_tokens(self, &ctx, Some(&mut trust_answers)).await.0;
 
                 match &task {
                     TrainTask::Fh { builder, .. } => {
@@ -548,18 +568,22 @@ impl SpamClassifier for Server {
         // Store updated trainer and classifier
         let ham_count = trainer.reservoir.ham.total_seen;
         let spam_count = trainer.reservoir.spam.total_seen;
-        let classifier = Archiver::new(match &trainer.trainer {
-            SpamTrainerClass::FtrlFh(fh_trainer) => spamfilter::SpamClassifier::FhClassifier {
-                classifier: fh_trainer.build_classifier(),
-                last_trained_at: now(),
-            },
-            SpamTrainerClass::FtrlCfh(ccfh_trainer) => spamfilter::SpamClassifier::CcfhClassifier {
-                classifier: ccfh_trainer.build_classifier(),
-                last_trained_at: now(),
-            },
-        });
         let (trainer_bytes, classifier_bytes, classifier) =
             tokio::task::spawn_blocking(move || {
+                let classifier = Archiver::new(match &trainer.trainer {
+                    SpamTrainerClass::FtrlFh(fh_trainer) => {
+                        spamfilter::SpamClassifier::FhClassifier {
+                            classifier: fh_trainer.build_classifier(),
+                            last_trained_at: now(),
+                        }
+                    }
+                    SpamTrainerClass::FtrlCfh(ccfh_trainer) => {
+                        spamfilter::SpamClassifier::CcfhClassifier {
+                            classifier: ccfh_trainer.build_classifier(),
+                            last_trained_at: now(),
+                        }
+                    }
+                });
                 let trainer_bytes = Archiver::new(trainer).serialize();
                 let classifier_bytes = classifier.serialize();
                 (trainer_bytes, classifier_bytes, classifier)
@@ -574,7 +598,7 @@ impl SpamClassifier for Server {
 
         let model_opts = BlobOpts::compressed(self.core.blob.email.compression);
         self.blob_store()
-            .put_blob(
+            .replace_blob(
                 SPAM_TRAINER_KEY,
                 &trainer_bytes.caused_by(trc::location!())?,
                 &model_opts,
@@ -582,7 +606,7 @@ impl SpamClassifier for Server {
             .await
             .caused_by(trc::location!())?;
         self.blob_store()
-            .put_blob(
+            .replace_blob(
                 SPAM_CLASSIFIER_KEY,
                 &classifier_bytes.caused_by(trc::location!())?,
                 &model_opts,
@@ -763,17 +787,7 @@ impl SpamClassifier for Server {
     }
 
     async fn spam_build_tokens<'x>(&self, ctx: &'x SpamFilterContext<'_>) -> Tokens<'x> {
-        let builder = spam_collect_tokens(ctx);
-        let mut checked = AHashSet::new();
-        let mut trusted: AHashSet<String> = AHashSet::new();
-        for domain in builder.trust_domains() {
-            if checked.insert(domain) && is_trusted_domain(self, domain, ctx.input.span_id).await {
-                trusted.insert(domain.to_string());
-            }
-        }
-        drop(checked);
-
-        builder.finish(|domain| trusted.contains(domain))
+        build_tokens(self, ctx, None).await
     }
 }
 
@@ -984,13 +998,19 @@ pub fn spam_collect_tokens<'x>(ctx: &'x SpamFilterContext<'_>) -> TokenBuilder<'
         .next()
         .or_else(|| ctx.input.message.text_body().next())
         .map(|part| part.id() as usize);
+    let is_alternative = |idx| Some(idx) != body_idx && ctx.input.is_body(idx as u32);
+    let mut body_words = None;
+    for (idx, part) in ctx.output.text_parts.iter().enumerate() {
+        if Some(idx) == body_idx {
+            body_words = tokens.insert_text_part(part, true, None);
+        } else if !is_alternative(idx) {
+            tokens.insert_text_part(part, false, None);
+        }
+    }
     let mut alt_tokens = Tokens(HashMap::with_hasher(RandomState::new()));
     for (idx, part) in ctx.output.text_parts.iter().enumerate() {
-        let is_body = Some(idx) == body_idx;
-        if is_body || !ctx.input.is_body(idx as u32) {
-            tokens.insert_text_part(part, is_body);
-        } else {
-            alt_tokens.insert_text_part(part, false);
+        if is_alternative(idx) {
+            alt_tokens.insert_text_part(part, false, body_words.as_ref());
         }
     }
 
@@ -1001,6 +1021,98 @@ pub fn spam_collect_tokens<'x>(ctx: &'x SpamFilterContext<'_>) -> TokenBuilder<'
         urls,
         hosts,
     }
+}
+
+async fn build_tokens<'x>(
+    server: &Server,
+    ctx: &'x SpamFilterContext<'_>,
+    mut answers: Option<&mut TrustAnswers>,
+) -> Tokens<'x> {
+    let builder = spam_collect_tokens(ctx);
+    let span_id = ctx.input.span_id;
+    let mut checked = AHashSet::new();
+    let mut trusted: AHashSet<String> = AHashSet::new();
+    for domain in builder.trust_domains() {
+        if !checked.insert(domain) {
+            continue;
+        }
+        let is_trusted = match &mut answers {
+            Some(answers) => answers.is_trusted(server, domain, span_id).await,
+            None => match ctx.trust_answers.get(domain) {
+                Some(is_trusted) => is_trusted,
+                None => is_trusted_domain(server, domain, span_id).await,
+            },
+        };
+        if is_trusted {
+            trusted.insert(domain.to_string());
+        }
+    }
+    drop(checked);
+
+    builder.finish(|domain| trusted.contains(domain))
+}
+
+async fn find_superseded_samples(
+    server: &Server,
+    samples: &[TrainingTask],
+    last_trained_id: u64,
+    superseded: &mut Vec<TrainingTask>,
+) -> trc::Result<()> {
+    for chunk in samples.chunks(SUPERSEDED_LOOKUP_CHUNK) {
+        let ranges = chunk
+            .iter()
+            .map(|task| {
+                let link = |until| ValueKey {
+                    account_id: task.sample.account_id,
+                    collection: 0,
+                    document_id: 0,
+                    class: ValueClass::Blob(BlobOp::Link {
+                        hash: task.sample.hash.clone(),
+                        to: BlobLink::Temporary { until },
+                    }),
+                };
+                IterateParams::new(link(0), link(u64::MAX)).ascending()
+            })
+            .collect();
+
+        server
+            .store()
+            .iterate_many(ranges, |key, value| {
+                if key.len() != BLOB_HASH_LEN + U32_LEN + U64_LEN {
+                    return Ok(true);
+                }
+                let Some(object_id) = BlobLinkValue::deserialize(value)
+                    .ok()
+                    .and_then(|link| link.object_id)
+                else {
+                    return Ok(true);
+                };
+                let id = object_id.id().id();
+                if object_id.object() == ObjectType::SpamTrainingSample && id <= last_trained_id {
+                    superseded.push(TrainingTask {
+                        id,
+                        sample: TrainingSample {
+                            hash: key
+                                .get(..BLOB_HASH_LEN)
+                                .and_then(|hash| BlobHash::try_from_hash_slice(hash).ok())
+                                .ok_or_else(|| {
+                                    trc::Error::corrupted_key(key, value.into(), trc::location!())
+                                })?,
+                            account_id: key.deserialize_be_u32(BLOB_HASH_LEN)?,
+                        },
+                        is_spam: false,
+                        is_replay: false,
+                        remove: SampleRemoval::ItemAndLink {
+                            until: key.deserialize_be_u64(BLOB_HASH_LEN + U32_LEN)?,
+                        },
+                    });
+                }
+                Ok(true)
+            })
+            .await
+            .caused_by(trc::location!())?;
+    }
+    Ok(())
 }
 
 async fn delete_samples(
@@ -1149,6 +1261,11 @@ const EXACT_F32_INTEGERS: f64 = 16_777_216.0;
 
 struct WordCounts<'x>(AHashMap<&'x str, u32>);
 
+pub struct PartWords<'x> {
+    language: Language,
+    words: WordCounts<'x>,
+}
+
 impl<'x> WordCounts<'x> {
     fn with_capacity(tokens: usize) -> Self {
         WordCounts(AHashMap::with_capacity(tokens.div_ceil(8)))
@@ -1159,6 +1276,20 @@ impl<'x> WordCounts<'x> {
         let count = self.0.entry(word).or_insert(0);
         *count = count.saturating_add(1);
     }
+}
+
+impl<'x> PartWords<'x> {
+    fn new(word_tokenizer: &WordStemTokenizer, words: WordCounts<'x>) -> Option<Self> {
+        word_tokenizer
+            .used_language()
+            .map(|language| PartWords { language, words })
+    }
+}
+
+fn has_words<T, E, U, I>(tokens: &[TokenType<T, E, U, I>]) -> bool {
+    tokens
+        .iter()
+        .any(|token| matches!(token, TokenType::Alphabetic(_)))
 }
 
 const ASCII_IGNORED_CATEGORY: u128 = ascii_ignored_category_mask();
@@ -1263,26 +1394,25 @@ pub enum Token<'x> {
 pub struct Tokens<'x>(pub HashMap<Token<'x>, f32, RandomState>);
 
 impl<'x> Tokens<'x> {
-    pub fn insert_text_part(&mut self, part: &'x TextPart<'x>, is_body: bool) {
+    pub fn insert_text_part(
+        &mut self,
+        part: &'x TextPart<'x>,
+        is_body: bool,
+        skip: Option<&PartWords<'x>>,
+    ) -> Option<PartWords<'x>> {
         match part {
             TextPart::Plain { text_body, tokens } => {
                 let word_tokenizer = WordStemTokenizer::new(text_body);
-                let mut words = WordCounts::with_capacity(tokens.len());
+                let words = self.count_words(&word_tokenizer, tokens, skip, is_body);
 
-                for token in tokens {
-                    self.insert_counted(&word_tokenizer, &mut words, token, is_body);
-                }
-
-                if is_body
-                    && (tokens.is_empty()
-                        || !tokens.iter().any(|t| matches!(t, TokenType::Alphabetic(_))))
-                {
+                if is_body && !has_words(tokens) {
                     self.insert(Token::Word {
                         value: "_null".into(),
                     });
                 }
 
-                self.flush_words(&word_tokenizer, words, is_body);
+                self.insert_words(&word_tokenizer, &words, is_body);
+                PartWords::new(&word_tokenizer, words)
             }
             TextPart::Html {
                 text_body,
@@ -1291,16 +1421,10 @@ impl<'x> Tokens<'x> {
                 ..
             } => {
                 let word_tokenizer = WordStemTokenizer::new(text_body);
-                let mut words = WordCounts::with_capacity(tokens.len());
-
-                for token in tokens {
-                    self.insert_counted(&word_tokenizer, &mut words, token, is_body);
-                }
+                let mut words = self.count_words(&word_tokenizer, tokens, skip, is_body);
 
                 if is_body {
-                    if tokens.is_empty()
-                        || !tokens.iter().any(|t| matches!(t, TokenType::Alphabetic(_)))
-                    {
+                    if !has_words(tokens) {
                         self.insert(Token::Word {
                             value: "_null".into(),
                         });
@@ -1345,34 +1469,44 @@ impl<'x> Tokens<'x> {
                     }
                 }
 
-                self.flush_words(&word_tokenizer, words, is_body);
+                self.insert_words(&word_tokenizer, &words, is_body);
+                PartWords::new(&word_tokenizer, words)
             }
-            TextPart::None => (),
+            TextPart::None => None,
         }
     }
 
-    fn insert_counted<T: AsRef<str>, E, U, I>(
+    fn count_words<T: AsRef<str>, E, U, I>(
         &mut self,
         word_tokenizer: &WordStemTokenizer,
-        words: &mut WordCounts<'x>,
-        token: &'x TokenType<T, E, U, I>,
+        tokens: &'x [TokenType<T, E, U, I>],
+        skip: Option<&PartWords<'x>>,
         is_body: bool,
-    ) {
-        if let TokenType::Alphabetic(word) = token {
-            words.push(word.as_ref());
-        } else {
-            self.insert_type(word_tokenizer, token, is_body);
+    ) -> WordCounts<'x> {
+        let skip =
+            skip.filter(|skip| has_words(tokens) && skip.language == word_tokenizer.language());
+        let mut words = WordCounts::with_capacity(if skip.is_none() { tokens.len() } else { 0 });
+        for token in tokens {
+            if let TokenType::Alphabetic(word) = token {
+                let word = word.as_ref();
+                if !skip.is_some_and(|skip| skip.words.0.contains_key(word)) {
+                    words.push(word);
+                }
+            } else {
+                self.insert_type(word_tokenizer, token, is_body);
+            }
         }
+        words
     }
 
-    fn flush_words(
+    fn insert_words(
         &mut self,
         word_tokenizer: &WordStemTokenizer,
-        words: WordCounts<'x>,
+        words: &WordCounts<'x>,
         is_body: bool,
     ) {
         self.0.reserve(words.0.len());
-        for (word, count) in words.0 {
+        for (&word, &count) in &words.0 {
             self.insert_alphabetic(word_tokenizer, word, is_body, count);
         }
     }
@@ -1732,8 +1866,8 @@ impl Token<'static> {
             };
 
             // Ratio encoding (which class dominates)
-            let max_count = upper.max(lower).max(digit);
-            let dominance = max_count * 100;
+            let max_count = upper.max(lower).max(digit) as usize;
+            let dominance = max_count * 100 / len;
             let ratio = match dominance {
                 0..=50 => b'B',  // Balanced
                 51..=75 => b'P', // Partial dominance
@@ -1806,10 +1940,7 @@ pub fn truncate_word(word: &str, max_len: usize) -> &str {
 fn truncate_word_cold(word: &str, max_len: usize) -> &str {
     match word.char_indices().nth(max_len) {
         Some((idx, _)) => &word[..idx],
-        None => {
-            let last = word.char_indices().next_back().map_or(0, |(idx, _)| idx);
-            &word[..last]
-        }
+        None => word,
     }
 }
 

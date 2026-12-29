@@ -318,6 +318,7 @@ async fn build_folder_tree(
     if let Some(mail) = &mail {
         let classes = mailbox_classes(server, account_id, exchange).await?;
         push_mailboxes(&mut builder, exchange, mail, &classes);
+        builder.find_plain_archive();
         builder.push_special(SpecialFolder::Outbox, SpecialFolder::IpmSubtree, base);
         let sync_issues = builder.adopt_or_push_special(
             SpecialFolder::SyncIssues,
@@ -645,7 +646,9 @@ async fn container_meta(
         let address_book = archive
             .unarchive::<AddressBook>()
             .caused_by(trc::location!())?;
-        let name = address_book.preferences(account_id).name.as_str();
+        let name = address_book
+            .preferences(account_id)
+            .map_or("", |preferences| preferences.name.as_str());
         entries.push(ContainerEntry {
             kind: FolderKind::AddressBook as u8,
             id,

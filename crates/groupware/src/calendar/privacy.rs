@@ -5,14 +5,16 @@
  */
 
 use super::{
-    CalendarEventContent, CalendarEventData, EVENT_PRIVATE, EVENT_SECRET,
-    compare::RedundantOverrides,
+    ArchivedCalendarEvent, CalendarEventContent, CalendarEventData, EVENT_PRIVATE, EVENT_SECRET,
+    compare::{ComparedCalendar, ScopedCalendar},
 };
 use calcard::icalendar::{
-    ICalendar, ICalendarClassification, ICalendarComponent, ICalendarComponentType, ICalendarEntry,
-    ICalendarParameterName, ICalendarProperty, ICalendarValue,
+    ArchivedICalendar, ArchivedICalendarClassification, ArchivedICalendarProperty,
+    ArchivedICalendarValue, ICalendar, ICalendarClassification, ICalendarComponent,
+    ICalendarComponentType, ICalendarEntry, ICalendarParameterName, ICalendarProperty,
+    ICalendarValue,
 };
-use common::auth::AccessToken;
+use common::{GroupwareResourceRef, auth::AccessToken};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventPrivacy {
@@ -82,6 +84,27 @@ impl EventPrivacy {
         }
     }
 
+    pub fn of_event(event: &ArchivedICalendar) -> Self {
+        event
+            .components
+            .iter()
+            .filter(|component| component.component_type.is_scheduling_object())
+            .flat_map(|component| component.entries.iter())
+            .filter(|entry| matches!(entry.name, ArchivedICalendarProperty::Class))
+            .filter_map(|entry| entry.values.first())
+            .map(|value| match value {
+                ArchivedICalendarValue::Classification(ArchivedICalendarClassification::Public) => {
+                    EventPrivacy::Public
+                }
+                ArchivedICalendarValue::Classification(
+                    ArchivedICalendarClassification::Confidential,
+                ) => EventPrivacy::Secret,
+                _ => EventPrivacy::Private,
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
     pub fn is_public(self) -> bool {
         self == EventPrivacy::Public
     }
@@ -105,6 +128,22 @@ impl EventPrivacy {
             EventPrivacy::Private => ICalendarClassification::Private,
             EventPrivacy::Secret => ICalendarClassification::Confidential,
         }
+    }
+}
+
+pub trait CachedEventPrivacy {
+    fn event_privacy(&self) -> Option<EventPrivacy>;
+}
+
+impl CachedEventPrivacy for GroupwareResourceRef<'_> {
+    fn event_privacy(&self) -> Option<EventPrivacy> {
+        self.event_flags().map(EventPrivacy::from_flags)
+    }
+}
+
+impl ArchivedCalendarEvent {
+    pub fn privacy(&self) -> EventPrivacy {
+        EventPrivacy::from_flags(self.flags.to_native())
     }
 }
 
@@ -165,7 +204,7 @@ impl ICalendarPrivacy for ICalendar {
         let is_visible = self
             .components
             .iter()
-            .map(|component| is_private_component(&component.component_type))
+            .map(|component| component.component_type.is_in_private_view())
             .collect::<Vec<_>>();
         let components = self
             .components
@@ -182,7 +221,7 @@ impl ICalendarPrivacy for ICalendar {
                 let entries = component
                     .entries
                     .into_iter()
-                    .filter(|entry| is_private_entry(&component.component_type, &entry.name))
+                    .filter(|entry| component.component_type.shows_in_private_view(&entry.name))
                     .map(|mut entry| {
                         entry.params.retain(|param| {
                             matches!(
@@ -209,77 +248,76 @@ impl ICalendarPrivacy for ICalendar {
             .collect();
 
         let mut view = ICalendar { components };
-        view.remove_redundant_overrides();
+        let redundant = ScopedCalendar::shared_data(&view).redundant_overrides();
+        view.remove_overrides(&redundant);
         view
     }
 }
 
-trait RedundantOverrideRemoval {
-    fn remove_redundant_overrides(&mut self);
+pub trait OverrideRemoval {
+    fn remove_overrides(&mut self, override_ids: &[u32]);
 }
 
-impl RedundantOverrideRemoval for ICalendar {
-    fn remove_redundant_overrides(&mut self) {
-        let Some(overrides) = RedundantOverrides::new(self) else {
-            return;
-        };
-        let redundant = self
-            .components
-            .iter()
-            .enumerate()
-            .filter(|(id, component)| {
-                component.component_type.is_event_or_todo()
-                    && component.is_recurrence_override()
-                    && overrides.is_redundant(*id as u32)
-            })
-            .map(|(id, _)| id as u32)
-            .collect::<Vec<_>>();
-        if !redundant.is_empty() {
+impl OverrideRemoval for ICalendar {
+    fn remove_overrides(&mut self, override_ids: &[u32]) {
+        if !override_ids.is_empty() {
             for component in &mut self.components {
-                component.component_ids.retain(|id| !redundant.contains(id));
+                component
+                    .component_ids
+                    .retain(|id| !override_ids.contains(id));
             }
         }
     }
 }
 
-fn is_private_component(component_type: &ICalendarComponentType) -> bool {
-    matches!(
-        component_type,
-        ICalendarComponentType::VCalendar
-            | ICalendarComponentType::VEvent
-            | ICalendarComponentType::VTodo
-            | ICalendarComponentType::VTimezone
-            | ICalendarComponentType::Standard
-            | ICalendarComponentType::Daylight
-    )
+trait PrivateViewRules {
+    fn is_in_private_view(&self) -> bool;
+
+    fn shows_in_private_view(&self, property: &ICalendarProperty) -> bool;
 }
 
-fn is_private_entry(component_type: &ICalendarComponentType, property: &ICalendarProperty) -> bool {
-    match component_type {
-        ICalendarComponentType::VCalendar => matches!(
-            property,
-            ICalendarProperty::Version | ICalendarProperty::Prodid | ICalendarProperty::Calscale
-        ),
-        ICalendarComponentType::VEvent | ICalendarComponentType::VTodo => matches!(
-            property,
-            ICalendarProperty::Uid
-                | ICalendarProperty::Dtstamp
-                | ICalendarProperty::Created
-                | ICalendarProperty::Sequence
-                | ICalendarProperty::Dtstart
-                | ICalendarProperty::Dtend
-                | ICalendarProperty::Duration
-                | ICalendarProperty::Due
-                | ICalendarProperty::EstimatedDuration
-                | ICalendarProperty::Transp
-                | ICalendarProperty::Class
-                | ICalendarProperty::RecurrenceId
-                | ICalendarProperty::Rrule
-                | ICalendarProperty::Rdate
-                | ICalendarProperty::Exdate
-                | ICalendarProperty::ShowWithoutTime
-        ),
-        _ => true,
+impl PrivateViewRules for ICalendarComponentType {
+    fn is_in_private_view(&self) -> bool {
+        matches!(
+            self,
+            ICalendarComponentType::VCalendar
+                | ICalendarComponentType::VEvent
+                | ICalendarComponentType::VTodo
+                | ICalendarComponentType::VTimezone
+                | ICalendarComponentType::Standard
+                | ICalendarComponentType::Daylight
+        )
+    }
+
+    fn shows_in_private_view(&self, property: &ICalendarProperty) -> bool {
+        match self {
+            ICalendarComponentType::VCalendar => matches!(
+                property,
+                ICalendarProperty::Version
+                    | ICalendarProperty::Prodid
+                    | ICalendarProperty::Calscale
+            ),
+            ICalendarComponentType::VEvent | ICalendarComponentType::VTodo => matches!(
+                property,
+                ICalendarProperty::Uid
+                    | ICalendarProperty::Dtstamp
+                    | ICalendarProperty::Created
+                    | ICalendarProperty::Sequence
+                    | ICalendarProperty::Dtstart
+                    | ICalendarProperty::Dtend
+                    | ICalendarProperty::Duration
+                    | ICalendarProperty::Due
+                    | ICalendarProperty::EstimatedDuration
+                    | ICalendarProperty::Transp
+                    | ICalendarProperty::Class
+                    | ICalendarProperty::RecurrenceId
+                    | ICalendarProperty::Rrule
+                    | ICalendarProperty::Rdate
+                    | ICalendarProperty::Exdate
+                    | ICalendarProperty::ShowWithoutTime
+            ),
+            _ => true,
+        }
     }
 }
 

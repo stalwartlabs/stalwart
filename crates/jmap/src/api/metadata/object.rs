@@ -7,7 +7,7 @@
 use super::{
     MetadataContainers, MetadataDocuments, MetadataGet, MetadataPatches, MetadataPreload,
     MetadataQuery, MetadataSupport, MetadataType, MetadataValues, PreloadedContainers,
-    PrivateCandidates, uses_metadata,
+    PrivateCandidates,
 };
 use crate::changes::state::{MetadataStateManager, ViewerChangeId};
 use common::{
@@ -18,7 +18,10 @@ use common::{
 use jmap_proto::{
     error::set::SetError,
     object::metadata::{MetadataFilter, MetadataProperty, MetadataSelection},
-    request::{MaybeInvalid, capability::CapabilityIds},
+    request::{
+        MaybeInvalid,
+        capability::{Capability, CapabilityIds},
+    },
 };
 use jmap_tools::{Element, Value};
 use registry::schema::enums::Permission;
@@ -56,7 +59,7 @@ impl ObjectMetadata {
             object,
             support,
             caller_id: access_token.account_id(),
-            client: if uses_metadata(using) {
+            client: if using.contains(Capability::Metadata) {
                 MetadataClient::Aware { viewer }
             } else {
                 MetadataClient::Unaware { viewer }
@@ -125,7 +128,9 @@ impl ObjectMetadata {
         account_id: u32,
     ) -> trc::Result<Option<PrivateCandidates>> {
         match self.viewer() {
-            Some(viewer) => viewer_candidates(server, viewer, account_id, self.collection()).await,
+            Some(viewer) => {
+                PrivateCandidates::fetch(server, viewer, account_id, self.collection()).await
+            }
             None => Ok(None),
         }
     }
@@ -175,11 +180,6 @@ impl ObjectMetadata {
         account_id: u32,
         preload: MetadataPreload,
     ) -> trc::Result<PreloadedContainers> {
-        let collection = self.collection();
-        let shared = server
-            .load_metadata_containers(account_id, collection, &preload.shared)
-            .await
-            .caused_by(trc::location!())?;
         let private_viewer = if preload.private.is_empty() {
             None
         } else {
@@ -187,6 +187,11 @@ impl ObjectMetadata {
                 .await?
                 .map(|candidates| candidates.viewer_id)
         };
+        let collection = self.collection();
+        let shared = server
+            .load_metadata_containers(account_id, collection, &preload.shared)
+            .await
+            .caused_by(trc::location!())?;
         let private = match private_viewer {
             Some(viewer_id) => server
                 .load_private_metadata_containers(
@@ -221,7 +226,7 @@ impl ObjectMetadata {
             match self.client {
                 MetadataClient::Aware {
                     viewer: Some(viewer),
-                } => viewer_candidates(server, viewer, account_id, self.collection())
+                } => PrivateCandidates::fetch(server, viewer, account_id, self.collection())
                     .await?
                     .map(|candidates| candidates.viewer_id),
                 MetadataClient::Aware { viewer: None } => None,
@@ -267,20 +272,4 @@ impl ObjectMetadata {
             )
             .await
     }
-}
-
-async fn viewer_candidates(
-    server: &Server,
-    viewer: MetadataViewer,
-    owner_id: u32,
-    collection: Collection,
-) -> trc::Result<Option<PrivateCandidates>> {
-    let state = server
-        .metadata_viewer_state(viewer, owner_id, collection)
-        .await
-        .caused_by(trc::location!())?;
-    Ok((state.containers > 0).then_some(PrivateCandidates {
-        viewer_id: viewer.account_id(),
-        containers: state.containers,
-    }))
 }

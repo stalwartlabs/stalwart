@@ -38,7 +38,7 @@ use exchange_proto::{
 };
 use groupware::contact::{
     ContactCardContent,
-    write::{CardCreate, CardWriter},
+    writer::{CardCreate, CardWriter},
 };
 use std::slice;
 use types::type_state::DataType;

@@ -125,7 +125,7 @@ impl MasterScan {
             scan.note(fire, bound);
             return Some(scan);
         }
-        let mut skipped: SmallVec<[Timestamp; 8]> = series
+        let mut skipped: SmallVec<Timestamp, 8> = series
             .exdates()
             .map(|zoned| zoned.to_timestamp())
             .chain(series.overrides().map(|(_, _, id)| id.0))
@@ -277,7 +277,7 @@ enum AckChange {
 struct Plan {
     master: usize,
     master_ack: Option<Timestamp>,
-    overrides: SmallVec<[(usize, AckChange); 4]>,
+    overrides: SmallVec<(usize, AckChange), 4>,
     snooze: Option<(usize, Timestamp)>,
 }
 
@@ -317,7 +317,7 @@ impl SignalEdit {
             timestamp(self.signal)
         };
         let scan = MasterScan::of(&series, master, trigger, bound).filter(|scan| scan.complete)?;
-        let fires: SmallVec<[(usize, Timestamp); 4]> = override_fires(&series).collect();
+        let fires: SmallVec<(usize, Timestamp), 4> = override_fires(&series).collect();
         let snooze = if never || scan.at || fires.iter().any(|(_, fire)| *fire == bound) {
             None
         } else {
@@ -360,7 +360,7 @@ impl SignalEdit {
 
 impl Plan {
     fn write(self, ical: &mut ICalendar) {
-        let mut removed: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut removed: SmallVec<usize, 4> = SmallVec::new();
         let master = (
             self.master,
             self.master_ack.map_or(AckChange::Clear, AckChange::Set),

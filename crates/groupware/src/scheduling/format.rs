@@ -142,7 +142,7 @@ impl TextFormatter {
                 match time.kind {
                     ItipTimeKind::DateTime => {
                         let _ = write!(out, "{}", date.format(&local));
-                        write_zone(out, tz, time.start);
+                        tz.write_name(out, time.start);
                     }
                     ItipTimeKind::Date => {
                         let _ = write!(out, "{}", day.format(&local_date));
@@ -476,6 +476,10 @@ impl TextFormatter {
     }
 }
 
+trait ZoneName {
+    fn write_name(&self, out: &mut String, at: i64);
+}
+
 trait PluralCategoryExt {
     fn plural_form(&self, forms: &PluralForms) -> &'static str;
 }
@@ -493,35 +497,37 @@ impl PluralCategoryExt for PluralCategory {
     }
 }
 
-fn write_zone(out: &mut String, tz: Tz, at: i64) {
-    if tz.is_floating() {
-        return;
-    }
-    if tz.is_utc() {
-        out.push_str(" (UTC)");
-        return;
-    }
-    out.push_str(" (");
-    if let Some(name) = tz.iana_name() {
-        let city = name.rsplit_once('/').map_or(name, |(_, city)| city);
-        out.extend(city.chars().map(|ch| if ch == '_' { ' ' } else { ch }));
-        out.push_str(", ");
-    }
-    out.push_str("GMT");
-    let offset = tz.offset_at_unix(at);
-    if offset != 0 {
-        let minutes = offset.unsigned_abs() / 60;
-        let _ = write!(
-            out,
-            "{}{}",
-            if offset < 0 { '-' } else { '+' },
-            minutes / 60
-        );
-        if !minutes.is_multiple_of(60) {
-            let _ = write!(out, ":{:02}", minutes % 60);
+impl ZoneName for Tz {
+    fn write_name(&self, out: &mut String, at: i64) {
+        if self.is_floating() {
+            return;
         }
+        if self.is_utc() {
+            out.push_str(" (UTC)");
+            return;
+        }
+        out.push_str(" (");
+        if let Some(name) = self.iana_name() {
+            let city = name.rsplit_once('/').map_or(name, |(_, city)| city);
+            out.extend(city.chars().map(|ch| if ch == '_' { ' ' } else { ch }));
+            out.push_str(", ");
+        }
+        out.push_str("GMT");
+        let offset = self.offset_at_unix(at);
+        if offset != 0 {
+            let minutes = offset.unsigned_abs() / 60;
+            let _ = write!(
+                out,
+                "{}{}",
+                if offset < 0 { '-' } else { '+' },
+                minutes / 60
+            );
+            if !minutes.is_multiple_of(60) {
+                let _ = write!(out, ":{:02}", minutes % 60);
+            }
+        }
+        out.push(')');
     }
-    out.push(')');
 }
 
 fn write_number(out: &mut String, template: &str, placeholder: &str, value: u64) {

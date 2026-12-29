@@ -24,7 +24,7 @@ pub struct EstimateCollection<'a> {
     pub sync_key: Option<SyncKeyStr<'a>>,
     pub collection_id: Cow<'a, str>,
     pub conversation_mode: Option<bool>,
-    pub options: SmallVec<[SyncOptions; 2]>,
+    pub options: SmallVec<SyncOptions, 2>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

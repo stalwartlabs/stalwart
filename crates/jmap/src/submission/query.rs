@@ -12,7 +12,7 @@ use jmap_proto::{
     object::email_submission::{self, EmailSubmissionComparator, EmailSubmissionFilter},
     request::IntoValid,
 };
-use std::future::Future;
+use std::{future::Future, mem};
 use store::{
     IterateParams, U32_LEN, U64_LEN, ValueKey,
     ahash::AHashSet,
@@ -49,6 +49,9 @@ impl EmailSubmissionQuery for Server {
         mut request: QueryRequest<email_submission::EmailSubmission>,
     ) -> trc::Result<QueryResponse> {
         let account_id = request.account_id.document_id();
+        let state = self
+            .get_state(account_id, SyncCollection::EmailSubmission)
+            .await?;
 
         let mut submissions = Vec::with_capacity(16);
         let mut document_ids = RoaringBitmap::new();
@@ -123,7 +126,7 @@ impl EmailSubmissionQuery for Server {
         }
 
         let mut filters = Vec::with_capacity(request.filter.len());
-        for cond in std::mem::take(&mut request.filter) {
+        for cond in mem::take(&mut request.filter) {
             match cond {
                 Filter::Property(cond) => match cond {
                     EmailSubmissionFilter::IdentityIds(ids) => {
@@ -229,8 +232,7 @@ impl EmailSubmissionQuery for Server {
         let mut response = QueryResponseBuilder::new(
             results.len() as usize,
             self.core.jmap.query_max_results,
-            self.get_state(account_id, SyncCollection::EmailSubmission)
-                .await?,
+            state,
             &request,
         );
 

@@ -97,7 +97,7 @@ impl RopContext<'_, '_> {
             exchange,
         } = target;
         let mut rows = self.changed_rows(table, keys).await?;
-        let columns: SmallVec<[PropTag; 32]> =
+        let columns: SmallVec<PropTag, 32> =
             table.columns.iter().map(|tag| PropTag(*tag)).collect();
         let options = table_row_options(table.unicode, self.code_page());
         let mut previous = None;

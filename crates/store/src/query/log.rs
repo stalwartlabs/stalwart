@@ -457,6 +457,14 @@ impl Changes {
                     self.live -= 1;
                     return;
                 }
+                Change::InsertContainer(_) if is_delete => {
+                    self.changes[pos] = Change::UpdateContainer(id);
+                    return;
+                }
+                Change::InsertItem(_) if is_delete => {
+                    self.changes[pos] = Change::UpdateItem(id);
+                    return;
+                }
                 _ => {
                     self.changes[pos] = change;
                     return;

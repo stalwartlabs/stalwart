@@ -34,6 +34,7 @@ pub(crate) const TAG_ADDRESS: u8 = b'e';
 pub(crate) const TAG_POW_USED: u8 = b'u';
 pub(crate) const TAG_INVITE: u8 = b'i';
 pub(crate) const TAG_CODE_SEND: u8 = b'v';
+pub(crate) const TAG_FEED: u8 = b'f';
 const TAG_DEAD_RECORD: u8 = b'd';
 const TAG_RESEND_WAIT: u8 = b'k';
 const TAG_RESEND: u8 = b'y';

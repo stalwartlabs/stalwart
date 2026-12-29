@@ -6,10 +6,7 @@
 
 use super::TableRow;
 use crate::{
-    folders::{
-        FolderNode,
-        rights::{CONTAINER_VISIBLE, MAILBOX_VISIBLE, member_rights},
-    },
+    folders::{FolderNode, rights::AclTarget},
     mapi::{
         emsmdb::{
             execute::{RopContext, RopError, RopResult},
@@ -52,11 +49,11 @@ pub const PERMISSION_COLUMNS: [PropTag; 4] = [
     tags::ENTRY_ID,
 ];
 
-type Grants = SmallVec<[(u32, Bitmap<Acl>); 4]>;
+type Grants = SmallVec<(u32, Bitmap<Acl>), 4>;
 
 struct FolderGrants {
     grants: Grants,
-    visible: &'static [Acl],
+    target: AclTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +137,7 @@ impl RopContext<'_, '_> {
             .id()
             .and_then(|id| id.to_node())
             .ok_or(ErrorCode::OBJECT_DELETED)?;
-        let FolderGrants { grants, visible } = self.folder_grants(mailbox_id, node).await?;
+        let FolderGrants { grants, target } = self.folder_grants(mailbox_id, node).await?;
         let request = self.request;
         let access_token = request.access_token;
         let access = if access_token.is_member(mailbox_id) {
@@ -167,10 +164,7 @@ impl RopContext<'_, '_> {
             let mut bag = PropBag::with_capacity(display_name.len() + member.permanent_id.len());
             bag.push_i64(tags::MEMBER_ID, member_id.cast_signed());
             bag.push_text(tags::MEMBER_NAME, display_name);
-            bag.push_i32(
-                tags::MEMBER_RIGHTS,
-                member_rights(grants, visible, free_busy),
-            );
+            bag.push_i32(tags::MEMBER_RIGHTS, target.shown_rights(grants, free_busy));
             bag.push_binary(tags::ENTRY_ID, &member.permanent_id);
             rows.push(TableRow {
                 key: member_id,
@@ -185,21 +179,21 @@ impl RopContext<'_, '_> {
         mailbox_id: u32,
         node: FolderNode,
     ) -> trc::Result<FolderGrants> {
-        let collect = |acls: &[AclGrant], visible| FolderGrants {
+        let collect = |acls: &[AclGrant], target| FolderGrants {
             grants: acls
                 .iter()
                 .map(|grant| (grant.account_id, grant.grants))
                 .collect(),
-            visible,
+            target,
         };
         let none = FolderGrants {
             grants: Grants::new(),
-            visible: MAILBOX_VISIBLE,
+            target: AclTarget::Mailbox,
         };
         let FolderNode::Stored(FolderRef { kind, id }) = node else {
             return Ok(none);
         };
-        let collection = match kind {
+        let (collection, target) = match kind {
             FolderKind::Mailbox => {
                 return Ok(self
                     .mailbox(mailbox_id)
@@ -207,10 +201,10 @@ impl RopContext<'_, '_> {
                     .messages
                     .as_ref()
                     .and_then(|messages| messages.mailbox_by_id(&id))
-                    .map_or(none, |mailbox| collect(&mailbox.acls, MAILBOX_VISIBLE)));
+                    .map_or(none, |mailbox| collect(&mailbox.acls, AclTarget::Mailbox)));
             }
-            FolderKind::Calendar => SyncCollection::Calendar,
-            FolderKind::AddressBook => SyncCollection::AddressBook,
+            FolderKind::Calendar => (SyncCollection::Calendar, AclTarget::Calendar),
+            FolderKind::AddressBook => (SyncCollection::AddressBook, AclTarget::AddressBook),
             FolderKind::Virtual | FolderKind::FileNode => return Ok(none),
         };
         let resources = self
@@ -220,7 +214,7 @@ impl RopContext<'_, '_> {
             .await?;
         Ok(resources
             .container_resource_by_id(id)
-            .map_or(none, |resource| collect(resource.acls(), CONTAINER_VISIBLE)))
+            .map_or(none, |resource| collect(resource.acls(), target)))
     }
 }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 mod assembly;
 pub mod blob;
+mod config;
 mod known;
 pub mod main;
 mod preread;

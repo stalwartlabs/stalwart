@@ -8,7 +8,7 @@ use crate::{Msg, Subscription};
 use deadpool::managed::Manager;
 use futures::StreamExt;
 use redis::{
-    AsyncCommands, PushInfo, Value,
+    AsyncCommands, PushInfo, PushKind, Value,
     aio::{MultiplexedConnection, PubSub, PubSubSink, PubSubStream},
     cluster::ClusterConfig,
     cluster_async::ClusterConnection,
@@ -162,7 +162,11 @@ impl RedisSubscription {
         match self {
             RedisSubscription::Single(subscription) => subscription.next().await.map(Msg::Redis),
             RedisSubscription::Cluster { rx, .. } => loop {
-                if let Some(msg) = redis::Msg::from_push_info(rx.recv().await?) {
+                let push = rx.recv().await?;
+                if push.kind == PushKind::Disconnection {
+                    return None;
+                }
+                if let Some(msg) = redis::Msg::from_push_info(push) {
                     return Some(Msg::Redis(msg));
                 }
             },

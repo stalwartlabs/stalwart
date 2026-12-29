@@ -14,7 +14,7 @@ use calcard::{
     },
 };
 use jiff::{Timestamp, tz::TimeZone};
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{
     EasTask, calendar_type,
@@ -409,7 +409,7 @@ impl Plan {
                 component.entries.push(ICalendarEntry {
                     name: ICalendarProperty::Rrule,
                     params: Vec::new(),
-                    values: smallvec![ICalendarValue::RecurrenceRule(Box::new(rule))],
+                    values: SmallVec::from([ICalendarValue::RecurrenceRule(Box::new(rule))]),
                 });
                 shift.is_some()
             }
@@ -653,12 +653,12 @@ pub(in crate::convert::ical) fn set_reminder(
                 ICalendarEntry {
                     name: ICalendarProperty::Action,
                     params: Vec::new(),
-                    values: smallvec![ICalendarValue::Action(ICalendarAction::Display)],
+                    values: SmallVec::from([ICalendarValue::Action(ICalendarAction::Display)]),
                 },
                 ICalendarEntry {
                     name: ICalendarProperty::Description,
                     params: Vec::new(),
-                    values: smallvec![ICalendarValue::Text(REMINDER_DESCRIPTION.into())],
+                    values: SmallVec::from([ICalendarValue::Text(REMINDER_DESCRIPTION.into())]),
                 },
                 trigger,
             ],
@@ -695,9 +695,9 @@ fn relative_trigger(
             })
             .into_iter()
             .collect(),
-        values: smallvec![ICalendarValue::Duration(ICalendarDuration::from_seconds(
-            fire.as_second().saturating_sub(anchor.as_second())
-        ))],
+        values: SmallVec::from([ICalendarValue::Duration(ICalendarDuration::from_seconds(
+            fire.as_second().saturating_sub(anchor.as_second()),
+        ))]),
     }
 }
 
@@ -713,9 +713,9 @@ fn utc_entry(name: ICalendarProperty, seconds: i64) -> ICalendarEntry {
     ICalendarEntry {
         name,
         params,
-        values: smallvec![ICalendarValue::PartialDateTime(
-            PartialDateTime::from_utc_timestamp(seconds)
-        )],
+        values: SmallVec::from([ICalendarValue::PartialDateTime(
+            PartialDateTime::from_utc_timestamp(seconds),
+        )]),
     }
 }
 

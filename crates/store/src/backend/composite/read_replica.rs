@@ -13,6 +13,7 @@ use crate::{
     search::{IndexDocument, SearchFilter, SearchQuery, SearchResults},
     write::{AssignedIds, Batch, SearchIndex, ValueClass},
 };
+use roaring::RoaringBitmap;
 use std::{
     future::Future,
     ops::Range,
@@ -21,6 +22,18 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+macro_rules! dispatch_sql {
+    ($target:expr, $store:ident => $call:expr) => {
+        match $target {
+            #[cfg(feature = "postgres")]
+            Store::PostgreSQL($store) => $call,
+            #[cfg(feature = "mysql")]
+            Store::MySQL($store) => $call,
+            _ => Err(trc::StoreEvent::NotSupported.into_err()),
+        }
+    };
+}
 
 pub struct SQLReadReplica {
     primary: Store,
@@ -72,37 +85,17 @@ impl SQLReadReplica {
         self.run_op(move |store| {
             let range = range.clone();
 
-            async move {
-                match store {
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.get_blob(key, range).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.get_blob(key, range).await,
-                    _ => panic!("Invalid store type"),
-                }
-            }
+            async move { dispatch_sql!(store, store => store.get_blob(key, range).await) }
         })
         .await
     }
 
     pub async fn put_blob(&self, key: &[u8], data: &[u8]) -> trc::Result<()> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.put_blob(key, data).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.put_blob(key, data).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.put_blob(key, data).await)
     }
 
     pub async fn delete_blob(&self, key: &[u8]) -> trc::Result<bool> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.delete_blob(key).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.delete_blob(key).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.delete_blob(key).await)
     }
 
     pub async fn get_value<U>(&self, key: impl Key) -> trc::Result<Option<U>>
@@ -112,15 +105,7 @@ impl SQLReadReplica {
         self.run_op(move |store| {
             let key = key.clone();
 
-            async move {
-                match store {
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.get_value(key).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.get_value(key).await,
-                    _ => panic!("Invalid store type"),
-                }
-            }
+            async move { dispatch_sql!(store, store => store.get_value(key).await) }
         })
         .await
     }
@@ -129,15 +114,7 @@ impl SQLReadReplica {
         self.run_op(move |store| {
             let key = key.clone();
 
-            async move {
-                match store {
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.key_exists(key).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.key_exists(key).await,
-                    _ => panic!("Invalid store type"),
-                }
-            }
+            async move { dispatch_sql!(store, store => store.key_exists(key).await) }
         })
         .await
     }
@@ -184,67 +161,29 @@ impl SQLReadReplica {
         self.run_op(move |store| {
             let key = key.clone();
 
-            async move {
-                match store {
-                    #[cfg(feature = "postgres")]
-                    Store::PostgreSQL(store) => store.get_counter(key).await,
-                    #[cfg(feature = "mysql")]
-                    Store::MySQL(store) => store.get_counter(key).await,
-                    _ => panic!("Invalid store type"),
-                }
-            }
+            async move { dispatch_sql!(store, store => store.get_counter(key).await) }
         })
         .await
     }
 
     pub async fn write(&self, batch: Batch<'_>, assigned_ids: &mut AssignedIds) -> trc::Result<()> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.write(batch, assigned_ids).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.write(batch, assigned_ids).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.write(batch, assigned_ids).await)
     }
 
     pub async fn delete_range(&self, from: impl Key, to: impl Key) -> trc::Result<()> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.delete_range(from, to).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.delete_range(from, to).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.delete_range(from, to).await)
     }
 
     pub async fn purge_store(&self) -> trc::Result<()> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.purge_store().await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.purge_store().await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.purge_store().await)
     }
 
     pub async fn index(&self, documents: Vec<IndexDocument>) -> trc::Result<()> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.index(documents).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.index(documents).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.index(documents).await)
     }
 
     pub async fn unindex(&self, query: SearchQuery) -> trc::Result<u64> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.unindex(query).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.unindex(query).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.unindex(query).await)
     }
 
     pub async fn query<R: SearchResults>(
@@ -252,13 +191,23 @@ impl SQLReadReplica {
         index: SearchIndex,
         filters: &[SearchFilter],
     ) -> trc::Result<R> {
-        match &self.primary {
-            #[cfg(feature = "postgres")]
-            Store::PostgreSQL(store) => store.query(index, filters).await,
-            #[cfg(feature = "mysql")]
-            Store::MySQL(store) => store.query(index, filters).await,
-            _ => panic!("Invalid store type"),
-        }
+        dispatch_sql!(&self.primary, store => store.query(index, filters).await)
+    }
+
+    pub(crate) async fn filter_candidates(
+        &self,
+        index: SearchIndex,
+        filters: &[SearchFilter],
+        candidates: &[u32],
+    ) -> trc::Result<RoaringBitmap> {
+        dispatch_sql!(
+            &self.primary,
+            store => store.filter_candidates(index, filters, candidates).await
+        )
+    }
+
+    pub(crate) async fn create_search_tables(&self) -> trc::Result<()> {
+        dispatch_sql!(&self.primary, store => store.create_search_tables().await)
     }
 
     pub fn primary_store(&self) -> &Store {
@@ -279,13 +228,7 @@ async fn iterate_many<T: Key>(
     ranges: Vec<IterateParams<T>>,
     cb: impl for<'x> FnMut(&'x [u8], &'x [u8]) -> trc::Result<bool> + Sync + Send,
 ) -> trc::Result<()> {
-    match store {
-        #[cfg(feature = "postgres")]
-        Store::PostgreSQL(store) => store.iterate_many(ranges, cb).await,
-        #[cfg(feature = "mysql")]
-        Store::MySQL(store) => store.iterate_many(ranges, cb).await,
-        _ => Err(trc::StoreEvent::NotSupported.into_err()),
-    }
+    dispatch_sql!(store, store => store.iterate_many(ranges, cb).await)
 }
 
 async fn iterate<T: Key>(
@@ -293,11 +236,5 @@ async fn iterate<T: Key>(
     params: IterateParams<T>,
     cb: impl for<'x> FnMut(&'x [u8], &'x [u8]) -> trc::Result<bool> + Sync + Send,
 ) -> trc::Result<()> {
-    match store {
-        #[cfg(feature = "postgres")]
-        Store::PostgreSQL(store) => store.iterate(params, cb).await,
-        #[cfg(feature = "mysql")]
-        Store::MySQL(store) => store.iterate(params, cb).await,
-        _ => Err(trc::StoreEvent::NotSupported.into_err()),
-    }
+    dispatch_sql!(store, store => store.iterate(params, cb).await)
 }

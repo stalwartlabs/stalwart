@@ -8,11 +8,11 @@ use std::{borrow::Cow, mem};
 
 use ahash::{AHashMap, AHashSet};
 use calcard::icalendar::{
-    ICalendar, ICalendarEntry, ICalendarParameter, ICalendarParameterValue,
+    ICalendar, ICalendarEntry, ICalendarParameter, ICalendarParameterName, ICalendarParameterValue,
     ICalendarParticipationRole, ICalendarParticipationStatus, ICalendarProperty,
     ICalendarUserTypes, ICalendarValue,
 };
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 use super::{patch::target, props::RECIPIENT_FLAG_ORGANIZER, to_message::address};
 use crate::{
@@ -101,7 +101,7 @@ impl Address<'_> {
         ICalendarEntry {
             name,
             params: all,
-            values: smallvec![mailto(&self.smtp)],
+            values: SmallVec::from([mailto(&self.smtp)]),
         }
     }
 }
@@ -113,6 +113,20 @@ struct Invitee<'c> {
 }
 
 impl Invitee<'_> {
+    fn entry_after(&self, previous: ICalendarEntry) -> ICalendarEntry {
+        let entry = self.entry();
+        let mut params = previous.params;
+        params.retain(|param| {
+            param.is_owner_role()
+                || matches!(
+                    param.name,
+                    ICalendarParameterName::Owner | ICalendarParameterName::Jsid
+                )
+        });
+        params.extend(entry.params);
+        ICalendarEntry { params, ..entry }
+    }
+
     fn same_kind(&self, entry: &ICalendarEntry) -> bool {
         self.kind == recipient_kind(entry)
     }
@@ -171,7 +185,8 @@ pub(super) fn set_attendees(
         let smtp = invitee.address.smtp.to_ascii_lowercase();
         let entry = match previous.remove(&smtp) {
             Some(entry) if invitee.same_kind(&entry) => entry,
-            _ => invitee.entry(),
+            Some(entry) => invitee.entry_after(entry),
+            None => invitee.entry(),
         };
         if emitted.insert(smtp) {
             component.entries.push(entry);
@@ -250,7 +265,7 @@ pub(super) fn set_reply(
     component.entries.push(ICalendarEntry {
         name: ICalendarProperty::Attendee,
         params: vec![ICalendarParameter::partstat(partstat)],
-        values: smallvec![mailto(sender)],
+        values: SmallVec::from([mailto(sender)]),
     });
     Ok(())
 }
@@ -283,7 +298,9 @@ fn recipient_kind(entry: &ICalendarEntry) -> i32 {
             | ICalendarParameterValue::Cutype(
                 ICalendarUserTypes::Resource | ICalendarUserTypes::Room,
             ) => recipient_type::BCC,
-            ICalendarParameterValue::Role(_) => recipient_type::TO,
+            ICalendarParameterValue::Role(role) if *role != ICalendarParticipationRole::Owner => {
+                recipient_type::TO
+            }
             _ => kind,
         })
 }

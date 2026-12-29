@@ -50,6 +50,12 @@ const PLUGINS_REGISTER: [RegisterPluginFnc; 16] = [
     lookup::register_has_permission,
 ];
 
+const PLUGINS_UNTRUSTED: [u32; 1] = [12];
+
+pub fn is_untrusted_plugin(id: u32) -> bool {
+    PLUGINS_UNTRUSTED.contains(&id)
+}
+
 pub trait RegisterSievePlugins {
     fn register_plugins_trusted(self) -> Self;
     fn register_plugins_untrusted(self) -> Self;
@@ -69,7 +75,11 @@ impl RegisterSievePlugins for FunctionMap {
     }
 
     fn register_plugins_untrusted(mut self) -> Self {
-        llm_prompt::register(12, &mut self);
+        for (i, fnc) in PLUGINS_REGISTER.iter().enumerate() {
+            if is_untrusted_plugin(i as u32) {
+                fnc(i as u32, &mut self);
+            }
+        }
         self
     }
 }
@@ -99,7 +109,7 @@ impl Core {
             13 => lookup::exec_local_account(ctx).await,
             14 => lookup::exec_account_id(ctx).await,
             15 => lookup::exec_has_permission(ctx).await,
-            _ => unreachable!(),
+            _ => Ok(Variable::default()),
         };
 
         match result {
@@ -116,3 +126,8 @@ impl Core {
 #[rustfmt::skip]
 #[path = "../../../../../../stalwart-tests/unit/common/src/scripts/plugins/test_support.rs"]
 mod test_support;
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/common/src/scripts/plugins/tests.rs"]
+mod tests;

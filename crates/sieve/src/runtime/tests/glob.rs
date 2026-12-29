@@ -7,15 +7,17 @@
 use super::{
     ScanMeter,
     comparator::{
-        casemap_eq, contains_ignore_ascii_case, ends_with_ignore_ascii_case,
-        starts_with_ignore_ascii_case,
+        CaselessFinder, Search, casemap_eq, contains_ignore_ascii_case,
+        ends_with_ignore_ascii_case, lowercases_to_ascii, starts_with_ignore_ascii_case,
     },
 };
 use crate::{
     MAX_MATCH_VARIABLES, Sieve,
     bytecode::{Corrupt, Decoded, rec::Str},
 };
-use std::char::REPLACEMENT_CHARACTER;
+use memchr::memmem;
+use smallvec::SmallVec;
+use std::{char::REPLACEMENT_CHARACTER, ops::Range};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompiledGlob {
@@ -269,7 +271,7 @@ fn shape_matches(shape: u8, literal: &str, value: &str, to_lower: bool) -> bool 
         }
         _ => {
             if !to_lower {
-                value.contains(literal)
+                memmem::find(value.as_bytes(), literal.as_bytes()).is_some()
             } else {
                 contains_ignore_ascii_case(value, literal)
             }
@@ -369,297 +371,355 @@ impl GlobPattern {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folding {
+    None,
+    Ascii,
+    Lowercase,
+}
+
+impl Folding {
+    fn new(pattern: &impl Pattern, value: &str) -> Option<Self> {
+        let is_ascii = value.is_ascii();
+        if !pattern.is_ascii() && is_ascii {
+            None
+        } else if !pattern.to_lower() {
+            Some(Folding::None)
+        } else if is_ascii || (pattern.is_ascii() && !lowercases_to_ascii(value)) {
+            Some(Folding::Ascii)
+        } else {
+            Some(Folding::Lowercase)
+        }
+    }
+}
+
 fn matches_value(pattern: &impl Pattern, value: &str, meter: &mut ScanMeter) -> bool {
-    if pattern.is_ascii() && value.is_ascii() {
-        matches_ascii(pattern, value.as_bytes(), meter)
-    } else if pattern.to_lower() {
-        matches_chars(
-            pattern,
-            &value.to_lowercase().chars().collect::<Vec<_>>(),
-            meter,
-        )
-    } else {
-        matches_chars(pattern, &value.chars().collect::<Vec<_>>(), meter)
+    match Folding::new(pattern, value) {
+        None => false,
+        Some(Folding::Lowercase) => {
+            find_segments(pattern, &value.to_lowercase(), Folding::None, meter, |_| ())
+        }
+        Some(folding) => find_segments(pattern, value, folding, meter, |_| ()),
     }
-}
-
-fn matches_ascii(pattern: &impl Pattern, value: &[u8], meter: &mut ScanMeter) -> bool {
-    let mut px = 0;
-    let mut nx = 0;
-    let mut next_px = 0;
-    let mut next_nx = 0;
-    let budget = meter.remaining();
-    let mut remaining = budget;
-    let len = pattern.len();
-    let to_lower = pattern.to_lower();
-
-    while px < len || nx < value.len() {
-        match pattern.at(px) {
-            Some(PatternChar::Char(char)) => {
-                let char = char as u8;
-                let matched = if to_lower {
-                    matches!(value.get(nx), Some(nc) if nc.to_ascii_lowercase() == char)
-                } else {
-                    matches!(value.get(nx), Some(nc) if *nc == char)
-                };
-                if matched {
-                    px += 1;
-                    nx += 1;
-                    continue;
-                }
-                if 0 < next_nx && px == next_px + 1 {
-                    let found = value.get(nx + 1..).and_then(|rest| {
-                        if to_lower && char.is_ascii_lowercase() {
-                            memchr::memchr2(char, char.to_ascii_uppercase(), rest)
-                        } else {
-                            memchr::memchr(char, rest)
-                        }
-                    });
-                    let Some(at) = found else {
-                        meter.charge(budget.saturating_sub(remaining));
-                        return false;
-                    };
-                    nx += at + 1;
-                    next_nx = nx + 1;
-                    continue;
-                }
-            }
-            Some(PatternChar::WildcardSingle) if nx < value.len() => {
-                px += 1;
-                nx += 1;
-                continue;
-            }
-            Some(PatternChar::WildcardMany(_)) => {
-                next_px = px;
-                next_nx = nx + 1;
-                px += 1;
-                continue;
-            }
-            _ => (),
-        }
-        if 0 < next_nx && next_nx <= value.len() {
-            let rework = px.saturating_sub(next_px + 1);
-            if rework <= remaining {
-                remaining -= rework;
-                px = next_px;
-                nx = next_nx;
-                continue;
-            }
-            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
-            return false;
-        }
-        meter.charge(budget.saturating_sub(remaining));
-        return false;
-    }
-    meter.charge(budget.saturating_sub(remaining));
-    true
-}
-
-fn matches_chars(pattern: &impl Pattern, value: &[char], meter: &mut ScanMeter) -> bool {
-    let mut px = 0;
-    let mut nx = 0;
-    let mut next_px = 0;
-    let mut next_nx = 0;
-    let budget = meter.remaining();
-    let mut remaining = budget;
-    let len = pattern.len();
-
-    while px < len || nx < value.len() {
-        match pattern.at(px) {
-            Some(PatternChar::Char(char)) => {
-                if matches!(value.get(nx), Some(nc) if *nc == char) {
-                    px += 1;
-                    nx += 1;
-                    continue;
-                }
-            }
-            Some(PatternChar::WildcardSingle) if nx < value.len() => {
-                px += 1;
-                nx += 1;
-                continue;
-            }
-            Some(PatternChar::WildcardMany(_)) => {
-                next_px = px;
-                next_nx = nx + 1;
-                px += 1;
-                continue;
-            }
-            _ => (),
-        }
-        if 0 < next_nx && next_nx <= value.len() {
-            let rework = px.saturating_sub(next_px + 1);
-            if rework <= remaining {
-                remaining -= rework;
-                px = next_px;
-                nx = next_nx;
-                continue;
-            }
-            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
-            return false;
-        }
-        meter.charge(budget.saturating_sub(remaining));
-        return false;
-    }
-    meter.charge(budget.saturating_sub(remaining));
-    true
 }
 
 fn capture_value(
     pattern: &impl Pattern,
-    value_: &str,
-    capture_positions: u64,
-    captured_values: &mut Vec<(usize, String)>,
+    value: &str,
+    slots: u64,
+    captures: &mut Vec<(usize, String)>,
     meter: &mut ScanMeter,
 ) -> bool {
-    let value = if pattern.to_lower() {
-        let mut value = Vec::with_capacity(value_.len());
-        for char in value_.chars() {
-            if char.is_uppercase() {
-                for (pos, lowerchar) in char.to_lowercase().enumerate() {
-                    value.push((
-                        lowerchar,
-                        if pos == 0 {
-                            char
-                        } else {
-                            REPLACEMENT_CHARACTER
-                        },
-                    ));
-                }
-            } else {
-                value.push((char, char));
-            }
-        }
-        value
-    } else {
-        value_.chars().map(|char| (char, char)).collect::<Vec<_>>()
+    let Some(folding) = Folding::new(pattern, value) else {
+        return false;
     };
-
-    let len = pattern.len();
-    let mut match_pos = vec![0usize; len];
-
-    let mut px = 0;
-    let mut nx = 0;
-    let mut next_px = 0;
-    let mut next_nx = 0;
-    let budget = meter.remaining();
-    let mut remaining = budget;
-
-    while px < len || nx < value.len() {
-        match pattern.at(px) {
-            Some(PatternChar::Char(char)) => {
-                if matches!(value.get(nx), Some(nc) if nc.0 == char) {
-                    match_pos[px] = nx;
-                    px += 1;
-                    nx += 1;
-                    continue;
-                }
-            }
-            Some(PatternChar::WildcardSingle) if nx < value.len() => {
-                match_pos[px] = nx;
-                px += 1;
-                nx += 1;
-                continue;
-            }
-            Some(PatternChar::WildcardMany(_)) => {
-                match_pos[px] = nx;
-                next_px = px;
-                next_nx = nx + 1;
-                px += 1;
-                continue;
-            }
-            _ => (),
-        }
-        if 0 < next_nx && next_nx <= value.len() {
-            let rework = px.saturating_sub(next_px + 1);
-            if rework <= remaining {
-                remaining -= rework;
-                px = next_px;
-                nx = next_nx;
-                continue;
-            }
-            meter.charge(budget.saturating_sub(remaining).saturating_add(rework));
-            return false;
-        }
-        meter.charge(budget.saturating_sub(remaining));
+    let lowered = (folding == Folding::Lowercase).then(|| LoweredText::new(value));
+    let (text, folding) = match &lowered {
+        Some(lowered) => (lowered.text.as_str(), Folding::None),
+        None => (value, folding),
+    };
+    let mut star_ends: SmallVec<usize, 8> = SmallVec::new();
+    if !find_segments(pattern, text, folding, meter, |end| star_ends.push(end)) {
         return false;
     }
-    meter.charge(budget.saturating_sub(remaining));
 
-    let mut last_pos = 0;
-
-    captured_values.clear();
-    if capture_positions & 1 != 0 {
-        captured_values.push((0usize, value_.to_string()));
+    let original = |start: usize, end: usize| {
+        match &lowered {
+            Some(lowered) => value.get(lowered.original(start)..lowered.original(end)),
+            None => value.get(start..end),
+        }
+        .unwrap_or_default()
+    };
+    captures.clear();
+    if is_captured(slots, 0) {
+        captures.push((0, value.to_string()));
     }
-
-    let mut wildcard_pos: usize = 1;
-    for px in 0..len {
-        if wildcard_pos > MAX_MATCH_VARIABLES as usize {
+    let mut star_ends = star_ends.into_iter();
+    let mut at = 0;
+    let mut slot = 1;
+    for element in (0..pattern.len()).map_while(|index| pattern.at(index)) {
+        if slot > MAX_MATCH_VARIABLES as usize {
             break;
         }
-        let Some(item) = pattern.at(px) else {
-            break;
-        };
-        let match_pos = match_pos[px];
-        last_pos = match item {
-            PatternChar::WildcardMany(num) => {
-                let mut num = num;
-                while num > 1 {
-                    if is_captured(capture_positions, wildcard_pos) {
-                        captured_values.push((wildcard_pos, String::with_capacity(0)));
-                    }
-                    wildcard_pos += 1;
-                    num -= 1;
-                }
-
-                if is_captured(capture_positions, wildcard_pos) {
-                    if let Some(range) = value.get(last_pos..match_pos) {
-                        captured_values.push((
-                            wildcard_pos,
-                            range
-                                .iter()
-                                .filter_map(|(_, char)| {
-                                    if char != &REPLACEMENT_CHARACTER {
-                                        Some(char)
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect::<String>(),
-                        ));
-                    } else {
-                        debug_assert!(false, "Glob pattern failure.");
-                        return false;
-                    }
-                }
-                wildcard_pos += 1;
-                match_pos
-            }
+        match element {
+            PatternChar::Char(char) => at += char.len_utf8(),
             PatternChar::WildcardSingle => {
-                if is_captured(capture_positions, wildcard_pos) {
-                    if let Some((char, orig_char)) = value.get(match_pos) {
-                        captured_values.push((
-                            wildcard_pos,
-                            (if orig_char != &REPLACEMENT_CHARACTER {
-                                orig_char
-                            } else {
-                                char
-                            })
-                            .to_string(),
-                        ));
-                    } else {
-                        debug_assert!(false, "Glob pattern failure.");
-                        return false;
-                    }
+                let Some(char) = text.get(at..).and_then(|rest| rest.chars().next()) else {
+                    debug_assert!(false, "Glob pattern failure.");
+                    return false;
+                };
+                let end = at + char.len_utf8();
+                if is_captured(slots, slot) {
+                    let captured = match original(at, end) {
+                        "" => char.to_string(),
+                        captured => captured.to_string(),
+                    };
+                    captures.push((slot, captured));
                 }
-                wildcard_pos += 1;
-                match_pos
+                slot += 1;
+                at = end;
             }
-            PatternChar::Char(_) => match_pos,
-        } + 1;
+            PatternChar::WildcardMany(num) => {
+                let last = slot.saturating_add(num.saturating_sub(1) as usize);
+                captures.extend(
+                    (slot..last.min(MAX_MATCH_VARIABLES as usize + 1))
+                        .filter(|slot| is_captured(slots, *slot))
+                        .map(|slot| (slot, String::new())),
+                );
+                let Some(end) = star_ends.next() else {
+                    debug_assert!(false, "Glob pattern failure.");
+                    return false;
+                };
+                if is_captured(slots, last) {
+                    captures.push((last, original(at, end).to_string()));
+                }
+                slot = last + 1;
+                at = end;
+            }
+        }
     }
     true
 }
+
+struct LoweredText {
+    text: String,
+    shifts: Vec<(usize, usize)>,
+}
+
+impl LoweredText {
+    fn new(value: &str) -> Self {
+        let mut text = String::with_capacity(value.len());
+        let mut shifts = Vec::new();
+        for (start, char) in value.char_indices() {
+            if !char.is_uppercase() {
+                text.push(char);
+                continue;
+            }
+            let end = start + char.len_utf8();
+            let lowered_end = text.len() + char.len_utf8();
+            let mut lowercase = char.to_lowercase();
+            text.extend(lowercase.next());
+            if lowercase.len() != 0 {
+                shifts.push((text.len(), end));
+                text.extend(lowercase);
+                shifts.push((text.len(), end));
+            } else if text.len() != lowered_end {
+                shifts.push((text.len(), end));
+            }
+        }
+        LoweredText { text, shifts }
+    }
+
+    fn original(&self, at: usize) -> usize {
+        self.shifts
+            .partition_point(|(lowered, _)| *lowered <= at)
+            .checked_sub(1)
+            .and_then(|index| self.shifts.get(index))
+            .map_or(at, |(lowered, original)| original + (at - lowered))
+    }
+}
+
+fn find_segments(
+    pattern: &impl Pattern,
+    text: &str,
+    folding: Folding,
+    meter: &mut ScanMeter,
+    mut on_star_end: impl FnMut(usize),
+) -> bool {
+    let len = pattern.len();
+    let Some(mut star) = next_star(pattern, 0, text.len()) else {
+        return false;
+    };
+    let Ok(mut rest) = match_elements(pattern, 0..star, text, folding) else {
+        return false;
+    };
+    if star == len {
+        return rest.is_empty();
+    }
+
+    let budget = meter.remaining();
+    let mut rework = 0;
+    let is_match = loop {
+        let start = star + 1;
+        let Some(end) = next_star(pattern, start, rest.len()) else {
+            break false;
+        };
+        star = end;
+        if star == len {
+            break match_tail(pattern, start..len, rest, folding)
+                .inspect(|tail| on_star_end(text.len() - tail.len()))
+                .is_some();
+        }
+        let segment = Segment::new(pattern, start..star, folding);
+        let Some((found, after)) = segment.find(rest, &mut rework, budget) else {
+            break false;
+        };
+        on_star_end(text.len() - found.len());
+        rest = after;
+    };
+    meter.charge(rework);
+    is_match
+}
+
+fn next_star(pattern: &impl Pattern, start: usize, max_elements: usize) -> Option<usize> {
+    let end = start.saturating_add(max_elements);
+    (start..pattern.len().min(end.saturating_add(1)))
+        .find(|index| matches!(pattern.at(*index), Some(PatternChar::WildcardMany(_))))
+        .or_else(|| (pattern.len() <= end).then_some(pattern.len()))
+}
+
+fn match_elements<'t>(
+    pattern: &impl Pattern,
+    elements: Range<usize>,
+    text: &'t str,
+    folding: Folding,
+) -> Result<&'t str, usize> {
+    let mut chars = text.chars();
+    for (matched, index) in elements.enumerate() {
+        let is_match = match (pattern.at(index), chars.next()) {
+            (Some(PatternChar::Char(expected)), Some(char)) => {
+                char == expected
+                    || (folding == Folding::Ascii && char.eq_ignore_ascii_case(&expected))
+            }
+            (Some(PatternChar::WildcardSingle), Some(_)) => true,
+            _ => false,
+        };
+        if !is_match {
+            return Err(matched);
+        }
+    }
+    Ok(chars.as_str())
+}
+
+fn match_tail<'t>(
+    pattern: &impl Pattern,
+    elements: Range<usize>,
+    text: &'t str,
+    folding: Folding,
+) -> Option<&'t str> {
+    let tail = last_chars(text, elements.len())?;
+    match_elements(pattern, elements, tail, folding)
+        .is_ok()
+        .then_some(tail)
+}
+
+fn last_chars(text: &str, count: usize) -> Option<&str> {
+    match count.checked_sub(1) {
+        Some(before) => text
+            .char_indices()
+            .rev()
+            .nth(before)
+            .and_then(|(start, _)| text.get(start..)),
+        None => text.get(text.len()..),
+    }
+}
+
+struct Segment<'p, P> {
+    pattern: &'p P,
+    folding: Folding,
+    singles: usize,
+    literal: SmallVec<u8, 32>,
+    literal_chars: usize,
+    remainder: Range<usize>,
+}
+
+impl<'p, P: Pattern> Segment<'p, P> {
+    fn new(pattern: &'p P, elements: Range<usize>, folding: Folding) -> Self {
+        let singles = elements
+            .clone()
+            .take_while(|index| matches!(pattern.at(*index), Some(PatternChar::WildcardSingle)))
+            .count();
+        let mut literal = SmallVec::new();
+        let literal_start = elements.start + singles;
+        let literal_chars = (literal_start..elements.end)
+            .map_while(|index| match pattern.at(index) {
+                Some(PatternChar::Char(char)) => Some(char),
+                _ => None,
+            })
+            .map(|char| literal.extend_from_slice_copy(char.encode_utf8(&mut [0; 4]).as_bytes()))
+            .count();
+        Segment {
+            pattern,
+            folding,
+            singles,
+            literal,
+            literal_chars,
+            remainder: literal_start + literal_chars..elements.end,
+        }
+    }
+
+    fn find<'t>(
+        &self,
+        text: &'t str,
+        rework: &mut usize,
+        budget: usize,
+    ) -> Option<(&'t str, &'t str)> {
+        let mut chars = text.chars();
+        for _ in 0..self.singles {
+            chars.next()?;
+        }
+        let searched = chars.as_str();
+        let (start, after) = if self.literal.is_empty() {
+            return Some((text, searched));
+        } else if self.folding == Folding::Ascii {
+            CaselessFinder::new(&self.literal, searched.len())?.find(
+                searched.as_bytes(),
+                rework,
+                budget,
+                |start| self.match_remainder(searched, start),
+            )
+        } else if self.remainder.is_empty() {
+            memmem::find(searched.as_bytes(), &self.literal)
+                .and_then(|start| Some((start, self.match_remainder(searched, start).ok()?)))
+                .map_or(Search::Missing, Search::Found)
+        } else {
+            self.find_exact(searched, rework, budget)
+        }
+        .found()?;
+        let skipped = text.len() - searched.len() + start;
+        let singles = last_chars(text.get(..skipped)?, self.singles)?;
+        Some((text.get(skipped - singles.len()..)?, after))
+    }
+
+    fn find_exact<'t>(
+        &self,
+        searched: &'t str,
+        rework: &mut usize,
+        budget: usize,
+    ) -> Search<(usize, &'t str)> {
+        let finder = memmem::Finder::new(&self.literal);
+        let mut from = 0;
+        while let Some(at) = searched
+            .as_bytes()
+            .get(from..)
+            .and_then(|rest| finder.find(rest))
+        {
+            let start = from + at;
+            match self.match_remainder(searched, start) {
+                Ok(after) => return Search::Found((start, after)),
+                Err(matched) => {
+                    *rework = rework.saturating_add(matched);
+                    if *rework > budget {
+                        return Search::Exhausted;
+                    }
+                }
+            }
+            from = start + 1;
+        }
+        Search::Missing
+    }
+
+    fn match_remainder<'t>(&self, searched: &'t str, start: usize) -> Result<&'t str, usize> {
+        searched
+            .get(start + self.literal.len()..)
+            .ok_or(0)
+            .and_then(|rest| {
+                match_elements(self.pattern, self.remainder.clone(), rest, self.folding)
+            })
+            .map_err(|matched| self.singles + self.literal_chars + matched)
+    }
+}
+
 #[inline(always)]
 fn is_captured(capture_positions: u64, wildcard_pos: usize) -> bool {
     wildcard_pos <= MAX_MATCH_VARIABLES as usize && capture_positions & (1 << wildcard_pos) != 0

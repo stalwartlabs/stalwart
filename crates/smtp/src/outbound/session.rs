@@ -8,7 +8,9 @@ use super::client::SmtpClient;
 use crate::outbound::DeliveryResult;
 use crate::outbound::client::{BoxResponse, from_error_status, from_mail_send_error};
 use crate::outbound::error::ClientError;
-use crate::queue::{Error, MessageWrapper, Recipient, RecipientBlob, Status};
+use crate::queue::{
+    Error, MessageWrapper, RCPT_NOTIFY_IMPLIED, RCPT_REWRITTEN, Recipient, RecipientBlob, Status,
+};
 use crate::queue::{ErrorDetails, HostResponse, UnexpectedResponse};
 use common::Server;
 use common::config::smtp::oauth::RelayAuth;
@@ -16,12 +18,17 @@ use common::config::smtp::queue::ConnectionStrategy;
 use compact_str::CompactString;
 use directory::Credentials;
 use smtp_proto::{
-    EXT_CHUNKING, EXT_DSN, EXT_PIPELINING, EXT_REQUIRE_TLS, EXT_SIZE, EXT_SMTP_UTF8, EhloResponse,
-    MAIL_REQUIRETLS, MAIL_RET_FULL, MAIL_RET_HDRS, MAIL_SMTPUTF8, RCPT_NOTIFY_DELAY,
-    RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Severity,
-    address::EnvelopeAddress, xtext::XText,
+    EXT_8BIT_MIME, EXT_CHUNKING, EXT_DSN, EXT_PIPELINING, EXT_REQUIRE_TLS, EXT_SIZE, EXT_SMTP_UTF8,
+    EhloResponse, MAIL_BODY_8BITMIME, MAIL_REQUIRETLS, MAIL_RET_FULL, MAIL_RET_HDRS, MAIL_SMTPUTF8,
+    RCPT_NOTIFY_DELAY, RCPT_NOTIFY_FAILURE, RCPT_NOTIFY_NEVER, RCPT_NOTIFY_SUCCESS, Severity,
+    address::EnvelopeAddress,
+    xtext::{Utf8AddrXText, XText},
 };
-use std::{fmt::Write, ops::Range, time::Instant};
+use std::{
+    fmt::{self, Display, Write},
+    ops::Range,
+    time::Instant,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::OnceCell,
@@ -43,6 +50,20 @@ pub struct SessionParams<'x> {
     pub session_id: u64,
     pub message_blob: &'x OnceCell<Vec<u8>>,
     pub recipient_blob: Option<&'x RecipientBlob>,
+}
+
+const MAX_ORCPT_LENGTH: usize = 500;
+
+struct OriginalRecipient<'x>(&'x str);
+
+impl Display for OriginalRecipient<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_ascii() {
+            write!(f, "rfc822;{}", XText(self.0))
+        } else {
+            write!(f, "utf-8;{}", Utf8AddrXText(self.0))
+        }
+    }
 }
 
 impl MessageWrapper {
@@ -326,7 +347,7 @@ impl MessageWrapper {
                 {
                     Ok(response) => {
                         // Mark recipients as delivered
-                        if response.code() == 250 {
+                        if response.is_positive_completion() {
                             for (rcpt, rcpt_idx, status) in accepted_rcpts {
                                 trc::event!(
                                     Delivery(DeliveryEvent::Delivered),
@@ -463,7 +484,7 @@ impl MessageWrapper {
         capabilities: &EhloResponse<String>,
         blob: Option<&RecipientBlob>,
     ) -> String {
-        let mut mail_from = String::with_capacity(self.message.return_path.len() + 60);
+        let mut mail_from = String::with_capacity(self.message.return_path.len() + 80);
         let _ = write!(
             mail_from,
             "MAIL FROM:<{}>",
@@ -472,6 +493,9 @@ impl MessageWrapper {
         if capabilities.has_capability(EXT_SIZE) {
             let size = blob.map_or(self.message.size, |blob| blob.size);
             let _ = write!(mail_from, " SIZE={size}");
+        }
+        if self.has_flag(MAIL_BODY_8BITMIME) & capabilities.has_capability(EXT_8BIT_MIME) {
+            mail_from.push_str(" BODY=8BITMIME");
         }
         if self.has_flag(MAIL_REQUIRETLS) & capabilities.has_capability(EXT_REQUIRE_TLS) {
             mail_from.push_str(" REQUIRETLS");
@@ -519,37 +543,28 @@ impl MessageWrapper {
         capabilities: &EhloResponse<String>,
         rcpt_to: &mut String,
     ) {
-        rcpt_to.reserve(rcpt.address().len() + 60);
+        let has_dsn = capabilities.has_capability(EXT_DSN);
+        let orcpt = if has_dsn && !rcpt.has_flag(RCPT_REWRITTEN) {
+            rcpt.original_recipient()
+        } else {
+            None
+        };
+        rcpt_to.reserve(rcpt.address().len() + orcpt.map_or(0, str::len) + 80);
         let _ = write!(
             rcpt_to,
             "RCPT TO:<{}>",
             EnvelopeAddress::new(rcpt.address())
         );
-        if capabilities.has_capability(EXT_DSN) {
-            if rcpt.has_flag(RCPT_NOTIFY_SUCCESS | RCPT_NOTIFY_FAILURE | RCPT_NOTIFY_DELAY) {
-                rcpt_to.push_str(" NOTIFY=");
-                let mut add_comma = if rcpt.has_flag(RCPT_NOTIFY_SUCCESS) {
-                    rcpt_to.push_str("SUCCESS");
-                    true
-                } else {
-                    false
-                };
-                if rcpt.has_flag(RCPT_NOTIFY_DELAY) {
-                    if add_comma {
-                        rcpt_to.push(',');
-                    } else {
-                        add_comma = true;
-                    }
-                    rcpt_to.push_str("DELAY");
+        if has_dsn {
+            if !rcpt.has_flag(RCPT_NOTIFY_IMPLIED) {
+                rcpt.write_notify(rcpt_to);
+            }
+            if let Some(orcpt) = orcpt {
+                let start = rcpt_to.len();
+                let _ = write!(rcpt_to, " ORCPT={}", OriginalRecipient(orcpt));
+                if rcpt_to.len() - start > " ".len() + MAX_ORCPT_LENGTH {
+                    rcpt_to.truncate(start);
                 }
-                if rcpt.has_flag(RCPT_NOTIFY_FAILURE) {
-                    if add_comma {
-                        rcpt_to.push(',');
-                    }
-                    rcpt_to.push_str("FAILURE");
-                }
-            } else if rcpt.has_flag(RCPT_NOTIFY_NEVER) {
-                rcpt_to.push_str(" NOTIFY=NEVER");
             }
         }
         rcpt_to.push_str("\r\n");
@@ -565,5 +580,24 @@ impl Recipient {
     #[inline(always)]
     pub fn has_flag(&self, flag: u64) -> bool {
         (self.flags & flag) != 0
+    }
+
+    fn write_notify(&self, rcpt_to: &mut String) {
+        if self.has_flag(RCPT_NOTIFY_NEVER) {
+            rcpt_to.push_str(" NOTIFY=NEVER");
+            return;
+        }
+        let mut separator = " NOTIFY=";
+        for (flag, value) in [
+            (RCPT_NOTIFY_SUCCESS, "SUCCESS"),
+            (RCPT_NOTIFY_DELAY, "DELAY"),
+            (RCPT_NOTIFY_FAILURE, "FAILURE"),
+        ] {
+            if self.has_flag(flag) {
+                rcpt_to.push_str(separator);
+                rcpt_to.push_str(value);
+                separator = ",";
+            }
+        }
     }
 }

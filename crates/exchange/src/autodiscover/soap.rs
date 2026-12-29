@@ -74,7 +74,7 @@ impl SoapAutodiscover for Server {
             }
             (request, Some(access_token)) => (request, access_token),
             (_, None) => {
-                return Err(trc::AuthEvent::Failed
+                return Err(trc::AuthEvent::CredentialsRequired
                     .into_err()
                     .details("Autodiscover requires authentication."));
             }

@@ -11,6 +11,7 @@ use crate::{
     runtime::{RuntimeError, tests::test_header::MimeOptsRef},
 };
 use mail_parser::{HeaderName, PartId};
+use memchr::memchr2_iter;
 
 impl<'x> Context<'x> {
     pub(crate) fn exec_addheader(
@@ -68,7 +69,7 @@ impl<'x> Context<'x> {
 
         let mut meter = self.scan_meter(value_patterns.len());
         self.find_headers(
-            &[header_name],
+            [header_name].iter(),
             delete.index,
             delete.mime_anychild,
             &mut meter,
@@ -157,16 +158,27 @@ pub(crate) trait RemoveCrLf {
 
 impl RemoveCrLf for &str {
     fn remove_crlf(&self, max_len: usize) -> String {
-        let mut header_value = String::with_capacity(self.len());
-        for ch in self.chars() {
-            if !['\n', '\r'].contains(&ch) {
-                if header_value.len() + ch.len_utf8() <= max_len {
-                    header_value.push(ch);
-                } else {
-                    return header_value;
-                }
+        let mut header_value = String::with_capacity(self.len().min(max_len));
+        let mut start = 0;
+        for end in memchr2_iter(b'\n', b'\r', self.as_bytes()).chain([self.len()]) {
+            let piece = self.get(start..end).unwrap_or_default();
+            let remaining = max_len - header_value.len();
+            if piece.len() > remaining {
+                header_value.push_str(
+                    piece
+                        .get(..piece.floor_char_boundary(remaining))
+                        .unwrap_or_default(),
+                );
+                break;
             }
+            header_value.push_str(piece);
+            start = end + 1;
         }
         header_value
     }
 }
+
+#[cfg(all(test, stalwart_tests))]
+#[rustfmt::skip]
+#[path = "../../../../../../stalwart-tests/unit/sieve/src/runtime/actions/action_editheader/tests.rs"]
+mod tests;

@@ -147,6 +147,10 @@ impl EwsContext {
         self.with_precision(EnvelopeWriter::begin(out, &self.version, XmlDecl::Emit))
     }
 
+    pub fn unprefixed_envelope<'o>(&self, out: &'o mut Vec<u8>) -> EnvelopeWriter<'o> {
+        self.with_precision(EnvelopeWriter::begin_unprefixed(out, &self.version))
+    }
+
     pub fn stream_messages<'o>(&self, out: &'o mut Vec<u8>) -> MessagesWriter<'o> {
         let mut messages = MessagesWriter::begin_stream(out, &self.version);
         messages.set_millis(self.millis());

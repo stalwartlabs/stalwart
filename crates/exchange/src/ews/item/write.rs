@@ -54,6 +54,7 @@ use crate::{
     mail::{FlagEdit, MDN_SENT_BIT, keywords_fit},
     mail_copy::{Copied, CopyOrigin, MailCopier},
     receipt::{ReceiptAction, ReceiptBatch, ReceiptKind, may_send_receipts, receipt_pending},
+    store::object::StoredPlacement,
 };
 use ahash::AHashMap;
 use common::{Server, config::mailstore::limits::EmailLimits};
@@ -74,7 +75,7 @@ use exchange_proto::ews::{
         item::Item,
     },
 };
-use groupware::calendar::write::ItipMode;
+use groupware::calendar::event::writer::ItipMode;
 use http_proto::HttpResponse;
 use smallvec::SmallVec;
 use types::{keyword::Keyword, special_use::SpecialUse};
@@ -144,7 +145,7 @@ pub(crate) async fn delete_item(
                             .email_by_id(document_id)
                             .is_some_and(|item| receipt_pending(item.keywords()))
                     })
-                    .collect::<SmallVec<[u32; 8]>>();
+                    .collect::<SmallVec<u32, 8>>();
                 let action = if suppressed {
                     ReceiptAction::Clear
                 } else {
@@ -158,14 +159,14 @@ pub(crate) async fn delete_item(
         for pass in 0..=last_pass {
             let committed = commit_edits(
                 server,
+                ctx,
                 caller,
-                account_id,
                 &planned,
                 |round, ((id, _), item_pass)| {
                     if **item_pass != Some(pass) {
                         return Ok(Ok(Edited::Done));
                     }
-                    let item = match ids.decode(ctx, id).and_then(|item| {
+                    let item = match round.decode(ctx, id).and_then(|item| {
                         let write = if to_trash {
                             MailWrite::Trash
                         } else {
@@ -334,7 +335,7 @@ fn placement_passes(
     decoded: &[(&BaseItemId<'_>, Target)],
     decode: impl Fn(&BaseItemId<'_>) -> Option<MailItem>,
 ) -> Vec<Option<usize>> {
-    let mut placements: AHashMap<u32, SmallVec<[u32; 2]>> = AHashMap::new();
+    let mut placements: AHashMap<u32, SmallVec<u32, 2>> = AHashMap::new();
     decoded
         .iter()
         .map(|(id, target)| {
@@ -362,76 +363,70 @@ pub(super) async fn file_answered_request(
     server: &Server,
     ctx: &EwsContext,
     caller: EwsCaller<'_>,
-    item: MailItem,
+    identity: StoredPlacement,
     send: MeetingSend,
 ) {
     let answered = FlagEdit {
         answered: Some(true),
         ..Default::default()
     };
-    if let Err(err) = commit_edits(
-        server,
-        caller,
-        ctx.account.account_id,
-        &[item],
-        |round, item| {
-            let item = match writable_mail(ctx, round.cache, *item, MailWrite::Read) {
-                Ok(item) => item,
-                Err(err) => return Ok(Err(err)),
-            };
-            let marks = writable_mail(ctx, round.cache, item, MailWrite::Edit).is_ok();
-            let trash_id = match send {
-                MeetingSend::Suppress => None,
-                _ => writable_mail(ctx, round.cache, item, MailWrite::Trash)
-                    .ok()
-                    .and(round.cache.mailbox_by_role(&SpecialUse::Trash))
-                    .map(|mailbox| mailbox.document_id)
-                    .filter(|trash_id| {
-                        *trash_id != item.mailbox_id
-                            && may_write_mailbox(ctx, *trash_id, ItemWrite::MoveIn)
-                    }),
-            };
-            let Some(data) = round
-                .cache
-                .message_data(item.document_id)
-                .filter(|data| data.has_mailbox_id(item.mailbox_id))
-            else {
-                return Ok(Err(ItemError::NotFound));
-            };
-            if let Err(err) = round.claim(item.document_id) {
-                return Ok(Err(err));
-            }
-            match trash_id {
-                Some(trash_id) => {
-                    let (added, removed) = answered.diff(data.keywords);
-                    let keywords = if marks
-                        && keywords_fit(&server.core.email.limits, &data, added, removed)
-                    {
+    if let Err(err) = commit_edits(server, ctx, caller, &[identity], |round, identity| {
+        let item = round.current(*identity);
+        let item = match writable_mail(ctx, round.cache, item, MailWrite::Read) {
+            Ok(item) => item,
+            Err(err) => return Ok(Err(err)),
+        };
+        let marks = writable_mail(ctx, round.cache, item, MailWrite::Edit).is_ok();
+        let trash_id = match send {
+            MeetingSend::Suppress => None,
+            _ => writable_mail(ctx, round.cache, item, MailWrite::Trash)
+                .ok()
+                .and(round.cache.mailbox_by_role(&SpecialUse::Trash))
+                .map(|mailbox| mailbox.document_id)
+                .filter(|trash_id| {
+                    *trash_id != item.mailbox_id
+                        && may_write_mailbox(ctx, *trash_id, ItemWrite::MoveIn)
+                }),
+        };
+        let Some(data) = round
+            .cache
+            .message_data(item.document_id)
+            .filter(|data| data.has_mailbox_id(item.mailbox_id))
+        else {
+            return Ok(Err(ItemError::NotFound));
+        };
+        if let Err(err) = round.claim(item.document_id) {
+            return Ok(Err(err));
+        }
+        match trash_id {
+            Some(trash_id) => {
+                let (added, removed) = answered.diff(data.keywords);
+                let keywords =
+                    if marks && keywords_fit(&server.core.email.limits, &data, added, removed) {
                         (added, removed)
                     } else {
                         (0, 0)
                     };
-                    round.edits.move_with_keywords(
-                        item.document_id,
-                        data,
-                        (item.mailbox_id, trash_id),
-                        keywords,
-                        None,
-                    )?;
-                }
-                None if marks => {
-                    round.edits.set_flags(
-                        &server.core.email.limits,
-                        item.document_id,
-                        &data,
-                        answered,
-                    )?;
-                }
-                None => {}
+                round.edits.move_with_keywords(
+                    item.document_id,
+                    data,
+                    (item.mailbox_id, trash_id),
+                    keywords,
+                    None,
+                )?;
             }
-            Ok(Ok(Edited::Done))
-        },
-    )
+            None if marks => {
+                round.edits.set_flags(
+                    &server.core.email.limits,
+                    item.document_id,
+                    &data,
+                    answered,
+                )?;
+            }
+            None => {}
+        }
+        Ok(Ok(Edited::Done))
+    })
     .await
     {
         trc::error!(err.caused_by(trc::location!()));
@@ -515,7 +510,6 @@ pub(crate) async fn move_copy_item(
     request: &MoveCopyItem<'_>,
     placement: Placement,
 ) -> trc::Result<HttpResponse> {
-    let account_id = ctx.account.account_id;
     let operation = match placement {
         Placement::Move => Operation::MoveItem,
         Placement::Copy => Operation::CopyItem,
@@ -595,30 +589,20 @@ pub(crate) async fn move_copy_item(
                 }
             }
             Ok(to) => {
-                let ids = EmailIds::load(server, ctx).await?;
-                let committed = commit_edits(
-                    server,
-                    caller,
-                    account_id,
-                    &decoded,
-                    |round, (id, target)| {
+                let committed =
+                    commit_edits(server, ctx, caller, &decoded, |round, (id, target)| {
                         if !matches!(target, Target::Mail) {
                             return Ok(Ok(Edited::Done));
                         }
-                        move_mail(round, ctx, &ids, id, to)
-                    },
-                )
-                .await?;
+                        move_mail(round, ctx, id, to)
+                    })
+                    .await?;
                 for ((slot, (_, target)), outcome) in
                     placed.iter_mut().zip(&decoded).zip(&committed.outcomes)
                 {
                     if matches!(target, Target::Mail) {
                         *slot = outcome
-                            .map(|edited| {
-                                committed
-                                    .change_id_of(edited)
-                                    .map(|(item, change_id)| id_only(ids.item_id(item, change_id)))
-                            })
+                            .map(|edited| committed.item_id_of(edited).map(id_only))
                             .map_err(ItemError::status);
                     }
                 }
@@ -774,8 +758,7 @@ async fn copy_mail(
     to: u32,
 ) -> trc::Result<()> {
     let account_id = ctx.account.account_id;
-    let ids = EmailIds::load(server, ctx).await?;
-    let cache = server.get_cached_messages(account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let mut copier = MailCopier::new(
         server,
         caller.access_token,
@@ -956,11 +939,10 @@ async fn place_groupware<'p, F: GroupwareFields>(
 fn move_mail(
     round: &mut EditRound<'_>,
     ctx: &EwsContext,
-    ids: &EmailIds,
     id: &BaseItemId<'_>,
     to: u32,
 ) -> trc::Result<Result<Edited, ItemError>> {
-    let item = match ids
+    let item = match round
         .decode(ctx, id)
         .and_then(|item| writable_mail(ctx, round.cache, item, MailWrite::Move))
     {
@@ -1043,26 +1025,30 @@ pub(crate) async fn mark_as_junk(
     } else {
         None
     };
-    let ids = EmailIds::load(server, ctx).await?;
-    let committed = commit_edits(
-        server,
-        caller,
-        account_id,
-        &request.item_ids,
-        |round, id| match destination {
-            Some(to) => move_mail(round, ctx, &ids, id, to),
-            None => Ok(ids.resolve(ctx, round.cache, id).map(|_| Edited::Done)),
-        },
-    )
-    .await?;
+    let committed =
+        commit_edits(
+            server,
+            ctx,
+            caller,
+            &request.item_ids,
+            |round, id| match destination {
+                Some(to) => move_mail(round, ctx, id, to),
+                None => Ok(round
+                    .ids
+                    .resolve(ctx, round.cache, id)
+                    .map(|_| Edited::Done)),
+            },
+        )
+        .await?;
     let mut filed = request
         .item_ids
         .iter()
         .zip(&committed.outcomes)
-        .filter(|(_, outcome)| outcome.is_ok())
-        .filter_map(|(id, _)| ids.decode(ctx, id).ok())
-        .map(|item| item.document_id)
-        .collect::<SmallVec<[u32; 8]>>();
+        .filter_map(|(id, outcome)| match (*outcome).ok()? {
+            Edited::Written(item) | Edited::Unchanged(item, _) => Some(item.document_id),
+            Edited::Done => Some(committed.ids.decode(ctx, id).ok()?.document_id),
+        })
+        .collect::<SmallVec<u32, 8>>();
     filed.sort_unstable();
     filed.dedup();
     file_senders(
@@ -1080,12 +1066,10 @@ pub(crate) async fn mark_as_junk(
 
     let mut messages = ctx.envelope(&mut out).shape_a(Operation::MarkAsJunk);
     for outcome in &committed.outcomes {
-        match outcome.map(|edited| committed.change_id_of(edited)) {
-            Ok(placed) => messages.message(&MessageResult {
+        match outcome.map(|edited| committed.item_id_of(edited)) {
+            Ok(moved_item_id) => messages.message(&MessageResult {
                 status: Status::SUCCESS,
-                body: Some(MarkAsJunkMessage {
-                    moved_item_id: placed.map(|(item, change_id)| ids.item_id(item, change_id)),
-                }),
+                body: Some(MarkAsJunkMessage { moved_item_id }),
             }),
             Err(err) => messages.message(&MessageResult::<MarkAsJunkMessage> {
                 status: err.status(),
@@ -1120,7 +1104,6 @@ pub(crate) async fn mark_all_items_as_read(
     caller: EwsCaller<'_>,
     request: &MarkAllItemsAsRead<'_>,
 ) -> trc::Result<HttpResponse> {
-    let account_id = ctx.account.account_id;
     let tree = ctx.folder_tree(server).await?;
     let mut folders = Vec::with_capacity(request.folder_ids.len());
     for id in &request.folder_ids {
@@ -1140,7 +1123,7 @@ pub(crate) async fn mark_all_items_as_read(
         ..Default::default()
     };
     let limits = &server.core.email.limits;
-    let committed = commit_edits(server, caller, account_id, &folders, |round, folder| {
+    let committed = commit_edits(server, ctx, caller, &folders, |round, folder| {
         let Ok(Some(mailbox_id)) = folder else {
             return Ok(Ok(Edited::Done));
         };

@@ -7,39 +7,32 @@
 use crate::{
     api::{
         acl::JmapRights,
-        metadata::{MetadataDocuments, MetadataType, ObjectMetadata, select_properties},
+        default_container::DefaultContainer,
+        metadata::{MetadataDocuments, MetadataType, ObjectMetadata},
     },
-    calendar::Availability,
+    calendar::{Availability, alert::DefaultAlertView},
     changes::state::JmapCacheState,
-};
-use calcard::{
-    icalendar::ICalendarDuration,
-    jscalendar::{JSCalendarAlertAction, JSCalendarRelativeTo, JSCalendarType},
 };
 use common::{Server, auth::AccessToken, sharing::EffectiveAcl};
 use groupware::{
     cache::GroupwareCache,
-    calendar::{
-        ALERT_EMAIL, ALERT_RELATIVE_TO_END, ArchivedDefaultAlert, CALENDAR_INVISIBLE,
-        CALENDAR_SUBSCRIBED, Calendar,
-    },
+    calendar::{CALENDAR_INVISIBLE, CALENDAR_SUBSCRIBED, Calendar},
 };
 use jmap_proto::{
     method::get::{GetRequest, GetResponse, all_ids},
     object::calendar::{self, CalendarProperty, CalendarValue, IncludeInAvailability},
     request::capability::CapabilityIds,
 };
-use jmap_tools::{Key, Map, Value};
+use jmap_tools::{Map, Value};
 use store::{
     ValueKey,
     roaring::RoaringBitmap,
-    write::{Archive, ArchiveBytes, ValueClass},
+    write::{Archive, ArchiveBytes},
 };
 use trc::AddContext;
 use types::{
     acl::{Acl, AclGrant},
     collection::{Collection, SyncCollection},
-    field::PrincipalField,
 };
 
 pub trait CalendarGet: Sync + Send {
@@ -59,8 +52,7 @@ impl CalendarGet for Server {
         using: CapabilityIds,
     ) -> trc::Result<GetResponse<calendar::Calendar>> {
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
-        let (properties, selection) = select_properties(
-            &mut request,
+        let (properties, selection) = request.select_properties(
             &[
                 CalendarProperty::Id,
                 CalendarProperty::Name,
@@ -101,15 +93,9 @@ impl CalendarGet for Server {
             cache.shared_containers(access_token, [Acl::Read, Acl::ReadItems], true)
         };
         let default_calendar_id = if properties.contains(&CalendarProperty::IsDefault) {
-            self.store()
-                .get_value::<u32>(ValueKey {
-                    account_id,
-                    collection: Collection::Principal.into(),
-                    document_id: 0,
-                    class: ValueClass::Property(PrincipalField::DefaultCalendarId.into()),
-                })
-                .await
-                .caused_by(trc::location!())?
+            DefaultContainer::calendar(account_id)
+                .stored(self)
+                .await?
                 .or_else(|| cache.document_ids(true).min())
         } else {
             None
@@ -150,7 +136,6 @@ impl CalendarGet for Server {
         };
 
         for id in ids {
-            // Obtain the calendar object
             let document_id = id.document_id();
             if !calendar_ids.contains(document_id) {
                 response.push_not_found(id);
@@ -253,7 +238,7 @@ impl CalendarGet for Server {
                             Value::Object(Map::from_iter(
                                 calendar
                                     .default_alerts(personal_id, true)
-                                    .map(default_alarm_to_value),
+                                    .map(DefaultAlertView::to_entry),
                             )),
                         );
                     }
@@ -263,7 +248,7 @@ impl CalendarGet for Server {
                             Value::Object(Map::from_iter(
                                 calendar
                                     .default_alerts(personal_id, false)
-                                    .map(default_alarm_to_value),
+                                    .map(DefaultAlertView::to_entry),
                             )),
                         );
                     }
@@ -312,67 +297,4 @@ impl CalendarGet for Server {
 
         Ok(response)
     }
-}
-
-fn default_alarm_to_value(
-    alarm: &ArchivedDefaultAlert,
-) -> (
-    Key<'static, CalendarProperty>,
-    Value<'static, CalendarProperty, CalendarValue>,
-) {
-    default_alert_value(
-        alarm.id.as_str(),
-        alarm.offset.to_native(),
-        alarm.flags.to_native(),
-    )
-}
-
-pub(crate) fn default_alert_value(
-    id: &str,
-    offset: ICalendarDuration,
-    flags: u16,
-) -> (
-    Key<'static, CalendarProperty>,
-    Value<'static, CalendarProperty, CalendarValue>,
-) {
-    (
-        Key::Owned(id.to_string()),
-        Value::Object(Map::from(vec![
-            (
-                Key::Property(CalendarProperty::Type),
-                Value::Element(CalendarValue::Type(JSCalendarType::Alert)),
-            ),
-            (
-                Key::Property(CalendarProperty::Action),
-                Value::Element(CalendarValue::Action(if flags & ALERT_EMAIL != 0 {
-                    JSCalendarAlertAction::Email
-                } else {
-                    JSCalendarAlertAction::Display
-                })),
-            ),
-            (
-                Key::Property(CalendarProperty::Trigger),
-                Value::Object(Map::from(vec![
-                    (
-                        Key::Property(CalendarProperty::Type),
-                        Value::Element(CalendarValue::Type(JSCalendarType::OffsetTrigger)),
-                    ),
-                    (
-                        Key::Property(CalendarProperty::Offset),
-                        Value::Element(CalendarValue::Duration(offset)),
-                    ),
-                    (
-                        Key::Property(CalendarProperty::RelativeTo),
-                        Value::Element(CalendarValue::RelativeTo(
-                            if flags & ALERT_RELATIVE_TO_END != 0 {
-                                JSCalendarRelativeTo::End
-                            } else {
-                                JSCalendarRelativeTo::Start
-                            },
-                        )),
-                    ),
-                ])),
-            ),
-        ])),
-    )
 }

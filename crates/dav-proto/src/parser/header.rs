@@ -8,6 +8,9 @@ use crate::{Condition, Depth, If, RequestHeaders, ResourceState, Return, Timeout
 use calcard::vcard::VCardVersion;
 use http_proto::range::ByteRange;
 
+const NEVER_ISSUED_SCHEDULE_TAG: u32 = 0;
+const TIMEOUT_UNIT: &str = "Second-";
+
 impl<'x> RequestHeaders<'x> {
     pub fn new(uri: &'x str) -> Self {
         RequestHeaders {
@@ -35,9 +38,7 @@ impl<'x> RequestHeaders<'x> {
                 return true;
             },
             "If" => {
-                let num = self.if_.len();
-                self.parse_if(value);
-                return self.if_.len() != num;
+                return self.parse_if(value.as_bytes());
             },
             "If-Match" => {
                 let num = self.if_.len();
@@ -51,22 +52,26 @@ impl<'x> RequestHeaders<'x> {
             },
             "Timeout" => {
                 let value = value.split_once(',').map(|(first, _)| first).unwrap_or(value).trim();
-                if let Some(seconds) = value.strip_prefix("Second-") {
-                    if let Ok(seconds) = seconds.parse() {
-                        self.timeout = Timeout::Second(seconds);
+                match value.split_at_checked(TIMEOUT_UNIT.len()) {
+                    Some((unit, seconds)) if unit.eq_ignore_ascii_case(TIMEOUT_UNIT) => {
+                        if let Ok(seconds) = seconds.parse() {
+                            self.timeout = Timeout::Second(seconds);
+                            return true;
+                        }
+                    }
+                    _ if value.eq_ignore_ascii_case("Infinite") => {
+                        self.timeout = Timeout::Infinite;
                         return true;
                     }
-                } else if value == "Infinite" {
-                    self.timeout = Timeout::Infinite;
-                    return true;
+                    _ => {}
                 }
             },
             "Overwrite" => {
-                self.overwrite_fail = value == "F";
+                self.overwrite_fail = value.eq_ignore_ascii_case("F");
                 return true;
             },
             "CalDAV-Timezones" => {
-                self.no_timezones = value == "F";
+                self.no_timezones = value.eq_ignore_ascii_case("F");
                 return true;
             },
             "Prefer" => {
@@ -124,11 +129,17 @@ impl<'x> RequestHeaders<'x> {
                 return true;
             },
             "If-Schedule-Tag-Match" => {
-                self.if_schedule_tag = value.trim().trim_matches('"').parse().ok();
+                self.if_schedule_tag = Some(
+                    value
+                        .trim()
+                        .trim_matches('"')
+                        .parse()
+                        .unwrap_or(NEVER_ISSUED_SCHEDULE_TAG),
+                );
                 return true;
             },
             "Schedule-Reply" => {
-                self.no_schedule_reply = value == "F";
+                self.no_schedule_reply = value.eq_ignore_ascii_case("F");
                 return true;
             },
             "Range" => {
@@ -203,81 +214,13 @@ impl<'x> RequestHeaders<'x> {
         false
     }
 
-    fn parse_if(&mut self, value: &'x str) {
-        let value = value.as_bytes();
-        let mut iter = value.iter().enumerate();
-        let mut resource = None;
-
-        while let Some((idx, ch)) = iter.next() {
-            match ch {
-                b'<' if resource.is_none() => {
-                    for (to_idx, ch) in iter.by_ref() {
-                        if *ch == b'>' {
-                            resource = Some(std::str::from_utf8(&value[idx + 1..to_idx]).unwrap());
-                            break;
-                        }
-                    }
-                }
-                b'(' => {
-                    let mut is_not = false;
-                    let mut conditions = Vec::new();
-                    while let Some((idx, ch)) = iter.next() {
-                        match ch {
-                            b'N' => {
-                                if matches!(iter.next(), Some((_, b'o')))
-                                    && matches!(iter.next(), Some((_, b't')))
-                                {
-                                    is_not = true;
-                                } else {
-                                    return;
-                                }
-                            }
-                            b'<' | b'[' => {
-                                let (stop_char, is_etag) = match ch {
-                                    b'<' => (b'>', false),
-                                    b'[' => (b']', true),
-                                    _ => unreachable!(),
-                                };
-
-                                for (to_idx, ch) in iter.by_ref() {
-                                    if *ch == stop_char {
-                                        let value =
-                                            std::str::from_utf8(&value[idx + 1..to_idx]).unwrap();
-                                        let condition = if is_etag {
-                                            Condition::ETag { is_not, tag: value }
-                                        } else {
-                                            Condition::StateToken {
-                                                is_not,
-                                                token: value,
-                                            }
-                                        };
-                                        conditions.push(condition);
-                                        is_not = false;
-                                        break;
-                                    }
-                                }
-                            }
-                            b')' => {
-                                self.if_.push(If {
-                                    resource: resource.take(),
-                                    list: conditions,
-                                });
-                                break;
-                            }
-                            _ => {
-                                if !ch.is_ascii_whitespace() {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    if !ch.is_ascii_whitespace() {
-                        return;
-                    }
-                }
+    pub fn parse_if(&mut self, value: &'x [u8]) -> bool {
+        match std::str::from_utf8(value).ok().and_then(If::parse_lists) {
+            Some(lists) => {
+                self.if_.extend(lists);
+                true
             }
+            None => false,
         }
     }
 
@@ -328,46 +271,88 @@ impl<'x> RequestHeaders<'x> {
     }
 }
 
-pub fn dav_base_uri(uri: &str) -> Option<&str> {
-    // From a path ../dav/collection/account/..
-    // returns ../dav/collection/account without the trailing slash
+impl<'x> If<'x> {
+    fn parse_lists(mut value: &'x str) -> Option<Vec<Self>> {
+        let mut lists = Vec::new();
+        let mut resource = None;
+        let mut has_unused_tag = false;
 
-    let uri = uri.as_bytes();
-    let mut found_dav = false;
-    let mut last_idx = 0;
-    let mut sep_count = 0;
-
-    for (idx, ch) in uri.iter().enumerate() {
-        if *ch == b'/' {
-            if !found_dav {
-                found_dav = uri.get(idx + 1..idx + 5).is_some_and(|s| s == b"dav/");
-            } else if found_dav {
-                if sep_count == 2 {
-                    break;
-                }
-                sep_count += 1;
+        loop {
+            value = value.trim_ascii_start();
+            if let Some(tag) = value.strip_prefix('<').filter(|_| !has_unused_tag) {
+                let (tag, rest) = tag.split_once('>')?;
+                resource = Some(tag);
+                has_unused_tag = true;
+                value = rest;
+            } else if let Some(list) = value.strip_prefix('(') {
+                let (list, rest) = Condition::parse_list(list)?;
+                lists.push(If { resource, list });
+                has_unused_tag = false;
+                value = rest;
+            } else {
+                break;
             }
         }
-        last_idx = idx;
-    }
 
-    if sep_count == 2 {
-        uri.get(..last_idx + 1)
-            .map(|uri| std::str::from_utf8(uri).unwrap())
-    } else {
-        None
+        (value.is_empty() && !has_unused_tag && !lists.is_empty()).then_some(lists)
+    }
+}
+
+impl<'x> Condition<'x> {
+    fn parse_list(mut value: &'x str) -> Option<(Vec<Self>, &'x str)> {
+        let mut conditions = Vec::new();
+
+        loop {
+            value = value.trim_ascii_start();
+            if let Some(rest) = value.strip_prefix(')') {
+                return (!conditions.is_empty()).then_some((conditions, rest));
+            }
+
+            let (is_not, operand) = match value.split_at_checked(3) {
+                Some((not, operand)) if not.eq_ignore_ascii_case("not") => {
+                    (true, operand.trim_ascii_start())
+                }
+                _ => (false, value),
+            };
+            let (condition, rest) = if let Some(token) = operand.strip_prefix('<') {
+                let (token, rest) = token.split_once('>')?;
+                (Condition::StateToken { is_not, token }, rest)
+            } else {
+                let (tag, rest) = operand.strip_prefix('[')?.split_once(']')?;
+                (Condition::ETag { is_not, tag }, rest)
+            };
+            conditions.push(condition);
+            value = rest;
+        }
+    }
+}
+
+pub fn dav_base_uri(uri: &str) -> Option<&str> {
+    let (_, path) = uri.split_once("/dav/")?;
+    let (_, account) = path.split_once('/')?;
+
+    match account.split_once('/') {
+        Some((_, rest)) => uri.strip_suffix(rest)?.strip_suffix('/'),
+        None => Some(uri),
     }
 }
 
 impl Depth {
+    pub fn locks_members(self) -> bool {
+        matches!(self, Depth::Infinity | Depth::None)
+    }
+
     pub fn parse(value: &[u8]) -> Option<Self> {
-        hashify::map!(value, Depth,
-            "0" => Depth::Zero,
-            "1" => Depth::One,
-            "infinity" => Depth::Infinity,
-            "infinite" => Depth::Infinity,
-        )
-        .copied()
+        match value {
+            b"0" => Some(Depth::Zero),
+            b"1" => Some(Depth::One),
+            _ if value.eq_ignore_ascii_case(b"infinity")
+                || value.eq_ignore_ascii_case(b"infinite") =>
+            {
+                Some(Depth::Infinity)
+            }
+            _ => None,
+        }
     }
 }
 

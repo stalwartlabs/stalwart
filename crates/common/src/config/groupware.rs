@@ -56,6 +56,7 @@ pub struct GroupwareConfig {
     pub itip_inbox_auto_expunge: Option<u64>,
     pub itip_template: Template<CalendarTemplateVariable>,
     pub scheduling: SchedulingConfig,
+    pub publish: PublishConfig,
 
     // Addressbook settings
     pub max_vcard_size: usize,
@@ -72,6 +73,13 @@ pub struct GroupwareConfig {
     pub max_shares_per_item: usize,
     pub allow_directory_query: bool,
     pub list_mailing_lists: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PublishConfig {
+    pub enable: bool,
+    pub history: Option<u64>,
+    pub rate: Option<Rate>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -203,6 +211,13 @@ impl GroupwareConfig {
             ))))
             .expect("Failed to parse calendar template"),
             scheduling,
+            publish: PublishConfig {
+                enable: calendar.publish_enable,
+                history: calendar
+                    .publish_history
+                    .map(|history| history.into_inner().as_secs()),
+                rate: calendar.publish_rate_limit,
+            },
         }
     }
 }

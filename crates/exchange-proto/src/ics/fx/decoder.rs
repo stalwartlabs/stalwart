@@ -87,11 +87,11 @@ pub struct FxDecoder {
     key: KeyState,
     ptype: PropType,
     name_set: Guid,
-    carry: SmallVec<[u8; ATOM_MAX]>,
+    carry: SmallVec<u8, ATOM_MAX>,
     atom: [u8; ATOM_MAX],
     units: Vec<u16>,
     scratch: String,
-    stack: SmallVec<[Marker; 16]>,
+    stack: SmallVec<Marker, 16>,
     embed_depth: u8,
     mv_type: MvType,
     mv_remaining: u32,
@@ -436,12 +436,12 @@ impl<'c> FxEvents<'c> {
                 return true;
             }
             let rest = self.advance(self.input.len());
-            self.dec.carry.extend_from_slice(rest);
+            self.dec.carry.extend_from_slice_copy(rest);
             return false;
         }
         let need = n.saturating_sub(have).min(self.input.len());
         let head = self.advance(need);
-        self.dec.carry.extend_from_slice(head);
+        self.dec.carry.extend_from_slice_copy(head);
         if self.dec.carry.len() < n {
             return false;
         }
@@ -721,7 +721,7 @@ impl<'c> FxEvents<'c> {
                 None => {
                     self.advance(take.saturating_mul(2));
                     let odd = self.advance(self.input.len());
-                    self.dec.carry.extend_from_slice(odd);
+                    self.dec.carry.extend_from_slice_copy(odd);
                     return Ok(false);
                 }
             }

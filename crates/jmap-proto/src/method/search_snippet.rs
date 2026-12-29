@@ -56,7 +56,7 @@ impl<'de> DeserializeArguments<'de> for GetSearchSnippetRequest {
                 self.account_id = crate::request::deserialize_account_id(map)?;
             },
             b"filter" => {
-                self.filter = map.next_value::<FilterWrapper<EmailFilter>>()?.0;
+                self.filter = map.next_value::<FilterWrapper<EmailFilter>>()?.filter;
             },
             b"emailIds" => {
                 self.email_ids = MaybeResultReference::Value(map.next_value::<Vec<MaybeInvalid<Id>>>()?);

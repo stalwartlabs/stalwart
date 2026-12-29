@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, quota_types};
+use super::{QUOTA_RESOURCE_TYPE, QUOTA_SCOPE, QuotaTypes};
 use common::{Server, auth::AccessToken};
 use jmap_proto::{
     method::get::{GetRequest, GetResponse},
@@ -48,7 +48,7 @@ impl QuotaGet for Server {
         ]);
         let account_id = request.account_id.document_id();
         let account = self.account(account_id).await.caused_by(trc::location!())?;
-        let quota_ids = if account.disk_quota() > 0 && quota_types(using).next().is_some() {
+        let quota_ids = if account.disk_quota() > 0 && using.quota_types().next().is_some() {
             vec![0u32]
         } else {
             vec![]
@@ -87,7 +87,8 @@ impl QuotaGet for Server {
                     QuotaProperty::Description => {
                         account.description.as_ref().map(|s| s.to_string()).into()
                     }
-                    QuotaProperty::Types => quota_types(using)
+                    QuotaProperty::Types => using
+                        .quota_types()
                         .map(|typ| Value::Element(QuotaValue::Types(typ)))
                         .collect::<Vec<_>>()
                         .into(),

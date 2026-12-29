@@ -382,6 +382,13 @@ impl VerifyStrategy {
 }
 
 impl Dkim1Signer {
+    pub fn body_canonicalization(&self) -> Canonicalization {
+        match self {
+            Dkim1Signer::RsaSha256(signer) => signer.template().cb,
+            Dkim1Signer::Ed25519Sha256(signer) => signer.template().cb,
+        }
+    }
+
     fn heap_size(&self) -> usize {
         match self {
             Dkim1Signer::RsaSha256(signer) => signer.heap_size(),

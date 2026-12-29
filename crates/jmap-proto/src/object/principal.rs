@@ -4,18 +4,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use jmap_tools::{Element, Key, Property};
-use serde::{Serialize, Serializer};
-use std::{borrow::Cow, fmt::Display, str::FromStr};
-use types::{id::Id, text::Text};
-
 use crate::{
     object::{AnyId, JmapObject, JmapObjectId},
-    request::{
-        capability::Capability,
-        deserialize::{CowStr, DeserializeArguments},
-    },
+    request::{capability::Capability, deserialize::DeserializeArguments},
 };
+use jmap_tools::{Element, Key, Property};
+use serde::{Serialize, Serializer};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+    str::FromStr,
+};
+use types::{id::Id, text::Text};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Default)]
 pub struct Principal;
@@ -49,30 +50,27 @@ pub enum PrincipalType {
     Other,
 }
 
+property_names!(PrincipalProperty {
+    "id" => Id,
+    "type" => Type,
+    "name" => Name,
+    "description" => Description,
+    "email" => Email,
+    "timeZone" => Timezone,
+    "capabilities" => Capabilities,
+    "accounts" => Accounts,
+    dynamic {
+        IdValue(id) => Text::Id(*id),
+        Capability(capability) => Text::Static(capability.as_str()),
+    }
+});
+
 impl Property for PrincipalProperty {
     fn try_parse(_: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        PrincipalProperty::parse(value)
+        PrincipalProperty::parse_name(value)
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    property_text!();
 }
 
 impl Element for PrincipalValue {
@@ -90,13 +88,7 @@ impl Element for PrincipalValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    value_text!();
 }
 
 impl PrincipalValue {
@@ -109,83 +101,28 @@ impl PrincipalValue {
 }
 
 impl PrincipalProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            PrincipalProperty::Capabilities => "capabilities",
-            PrincipalProperty::Description => "description",
-            PrincipalProperty::Email => "email",
-            PrincipalProperty::Id => "id",
-            PrincipalProperty::Name => "name",
-            PrincipalProperty::Timezone => "timeZone",
-            PrincipalProperty::Type => "type",
-            PrincipalProperty::Accounts => "accounts",
-            PrincipalProperty::Capability(cap) => cap.as_str(),
-            PrincipalProperty::IdValue(id) => return Text::Id(*id),
-        })
-    }
-
-    fn has_dynamic_text(&self) -> bool {
-        matches!(self, PrincipalProperty::IdValue(_))
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        hashify::fnc_map!(value.as_bytes(),
-            b"id" => Some(PrincipalProperty::Id),
-            b"type" => Some(PrincipalProperty::Type),
-            b"name" => Some(PrincipalProperty::Name),
-            b"description" => Some(PrincipalProperty::Description),
-            b"email" => Some(PrincipalProperty::Email),
-            b"timeZone" => Some(PrincipalProperty::Timezone),
-            b"capabilities" => Some(PrincipalProperty::Capabilities),
-            b"accounts" => Some(PrincipalProperty::Accounts),
-            _ => None,
-        )
-    }
-
     pub fn as_str(&self) -> &'static str {
-        match self {
-            PrincipalProperty::Id => "id",
-            PrincipalProperty::Type => "type",
-            PrincipalProperty::Name => "name",
-            PrincipalProperty::Description => "description",
-            PrincipalProperty::Email => "email",
-            PrincipalProperty::Timezone => "timeZone",
-            PrincipalProperty::Capabilities => "capabilities",
-            PrincipalProperty::Accounts => "accounts",
-            PrincipalProperty::Capability(cap) => cap.as_str(),
-            PrincipalProperty::IdValue(_) => "",
+        if let Text::Static(text) = self.text() {
+            text
+        } else {
+            ""
         }
     }
 }
 
-impl PrincipalType {
-    pub fn parse(s: &str) -> Option<Self> {
-        hashify::fnc_map!(s.as_bytes(),
-            b"individual" => Some(PrincipalType::Individual),
-            b"group" => Some(PrincipalType::Group),
-            b"resource" => Some(PrincipalType::Resource),
-            b"location" => Some(PrincipalType::Location),
-            b"other" => Some(PrincipalType::Other),
-            _ => None,
-        )
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            PrincipalType::Individual => "individual",
-            PrincipalType::Group => "group",
-            PrincipalType::Resource => "resource",
-            PrincipalType::Location => "location",
-            PrincipalType::Other => "other",
-        }
-    }
-}
+static_names!(PrincipalType {
+    "individual" => Individual,
+    "group" => Group,
+    "resource" => Resource,
+    "location" => Location,
+    "other" => Other,
+});
 
 impl FromStr for PrincipalProperty {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        PrincipalProperty::parse(s).ok_or(())
+        PrincipalProperty::parse_name(s).ok_or(())
     }
 }
 
@@ -316,7 +253,7 @@ impl<'de> serde::Deserialize<'de> for PrincipalType {
     where
         D: serde::Deserializer<'de>,
     {
-        PrincipalType::parse(<&str>::deserialize(deserializer)?)
+        PrincipalType::parse(&CowStr::deserialize(deserializer)?.0)
             .ok_or_else(|| serde::de::Error::custom("invalid JMAP PrincipalType"))
     }
 }
@@ -327,39 +264,10 @@ impl From<Id> for PrincipalValue {
     }
 }
 
-impl JmapObjectId for PrincipalValue {
-    fn as_id(&self) -> Option<Id> {
-        if let PrincipalValue::Id(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let PrincipalValue::Id(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            *self = PrincipalValue::Id(id);
-            true
-        } else {
-            false
-        }
-    }
-}
+jmap_object_ids!(PrincipalValue { id Id });
 
 impl Display for PrincipalFilter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             PrincipalFilter::AccountIds(_) => "accountIds",
             PrincipalFilter::Email(_) => "email",
@@ -373,26 +281,10 @@ impl Display for PrincipalFilter {
     }
 }
 
-impl JmapObjectId for PrincipalProperty {
-    fn as_id(&self) -> Option<Id> {
-        None
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        None
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        None
-    }
-
-    fn try_set_id(&mut self, _: AnyId) -> bool {
-        false
-    }
-}
+impl JmapObjectId for PrincipalProperty {}
 
 impl Display for PrincipalProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }

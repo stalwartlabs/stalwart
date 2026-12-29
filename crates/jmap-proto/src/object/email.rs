@@ -7,21 +7,25 @@
 use crate::{
     method::query::{Comparator, Filter},
     object::{
-        AnyId, JmapObject, JmapObjectId, MaybeReference,
-        metadata::{MetadataFilter, MetadataProperty, MetadataRoot, property_names},
+        AnyId, JmapObject, JmapObjectId,
+        metadata::{MetadataFilter, MetadataProperty, MetadataRoot},
         parse_ref,
+        pointer::PointerProperty,
     },
-    request::{
-        MaybeInvalid,
-        deserialize::{CowStr, DeserializeArguments},
-    },
+    request::{MaybeInvalid, deserialize::DeserializeArguments},
     types::date::UTCDate,
 };
 use jmap_tools::{Element, JsonPointer, JsonPointerItem, Key, PointerDepth, Property};
 use mail_parser::HeaderName;
 use serde::{Serialize, Serializer};
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+    mem,
+    str::FromStr,
+};
 use types::{blob::BlobId, id::Id, keyword::Keyword, text::Text};
+use utils::text::CowStr;
 
 #[derive(Debug, Clone, Default)]
 pub struct Email;
@@ -113,9 +117,63 @@ pub enum HeaderForm {
 pub enum EmailValue {
     Id(Id),
     Date(UTCDate),
-    BlobId(BlobId),
+    BlobId(Box<BlobId>),
     IdReference(String),
 }
+
+const _: () = assert!(size_of::<EmailValue>() <= 24);
+
+property_names!(EmailProperty {
+    "id" => Id,
+    "blobId" => BlobId,
+    "threadId" => ThreadId,
+    "mailboxIds" => MailboxIds,
+    "keywords" => Keywords,
+    "size" => Size,
+    "receivedAt" => ReceivedAt,
+    "name" => Name,
+    "email" => Email,
+    "addresses" => Addresses,
+    "value" => Value,
+    "messageId" => MessageId,
+    "inReplyTo" => InReplyTo,
+    "references" => References,
+    "sender" => Sender,
+    "from" => From,
+    "to" => To,
+    "cc" => Cc,
+    "bcc" => Bcc,
+    "replyTo" => ReplyTo,
+    "subject" => Subject,
+    "sentAt" => SentAt,
+    "textBody" => TextBody,
+    "htmlBody" => HtmlBody,
+    "attachments" => Attachments,
+    "partId" => PartId,
+    "headers" => Headers,
+    "type" => Type,
+    "charset" => Charset,
+    "disposition" => Disposition,
+    "cid" => Cid,
+    "language" => Language,
+    "location" => Location,
+    "subParts" => SubParts,
+    "bodyStructure" => BodyStructure,
+    "bodyValues" => BodyValues,
+    "isEncodingProblem" => IsEncodingProblem,
+    "isTruncated" => IsTruncated,
+    "hasAttachment" => HasAttachment,
+    "preview" => Preview,
+    "metadata" => Metadata,
+    "privateMetadata" => PrivateMetadata,
+    dynamic {
+        Header(header) => Text::Display(header),
+        Keyword(keyword) => Text::Str(keyword.as_str()),
+        IdValue(id) => Text::Id(*id),
+        IdReference(reference) => Text::Reference(reference),
+        Pointer(pointer) => Text::Display(pointer),
+    }
+});
 
 impl Property for EmailProperty {
     fn try_parse(key: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
@@ -132,15 +190,19 @@ impl Property for EmailProperty {
                 EmailProperty::Keywords => {
                     Keyword::try_from_jmap(value).map(EmailProperty::Keyword)
                 }
-                EmailProperty::MailboxIds => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(EmailProperty::IdValue(v)),
-                    MaybeReference::Reference(v) => Some(EmailProperty::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
+                EmailProperty::MailboxIds => {
+                    parse_ref(value, EmailProperty::IdValue, EmailProperty::IdReference)
+                }
                 _ => EmailProperty::parse_nested(value),
             },
             Some(_) => EmailProperty::parse_nested(value),
-            None => EmailProperty::parse(value, Some(depth)),
+            None => EmailProperty::parse(value).or_else(|| {
+                if value.starts_with(HEADER_PREFIX) {
+                    None
+                } else {
+                    EmailProperty::parse_pointer(value, depth)
+                }
+            }),
         }
     }
 
@@ -148,25 +210,7 @@ impl Property for EmailProperty {
         self.metadata_root().is_some()
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        if self.has_dynamic_text() || other.has_dynamic_text() {
-            self.text().eq_text(other.text())
-        } else {
-            self == other
-        }
-    }
-
-    fn key_eq_str(&self, other: &str) -> bool {
-        self.text().eq_str(other)
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    property_text!();
 }
 
 impl Element for EmailValue {
@@ -176,17 +220,13 @@ impl Element for EmailValue {
         if let Key::Property(prop) = key {
             match prop.patch_or_prop() {
                 EmailProperty::Id | EmailProperty::ThreadId | EmailProperty::MailboxIds => {
-                    match parse_ref(value) {
-                        MaybeReference::Value(v) => Some(EmailValue::Id(v)),
-                        MaybeReference::Reference(v) => Some(EmailValue::IdReference(v)),
-                        MaybeReference::ParseError => None,
-                    }
+                    parse_ref(value, EmailValue::Id, EmailValue::IdReference)
                 }
-                EmailProperty::BlobId => match parse_ref(value) {
-                    MaybeReference::Value(v) => Some(EmailValue::BlobId(v)),
-                    MaybeReference::Reference(v) => Some(EmailValue::IdReference(v)),
-                    MaybeReference::ParseError => None,
-                },
+                EmailProperty::BlobId => parse_ref(
+                    value,
+                    |id| EmailValue::BlobId(Box::new(id)),
+                    EmailValue::IdReference,
+                ),
                 EmailProperty::Header(HeaderProperty {
                     form: HeaderForm::Date,
                     ..
@@ -200,16 +240,7 @@ impl Element for EmailValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            EmailValue::Date(date) => date.serialize(serializer),
-            value => value.text().serialize(serializer),
-        }
-    }
+    value_text!(Date);
 }
 
 impl EmailValue {
@@ -224,144 +255,23 @@ impl EmailValue {
 }
 
 impl EmailProperty {
-    pub fn text(&self) -> Text<'_> {
-        Text::Static(match self {
-            EmailProperty::Attachments => "attachments",
-            EmailProperty::Bcc => "bcc",
-            EmailProperty::BlobId => "blobId",
-            EmailProperty::BodyStructure => "bodyStructure",
-            EmailProperty::BodyValues => "bodyValues",
-            EmailProperty::Cc => "cc",
-            EmailProperty::Charset => "charset",
-            EmailProperty::Cid => "cid",
-            EmailProperty::Disposition => "disposition",
-            EmailProperty::Email => "email",
-            EmailProperty::From => "from",
-            EmailProperty::HasAttachment => "hasAttachment",
-            EmailProperty::Headers => "headers",
-            EmailProperty::HtmlBody => "htmlBody",
-            EmailProperty::Id => "id",
-            EmailProperty::InReplyTo => "inReplyTo",
-            EmailProperty::Keywords => "keywords",
-            EmailProperty::Language => "language",
-            EmailProperty::Location => "location",
-            EmailProperty::MailboxIds => "mailboxIds",
-            EmailProperty::MessageId => "messageId",
-            EmailProperty::Name => "name",
-            EmailProperty::PartId => "partId",
-            EmailProperty::Preview => "preview",
-            EmailProperty::ReceivedAt => "receivedAt",
-            EmailProperty::References => "references",
-            EmailProperty::ReplyTo => "replyTo",
-            EmailProperty::Sender => "sender",
-            EmailProperty::SentAt => "sentAt",
-            EmailProperty::Size => "size",
-            EmailProperty::Subject => "subject",
-            EmailProperty::SubParts => "subParts",
-            EmailProperty::TextBody => "textBody",
-            EmailProperty::ThreadId => "threadId",
-            EmailProperty::To => "to",
-            EmailProperty::Type => "type",
-            EmailProperty::Addresses => "addresses",
-            EmailProperty::Value => "value",
-            EmailProperty::IsEncodingProblem => "isEncodingProblem",
-            EmailProperty::IsTruncated => "isTruncated",
-            EmailProperty::Metadata => "metadata",
-            EmailProperty::PrivateMetadata => "privateMetadata",
-            EmailProperty::Header(header) => return Text::Display(header),
-            EmailProperty::Keyword(keyword) => return Text::Str(keyword.as_str()),
-            EmailProperty::IdValue(id) => return Text::Id(*id),
-            EmailProperty::Pointer(json_pointer) => return Text::Display(json_pointer),
-            EmailProperty::IdReference(r) => return Text::Reference(r),
-        })
+    fn parse_header(value: &str) -> Option<Self> {
+        value
+            .strip_prefix(HEADER_PREFIX)
+            .and_then(HeaderProperty::parse)
+            .map(EmailProperty::Header)
     }
 
-    fn has_dynamic_text(&self) -> bool {
-        matches!(
-            self,
-            EmailProperty::Pointer(_)
-                | EmailProperty::IdValue(_)
-                | EmailProperty::Header(_)
-                | EmailProperty::Keyword(_)
-                | EmailProperty::IdReference(_)
-        )
-    }
-
-    property_names!(
-        EmailProperty,
-        "id" => EmailProperty::Id,
-        "blobId" => EmailProperty::BlobId,
-        "threadId" => EmailProperty::ThreadId,
-        "mailboxIds" => EmailProperty::MailboxIds,
-        "keywords" => EmailProperty::Keywords,
-        "size" => EmailProperty::Size,
-        "receivedAt" => EmailProperty::ReceivedAt,
-        "name" => EmailProperty::Name,
-        "email" => EmailProperty::Email,
-        "addresses" => EmailProperty::Addresses,
-        "value" => EmailProperty::Value,
-        "messageId" => EmailProperty::MessageId,
-        "inReplyTo" => EmailProperty::InReplyTo,
-        "references" => EmailProperty::References,
-        "sender" => EmailProperty::Sender,
-        "from" => EmailProperty::From,
-        "to" => EmailProperty::To,
-        "cc" => EmailProperty::Cc,
-        "bcc" => EmailProperty::Bcc,
-        "replyTo" => EmailProperty::ReplyTo,
-        "subject" => EmailProperty::Subject,
-        "sentAt" => EmailProperty::SentAt,
-        "textBody" => EmailProperty::TextBody,
-        "htmlBody" => EmailProperty::HtmlBody,
-        "attachments" => EmailProperty::Attachments,
-        "partId" => EmailProperty::PartId,
-        "headers" => EmailProperty::Headers,
-        "type" => EmailProperty::Type,
-        "charset" => EmailProperty::Charset,
-        "disposition" => EmailProperty::Disposition,
-        "cid" => EmailProperty::Cid,
-        "language" => EmailProperty::Language,
-        "location" => EmailProperty::Location,
-        "subParts" => EmailProperty::SubParts,
-        "bodyStructure" => EmailProperty::BodyStructure,
-        "bodyValues" => EmailProperty::BodyValues,
-        "isEncodingProblem" => EmailProperty::IsEncodingProblem,
-        "isTruncated" => EmailProperty::IsTruncated,
-        "hasAttachment" => EmailProperty::HasAttachment,
-        "preview" => EmailProperty::Preview,
-    );
-
-    fn parse(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        EmailProperty::parse_name(value).or_else(|| EmailProperty::parse_other(value, patch_depth))
+    fn parse(value: &str) -> Option<Self> {
+        EmailProperty::parse_name(value).or_else(|| EmailProperty::parse_header(value))
     }
 
     fn parse_nested(value: &str) -> Option<Self> {
-        EmailProperty::parse_nested_name(value).or_else(|| EmailProperty::parse_other(value, None))
+        EmailProperty::parse(value).filter(|property| property.as_metadata_root().is_none())
     }
 
-    fn parse_other(value: &str, patch_depth: Option<PointerDepth>) -> Option<Self> {
-        if let Some(header) = value.strip_prefix("header:") {
-            HeaderProperty::parse(header).map(EmailProperty::Header)
-        } else {
-            patch_depth
-                .filter(|_| value.contains('/'))
-                .and_then(|depth| JsonPointer::parse_nested(value, depth))
-                .map(EmailProperty::Pointer)
-        }
-    }
-
-    fn patch_or_prop(&self) -> &EmailProperty {
-        if let EmailProperty::Pointer(ptr) = self
-            && let Some(JsonPointerItem::Key(Key::Property(prop))) = ptr.last()
-        {
-            prop
-        } else {
-            self
-        }
-    }
-
-    pub fn as_rfc_header(&self) -> HeaderName<'static> {
-        match self {
+    pub fn as_rfc_header(&self) -> Option<HeaderName<'static>> {
+        Some(match self {
             EmailProperty::MessageId => HeaderName::MessageId,
             EmailProperty::InReplyTo => HeaderName::InReplyTo,
             EmailProperty::References => HeaderName::References,
@@ -373,8 +283,8 @@ impl EmailProperty {
             EmailProperty::ReplyTo => HeaderName::ReplyTo,
             EmailProperty::Subject => HeaderName::Subject,
             EmailProperty::SentAt => HeaderName::Date,
-            _ => unreachable!(),
-        }
+            _ => return None,
+        })
     }
 
     pub fn try_into_id(self) -> Option<Id> {
@@ -391,6 +301,8 @@ impl EmailProperty {
         }
     }
 }
+
+pub const HEADER_PREFIX: &str = "header:";
 
 const FORM_TEXT: u8 = 1;
 const FORM_ADDRESSES: u8 = 1 << 1;
@@ -422,6 +334,14 @@ impl EmailProperty {
 }
 
 impl HeaderProperty {
+    pub fn is_valid_name(&self) -> bool {
+        !self.header.is_empty()
+            && self
+                .header
+                .bytes()
+                .all(|ch| ch.is_ascii_graphic() && ch != b':')
+    }
+
     pub fn is_allowed_form(&self) -> bool {
         let allowed = hashify::fnc_map_ignore_case!(self.header.as_bytes(),
             "Subject" => FORM_TEXT,
@@ -501,8 +421,8 @@ impl HeaderProperty {
 }
 
 impl Display for HeaderProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "header:{}", self.header)?;
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{HEADER_PREFIX}{}", self.header)?;
         if self.as_raw {
             f.write_str(":asRaw")?;
         }
@@ -512,7 +432,7 @@ impl Display for HeaderProperty {
 }
 
 impl Display for HeaderForm {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             HeaderForm::Raw => Ok(()),
             HeaderForm::Text => write!(f, ":asText"),
@@ -525,39 +445,14 @@ impl Display for HeaderForm {
     }
 }
 
-impl MetadataProperty for EmailProperty {
-    fn as_metadata_root(&self) -> Option<MetadataRoot> {
-        match self {
-            EmailProperty::Metadata => Some(MetadataRoot::Shared),
-            EmailProperty::PrivateMetadata => Some(MetadataRoot::Private),
-            _ => None,
-        }
-    }
-
-    fn as_pointer(&self) -> Option<&JsonPointer<Self>> {
-        match self {
-            EmailProperty::Pointer(pointer) => Some(pointer),
-            _ => None,
-        }
-    }
-
-    fn from_metadata_root(root: MetadataRoot) -> Self {
-        match root {
-            MetadataRoot::Shared => EmailProperty::Metadata,
-            MetadataRoot::Private => EmailProperty::PrivateMetadata,
-        }
-    }
-}
+metadata_property!(EmailProperty);
 
 impl FromStr for EmailProperty {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        EmailProperty::parse(s, None)
-            .or_else(|| {
-                MetadataRoot::from_selector(s)
-                    .map(|_| EmailProperty::Pointer(JsonPointer::parse(s)))
-            })
+        EmailProperty::parse(s)
+            .or_else(|| EmailProperty::from_metadata_selector(s))
             .ok_or(())
     }
 }
@@ -574,6 +469,12 @@ pub struct EmailGetArguments {
 #[derive(Debug, Clone, Default)]
 pub struct EmailQueryArguments {
     pub collapse_threads: Option<bool>,
+}
+
+impl EmailQueryArguments {
+    pub fn collapses_threads(&self) -> bool {
+        self.collapse_threads.unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -682,6 +583,7 @@ impl JmapObject for Email {
     type ParseArguments = EmailParseArguments;
 
     const ID_PROPERTY: Self::Property = EmailProperty::Id;
+    const SET_REFERENCE_DEPTH: usize = 128;
 }
 
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -929,14 +831,12 @@ impl Default for EmailComparator {
 impl EmailComparator {
     fn take_keyword(&mut self) -> Keyword {
         match self {
-            EmailComparator::HasKeyword(k) => {
-                std::mem::replace(k, Keyword::Other(Default::default()))
-            }
+            EmailComparator::HasKeyword(k) => mem::replace(k, Keyword::Other(Default::default())),
             EmailComparator::AllInThreadHaveKeyword(k) => {
-                std::mem::replace(k, Keyword::Other(Default::default()))
+                mem::replace(k, Keyword::Other(Default::default()))
             }
             EmailComparator::SomeInThreadHaveKeyword(k) => {
-                std::mem::replace(k, Keyword::Other(Default::default()))
+                mem::replace(k, Keyword::Other(Default::default()))
             }
             _ => Keyword::Other(Default::default()),
         }
@@ -944,7 +844,7 @@ impl EmailComparator {
 }
 
 impl Display for EmailFilter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             EmailFilter::InMailbox(_) => "inMailbox",
             EmailFilter::InMailboxOtherThan(_) => "inMailboxOtherThan",
@@ -976,7 +876,7 @@ impl Display for EmailFilter {
 }
 
 impl Display for EmailQueryFilter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EmailQueryFilter::Email(filter) => filter.fmt(f),
             EmailQueryFilter::Metadata(filter) => f.write_str(filter.as_str()),
@@ -985,7 +885,7 @@ impl Display for EmailQueryFilter {
 }
 
 impl Display for EmailComparator {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -1073,43 +973,7 @@ impl EmailComparator {
     }
 }
 
-impl JmapObjectId for EmailValue {
-    fn as_id(&self) -> Option<Id> {
-        if let EmailValue::Id(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        match self {
-            EmailValue::Id(id) => Some(AnyId::Id(*id)),
-            EmailValue::BlobId(id) => Some(AnyId::BlobId(id.clone())),
-            _ => None,
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        if let EmailValue::IdReference(r) = self {
-            Some(r)
-        } else {
-            None
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        match new_id {
-            AnyId::Id(id) => {
-                *self = EmailValue::Id(id);
-            }
-            AnyId::BlobId(id) => {
-                *self = EmailValue::BlobId(id);
-            }
-        }
-        true
-    }
-}
+jmap_object_ids!(EmailValue { id Id blob BlobId reference IdReference });
 
 impl From<Id> for EmailValue {
     fn from(id: Id) -> Self {
@@ -1119,7 +983,7 @@ impl From<Id> for EmailValue {
 
 impl From<BlobId> for EmailValue {
     fn from(id: BlobId) -> Self {
-        EmailValue::BlobId(id)
+        EmailValue::BlobId(id.into())
     }
 }
 
@@ -1129,53 +993,4 @@ impl From<UTCDate> for EmailValue {
     }
 }
 
-impl JmapObjectId for EmailProperty {
-    fn as_id(&self) -> Option<Id> {
-        if let EmailProperty::IdValue(id) = self {
-            Some(*id)
-        } else {
-            None
-        }
-    }
-
-    fn as_any_id(&self) -> Option<AnyId> {
-        if let EmailProperty::IdValue(id) = self {
-            Some(AnyId::Id(*id))
-        } else {
-            None
-        }
-    }
-
-    fn as_id_ref(&self) -> Option<&str> {
-        match self {
-            EmailProperty::IdReference(r) => Some(r),
-            EmailProperty::Pointer(value) => {
-                let value = value.as_slice();
-                match (value.first(), value.get(1)) {
-                    (
-                        Some(JsonPointerItem::Key(Key::Property(EmailProperty::MailboxIds))),
-                        Some(JsonPointerItem::Key(Key::Property(EmailProperty::IdReference(r)))),
-                    ) => Some(r),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn try_set_id(&mut self, new_id: AnyId) -> bool {
-        if let AnyId::Id(id) = new_id {
-            if let EmailProperty::Pointer(value) = self {
-                let value = value.as_mut_slice();
-                if let Some(value) = value.get_mut(1) {
-                    *value = JsonPointerItem::Key(Key::Property(EmailProperty::IdValue(id)));
-                    return true;
-                }
-            } else {
-                *self = EmailProperty::IdValue(id);
-                return true;
-            }
-        }
-        false
-    }
-}
+jmap_pointer_ids!(EmailProperty, MailboxIds);

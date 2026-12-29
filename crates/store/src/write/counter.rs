@@ -320,7 +320,7 @@ impl CounterBound {
         )
     }
 
-    #[cfg(any(feature = "foundation", feature = "rocks"))]
+    #[cfg(any(feature = "foundationdb", feature = "rocks"))]
     #[inline]
     pub(crate) fn allows_overshoot(&self) -> bool {
         matches!(self.key, CounterKey::Queue(_))

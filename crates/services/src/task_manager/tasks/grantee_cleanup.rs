@@ -5,6 +5,7 @@
  */
 
 mod cleanup;
+mod files;
 mod stage;
 
 use crate::task_manager::outcome::Outcome;
@@ -12,8 +13,11 @@ use cleanup::{GranteeCleanup, Purge};
 use common::{Server, auth::AccountCache};
 use email::mailbox::Mailbox;
 use groupware::{calendar::Calendar, contact::AddressBook, file::FileNode};
-use registry::schema::structs::TaskShareRevokeCleanup;
-use std::iter;
+use registry::schema::{
+    enums::AccountType,
+    structs::{TaskDestroyAccount, TaskShareRevokeCleanup},
+};
+use std::{iter, slice};
 use store::{
     ValueKey,
     query::acl::AclQuery,
@@ -21,13 +25,12 @@ use store::{
     write::{Archive, ArchiveBytes, assert::AssertValue},
 };
 use trc::{AddContext, EventType, StoreEvent};
-use types::{acl::ArchivedAclGrant, collection::Collection, id::Id};
+use types::{acl::ArchivedAclGrant, collection::Collection};
 
 pub(crate) trait GranteeCleanupTask: Sync + Send {
     fn remove_grantee_references(
         &self,
-        grantee_id: u32,
-        member_group_ids: &[Id],
+        task: &TaskDestroyAccount,
     ) -> impl Future<Output = trc::Result<()>> + Send;
 
     fn share_revoke_cleanup(
@@ -53,11 +56,9 @@ pub(crate) trait GranteeCleanupTask: Sync + Send {
 }
 
 impl GranteeCleanupTask for Server {
-    async fn remove_grantee_references(
-        &self,
-        grantee_id: u32,
-        member_group_ids: &[Id],
-    ) -> trc::Result<()> {
+    async fn remove_grantee_references(&self, task: &TaskDestroyAccount) -> trc::Result<()> {
+        let grantee_id = task.account_id.document_id();
+        let member_group_ids = task.member_group_ids.as_slice();
         let mut items = Vec::new();
         for account_id in iter::once(grantee_id).chain(
             member_group_ids
@@ -84,7 +85,11 @@ impl GranteeCleanupTask for Server {
             items.dedup();
         }
 
-        purge_grantee(self, grantee_id, &items, |_| true).await
+        let purge = match task.account_type {
+            AccountType::Group => Purge::Grantees(slice::from_ref(&grantee_id)),
+            AccountType::User | AccountType::Resource => Purge::DeletedUser(grantee_id),
+        };
+        purge_grantee(self, purge, &items, |_| true).await
     }
 
     async fn share_revoke_cleanup(&self, task: &TaskShareRevokeCleanup) -> Outcome {
@@ -151,6 +156,7 @@ impl GranteeCleanupTask for Server {
     ) -> trc::Result<()> {
         use super::rebuild_shares::SHARED_COLLECTIONS;
         use common::auth::ChangedBy;
+        use files::StoredFiles;
         use types::field::Field;
 
         let received = self
@@ -164,13 +170,25 @@ impl GranteeCleanupTask for Server {
             .filter(|item| item.to_account_id != account_id)
             .map(|item| (item.to_account_id, item.to_collection, item.to_document_id))
             .collect::<Vec<_>>();
-        purge_grantee(self, account_id, &received, |owner| {
-            owner.tenant_id() != tenant_id
-        })
+        purge_grantee(
+            self,
+            Purge::Grantees(slice::from_ref(&account_id)),
+            &received,
+            |owner| owner.tenant_id() != tenant_id,
+        )
         .await?;
 
-        let mut given = Vec::new();
-        for collection in SHARED_COLLECTIONS {
+        let files = StoredFiles::read(self, account_id).await?;
+        let mut given = files
+            .shares()
+            .iter()
+            .filter(|share| share.account_id != account_id)
+            .map(|share| (share.account_id, Collection::FileNode, share.document_id))
+            .collect::<Vec<_>>();
+        for collection in SHARED_COLLECTIONS
+            .into_iter()
+            .filter(|collection| *collection != Collection::FileNode)
+        {
             self.archives(
                 account_id,
                 collection,
@@ -199,19 +217,27 @@ impl GranteeCleanupTask for Server {
             account_id,
             tenant_id,
         };
+        let mut foreign_ids = Vec::new();
         for grantee_items in given.chunk_by(|a, b| a.0 == b.0) {
             let Some(grantee_id) = grantee_items.first().map(|item| item.0) else {
                 continue;
             };
             let result = match self.try_account(grantee_id).await {
                 Ok(Some(grantee)) if grantee.tenant_id() != tenant_id => {
-                    GranteeCleanup::new(self, account_id, changed_by, Purge::Grantee(grantee_id))
-                        .run(
-                            grantee_items
-                                .iter()
-                                .map(|(_, collection, document_id)| (*collection, *document_id)),
-                        )
-                        .await
+                    foreign_ids.push(grantee_id);
+                    GranteeCleanup::new(
+                        self,
+                        account_id,
+                        changed_by,
+                        Purge::Grantees(slice::from_ref(&grantee_id)),
+                    )
+                    .run(
+                        grantee_items
+                            .iter()
+                            .map(|(_, collection, document_id)| (*collection, *document_id))
+                            .filter(|(collection, _)| *collection != Collection::FileNode),
+                    )
+                    .await
                 }
                 Ok(_) => Ok(()),
                 Err(err) => Err(err),
@@ -221,14 +247,26 @@ impl GranteeCleanupTask for Server {
             }
         }
 
-        Ok(())
+        let folder_ids = given
+            .iter()
+            .filter(|(grantee_id, collection, _)| {
+                *collection == Collection::FileNode && foreign_ids.contains(grantee_id)
+            })
+            .map(|(_, collection, document_id)| (*collection, *document_id));
+        GranteeCleanup::new(self, account_id, changed_by, Purge::Grantees(&foreign_ids))
+            .with_files(files)
+            .run(folder_ids)
+            .await
+            .or_else(|err| {
+                skip_unless_transient(err.account_id(account_id).caused_by(trc::location!()))
+            })
     }
     // SPDX-SnippetEnd
 }
 
 async fn purge_grantee(
     server: &Server,
-    grantee_id: u32,
+    purge: Purge<'_>,
     items: &[(u32, Collection, u32)],
     purges_owner: impl Fn(&AccountCache) -> bool,
 ) -> trc::Result<()> {
@@ -239,18 +277,13 @@ async fn purge_grantee(
 
         let result = match server.try_account(owner_id).await {
             Ok(Some(owner)) if purges_owner(&owner) => {
-                GranteeCleanup::new(
-                    server,
-                    owner_id,
-                    owner.changed_by(),
-                    Purge::Grantee(grantee_id),
-                )
-                .run(
-                    owner_items
-                        .iter()
-                        .map(|(_, collection, document_id)| (*collection, *document_id)),
-                )
-                .await
+                GranteeCleanup::new(server, owner_id, owner.changed_by(), purge)
+                    .run(
+                        owner_items
+                            .iter()
+                            .map(|(_, collection, document_id)| (*collection, *document_id)),
+                    )
+                    .await
             }
             Ok(_) => Ok(()),
             Err(err) => Err(err),

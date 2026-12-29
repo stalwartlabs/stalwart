@@ -62,7 +62,7 @@ impl LogonAccess {
 impl FolderRights {
     pub(crate) const ACCESS_MODIFY: i32 = 0x01;
     const ACCESS_READ: i32 = 0x02;
-    const ACCESS_DELETE: i32 = 0x04;
+    pub(crate) const ACCESS_DELETE: i32 = 0x04;
     const ACCESS_CREATE_HIERARCHY: i32 = 0x08;
     const ACCESS_CREATE_CONTENTS: i32 = 0x10;
     const ACCESS_CREATE_ASSOCIATED: i32 = 0x20;

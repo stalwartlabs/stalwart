@@ -5,12 +5,13 @@
  */
 
 use ahash::AHashMap;
-use jmap_tools::Property;
+use jmap_tools::{Element, Property, Value, ValueScratch};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, MapAccess, Visitor},
 };
-use std::{borrow::Cow, fmt, str::FromStr};
+use std::{fmt, marker::PhantomData, str::FromStr};
+use utils::{map::vec_map::VecMap, text::CowStr};
 
 pub mod availability;
 pub mod changes;
@@ -55,7 +56,7 @@ impl<T: Property> Serialize for PropertyWrapper<T> {
 pub(crate) struct JmapDict<T: FromStr>(pub Vec<T>);
 
 struct JmapDictVisitor<'de, T: FromStr> {
-    marker: std::marker::PhantomData<&'de T>,
+    marker: PhantomData<&'de T>,
 }
 
 impl<'de, T: FromStr> Visitor<'de> for JmapDictVisitor<'de, T> {
@@ -71,7 +72,7 @@ impl<'de, T: FromStr> Visitor<'de> for JmapDictVisitor<'de, T> {
     {
         let mut vec = Vec::with_capacity(3);
 
-        while let Some(key) = access.next_key::<Cow<'de, str>>()? {
+        while let Some(CowStr(key)) = access.next_key()? {
             let key = T::from_str(&key).map_err(|_| de::Error::custom("invalid dictionary key"))?;
             if access.next_value::<Option<bool>>()?.unwrap_or(false) {
                 vec.push(key);
@@ -88,7 +89,58 @@ impl<'de, T: FromStr + 'static> Deserialize<'de> for JmapDict<T> {
         D: Deserializer<'de>,
     {
         deserializer.deserialize_map(JmapDictVisitor {
-            marker: std::marker::PhantomData,
+            marker: PhantomData,
+        })
+    }
+}
+
+const OBJECT_MEMBERS: usize = 8;
+
+pub(crate) struct JmapObjects<'x, K: Eq, P: Property, E: Element>(pub VecMap<K, Value<'x, P, E>>);
+
+struct JmapObjectsVisitor<K, P, E> {
+    marker: PhantomData<(K, P, E)>,
+}
+
+impl<'de, K, P, E> Visitor<'de> for JmapObjectsVisitor<K, P, E>
+where
+    K: Eq + Deserialize<'de>,
+    P: Property,
+    E: Element<Property = P>,
+{
+    type Value = JmapObjects<'de, K, P, E>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a valid map")
+    }
+
+    fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        let mut objects = VecMap::new();
+        let mut scratch = ValueScratch::with_capacity(OBJECT_MEMBERS);
+
+        while let Some(key) = access.next_key::<K>()? {
+            objects.append(key, access.next_value_seed(scratch.value())?);
+        }
+
+        Ok(JmapObjects(objects))
+    }
+}
+
+impl<'de, K, P, E> Deserialize<'de> for JmapObjects<'de, K, P, E>
+where
+    K: Eq + Deserialize<'de>,
+    P: Property,
+    E: Element<Property = P>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(JmapObjectsVisitor {
+            marker: PhantomData,
         })
     }
 }

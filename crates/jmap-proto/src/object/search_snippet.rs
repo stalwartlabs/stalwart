@@ -24,24 +24,11 @@ pub enum SearchSnippetValue {
     Id(Id),
 }
 
-impl Property for SearchSnippetProperty {
-    fn try_parse(_: Option<&Key<'_, Self>>, value: &str) -> Option<Self> {
-        SearchSnippetProperty::parse(value)
-    }
-
-    fn to_cow(&self) -> Cow<'static, str> {
-        match self {
-            SearchSnippetProperty::Preview => "preview",
-            SearchSnippetProperty::Subject => "subject",
-            SearchSnippetProperty::EmailId => "emailId",
-        }
-        .into()
-    }
-
-    fn key_eq(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+static_property!(SearchSnippetProperty {
+    "emailId" => EmailId,
+    "subject" => Subject,
+    "preview" => Preview,
+});
 
 impl Element for SearchSnippetValue {
     type Property = SearchSnippetProperty;
@@ -59,13 +46,7 @@ impl Element for SearchSnippetValue {
         }
     }
 
-    fn to_cow(&self) -> Cow<'static, str> {
-        self.text().to_cow()
-    }
-
-    fn serialize_text<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text().serialize(serializer)
-    }
+    value_text!();
 }
 
 impl SearchSnippetValue {
@@ -73,16 +54,5 @@ impl SearchSnippetValue {
         match self {
             SearchSnippetValue::Id(id) => Text::Id(*id),
         }
-    }
-}
-
-impl SearchSnippetProperty {
-    fn parse(value: &str) -> Option<Self> {
-        hashify::fnc_map!(value.as_bytes(),
-            b"emailId" => Some(SearchSnippetProperty::EmailId),
-            b"subject" => Some(SearchSnippetProperty::Subject),
-            b"preview" => Some(SearchSnippetProperty::Preview),
-            _ => None,
-        )
     }
 }

@@ -7,203 +7,46 @@
 use crate::{
     object::{AnyId, JmapObjectId},
     references::{
-        Graph,
-        jsptr::{EvalResults, ResponsePtr},
+        Graph, InvalidReference,
+        jsptr::{FromAnyId, ReferenceResults, ResolvedIds, ResolvedProperties, ResponsePtr},
     },
-    request::reference::ResultReference,
-    response::{
-        ChangesResponseMethod, CopyResponseMethod, GetResponseMethod, Response, ResponseMethod,
-        SetResponseMethod,
-    },
+    request::{MaybeInvalid, reference::ResultReference},
+    response::{Response, ResponseMethod},
 };
 use compact_str::format_compact;
 use jmap_tools::{Element, Key, Property, Value};
+use std::str::FromStr;
 use types::{blob::BlobId, id::Id};
 
 impl Response<'_> {
-    pub(crate) fn eval_result_references(&self, rr: &ResultReference) -> trc::Result<EvalResults> {
-        let mut results = EvalResults::default();
+    pub(crate) fn eval_ids<V: FromAnyId>(&self, rr: &ResultReference) -> trc::Result<Vec<V>> {
+        self.eval_result_references::<ResolvedIds<V>>(rr)?
+            .into_ids(rr)
+    }
+
+    pub(crate) fn eval_properties<T: Property + FromStr>(
+        &self,
+        rr: &ResultReference,
+    ) -> trc::Result<Option<Vec<MaybeInvalid<T>>>> {
+        self.eval_result_references::<ResolvedProperties>(rr)?
+            .into_properties(rr)
+    }
+
+    fn eval_result_references<R: ReferenceResults>(&self, rr: &ResultReference) -> trc::Result<R> {
+        let mut results = R::default();
 
         for response in &self.method_responses {
             if response.id == rr.result_of && response.name == rr.name {
                 let path = rr.path.iter();
                 let success = match &response.method {
-                    ResponseMethod::Get(response) => match response {
-                        GetResponseMethod::Email(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Mailbox(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Thread(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Identity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::EmailSubmission(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::PushSubscription(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Sieve(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::VacationResponse(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Principal(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Quota(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Blob(response) => response.eval_jptr(path, &mut results),
-                        GetResponseMethod::AddressBook(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::ContactCard(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::FileNode(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Calendar(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::CalendarEvent(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::CalendarEventNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::ParticipantIdentity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::ShareNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::PrincipalAvailability(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        GetResponseMethod::Registry(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                    },
-                    ResponseMethod::Changes(response) => match response {
-                        ChangesResponseMethod::Email(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::Mailbox(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::Thread(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::Identity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::EmailSubmission(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::Quota(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::AddressBook(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::ContactCard(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::FileNode(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::Calendar(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::CalendarEvent(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::CalendarEventNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::ShareNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        ChangesResponseMethod::ParticipantIdentity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                    },
+                    ResponseMethod::Get(response) => response.eval_jptr(path, &mut results),
+                    ResponseMethod::Set(response) => response.eval_jptr(path, &mut results),
+                    ResponseMethod::Changes(response) => response.eval_jptr(path, &mut results),
+                    ResponseMethod::Copy(response) => response.eval_jptr(path, &mut results),
                     ResponseMethod::Query(response) => response.eval_jptr(path, &mut results),
                     ResponseMethod::QueryChanges(response) => {
                         response.eval_jptr(path, &mut results)
                     }
-                    ResponseMethod::Set(response) => match response {
-                        SetResponseMethod::Email(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::Mailbox(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::Identity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::EmailSubmission(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::PushSubscription(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::Sieve(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::VacationResponse(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::AddressBook(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::ContactCard(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::FileNode(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::ShareNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::Calendar(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::CalendarEvent(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::CalendarEventNotification(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::ParticipantIdentity(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        SetResponseMethod::Registry(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                    },
-                    ResponseMethod::Copy(response) => match response {
-                        CopyResponseMethod::Email(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        CopyResponseMethod::ContactCard(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        CopyResponseMethod::CalendarEvent(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        CopyResponseMethod::FileNode(response) => {
-                            response.eval_jptr(path, &mut results)
-                        }
-                        CopyResponseMethod::Blob(_) => false,
-                    },
                     ResponseMethod::ImportEmail(response) => response.eval_jptr(path, &mut results),
                     _ => false,
                 };
@@ -211,6 +54,7 @@ impl Response<'_> {
                 if success {
                     return Ok(results);
                 }
+                break;
             }
         }
 
@@ -252,7 +96,7 @@ pub(crate) trait EvalObjectReferences {
         depth: usize,
         max_depth: usize,
         eval_strings: bool,
-    ) -> trc::Result<()>;
+    ) -> Result<(), InvalidReference>;
 }
 
 impl<'x, P, E> EvalObjectReferences for Value<'x, P, E>
@@ -267,28 +111,29 @@ where
         depth: usize,
         max_depth: usize,
         eval_strings: bool,
-    ) -> trc::Result<()> {
+    ) -> Result<(), InvalidReference> {
         match self {
             Value::Element(element) => {
                 if let Some(id_ref) = element.as_id_ref() {
-                    if let Some(id) = response.created_ids.get(id_ref) {
+                    let is_resolvable = depth <= 1 || eval_strings;
+                    let is_redefined = is_resolvable && graph.redefines(id_ref);
+                    let created = response
+                        .created_ids
+                        .get(id_ref)
+                        .filter(|id| !is_redefined || matches!(id, AnyId::BlobId(_)));
+                    if let Some(id) = created {
                         if !element.try_set_id(id.clone()) {
-                            return Err(trc::JmapEvent::InvalidResultReference
-                                .into_err()
-                                .details("Id reference points to invalid type."));
-                        }
-                    } else if let Graph::Some { child_id, graph } = graph {
-                        let id_ref = id_ref.to_string();
-                        match graph.get_mut(*child_id) {
-                            Some(parents) => parents.push(id_ref),
-                            None => {
-                                graph.insert(child_id.to_string(), vec![id_ref]);
-                            }
+                            return Err(InvalidReference::WrongType);
                         }
                     } else {
-                        return Err(trc::JmapEvent::InvalidResultReference
-                            .into_err()
-                            .details(format_compact!("Id reference {id_ref:?} not found.")));
+                        match graph {
+                            Graph::Some { child, links, .. } if is_resolvable => {
+                                links.push(*child, id_ref);
+                            }
+                            Graph::Created { ids, .. } if is_resolvable && ids.contains(id_ref) => {
+                            }
+                            _ => return Err(InvalidReference::NotFound(id_ref.to_string())),
+                        }
                     }
                 }
             }
@@ -306,20 +151,18 @@ where
             }
             Value::Object(items) if depth < max_depth => {
                 // Resolve references in JMAP sets (e.g. mailboxIds: { "#idRef1": true, "#idRef2": true })
+                let mut result = Ok(());
                 for (key, value) in items.as_mut_vec() {
                     if let Key::Property(property) = key
                         && let Some(id_ref) = property.as_id_ref()
                     {
                         if let Some(id) = response.created_ids.get(id_ref) {
                             if !property.try_set_id(id.clone()) {
-                                return Err(trc::JmapEvent::InvalidResultReference
-                                    .into_err()
-                                    .details("Id reference points to invalid type."));
+                                result = result.and(Err(InvalidReference::WrongType));
                             }
                         } else {
-                            return Err(trc::JmapEvent::InvalidResultReference
-                                .into_err()
-                                .details(format_compact!("Id reference {id_ref:?} not found.")));
+                            let err = InvalidReference::NotFound(id_ref.to_string());
+                            result = result.and(Err(err));
                         }
                     } else if eval_strings
                         && let Some(id) = key
@@ -337,15 +180,16 @@ where
                         value,
                         Value::Element(_) | Value::Array(_) | Value::Object(_)
                     ) {
-                        value.eval_object_references(
+                        result = result.and(value.eval_object_references(
                             response,
                             graph,
                             depth + 1,
                             max_depth,
                             eval_strings,
-                        )?;
+                        ));
                     }
                 }
+                return result;
             }
             _ => {}
         }

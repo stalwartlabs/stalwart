@@ -4,14 +4,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{is_transient, skip_unless_transient};
+use super::{files::StoredFiles, is_transient, skip_unless_transient};
 use common::{
     GroupwareResources, Server,
     auth::{AccessToken, ChangedBy},
     storage::dav::resource::NotificationRef,
 };
 use groupware::cache::GroupwareCache;
-use groupware::{calendar::CalendarEventContent, file::FileNode};
+use groupware::calendar::CalendarEventContent;
 use std::{mem, sync::Arc};
 use store::{
     ahash::AHashMap,
@@ -22,13 +22,15 @@ use store::{
 use trc::AddContext;
 use types::{
     collection::{Collection, SyncCollection},
-    field::{CalendarEventField, Field},
+    field::CalendarEventField,
 };
 
 const MAX_WRITE_ATTEMPTS: usize = 3;
 
-pub(super) enum Purge {
-    Grantee(u32),
+#[derive(Clone, Copy)]
+pub(super) enum Purge<'x> {
+    Grantees(&'x [u32]),
+    DeletedUser(u32),
     LostAccess,
 }
 
@@ -36,9 +38,10 @@ pub(super) struct GranteeCleanup<'x> {
     pub(super) server: &'x Server,
     pub(super) owner_id: u32,
     pub(super) changed_by: ChangedBy,
-    pub(super) purge: Purge,
+    pub(super) purge: Purge<'x>,
     pub(super) calendars: Option<Arc<GroupwareResources>>,
-    pub(super) files: Option<Arc<GroupwareResources>>,
+    pub(super) files: Option<StoredFiles>,
+    pub(super) relisted_shares: RoaringBitmap,
     pub(super) guard: Option<(Collection, u32, AssertValue)>,
     pub(super) viewers: Mutex<AHashMap<u32, Option<AccessToken>>>,
 }
@@ -54,7 +57,7 @@ impl<'x> GranteeCleanup<'x> {
         server: &'x Server,
         owner_id: u32,
         changed_by: ChangedBy,
-        purge: Purge,
+        purge: Purge<'x>,
     ) -> Self {
         GranteeCleanup {
             server,
@@ -63,6 +66,7 @@ impl<'x> GranteeCleanup<'x> {
             purge,
             calendars: None,
             files: None,
+            relisted_shares: RoaringBitmap::new(),
             guard: None,
             viewers: Mutex::new(AHashMap::new()),
         }
@@ -70,13 +74,17 @@ impl<'x> GranteeCleanup<'x> {
 
     pub(super) fn is_candidate(&self, account_id: u32) -> bool {
         match self.purge {
-            Purge::Grantee(grantee_id) => grantee_id == account_id,
+            Purge::Grantees(_) | Purge::DeletedUser(_) => self.purges_grant(account_id),
             Purge::LostAccess => account_id != self.owner_id,
         }
     }
 
     pub(super) fn purges_grant(&self, account_id: u32) -> bool {
-        matches!(self.purge, Purge::Grantee(grantee_id) if grantee_id == account_id)
+        match self.purge {
+            Purge::Grantees(grantee_ids) => grantee_ids.contains(&account_id),
+            Purge::DeletedUser(user_id) => user_id == account_id,
+            Purge::LostAccess => false,
+        }
     }
 
     pub(super) fn candidates(&self, account_ids: impl Iterator<Item = u32>) -> Vec<u32> {
@@ -89,7 +97,7 @@ impl<'x> GranteeCleanup<'x> {
     }
 
     pub(super) async fn load_viewers(&self, account_ids: &[u32]) -> trc::Result<()> {
-        if matches!(self.purge, Purge::Grantee(_)) {
+        if !matches!(self.purge, Purge::LostAccess) {
             return Ok(());
         }
         for &account_id in account_ids {
@@ -124,6 +132,16 @@ impl<'x> GranteeCleanup<'x> {
         self
     }
 
+    // SPDX-SnippetBegin
+    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+    // SPDX-License-Identifier: LicenseRef-SEL
+    #[cfg(feature = "enterprise")]
+    pub(super) fn with_files(mut self, files: StoredFiles) -> Self {
+        self.files = Some(files);
+        self
+    }
+    // SPDX-SnippetEnd
+
     pub(super) async fn run(
         mut self,
         objects: impl Iterator<Item = (Collection, u32)> + Clone,
@@ -145,7 +163,15 @@ impl<'x> GranteeCleanup<'x> {
             self.calendars = Some(self.resources(SyncCollection::Calendar).await?);
         }
         if !file_ids.is_empty() {
-            self.files = Some(self.resources(SyncCollection::FileNode).await?);
+            let files = match self.files.take() {
+                Some(files) => files,
+                None => StoredFiles::read(self.server, self.owner_id).await?,
+            };
+            if matches!(self.purge, Purge::Grantees(_)) {
+                self.relisted_shares =
+                    files.outermost_shares(&file_ids, |account_id| self.purges_grant(account_id));
+            }
+            self.files = Some(files);
         }
         let mut pending = PendingWrites::default();
         if !calendar_ids.is_empty() {
@@ -199,9 +225,8 @@ impl<'x> GranteeCleanup<'x> {
                             .unarchive::<CalendarEventContent>()
                             .map_or(true, |content| {
                                 content
-                                    .preferences
-                                    .iter()
-                                    .any(|pref| self.is_candidate(pref.account_id.to_native()))
+                                    .accounts_with_preferences()
+                                    .any(|account_id| self.is_candidate(account_id))
                             })
                         {
                             staged_ids.insert(document_id);
@@ -254,7 +279,7 @@ impl<'x> GranteeCleanup<'x> {
             .iter()
             .any(|account_id| self.is_candidate(*account_id))
             && match self.purge {
-                Purge::Grantee(_) => true,
+                Purge::Grantees(_) | Purge::DeletedUser(_) => true,
                 Purge::LostAccess => notification
                     .calendar_ids
                     .iter()
@@ -267,47 +292,27 @@ impl<'x> GranteeCleanup<'x> {
         pending: &mut PendingWrites,
         root_ids: &RoaringBitmap,
     ) -> trc::Result<()> {
-        let mut descendant_ids = RoaringBitmap::new();
-        if let Some(files) = self.files.as_deref() {
-            for document_id in root_ids {
-                if !descendant_ids.contains(document_id)
-                    && let Some(root) = files.any_resource_path_by_id(document_id)
-                {
-                    descendant_ids.extend(
-                        files
-                            .subtree(root.path())
-                            .map(|resource| resource.document_id()),
-                    );
-                }
-            }
+        let Some(files) = &self.files else {
+            return Ok(());
+        };
+        let mut around = RoaringBitmap::new();
+        for document_id in root_ids {
+            files.collect_below(document_id, &mut around);
         }
-        descendant_ids -= root_ids;
-        let mut staged_ids = RoaringBitmap::new();
-        self.server
-            .archives(
-                self.owner_id,
-                Collection::FileNode,
-                Field::ARCHIVE,
-                &(&descendant_ids | root_ids),
-                |document_id, archive| {
-                    if archive.unarchive::<FileNode>().map_or(true, |node| {
-                        node.unsubscribed
-                            .iter()
-                            .any(|id| self.is_candidate(id.to_native()))
-                            || node
-                                .acls
-                                .iter()
-                                .any(|grant| self.purges_grant(u32::from(grant.account_id)))
-                    }) {
-                        staged_ids.insert(document_id);
-                    }
-                    Ok(true)
-                },
-            )
-            .await
-            .caused_by(trc::location!())?;
-        descendant_ids &= &staged_ids;
-        for document_id in descendant_ids.iter().chain(root_ids & &staged_ids) {
+        for document_id in root_ids {
+            around.extend(files.ancestors(document_id));
+        }
+        around -= root_ids;
+        let affected = files.affected_nodes(
+            |account_id| self.is_candidate(account_id),
+            |account_id| self.purges_grant(account_id),
+        );
+        let inner_ids = root_ids - &self.relisted_shares;
+        for document_id in (around & &affected)
+            .iter()
+            .chain(inner_ids & &affected)
+            .chain(&self.relisted_shares)
+        {
             self.clean(pending, Collection::FileNode, document_id)
                 .await?;
         }

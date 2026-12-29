@@ -333,7 +333,7 @@ struct EasSink<'c> {
     categories: Option<Vec<Cow<'c, str>>>,
     children: Option<Vec<Cow<'c, str>>>,
     picture: Option<Base64Text<'c>>,
-    placed: SmallVec<[(Field, Field); PHONE_SLOTS.len()]>,
+    placed: SmallVec<(Field, Field), { PHONE_SLOTS.len() }>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -21,14 +21,14 @@ use crate::{
     api::{ApiError, ApiResult, Ctx},
     booking::{Empty, lease::LeaseGuard},
     objects::Loaded,
-    schedule::{local_timestamp, resolve_tz},
+    schedule::local_timestamp,
 };
 use calcard::common::timezone::Tz;
 use common::auth::{
     BuildAccessToken,
     link_token::{LinkToken, PollResponseClaim, PowAction},
 };
-use groupware::calendar::working_hours::WorkingHoursHandler;
+use groupware::calendar::working_hours::{ResolveTz, WorkingHoursHandler};
 use registry::{
     schema::{
         enums::{
@@ -263,12 +263,12 @@ impl Scheduler<'_> {
 
     pub(crate) async fn poll_tz(&self, poll: &Poll) -> trc::Result<Tz> {
         match poll.time_zone {
-            Some(time_zone) => Ok(resolve_tz(Some(time_zone))),
+            Some(time_zone) => Ok(time_zone.resolve_tz()),
             None => self
                 .account_time_zone(poll.account_id.document_id())
                 .await
                 .caused_by(trc::location!())
-                .map(resolve_tz),
+                .map(ResolveTz::resolve_tz),
         }
     }
 

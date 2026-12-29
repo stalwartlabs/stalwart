@@ -63,24 +63,31 @@ fn parse_oof<'a>(oof: &'a OofSettings<'_>) -> Result<VacationEdit<'a>, SettingsS
     let reply = oof
         .messages
         .iter()
-        .filter_map(|message| message.reply_message.as_deref().map(|body| (message, body)))
-        .min_by_key(|(message, _)| {
-            (
-                message.enabled.as_deref() == Some(OOF_MESSAGE_DISABLED),
-                message.applies_to_internal.is_none(),
-            )
+        .filter(|message| {
+            message.applies_to_external_unknown.is_some()
+                || message.applies_to_external_known.is_some()
         })
-        .map(|(message, body)| {
-            VacationReply::new(
-                body,
-                message
-                    .body_type
-                    .as_deref()
-                    .and_then(reply_format)
-                    .unwrap_or(ReplyFormat::Text),
-                ReplyOrigin::Declared,
+        .filter_map(|message| Some((message, message_reply(message)?)))
+        .min_by_key(|(message, reply)| {
+            (
+                reply.body.trim().is_empty(),
+                !message_enabled(message),
+                message.applies_to_external_unknown.is_none(),
             )
         });
+    if !matches!(state, Some(VacationState::Disabled))
+        && reply.as_ref().is_none_or(|(message, reply)| {
+            !message_enabled(message) || reply.body.trim().is_empty()
+        })
+        && oof.messages.iter().any(|message| {
+            message.applies_to_internal.is_some()
+                && message_enabled(message)
+                && message_reply(message).is_some_and(|reply| !reply.body.trim().is_empty())
+        })
+    {
+        return Err(SettingsStatus::DENIED_BY_POLICY);
+    }
+    let reply = reply.map(|(_, reply)| reply);
     if reply
         .as_ref()
         .is_some_and(|reply| reply.body.len() >= MAX_REPLY_LEN)
@@ -166,6 +173,23 @@ pub(super) async fn oof_get(
         ..Default::default()
     });
     Ok(oof)
+}
+
+fn message_reply<'a>(message: &'a OofMessage<'_>) -> Option<VacationReply<'a>> {
+    let format = message
+        .body_type
+        .as_deref()
+        .and_then(reply_format)
+        .unwrap_or(ReplyFormat::Text);
+    Some(VacationReply::new(
+        message.reply_message.as_deref()?,
+        format,
+        ReplyOrigin::Declared,
+    ))
+}
+
+fn message_enabled(message: &OofMessage<'_>) -> bool {
+    message.enabled.as_deref() != Some(OOF_MESSAGE_DISABLED)
 }
 
 fn timestamp(seconds: u64) -> EasDateTime {

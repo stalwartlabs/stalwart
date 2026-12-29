@@ -33,7 +33,7 @@ use crate::{
             access::ItemWrite,
             execute::{RopContext, RopError, RopResult},
             resolve::DirectoryResolver,
-            staged::{EmbeddedDiscard, RowBaseline, Touched, TouchedFlags},
+            staged::{EmbeddedDiscard, ImportResolution, RowBaseline, Touched, TouchedFlags},
             state::MessageObject,
             store::StoreGuids,
         },
@@ -145,6 +145,12 @@ pub enum Delivery<'x> {
     Forward(&'x str),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkSource {
+    Uploaded,
+    Stored,
+}
+
 #[derive(Clone, Copy)]
 pub struct SaveTarget<'x> {
     pub base: Option<MapiId>,
@@ -153,6 +159,8 @@ pub struct SaveTarget<'x> {
     pub mode: SaveMode,
     pub delivery: Delivery<'x>,
     pub collector: Option<u32>,
+    pub marks: MarkSource,
+    pub unseen: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -398,6 +406,11 @@ impl RopContext<'_, '_> {
             mode,
             delivery,
             collector: staged.import.as_deref().map(|import| import.collector),
+            marks: MarkSource::Uploaded,
+            unseen: staged
+                .import
+                .as_deref()
+                .is_some_and(|import| import.resolution == ImportResolution::Merged),
         };
         let import = staged.import.as_deref().map(|import| {
             (
@@ -454,12 +467,8 @@ impl RopContext<'_, '_> {
                 ),
                 None => return Err(RopError::Code(ErrorCode::ACCESS_DENIED)),
             };
-            let resolution = if saved.restored {
-                resolution.completed()
-            } else {
-                resolution
-            };
-            let (change, given) = resolution.recorded(saved.change, saved.id);
+            let seen = saved.change.filter(|_| !saved.restored);
+            let (change, given) = resolution.recorded(seen, saved.id);
             let replica = self.store_guids(message.mailbox_id).await?.replica;
             self.record_import_change(collector, change, given.map(|_| source), (replica, space))?;
             saved
@@ -718,7 +727,7 @@ impl RopContext<'_, '_> {
             content
                 .deserialize::<CalendarEventContent>()
                 .caused_by(trc::location!())?
-                .data
+                .into_unfiltered()
                 .event,
         ))
     }
@@ -791,7 +800,7 @@ impl RopContext<'_, '_> {
             let names = names
                 .iter()
                 .map(AsRef::as_ref)
-                .collect::<SmallVec<[&str; 8]>>();
+                .collect::<SmallVec<&str, 8>>();
             match categories.add_keywords(
                 &server.core.email.limits,
                 &names,
@@ -1004,7 +1013,7 @@ impl RopContext<'_, '_> {
                 !representing.contains(id)
                     || (value.is_some() && value == stored.props.get_any(PropKeyRef::Tag(id)))
             })
-            .collect::<SmallVec<[PropId; 6]>>();
+            .collect::<SmallVec<PropId, 6>>();
         drop(stored);
         let server = self.request.server;
         let access_token = self.request.access_token;
@@ -1329,12 +1338,12 @@ impl RopContext<'_, '_> {
 pub(super) fn category_target<'x, 'k>(
     names: Option<&'x [Box<str>]>,
     current: impl IntoIterator<Item = Cow<'k, str>>,
-) -> Option<SmallVec<[&'x str; 8]>> {
+) -> Option<SmallVec<&'x str, 8>> {
     let names = names
         .into_iter()
         .flatten()
         .map(AsRef::as_ref)
-        .collect::<SmallVec<[&str; 8]>>();
+        .collect::<SmallVec<&str, 8>>();
     let mut current = current.into_iter();
     let unchanged = names
         .iter()
@@ -1351,7 +1360,7 @@ fn superseded_bodies(
     content: &ContentBag,
     stored: &ContentBag,
     touched: Option<&[PropKey]>,
-) -> SmallVec<[PropId; 2]> {
+) -> SmallVec<PropId, 2> {
     let rtf = PropKeyRef::Tag(tags::RTF_COMPRESSED.id());
     let new_rtf = matches!(content.get_any(rtf), Some(OwnedPropValue::Binary(bytes)) if !bytes.is_empty())
         && content.get_any(rtf) != stored.get_any(rtf);

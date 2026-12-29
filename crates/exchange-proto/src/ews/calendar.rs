@@ -160,12 +160,16 @@ impl CalendarFieldSet {
     pub const ORIGINAL_START: u64 = 1 << 50;
     pub const ATTACHMENTS: u64 = 1 << 52;
     pub const EFFECTIVE_RIGHTS: u64 = 1 << 53;
+    pub const SIZE: u64 = 1 << 54;
+    pub const CREATED: u64 = 1 << 55;
+    pub const LAST_MODIFIED: u64 = 1 << 56;
     pub const OCCURRENCES: u64 = Self::FIRST_OCCURRENCE
         | Self::LAST_OCCURRENCE
         | Self::MODIFIED_OCCURRENCES
         | Self::DELETED_OCCURRENCES;
 
     const LAST: u64 = Self::IS_ORGANIZER;
+    const STORED: u64 = Self::SIZE | Self::CREATED | Self::LAST_MODIFIED;
     const ALL: u64 = ((Self::LAST << 1) - 1)
         | Self::OCCURRENCES
         | Self::ENHANCED_LOCATION
@@ -179,7 +183,8 @@ impl CalendarFieldSet {
         | Self::INTENDED_FREE_BUSY
         | Self::ORIGINAL_START
         | Self::ATTACHMENTS
-        | Self::EFFECTIVE_RIGHTS;
+        | Self::EFFECTIVE_RIGHTS
+        | Self::STORED;
     const DEFAULT: u64 = Self::ALL
         & !(Self::BODY
             | Self::START_TIME_ZONE
@@ -196,7 +201,8 @@ impl CalendarFieldSet {
             | Self::INTENDED_FREE_BUSY
             | Self::ORIGINAL_START
             | Self::ATTACHMENTS
-            | Self::EFFECTIVE_RIGHTS);
+            | Self::EFFECTIVE_RIGHTS
+            | Self::STORED);
     const GET_ONLY: u64 = Self::BODY
         | Self::REQUIRED
         | Self::OPTIONAL
@@ -301,7 +307,8 @@ impl CalendarFieldSet {
                 | Self::PARENT
                 | Self::BODY_HTML
                 | Self::BODY_TEXT
-                | Self::EFFECTIVE_RIGHTS)
+                | Self::EFFECTIVE_RIGHTS
+                | Self::STORED)
             != 0
     }
 
@@ -319,6 +326,9 @@ impl CalendarFieldSet {
             UnindexedField::ItemHasAttachments => Self::HAS_ATTACHMENTS,
             UnindexedField::ItemAttachments => Self::ATTACHMENTS,
             UnindexedField::ItemEffectiveRights => Self::EFFECTIVE_RIGHTS,
+            UnindexedField::ItemSize => Self::SIZE,
+            UnindexedField::ItemDateTimeCreated => Self::CREATED,
+            UnindexedField::ItemLastModifiedTime => Self::LAST_MODIFIED,
             UnindexedField::ItemReminderIsSet => Self::REMINDER_IS_SET,
             UnindexedField::ItemReminderMinutesBeforeStart => Self::REMINDER_MINUTES,
             UnindexedField::ItemReminderDueBy => Self::REMINDER_DUE_BY,

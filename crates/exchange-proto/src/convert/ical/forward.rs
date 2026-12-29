@@ -9,7 +9,7 @@ use calcard::icalendar::{
     ICalendarParameter, ICalendarParameterName, ICalendarParameterValue, ICalendarProperty,
     ICalendarValue, ICalendarValueType, Uri,
 };
-use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 
 use super::{
@@ -51,7 +51,7 @@ impl Organizer<'_> {
                 .name
                 .map(|name| vec![ICalendarParameter::cn(name.to_string())])
                 .unwrap_or_default(),
-            values: smallvec![ICalendarValue::Text(format!("mailto:{}", self.address))],
+            values: SmallVec::from([ICalendarValue::Text(format!("mailto:{}", self.address))]),
         }
     }
 }
@@ -138,6 +138,7 @@ pub fn request(ical: &mut ICalendar, fallback: Option<Organizer<'_>>) -> bool {
         }
     }
     fill_organizer(ical, fallback);
+    ical.remove_unused_durations();
     ical.add_missing_timezones();
     true
 }
@@ -175,6 +176,7 @@ pub fn publish(ical: &mut ICalendar, fallback: Option<Organizer<'_>>) -> bool {
         }
     }
     fill_organizer(ical, fallback);
+    ical.remove_unused_durations();
     true
 }
 
@@ -331,7 +333,7 @@ fn method(method: ICalendarMethod) -> ICalendarEntry {
     ICalendarEntry {
         name: ICalendarProperty::Method,
         params: Vec::new(),
-        values: smallvec![ICalendarValue::Method(method)],
+        values: SmallVec::from([ICalendarValue::Method(method)]),
     }
 }
 

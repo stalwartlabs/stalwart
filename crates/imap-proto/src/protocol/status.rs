@@ -6,7 +6,7 @@
 use crate::protocol::push_int;
 use compact_str::CompactString;
 
-use super::{ObjectId, quoted_mailbox_name};
+use super::{ImapResponse, ObjectId, quoted_mailbox_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arguments {
@@ -27,6 +27,12 @@ pub enum Status {
     HighestModSeq,
     ObjectId,
     DeletedStorage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub is_utf8: bool,
+    pub item: StatusItem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +86,23 @@ impl StatusItem {
             }
         }
         buf.extend_from_slice(b")\r\n");
+    }
+
+    pub(crate) fn size_hint(&self) -> usize {
+        const STATUS_FRAMING_LEN: usize = 24;
+        const STATUS_ITEM_LEN: usize = 24;
+
+        STATUS_FRAMING_LEN + self.mailbox_name.len() * 2 + self.items.len() * STATUS_ITEM_LEN
+    }
+}
+
+impl ImapResponse for Response {
+    fn serialize_into(&self, buf: &mut Vec<u8>) {
+        self.item.serialize(buf, self.is_utf8);
+    }
+
+    fn size_hint(&self) -> usize {
+        self.item.size_hint()
     }
 }
 

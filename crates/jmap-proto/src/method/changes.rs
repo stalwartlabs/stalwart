@@ -6,7 +6,7 @@
 
 use crate::{
     method::PropertyWrapper,
-    object::JmapObject,
+    object::{JmapObject, NullObject},
     request::deserialize::{DeserializeArguments, deserialize_request},
     types::state::State,
 };
@@ -78,6 +78,36 @@ impl<'de> Deserialize<'de> for ChangesRequest {
         D: Deserializer<'de>,
     {
         deserialize_request(deserializer)
+    }
+}
+
+impl ChangesRequest {
+    pub fn page_size(&self, max_results: usize) -> trc::Result<usize> {
+        match self.max_changes {
+            Some(0) => Err(trc::JmapEvent::InvalidArguments
+                .into_err()
+                .details("maxChanges must be greater than 0.")),
+            Some(max_changes) => Ok(max_changes.min(max_results)),
+            None => Ok(max_results),
+        }
+    }
+}
+
+impl ChangesResponse<NullObject> {
+    pub fn into_typed<T: JmapObject>(
+        self,
+        updated_properties: Option<Vec<PropertyWrapper<T::Property>>>,
+    ) -> ChangesResponse<T> {
+        ChangesResponse {
+            account_id: self.account_id,
+            old_state: self.old_state,
+            new_state: self.new_state,
+            has_more_changes: self.has_more_changes,
+            created: self.created,
+            updated: self.updated,
+            destroyed: self.destroyed,
+            updated_properties,
+        }
     }
 }
 

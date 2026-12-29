@@ -161,7 +161,7 @@ impl<'x> Context<'x> {
         script: &'x Sieve<'x>,
         strings: Range,
     ) -> Result<&'x [&'x str], RuntimeError> {
-        let mut flags: smallvec::SmallVec<[&'x str; 8]> = smallvec::SmallVec::new();
+        let mut flags: smallvec::SmallVec<&'x str, 8> = smallvec::SmallVec::new();
         self.tokenize_flags(script, strings, |flag| {
             flags.push(flag);
             false

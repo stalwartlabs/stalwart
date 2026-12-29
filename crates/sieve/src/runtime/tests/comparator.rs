@@ -13,7 +13,12 @@ use crate::{
     runtime::Variable,
 };
 use memchr::memmem;
-use std::{borrow::Cow, cmp::Ordering};
+use std::{borrow::Cow, cell::Cell, cmp::Ordering};
+
+const CAPITAL_SIGMA: char = '\u{3A3}';
+const KELVIN_SIGN: &str = "\u{212A}";
+const CAPITAL_I_WITH_DOT: &str = "\u{130}";
+const MAX_CASE_RATIO: usize = 5;
 
 pub(crate) trait Comparable {
     fn to_str(&'_ self) -> Cow<'_, str>;
@@ -57,7 +62,7 @@ impl Comparator {
     pub(crate) fn contains(&self, haystack: &str, needle: &str) -> bool {
         needle.is_empty()
             || match self {
-                Comparator::Octet => haystack.contains(needle),
+                Comparator::Octet => memmem::find(haystack.as_bytes(), needle.as_bytes()).is_some(),
                 _ => contains_ignore_ascii_case(haystack, needle),
             }
     }
@@ -85,89 +90,254 @@ impl Comparator {
 }
 
 pub(crate) fn casemap_eq(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a.to_lowercase() == b.to_lowercase()
+    a.eq_ignore_ascii_case(b) || lowercase_eq(a, b)
+}
+
+#[inline(never)]
+fn lowercase_eq(a: &str, b: &str) -> bool {
+    let common = common_ascii(a.bytes(), b.bytes());
+    match ascii_order(a.as_bytes().get(common), b.as_bytes().get(common)) {
+        Some(order) => order.is_eq(),
+        None => !outgrows(a, b) && !outgrows(b, a) && lowercase_order(a, b, common).is_eq(),
     }
 }
 
 pub(crate) fn casemap_cmp(a: &str, b: &str) -> Ordering {
-    if a.is_ascii() && b.is_ascii() {
-        a.bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
-    } else {
+    let common = common_ascii(a.bytes(), b.bytes());
+    ascii_order(a.as_bytes().get(common), b.as_bytes().get(common))
+        .unwrap_or_else(|| lowercase_order(a, b, common))
+}
+
+fn lowercase_order(a: &str, b: &str, common: usize) -> Ordering {
+    let has_sigma = Cell::new(false);
+    let order = lowercase_chars(a.get(common..), &has_sigma)
+        .cmp(lowercase_chars(b.get(common..), &has_sigma));
+    if has_sigma.get() {
         a.to_lowercase().cmp(&b.to_lowercase())
+    } else {
+        order
     }
 }
 
 pub(crate) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if !needle.is_ascii() || !haystack.is_ascii() {
-        return haystack.to_lowercase().contains(&needle.to_lowercase());
-    }
-    let haystack = haystack.as_bytes();
-    let needle = needle.as_bytes();
     if needle.len() > haystack.len() {
-        return false;
+        !outgrows(needle, haystack) && !needle.is_ascii() && contains_lowercase(haystack, needle)
+    } else if needle.is_ascii() {
+        contains_ascii(haystack, needle)
+    } else {
+        contains_lowercase(haystack, needle)
     }
-    let first = needle[0];
-    let lower = first.to_ascii_lowercase();
-    let upper = first.to_ascii_uppercase();
-    let last_start = haystack.len() - needle.len();
-    let mut offset = 0;
-    let mut verified = 0usize;
-    while offset <= last_start {
-        let window = &haystack[offset..=last_start];
-        let found = if lower != upper {
-            memchr::memchr2(lower, upper, window)
-        } else {
-            memchr::memchr(first, window)
-        };
-        let Some(at) = found else {
-            return false;
-        };
-        let start = offset + at;
-        let matched = haystack[start..]
-            .iter()
-            .zip(needle)
-            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
-            .count();
-        if matched == needle.len() {
-            return true;
-        }
-        verified = verified.saturating_add(matched);
-        if verified > haystack.len() {
-            return memmem::find(
-                &haystack[start..].to_ascii_lowercase(),
-                &needle.to_ascii_lowercase(),
-            )
-            .is_some();
-        }
-        offset = start + 1;
+}
+
+fn contains_lowercase(haystack: &str, needle: &str) -> bool {
+    let needle = needle.to_lowercase();
+    if needle.is_ascii() {
+        contains_ascii(haystack, &needle)
+    } else {
+        !haystack.is_ascii()
+            && memmem::find(haystack.to_lowercase().as_bytes(), needle.as_bytes()).is_some()
     }
-    false
+}
+
+fn outgrows(text: &str, other: &str) -> bool {
+    text.len() > other.len().saturating_mul(MAX_CASE_RATIO)
+}
+
+fn contains_ascii(haystack: &str, needle: &str) -> bool {
+    let Some(finder) = CaselessFinder::new(needle.as_bytes(), haystack.len()) else {
+        return true;
+    };
+    let mut rework = 0;
+    let found = match finder.find(haystack.as_bytes(), &mut rework, haystack.len(), |_| Ok(())) {
+        Search::Found(_) => true,
+        Search::Missing => false,
+        Search::Exhausted => memmem::find(
+            &haystack.as_bytes().to_ascii_lowercase(),
+            &needle.as_bytes().to_ascii_lowercase(),
+        )
+        .is_some(),
+    };
+    found
+        || (has_ascii_lowercase_of(haystack, needle)
+            && haystack
+                .to_lowercase()
+                .contains(&needle.to_ascii_lowercase()))
+}
+
+pub(crate) fn lowercases_to_ascii(text: &str) -> bool {
+    [KELVIN_SIGN, CAPITAL_I_WITH_DOT]
+        .iter()
+        .any(|capital| memmem::find(text.as_bytes(), capital.as_bytes()).is_some())
+}
+
+fn has_ascii_lowercase_of(haystack: &str, needle: &str) -> bool {
+    !haystack.is_ascii()
+        && [(b'k', KELVIN_SIGN), (b'i', CAPITAL_I_WITH_DOT)]
+            .into_iter()
+            .any(|(letter, capital)| {
+                memchr::memchr2(letter, letter.to_ascii_uppercase(), needle.as_bytes()).is_some()
+                    && memmem::find(haystack.as_bytes(), capital.as_bytes()).is_some()
+            })
 }
 
 pub(crate) fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
-    if value.is_ascii() && prefix.is_ascii() {
-        value.len() >= prefix.len()
-            && value.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    let common = common_ascii(value.bytes(), prefix.bytes());
+    if ascii_order(value.as_bytes().get(common), prefix.as_bytes().get(common)).is_some() {
+        return common == prefix.len();
+    }
+    let has_sigma = Cell::new(false);
+    let mut chars = lowercase_chars(value.get(common..), &has_sigma);
+    let matched = lowercase_chars(prefix.get(common..), &has_sigma)
+        .all(|expected| chars.next() == Some(expected));
+    if has_sigma.get() {
+        !outgrows(prefix, value) && value.to_lowercase().starts_with(&prefix.to_lowercase())
     } else {
-        value.to_lowercase().starts_with(&prefix.to_lowercase())
+        matched
     }
 }
 
 pub(crate) fn ends_with_ignore_ascii_case(value: &str, suffix: &str) -> bool {
-    if value.is_ascii() && suffix.is_ascii() {
-        value.len() >= suffix.len()
-            && value.as_bytes()[value.len() - suffix.len()..]
-                .eq_ignore_ascii_case(suffix.as_bytes())
+    let common = common_ascii(value.bytes().rev(), suffix.bytes().rev());
+    let (rest, expected) = (
+        value.as_bytes().iter().rev().nth(common),
+        suffix.as_bytes().iter().rev().nth(common),
+    );
+    if ascii_order(rest, expected).is_some() {
+        return common == suffix.len();
+    }
+    let has_sigma = Cell::new(false);
+    let mut chars = lowercase_chars(value.get(..value.len() - common), &has_sigma).rev();
+    let matched = lowercase_chars(suffix.get(..suffix.len() - common), &has_sigma)
+        .rev()
+        .all(|expected| chars.next() == Some(expected));
+    if has_sigma.get() {
+        !outgrows(suffix, value) && value.to_lowercase().ends_with(&suffix.to_lowercase())
     } else {
-        value.to_lowercase().ends_with(&suffix.to_lowercase())
+        matched
+    }
+}
+
+fn common_ascii(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
+    a.zip(b)
+        .take_while(|(a, b)| a.is_ascii() && a.eq_ignore_ascii_case(b))
+        .count()
+}
+
+fn ascii_order(a: Option<&u8>, b: Option<&u8>) -> Option<Ordering> {
+    match (a, b) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => {
+            Some(a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
+        }
+        (Some(_), Some(_)) => None,
+        (a, b) => Some(a.is_some().cmp(&b.is_some())),
+    }
+}
+
+fn lowercase_chars<'a>(
+    text: Option<&'a str>,
+    has_sigma: &'a Cell<bool>,
+) -> impl DoubleEndedIterator<Item = char> + 'a {
+    text.unwrap_or_default().chars().flat_map(|char| {
+        if char == CAPITAL_SIGMA {
+            has_sigma.set(true);
+        }
+        char.to_lowercase()
+    })
+}
+
+pub(crate) enum Search<T> {
+    Found(T),
+    Missing,
+    Exhausted,
+}
+
+impl<T> Search<T> {
+    pub(crate) fn found(self) -> Option<T> {
+        match self {
+            Search::Found(found) => Some(found),
+            Search::Missing | Search::Exhausted => None,
+        }
+    }
+}
+
+pub(crate) struct CaselessFinder<'n> {
+    needle: &'n [u8],
+    anchor: u8,
+    anchor_at: usize,
+}
+
+impl<'n> CaselessFinder<'n> {
+    pub(crate) fn new(needle: &'n [u8], haystack_len: usize) -> Option<Self> {
+        let num_anchors = if haystack_len < MIN_ANCHORED_LEN || haystack_len < needle.len() {
+            1
+        } else {
+            needle.len()
+        };
+        needle
+            .iter()
+            .enumerate()
+            .take(num_anchors)
+            .min_by_key(|(_, byte)| byte_frequency(**byte))
+            .map(|(anchor_at, anchor)| CaselessFinder {
+                needle,
+                anchor: *anchor,
+                anchor_at,
+            })
+    }
+
+    pub(crate) fn find<T>(
+        &self,
+        haystack: &[u8],
+        rework: &mut usize,
+        limit: usize,
+        match_rest: impl Fn(usize) -> Result<T, usize>,
+    ) -> Search<(usize, T)> {
+        let num_starts = haystack.windows(self.needle.len()).len();
+        let anchors = haystack
+            .get(self.anchor_at..self.anchor_at + num_starts)
+            .unwrap_or_default();
+        for start in memchr::memchr2_iter(
+            self.anchor.to_ascii_lowercase(),
+            self.anchor.to_ascii_uppercase(),
+            anchors,
+        ) {
+            let candidate = haystack.get(start..).unwrap_or_default();
+            let matched = candidate
+                .iter()
+                .zip(self.needle)
+                .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+                .count();
+            let matched = if matched == self.needle.len() {
+                match match_rest(start) {
+                    Ok(rest) => return Search::Found((start, rest)),
+                    Err(matched) => matched,
+                }
+            } else {
+                matched
+            };
+            *rework = rework.saturating_add(matched);
+            if *rework > limit {
+                return Search::Exhausted;
+            }
+        }
+        Search::Missing
+    }
+}
+
+const MIN_ANCHORED_LEN: usize = 256;
+
+const LETTER_FREQUENCY: [u8; 26] = [
+    24, 7, 15, 16, 26, 12, 10, 18, 22, 3, 5, 17, 13, 21, 23, 11, 1, 19, 20, 25, 14, 6, 9, 4, 8, 2,
+];
+const SYMBOL_FREQUENCY: u8 = 14;
+const SPACE_FREQUENCY: u8 = 27;
+
+fn byte_frequency(byte: u8) -> u8 {
+    match byte {
+        b' ' => SPACE_FREQUENCY,
+        b'a'..=b'z' => LETTER_FREQUENCY[usize::from(byte - b'a')],
+        b'A'..=b'Z' => LETTER_FREQUENCY[usize::from(byte - b'A')],
+        _ => SYMBOL_FREQUENCY,
     }
 }
 
@@ -202,6 +372,18 @@ impl Comparable for str {
         self.parse::<f64>()
             .map(Number::Float)
             .unwrap_or(Number::Float(0.0))
+    }
+}
+
+pub(crate) struct ConstantKey<'x>(pub(crate) &'x str);
+
+impl Comparable for ConstantKey<'_> {
+    fn to_str(&'_ self) -> Cow<'_, str> {
+        Cow::Borrowed(self.0)
+    }
+
+    fn to_number(&self) -> Number {
+        Variable::borrowed(self.0).to_number()
     }
 }
 

@@ -10,9 +10,9 @@ use crate::{
         ACCOUNT_IS_EQUIPMENT, ACCOUNT_IS_ROOM, ACCOUNT_IS_USER, ACCOUNT_TYPE_MASK, AccountCache,
         AccountInfo, AccountStorage, ChangedBy, DOMAIN_FLAG_DISABLED, DOMAIN_FLAG_DKIM2_STRICT,
         DOMAIN_FLAG_DNS_MANAGED, DOMAIN_FLAG_RELAY, DOMAIN_FLAG_SUB_ADDRESSING,
-        DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP, DomainCache, EmailAddress, EmailAddressRef,
-        EmailCache, MailingListCache, PermissionsGroup, RECOVERY_ADMIN_ID, RoleCache,
-        permissions::BuildPermissions,
+        DOMAIN_FLAG_SUB_ADDRESSING_LOCAL_LOOKUP, DOMAIN_FLAG_WEB_KEY_DIRECTORY, DomainCache,
+        EmailAddress, EmailAddressRef, EmailCache, MailingListCache, PermissionsGroup,
+        RECOVERY_ADMIN_ID, RoleCache, permissions::BuildPermissions,
     },
     config::smtp::auth::DkimSigners,
     expr::{
@@ -165,6 +165,9 @@ impl Server {
                 }
                 if matches!(domain.dns_management, DnsManagement::Automatic(_)) {
                     flags |= DOMAIN_FLAG_DNS_MANAGED;
+                }
+                if domain.web_key_directory {
+                    flags |= DOMAIN_FLAG_WEB_KEY_DIRECTORY;
                 }
 
                 // SPDX-SnippetBegin
@@ -393,6 +396,28 @@ impl Server {
                 .ctx(trc::Key::AccountId, account_id)
                 .caused_by(trc::location!()))
         }
+    }
+
+    pub async fn charged_to(
+        &self,
+        changed_by: ChangedBy,
+        account_id: u32,
+    ) -> trc::Result<ChangedBy> {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if changed_by.account_id != account_id {
+            return self
+                .account(account_id)
+                .await
+                .caused_by(trc::location!())
+                .map(|account| changed_by.charged_to(&account));
+        }
+        // SPDX-SnippetEnd
+        #[cfg(not(feature = "enterprise"))]
+        let _ = account_id;
+        Ok(changed_by)
     }
 
     pub async fn try_account(&self, account_id: u32) -> trc::Result<Option<Arc<AccountCache>>> {
@@ -925,6 +950,14 @@ impl AccountInfo {
     #[inline(always)]
     pub fn account(&self) -> &AccountCache {
         &self.account
+    }
+}
+
+impl ChangedBy {
+    pub fn charged_to(self, account: &AccountCache) -> ChangedBy {
+        let mut changed_by = account.changed_by();
+        changed_by.account_id = self.account_id;
+        changed_by
     }
 }
 

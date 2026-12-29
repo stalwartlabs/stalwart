@@ -29,6 +29,17 @@ impl Server {
             Ok(assigned_ids) => assigned_ids,
             Err(err) => {
                 if let Some(changes) = builder.changes() {
+                    if err.is_partial_write() {
+                        for (account_id, changed) in &changes {
+                            for collection in changed
+                                .changed_containers
+                                .into_iter()
+                                .chain(changed.changed_items)
+                            {
+                                self.inner.mark_cache_stale(*account_id, collection);
+                            }
+                        }
+                    }
                     self.invalidate_share_grantees(&changes).await;
                 }
                 return Err(err);
@@ -233,10 +244,5 @@ impl Server {
             .caused_by(trc::location!())?;
 
         Ok(Some(first_change_id))
-    }
-
-    #[inline(always)]
-    pub fn generate_snowflake_id(&self) -> u64 {
-        self.inner.data.jmap_id_gen.generate()
     }
 }

@@ -23,7 +23,6 @@ use crate::{
 };
 use ahash::AHashMap;
 use common::{Server, cache::email::MessageRef};
-use email::cache::MessageCacheFetch;
 use exchange_proto::ews::{
     MessageResult, Operation, Status,
     envelope::MessagesWriter,
@@ -61,8 +60,7 @@ pub(crate) async fn get_conversation_items(
     request: &GetConversationItems<'_>,
 ) -> trc::Result<HttpResponse> {
     let account_id = ctx.account.account_id;
-    let ids = EmailIds::load(server, ctx).await?;
-    let cache = server.get_cached_messages(account_id).await?;
+    let (ids, cache) = EmailIds::load_with_messages(server, ctx).await?;
     let ignored = ignored_mailboxes(server, ctx, request).await?;
     let mut shape = MailShape::new(&request.shape, ShapeUse::Get);
     shape.load_receiver(server, account_id).await?;
@@ -256,7 +254,7 @@ async fn ignored_mailboxes(
     server: &Server,
     ctx: &EwsContext,
     request: &GetConversationItems<'_>,
-) -> trc::Result<Result<SmallVec<[u32; 4]>, Status<'static>>> {
+) -> trc::Result<Result<SmallVec<u32, 4>, Status<'static>>> {
     let mut ignored = SmallVec::new();
     let Some(folders) = &request.folders_to_ignore else {
         return Ok(Ok(ignored));
@@ -351,7 +349,7 @@ fn node_order(nodes: &[Node<'_>], order: ConversationNodeSortOrder) -> Vec<usize
 }
 
 fn tree_order(nodes: &[Node<'_>], by_date: &[usize]) -> Vec<usize> {
-    let mut children = vec![SmallVec::<[usize; 2]>::new(); nodes.len()];
+    let mut children = vec![SmallVec::<usize, 2>::new(); nodes.len()];
     let mut roots = Vec::new();
     for index in by_date {
         match nodes

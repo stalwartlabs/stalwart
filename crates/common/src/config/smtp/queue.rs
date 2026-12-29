@@ -722,10 +722,13 @@ impl TlsStrategy {
     }
 
     #[inline(always)]
-    pub fn is_tls_required(&self) -> bool {
+    pub fn is_start_tls_required(&self) -> bool {
         matches!(self.tls, RequireOptional::Require)
-            || self.is_dane_required()
-            || self.is_mta_sts_required()
+    }
+
+    #[inline(always)]
+    pub fn is_tls_required(&self) -> bool {
+        self.is_start_tls_required() || self.is_dane_required() || self.is_mta_sts_required()
     }
 }
 

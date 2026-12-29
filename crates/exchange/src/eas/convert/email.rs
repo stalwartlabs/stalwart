@@ -388,7 +388,7 @@ pub(crate) fn conversation_thread_id(id: &[u8]) -> Option<u32> {
 pub(crate) fn listed_attachments<'a>(
     root: MessageView<'a>,
 ) -> impl Iterator<Item = PartView<'a>> + use<'a> {
-    let mut listed: SmallVec<[(u32, BodyList); 8]> = root
+    let mut listed: SmallVec<(u32, BodyList), 8> = root
         .attachments()
         .map(|part| (part.id(), BodyList::Attachments))
         .chain(root.html_body().map(|part| (part.id(), BodyList::Html)))

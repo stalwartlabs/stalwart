@@ -6,7 +6,10 @@
 
 use crate::{
     index_queue::reindex::reindex_account,
-    task_manager::{outcome::Outcome, tasks::rebuild_shares::RebuildSharesTask},
+    task_manager::{
+        outcome::Outcome,
+        tasks::{imap_uids::recalculate_imap_uids, rebuild_shares::RebuildSharesTask},
+    },
 };
 // SPDX-SnippetBegin
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
@@ -21,14 +24,9 @@ use common::{
     KV_OAUTH_CIMD, KV_QUOTA_BLOB, KV_RATE_LIMIT_AUTH, KV_RATE_LIMIT_CIMD, KV_RATE_LIMIT_CONTACT,
     KV_RATE_LIMIT_HTTP_ANONYMOUS, KV_RATE_LIMIT_HTTP_AUTHENTICATED, KV_RATE_LIMIT_IMAP,
     KV_RATE_LIMIT_LOITER, KV_RATE_LIMIT_RCPT, KV_RATE_LIMIT_SCAN, KV_RATE_LIMIT_SMTP, Server,
-    storage::index::ObjectIndexBuilder,
 };
 use email::{
-    cache::MessageCacheFetch,
-    message::{
-        delete::EmailDeletion,
-        messagedata::{EmailMessageData, MessageData, PendingMessageData},
-    },
+    message::{delete::EmailDeletion, messagedata::EmailMessageData},
     sieve::SieveScript,
 };
 #[cfg(feature = "exchange")]
@@ -57,21 +55,16 @@ use std::time::Instant;
 use store::{
     ValueKey,
     backup::BackupParams,
-    rand::{self},
     registry::{RegistryFilter, RegistryQuery},
     roaring::RoaringBitmap,
     write::{
-        Archive, ArchiveBytes, BatchBuilder, RegistryClass, ValueClass,
+        BatchBuilder, RegistryClass, ValueClass,
         blob_codec::{BlobEncryption, BlobOpts},
         now,
     },
 };
 use trc::{AddContext, StoreEvent};
-use types::{
-    collection::Collection,
-    field::{EmailField, Field, MailboxField},
-    id::Id,
-};
+use types::{collection::Collection, field::Field, id::Id};
 
 pub(crate) trait MaintenanceTask: Sync + Send {
     fn store_maintenance(
@@ -155,8 +148,9 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
                 let status = TaskStatus::at(now);
 
                 #[cfg(not(stalwart_tests))]
-                let status =
-                    TaskStatus::at(now + rand::RngExt::random_range(&mut rand::rng(), 0..=300));
+                let status = TaskStatus::at(
+                    now + store::rand::RngExt::random_range(&mut store::rand::rng(), 0..=300),
+                );
 
                 batch.schedule_task(Task::TenantMaintenance(TaskTenantMaintenance {
                     tenant_id: tenant_id.into(),
@@ -197,8 +191,9 @@ async fn store_maintenance(server: &Server, task: &TaskStoreMaintenance) -> trc:
                 let status = TaskStatus::at(now);
 
                 #[cfg(not(stalwart_tests))]
-                let status =
-                    TaskStatus::at(now + rand::RngExt::random_range(&mut rand::rng(), 0..=300));
+                let status = TaskStatus::at(
+                    now + store::rand::RngExt::random_range(&mut store::rand::rng(), 0..=300),
+                );
 
                 batch.schedule_task(Task::AccountMaintenance(TaskAccountMaintenance {
                     account_id: account_id.into(),
@@ -487,6 +482,8 @@ async fn account_maintenance(
     match task.maintenance_type {
         TaskAccountMaintenanceType::Purge => {
             server.purge_account(task.account_id.document_id()).await?;
+            scheduling::publish::purge_orphaned_links(server, task.account_id.document_id())
+                .await?;
             #[cfg(feature = "exchange")]
             if server.core.exchange.enabled {
                 server
@@ -498,7 +495,7 @@ async fn account_maintenance(
             reindex_account(server, task.account_id.document_id()).await?;
         }
         TaskAccountMaintenanceType::RecalculateImapUid => {
-            reset_imap_uids(server, task.account_id.document_id()).await?;
+            recalculate_imap_uids(server, task.account_id.document_id()).await?;
         }
         TaskAccountMaintenanceType::RecalculateQuota => {
             recalculate_quota(server, task.account_id.document_id()).await?;
@@ -649,93 +646,3 @@ async fn recalculate_tenant_quota(server: &Server, tenant_id: u32) -> trc::Resul
         .map(|_| ())
 }
 // SPDX-SnippetEnd
-
-async fn reset_imap_uids(server: &Server, account_id: u32) -> trc::Result<(u32, u32)> {
-    let mut mailbox_count = 0;
-    let mut email_count = 0;
-
-    let cache = server
-        .get_cached_messages(account_id)
-        .await
-        .caused_by(trc::location!())?;
-
-    for &mailbox_id in cache.mailboxes.index.keys() {
-        let mailbox = server
-            .store()
-            .get_value::<Archive<ArchiveBytes>>(ValueKey::archive(
-                account_id,
-                Collection::Mailbox,
-                mailbox_id,
-            ))
-            .await
-            .caused_by(trc::location!())?
-            .ok_or_else(|| trc::ImapEvent::Error.into_err().caused_by(trc::location!()))?
-            .into_deserialized::<email::mailbox::Mailbox>()
-            .caused_by(trc::location!())?;
-        let mut new_mailbox = mailbox.inner.clone();
-        new_mailbox.uid_validity = rand::random::<u32>();
-        let mut batch = BatchBuilder::new();
-        batch
-            .with_account_id(account_id)
-            .with_collection(Collection::Mailbox)
-            .with_document(mailbox_id)
-            .custom(
-                ObjectIndexBuilder::new()
-                    .with_current(mailbox)
-                    .with_changes(new_mailbox),
-            )
-            .caused_by(trc::location!())?
-            .clear(MailboxField::UidCounter);
-        server
-            .commit_batch(batch)
-            .await
-            .caused_by(trc::location!())?;
-        mailbox_count += 1;
-    }
-
-    // Reset all UIDs
-    for message_id in cache.emails.iter().map(|i| i.document_id()) {
-        let Some(data) = server
-            .store()
-            .get_value::<MessageData>(ValueKey::archive(account_id, Collection::Email, message_id))
-            .await
-            .caused_by(trc::location!())?
-        else {
-            continue;
-        };
-        let mut new_data = data.clone();
-        for uid_mailbox in new_data.mailboxes.iter_mut() {
-            uid_mailbox.uid = 0;
-        }
-
-        // Prepare write batch
-        let mut batch = BatchBuilder::new();
-        let uid_slots =
-            batch.reserve_uids(account_id, new_data.mailboxes.iter().map(|m| m.mailbox_id));
-        batch
-            .with_account_id(account_id)
-            .with_collection(Collection::Email)
-            .with_document(message_id)
-            .assert_value(
-                ValueClass::Property(EmailField::Archive.into()),
-                data.change_id,
-            )
-            .set(
-                EmailField::Archive,
-                PendingMessageData {
-                    data: new_data,
-                    uid_slots,
-                    thread_slot: None,
-                    change_id: Some(data.change_id),
-                },
-            );
-        server
-            .store()
-            .write_batch(&mut batch)
-            .await
-            .caused_by(trc::location!())?;
-        email_count += 1;
-    }
-
-    Ok((mailbox_count, email_count))
-}

@@ -4,30 +4,37 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::api::{acl::JmapRights, parent_ref::ParentRef};
-use common::storage::dav::{
-    FILE_KIND_DIRECTORY, FILE_KIND_FILE, FILE_KIND_SYMLINK, FORBIDDEN_FILE_NAME_CHARS,
-    MAX_DAV_FILE_NAME_LEN,
+use super::get::my_rights;
+use crate::api::acl::JmapRights;
+use common::storage::{
+    dav::{FILE_KIND_DIRECTORY, FILE_KIND_FILE, FILE_KIND_SYMLINK},
+    parent_ref::ParentRef,
 };
 use groupware::file::{
     FileNode, FileNodeContent, FileNodeRole, FileProperties,
     symlink::{SymlinkTargetBuilder, symlink_target_elements},
+    write::FileName,
 };
 use jmap_proto::{
     error::set::SetError,
     object::{
-        AnyId,
+        IdValue,
         file_node::{self, FileNodeNodeType, FileNodeProperty, FileNodeValue},
     },
     references::resolve::ResolveCreatedReference,
+    request::MaybeInvalid,
 };
 use jmap_tools::{JsonPointerItem, Key, Value};
 use std::borrow::Cow;
 use store::write::now;
-use types::{acl::AclGrant, blob::BlobId, blob_hash::BlobHash, id::Id, media_type};
-
-pub(crate) const MAX_NAME_LEN: usize = MAX_DAV_FILE_NAME_LEN;
-const MEDIA_TYPE_OCTET_STREAM: &str = "application/octet-stream";
+use types::{
+    acl::{Acl, AclGrant},
+    blob::BlobId,
+    blob_hash::BlobHash,
+    id::Id,
+    media_type,
+};
+use utils::map::bitmap::Bitmap;
 
 #[derive(Debug, Default)]
 pub(super) struct NodePatch {
@@ -51,6 +58,8 @@ pub(super) struct NodePatch {
     pub server_accessed: bool,
 }
 
+const BLOB_NOT_DEFINED: &str = "blobId is only defined for File nodes.";
+
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct PatchEffects {
     pub renamed: bool,
@@ -62,6 +71,10 @@ pub(super) struct PatchEffects {
 }
 
 impl PatchEffects {
+    pub fn changes_paths_or_rights(&self) -> bool {
+        self.renamed || self.moved || self.acls
+    }
+
     pub fn changes_node(&self) -> bool {
         self.renamed || self.moved || self.content || self.acls || self.role
     }
@@ -81,6 +94,7 @@ impl NodePatch {
         resolver: &R,
     ) -> Result<Self, SetError<FileNodeProperty>> {
         let mut patch = NodePatch::default();
+        let mut invalid_blob = None;
 
         for (property, mut value) in updates.into_expanded_object() {
             let Key::Property(property) = property else {
@@ -93,7 +107,17 @@ impl NodePatch {
 
             match (property, value) {
                 (FileNodeProperty::Name, Value::Str(value)) => {
-                    validate_name(&value)?;
+                    if is_create || value != node.name {
+                        let name = FileName::new(&value);
+                        name.validate()
+                            .map_err(|err| invalid(FileNodeProperty::Name, err.description()))?;
+                        if !name.is_normalized() {
+                            return Err(invalid(
+                                FileNodeProperty::Name,
+                                "Name is not in Unicode Normalization Form C.",
+                            ));
+                        }
+                    }
                     patch.name = Some(value.into_owned());
                 }
                 (FileNodeProperty::ParentId, Value::Element(FileNodeValue::Id(value))) => {
@@ -104,7 +128,7 @@ impl NodePatch {
                 }
                 (FileNodeProperty::Type, Value::Str(value)) => {
                     let kind = FileNodeNodeType::parse(&value)
-                        .map(node_type_id)
+                        .map(NodeKind::kind_id)
                         .ok_or_else(|| invalid(FileNodeProperty::Type, "Unsupported @type."))?;
                     if !is_create && kind != node.kind_id() {
                         return Err(invalid(
@@ -115,7 +139,10 @@ impl NodePatch {
                     patch.kind = Some(kind);
                 }
                 (FileNodeProperty::BlobId, Value::Element(FileNodeValue::BlobId(value))) => {
-                    patch.blob_id = Some(Some(value));
+                    patch.blob_id = Some(Some(*value));
+                }
+                (FileNodeProperty::BlobId, Value::Str(value)) => {
+                    invalid_blob = Some(value.into_owned());
                 }
                 (FileNodeProperty::BlobId, Value::Null) => {
                     patch.blob_id = Some(None);
@@ -231,7 +258,7 @@ impl NodePatch {
                     )?));
                 }
                 (FileNodeProperty::Id, value) => {
-                    if !expected_id.is_some_and(|expected| crate::matches_id(&value, expected)) {
+                    if !expected_id.is_some_and(|expected| value.is_id(expected)) {
                         return Err(invalid(
                             FileNodeProperty::Id,
                             "The id property is immutable.",
@@ -258,7 +285,25 @@ impl NodePatch {
             }
         }
 
-        Ok(patch)
+        match invalid_blob {
+            None => Ok(patch),
+            Some(blob_id) if patch.kind.unwrap_or_else(|| node.kind_id()) == FILE_KIND_FILE => {
+                Err(SetError::missing_blob(MaybeInvalid::Invalid(blob_id)))
+            }
+            Some(_) => Err(invalid(FileNodeProperty::BlobId, BLOB_NOT_DEFINED)),
+        }
+    }
+
+    pub fn repeats_rights(&self, rights: impl FnOnce() -> Option<Bitmap<Acl>>) -> bool {
+        let Some(Value::Object(requested)) = &self.my_rights else {
+            return true;
+        };
+        my_rights(rights()).as_object().is_some_and(|current| {
+            current.len() == requested.len()
+                && requested
+                    .iter()
+                    .all(|(key, value)| current.get(key) == Some(value))
+        })
     }
 
     pub fn echoes_type(&self) -> bool {
@@ -294,10 +339,7 @@ impl NodePatch {
 
         if kind != FILE_KIND_FILE {
             if matches!(self.blob_id, Some(Some(_))) {
-                return Err(invalid(
-                    FileNodeProperty::BlobId,
-                    "blobId is only defined for File nodes.",
-                ));
+                return Err(invalid(FileNodeProperty::BlobId, BLOB_NOT_DEFINED));
             } else if self.size.is_some() {
                 return Err(invalid(
                     FileNodeProperty::Size,
@@ -467,80 +509,48 @@ impl NodePatch {
     }
 }
 
-pub(crate) fn validate_name(name: &str) -> Result<(), SetError<FileNodeProperty>> {
-    if !(1..=MAX_NAME_LEN).contains(&name.len()) {
-        Err(invalid(
-            FileNodeProperty::Name,
-            "Name must be between 1 and 255 octets.",
-        ))
-    } else if name.contains(|c: char| FORBIDDEN_FILE_NAME_CHARS.contains(c) || c.is_control()) {
-        Err(invalid(
-            FileNodeProperty::Name,
-            "Name contains a forbidden character.",
-        ))
-    } else if is_reserved_name(name) {
-        Err(invalid(
-            FileNodeProperty::Name,
-            "Name is reserved and cannot be used.",
-        ))
-    } else {
-        Ok(())
+pub(super) trait NodePlacement {
+    fn target_parent(&self) -> Option<Option<ParentRef>>;
+
+    fn target_folder(&self) -> Option<u32> {
+        self.target_parent().flatten()?.document_id()
     }
 }
 
-fn is_reserved_name(name: &str) -> bool {
-    let stem = match name.split_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem,
-        _ => name,
-    };
-    is_reserved_stem(name) || is_reserved_stem(stem)
-}
-
-fn is_reserved_stem(name: &str) -> bool {
-    hashify::set_ignore_case!(
-        name.as_bytes(),
-        ".",
-        "..",
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        "COM0",
-        "COM1",
-        "COM2",
-        "COM3",
-        "COM4",
-        "COM5",
-        "COM6",
-        "COM7",
-        "COM8",
-        "COM9",
-        "LPT0",
-        "LPT1",
-        "LPT2",
-        "LPT3",
-        "LPT4",
-        "LPT5",
-        "LPT6",
-        "LPT7",
-        "LPT8",
-        "LPT9",
-    )
-}
-
-pub(super) fn node_type_id(node_type: FileNodeNodeType) -> u8 {
-    match node_type {
-        FileNodeNodeType::File => FILE_KIND_FILE,
-        FileNodeNodeType::Directory => FILE_KIND_DIRECTORY,
-        FileNodeNodeType::SymLink => FILE_KIND_SYMLINK,
+impl NodePlacement for Value<'_, FileNodeProperty, FileNodeValue> {
+    fn target_parent(&self) -> Option<Option<ParentRef>> {
+        self.as_object()?
+            .get(&Key::Property(FileNodeProperty::ParentId))
+            .map(|parent| match parent {
+                Value::Null => Some(ParentRef::Root),
+                Value::Element(FileNodeValue::Id(parent_id)) => {
+                    Some(ParentRef::from_id(*parent_id))
+                }
+                _ => None,
+            })
     }
 }
 
-pub(super) fn node_type_from_id(kind: u8) -> FileNodeNodeType {
-    match kind {
-        FILE_KIND_FILE => FileNodeNodeType::File,
-        FILE_KIND_SYMLINK => FileNodeNodeType::SymLink,
-        _ => FileNodeNodeType::Directory,
+pub(super) trait NodeKind {
+    fn kind_id(self) -> u8;
+    fn from_kind_id(kind: u8) -> Self;
+}
+
+impl NodeKind for FileNodeNodeType {
+    fn kind_id(self) -> u8 {
+        match self {
+            FileNodeNodeType::File => FILE_KIND_FILE,
+            FileNodeNodeType::Directory => FILE_KIND_DIRECTORY,
+            FileNodeNodeType::SymLink => FILE_KIND_SYMLINK,
+        }
+    }
+
+    fn from_kind_id(kind: u8) -> Self {
+        match kind {
+            FILE_KIND_FILE => FileNodeNodeType::File,
+            FILE_KIND_SYMLINK => FileNodeNodeType::SymLink,
+            _ => FileNodeNodeType::Directory,
+        }
     }
 }
 
@@ -552,10 +562,6 @@ pub(super) fn target_value(target: &str) -> Value<'static, FileNodeProperty, Fil
     )
 }
 
-pub(super) fn default_media_type() -> &'static str {
-    MEDIA_TYPE_OCTET_STREAM
-}
-
 pub(super) fn invalid(
     property: FileNodeProperty,
     description: &'static str,
@@ -563,14 +569,6 @@ pub(super) fn invalid(
     SetError::invalid_properties()
         .with_property(property)
         .with_description(description)
-}
-
-pub(super) struct NoResolver;
-
-impl ResolveCreatedReference<FileNodeProperty, FileNodeValue> for NoResolver {
-    fn get_created_id(&self, _: &str) -> Option<AnyId> {
-        None
-    }
 }
 
 #[cfg(all(test, stalwart_tests))]

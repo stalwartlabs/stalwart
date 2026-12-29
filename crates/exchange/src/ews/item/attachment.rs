@@ -25,7 +25,7 @@ use crate::ews::{
 use bytes::Bytes;
 use common::{MessageStoreCache, Server};
 use email::{
-    cache::{MessageCacheFetch, email::MessageCacheAccess},
+    cache::email::MessageCacheAccess,
     message::metadata::{
         AddressHeader, ArchivedMessageMetadata, HeaderId, MAX_PROTECTED_VALUE_LEN, MessageView,
         Occurrence, PartKind, PartView, RawMessage,
@@ -269,10 +269,7 @@ pub(crate) async fn get_attachment(
         None
     };
     let mail = if groupware.iter().any(Option::is_none) {
-        Some((
-            EmailIds::load(server, ctx).await?,
-            server.get_cached_messages(account_id).await?,
-        ))
+        Some(EmailIds::load_with_messages(server, ctx).await?)
     } else {
         None
     };

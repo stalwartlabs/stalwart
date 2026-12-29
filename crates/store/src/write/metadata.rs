@@ -259,6 +259,22 @@ impl MetadataBuf {
         }
     }
 
+    pub fn without_jmap(&self) -> trc::Result<Option<Self>> {
+        if !self.kinds().intersects(MetadataKinds::JMAP) {
+            return Ok(Some(self.clone()));
+        }
+        let Some(encoded) = EncodedMetadata::from_view_without_jmap(&self.view()) else {
+            return Ok(None);
+        };
+        let bytes = encoded.as_bytes().into();
+        let stored = StoredMetadata::new(encoded)?;
+        Ok(Some(MetadataBuf {
+            bytes,
+            stored_len: u32::try_from(stored.len()).unwrap_or(u32::MAX),
+            hash: StoredMetadata::trailer_hash(stored.as_bytes())?,
+        }))
+    }
+
     pub fn view(&self) -> MetadataView<'_> {
         unsafe { MetadataView::from_trusted(&self.bytes) }.unwrap_or_else(MetadataView::empty)
     }

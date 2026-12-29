@@ -4,66 +4,69 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ObjectResponse, ValidationResult};
-use common::{
-    Server,
-    auth::{AccessToken, oauth::registration::validate_oauth_client},
+use crate::registry::{
+    mapping::ObjectResponse,
+    prepare::{PrepareContext, PrepareObject, PrepareResult},
 };
+use common::auth::{AccessToken, oauth::registration::validate_oauth_client};
 use directory::core::secret::{hash_secret, is_password_hash};
 use jmap_proto::error::set::SetError;
 use registry::schema::{enums::Permission, prelude::Property, structs::OAuthClient};
+use std::mem;
 use trc::AddContext;
 
-pub fn is_superuser(access_token: &AccessToken) -> bool {
-    // SPDX-SnippetBegin
-    // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
-    // SPDX-License-Identifier: LicenseRef-SEL
-    #[cfg(feature = "enterprise")]
-    let is_tenant_member = access_token.tenant_id().is_some();
-    // SPDX-SnippetEnd
-    #[cfg(not(feature = "enterprise"))]
-    let is_tenant_member = false;
-    !is_tenant_member && access_token.has_permission(Permission::Impersonate)
+pub trait SuperuserAccess {
+    fn is_superuser(&self) -> bool;
 }
 
-#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
-pub async fn validate_oauth_client_object(
-    server: &Server,
-    access_token: &AccessToken,
-    client: &mut OAuthClient,
-) -> ValidationResult {
-    let is_superuser = is_superuser(access_token);
-    if let Err((property, err)) = validate_oauth_client(client, is_superuser) {
-        return Ok(Err(SetError::invalid_properties()
-            .with_property(property)
-            .with_description(err.error_description.unwrap_or(err.error))));
+impl SuperuserAccess for AccessToken {
+    fn is_superuser(&self) -> bool {
+        // SPDX-SnippetBegin
+        // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
+        // SPDX-License-Identifier: LicenseRef-SEL
+        #[cfg(feature = "enterprise")]
+        if self.tenant_id().is_some() {
+            return false;
+        }
+        // SPDX-SnippetEnd
+        self.has_permission(Permission::Impersonate)
     }
-    if !is_superuser
-        && server
-            .inner
-            .data
-            .applications
-            .is_application_client_id(&client.client_id)
-    {
-        return Ok(Err(SetError::invalid_properties()
-            .with_property(Property::ClientId)
-            .with_description(
+}
+
+impl PrepareObject for OAuthClient {
+    async fn prepare(&mut self, _old: Option<&Self>, cx: &mut PrepareContext<'_>) -> PrepareResult {
+        let is_superuser = cx.access_token.is_superuser();
+        validate_oauth_client(self, is_superuser).map_err(|(property, err)| {
+            SetError::invalid_property(property, err.error_description.unwrap_or(err.error))
+        })?;
+        let server = cx.server;
+        if !is_superuser
+            && server
+                .inner
+                .data
+                .applications
+                .is_application_client_id(&self.client_id)
+        {
+            return Err(SetError::invalid_property(
+                Property::ClientId,
                 "Only a superuser can register the client id of a web application.",
-            )));
-    }
+            )
+            .into());
+        }
 
-    if let Some(secret) = client.secret.as_mut()
-        && !secret.is_empty()
-        && !(matches!(secret.as_bytes().first(), Some(&b'$' | &b'{')) && is_password_hash(secret))
-    {
-        *secret = hash_secret(
-            &server.inner.data.password_verifier,
-            server.core.network.security.password_hash_algorithm,
-            std::mem::take(secret).into_bytes(),
-        )
-        .await
-        .caused_by(trc::location!())?;
+        if let Some(secret) = self.secret.as_mut()
+            && !secret.is_empty()
+            && !(matches!(secret.as_bytes().first(), Some(&b'$' | &b'{'))
+                && is_password_hash(secret))
+        {
+            *secret = hash_secret(
+                &server.inner.data.password_verifier,
+                server.core.network.security.password_hash_algorithm,
+                mem::take(secret).into_bytes(),
+            )
+            .await
+            .caused_by(trc::location!())?;
+        }
+        Ok(ObjectResponse::default())
     }
-
-    Ok(Ok(ObjectResponse::default()))
 }

@@ -18,16 +18,31 @@ pub struct StemmedToken<'x> {
     pub to: usize,   // Word length
 }
 
+pub struct WordStemmer(Option<rust_stemmers::Stemmer>);
+
 pub struct Stemmer<'x> {
-    stemmer: Option<rust_stemmers::Stemmer>,
+    stemmer: WordStemmer,
     tokenizer: LanguageTokenizer<'x>,
+}
+
+impl WordStemmer {
+    pub fn new(language: Language) -> Self {
+        WordStemmer(STEMMER_MAP[language as usize].map(rust_stemmers::Stemmer::create))
+    }
+
+    pub fn stem(&self, word: &str) -> Option<String> {
+        match self.0.as_ref()?.stem(word) {
+            Cow::Owned(stem) if stem != word => Some(stem),
+            _ => None,
+        }
+    }
 }
 
 impl<'x> Stemmer<'x> {
     pub fn new(text: &'x str, language: Language, max_token_length: usize) -> Stemmer<'x> {
         Stemmer {
             tokenizer: language.tokenize_text(text, max_token_length),
-            stemmer: STEMMER_MAP[language as usize].map(rust_stemmers::Stemmer::create),
+            stemmer: WordStemmer::new(language),
         }
     }
 }
@@ -38,14 +53,7 @@ impl<'x> Iterator for Stemmer<'x> {
     fn next(&mut self) -> Option<Self::Item> {
         let token = self.tokenizer.next()?;
         Some(StemmedToken {
-            stemmed_word: self.stemmer.as_ref().and_then(|stemmer| {
-                match stemmer.stem(&token.word) {
-                    Cow::Owned(text) if text.len() != token.word.len() || text != token.word => {
-                        Some(text.into())
-                    }
-                    _ => None,
-                }
-            }),
+            stemmed_word: self.stemmer.stem(&token.word).map(Cow::Owned),
             word: token.word,
             from: token.from,
             to: token.to,

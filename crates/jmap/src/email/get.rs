@@ -7,13 +7,14 @@
 use crate::{
     api::{
         budget::GetBudget,
-        metadata::{MetadataDocuments, MetadataType, ObjectMetadata, select_properties},
+        metadata::{MetadataDocuments, MetadataType, ObjectMetadata},
     },
     changes::state::{JmapCacheState, MetadataStateManager},
 };
 use common::{
-    Server,
+    MessageStoreCache, Server,
     auth::AccessToken,
+    cache::email::MessageRef,
     network::memory::MemoryReservation,
     storage::batch::{DocumentBatch, Lookup, MAX_BATCH_BYTES, MAX_BATCH_DOCUMENTS},
 };
@@ -59,6 +60,14 @@ pub trait EmailGet: Sync + Send {
     ) -> impl Future<Output = trc::Result<GetResponse<Email>>> + Send;
 }
 
+struct EmailRow<'x, 'p> {
+    id: Id,
+    message: MessageRef<'x>,
+    cache: &'x MessageStoreCache,
+    access: &'x MessageAccess,
+    render: Option<&'x EmailRender<'x, 'p>>,
+}
+
 impl EmailGet for Server {
     async fn email_get(
         &self,
@@ -69,8 +78,7 @@ impl EmailGet for Server {
     ) -> trc::Result<GetResponse<Email>> {
         let (ids, not_found_ids) = request.unwrap_ids(self.core.jmap.get_max_objects)?;
         let is_default = request.properties.is_none();
-        let (properties, selection) = select_properties(
-            &mut request,
+        let (properties, selection) = request.select_properties(
             &[
                 EmailProperty::Id,
                 EmailProperty::BlobId,
@@ -328,64 +336,16 @@ impl EmailGet for Server {
                     // Prepare response
                     let mut email: Map<'_, EmailProperty, EmailValue> =
                         Map::with_capacity(properties.len() + metadata_slots);
+                    let row = EmailRow {
+                        id,
+                        message: data,
+                        cache: &cache,
+                        access: &access,
+                        render: render.as_ref(),
+                    };
                     for property in &properties {
-                        match property {
-                            EmailProperty::Id => {
-                                email.insert_unchecked(EmailProperty::Id, Id::from(*id));
-                            }
-                            EmailProperty::ThreadId => {
-                                email.insert_unchecked(
-                                    EmailProperty::ThreadId,
-                                    Id::from(id.prefix_id()),
-                                );
-                            }
-                            EmailProperty::MailboxIds => {
-                                let mut obj = Map::with_capacity(data.mailboxes().len());
-                                for id in data
-                                    .mailboxes()
-                                    .iter()
-                                    .filter(|id| access.allows_mailbox(id.mailbox_id))
-                                {
-                                    debug_assert!(id.uid != 0);
-                                    obj.insert_unchecked(
-                                        EmailProperty::IdValue(Id::from(id.mailbox_id)),
-                                        true,
-                                    );
-                                }
-
-                                email.insert_unchecked(property.clone(), Value::Object(obj));
-                            }
-                            EmailProperty::Keywords => {
-                                let mut obj = Map::with_capacity(2);
-                                for keyword in cache.expand_keywords(data) {
-                                    obj.insert_unchecked(EmailProperty::Keyword(keyword), true);
-                                }
-                                email.insert_unchecked(property.clone(), Value::Object(obj));
-                            }
-                            EmailProperty::Size => {
-                                email.insert_unchecked(EmailProperty::Size, data.size());
-                            }
-                            EmailProperty::ReceivedAt => {
-                                email.insert_unchecked(
-                                    EmailProperty::ReceivedAt,
-                                    EmailValue::Date(UTCDate::from_timestamp(
-                                        data.received_at() as i64
-                                    )),
-                                );
-                            }
-                            EmailProperty::HasAttachment => {
-                                email.insert_unchecked(
-                                    EmailProperty::HasAttachment,
-                                    (data.keywords() & 1 << HASATTACHMENT) != 0,
-                                );
-                            }
-                            _ => {
-                                if let Some(value) =
-                                    render.as_ref().and_then(|render| render.value(property))
-                                {
-                                    email.insert_unchecked(property.clone(), value);
-                                }
-                            }
+                        if let Some(value) = row.value(property) {
+                            email.insert_unchecked(property.clone(), value);
                         }
                     }
                     if let Some(metadata_values) = &mut metadata_values {
@@ -403,5 +363,46 @@ impl EmailGet for Server {
 
         budget.commit();
         Ok(response)
+    }
+}
+
+impl<'x> EmailRow<'x, '_> {
+    fn value(&self, property: &EmailProperty) -> Option<Value<'x, EmailProperty, EmailValue>> {
+        Some(match property {
+            EmailProperty::Id => self.id.into(),
+            EmailProperty::ThreadId => Id::from(self.id.prefix_id()).into(),
+            EmailProperty::MailboxIds => Value::Object(self.mailbox_ids()),
+            EmailProperty::Keywords => Value::Object(self.keywords()),
+            EmailProperty::Size => self.message.size().into(),
+            EmailProperty::ReceivedAt => Value::Element(EmailValue::Date(UTCDate::from_timestamp(
+                self.message.received_at() as i64,
+            ))),
+            EmailProperty::HasAttachment => {
+                Value::Bool(self.message.keywords() & 1 << HASATTACHMENT != 0)
+            }
+            _ => return self.render?.value(property),
+        })
+    }
+
+    fn mailbox_ids(&self) -> Map<'x, EmailProperty, EmailValue> {
+        let mailboxes = self.message.mailboxes();
+        let mut mailbox_ids = Map::with_capacity(mailboxes.len());
+        for mailbox in mailboxes
+            .iter()
+            .filter(|mailbox| self.access.allows_mailbox(mailbox.mailbox_id))
+        {
+            debug_assert!(mailbox.uid != 0);
+            mailbox_ids
+                .insert_unchecked(EmailProperty::IdValue(Id::from(mailbox.mailbox_id)), true);
+        }
+        mailbox_ids
+    }
+
+    fn keywords(&self) -> Map<'x, EmailProperty, EmailValue> {
+        let mut keywords = Map::with_capacity(2);
+        for keyword in self.cache.expand_keywords(self.message) {
+            keywords.insert_unchecked(EmailProperty::Keyword(keyword), true);
+        }
+        keywords
     }
 }

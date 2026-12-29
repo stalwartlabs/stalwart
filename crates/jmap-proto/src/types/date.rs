@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+use mail_parser::DateTime;
 use std::{
-    fmt::Display,
+    fmt::{self, Display},
     str::{FromStr, from_utf8},
 };
+use utils::text::CowStr;
 
 #[derive(
     rkyv::Archive,
@@ -39,83 +41,37 @@ impl FromStr for UTCDate {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // 2004 - 06 - 28 T 23 : 43 : 45 . 000 Z
-        // 1969 - 02 - 13 T 23 : 32 : 00 - 03 : 30
-        //   0     1    2    3    4    5    6    7
-
-        let mut pos = 0;
-        let mut parts = [0u32; 8];
-        let mut parts_sizes = [
-            4u32, // Year (0)
-            2u32, // Month (1)
-            2u32, // Day (2)
-            2u32, // Hour (3)
-            2u32, // Minute (4)
-            2u32, // Second (5)
-            2u32, // TZ Hour (6)
-            2u32, // TZ Minute (7)
-        ];
-        let mut skip_digits = false;
-        let mut is_plus = true;
-
-        for ch in s.as_bytes() {
-            match ch {
-                b'0'..=b'9' => {
-                    if !skip_digits {
-                        if parts_sizes[pos] > 0 {
-                            parts_sizes[pos] -= 1;
-                            parts[pos] += (ch - b'0') as u32 * u32::pow(10, parts_sizes[pos]);
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                b'-' => {
-                    if pos <= 1 {
-                        pos += 1;
-                    } else if pos == 5 {
-                        pos += 1;
-                        is_plus = false;
-                        skip_digits = false;
-                    } else {
-                        break;
-                    }
-                }
-                b'T' if pos == 2 => {
-                    pos += 1;
-                }
-                b':' if [3, 4, 6].contains(&pos) => {
-                    pos += 1;
-                }
-                b'+' if pos == 5 => {
-                    pos += 1;
-                    skip_digits = false;
-                }
-                b'.' if pos == 5 => {
-                    skip_digits = true;
-                }
-                b'Z' | b'z' => (),
-                _ => {
-                    break;
-                }
-            }
+        let bytes = s.as_bytes();
+        let has_offset = matches!(
+            bytes,
+            [.., b'Z' | b'z'] | [.., b'+' | b'-', _, _, b':', _, _]
+        );
+        if !has_offset || bytes.get(DATE_LEN) != Some(&b'T') {
+            return Err(());
         }
+        let DateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            tz_before_gmt,
+            tz_hour,
+            tz_minute,
+        } = DateTime::parse_rfc3339(s).ok_or(())?;
 
-        if pos >= 5 {
-            Ok(UTCDate {
-                year: parts[0] as u16,
-                month: parts[1] as u8,
-                day: parts[2] as u8,
-                hour: parts[3] as u8,
-                minute: parts[4] as u8,
-                second: parts[5] as u8,
-                tz_hour: parts[6] as u8,
-                tz_minute: parts[7] as u8,
-                tz_before_gmt: !is_plus,
-            })
-        } else {
-            Err(())
-        }
+        Ok(UTCDate {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            tz_before_gmt,
+            tz_hour,
+            tz_minute,
+        })
     }
 }
 
@@ -228,6 +184,7 @@ impl From<&ArchivedUTCDate> for UTCDate {
     }
 }
 
+const DATE_LEN: usize = "2026-12-26".len();
 const DATE_TEXT_CAPACITY: usize = 40;
 const MAX_DIGITS: usize = 5;
 
@@ -271,7 +228,7 @@ impl DateText {
 }
 
 impl Display for UTCDate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.text().as_str())
     }
 }
@@ -290,7 +247,7 @@ impl<'de> serde::Deserialize<'de> for UTCDate {
     where
         D: serde::Deserializer<'de>,
     {
-        UTCDate::from_str(<&str>::deserialize(deserializer)?)
+        UTCDate::from_str(&CowStr::deserialize(deserializer)?.0)
             .map_err(|_| serde::de::Error::custom("invalid JMAP UTCDate"))
     }
 }

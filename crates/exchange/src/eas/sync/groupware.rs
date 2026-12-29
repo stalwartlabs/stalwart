@@ -707,7 +707,7 @@ async fn advance_changes(
     scanned: Option<u64>,
 ) -> trc::Result<u64> {
     let mut starts = match scanned {
-        Some(scanned) => SmallVec::<[u64; 4]>::from_elem(scanned, 1),
+        Some(scanned) => SmallVec::<u64, 4>::from([scanned]),
         None => probes
             .iter()
             .filter(|probe| probe.target.kind.collection() == collection)
@@ -861,7 +861,7 @@ pub async fn load_item(
             let event = archive
                 .deserialize::<CalendarEventContent>()
                 .caused_by(trc::location!())?
-                .data
+                .into_unfiltered()
                 .event;
             if !kind.shows(&event) {
                 return Ok(None);
@@ -908,7 +908,7 @@ pub async fn shows_event(
         &archive
             .deserialize::<CalendarEventContent>()
             .caused_by(trc::location!())?
-            .data
+            .unfiltered()
             .event,
     ))
 }

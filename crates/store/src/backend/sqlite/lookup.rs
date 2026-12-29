@@ -6,7 +6,10 @@
 
 use super::{SqliteStore, into_error};
 use crate::{IntoRows, QueryResult, QueryType, Value, backend::worker::Access};
-use rusqlite::{Row, Rows, ToSql, types::FromSql};
+use rusqlite::{
+    Row, Rows, ToSql,
+    types::{Assign, FromSql},
+};
 
 impl SqliteStore {
     pub(crate) fn sql_query<T: QueryResult>(
@@ -48,16 +51,14 @@ impl SqliteStore {
 }
 
 impl ToSql for Value<'_> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+    fn to_sql(&self, assign: Assign) -> rusqlite::Result<()> {
         match self {
-            Value::Integer(value) => value.to_sql(),
-            Value::Bool(value) => value.to_sql(),
-            Value::Float(value) => value.to_sql(),
-            Value::Text(value) => value.to_sql(),
-            Value::Blob(value) => value.to_sql(),
-            Value::Null => Ok(rusqlite::types::ToSqlOutput::Owned(
-                rusqlite::types::Value::Null,
-            )),
+            Value::Integer(value) => value.to_sql(assign),
+            Value::Bool(value) => value.to_sql(assign),
+            Value::Float(value) => value.to_sql(assign),
+            Value::Text(value) => value.to_sql(assign),
+            Value::Blob(value) => value.to_sql(assign),
+            Value::Null => assign.assign_null(),
         }
     }
 }

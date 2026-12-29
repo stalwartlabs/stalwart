@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::registry::mapping::{ObjectResponse, ValidationResult};
-use common::{Server, storage::encryption::PublicKeyParse};
+use crate::registry::{
+    mapping::ObjectResponse,
+    prepare::{PrepareContext, PrepareObject, PrepareResult},
+};
+use common::{
+    Server,
+    storage::encryption::{PublicKeyParse, openpgp_key_for},
+};
 use crypto::{KeyCapability, KeyKind, KeyWarning, ParsedKeys};
 use jmap_proto::error::set::SetError;
 use registry::{
@@ -27,15 +33,17 @@ use store::{
 };
 use trc::AddContext;
 use types::id::Id;
-use utils::map::vec_map::VecMap;
+use utils::{DomainPart, map::vec_map::VecMap};
+
+const MAX_PUBLISHED_KEY_SIZE: usize = 128 * 1024;
+const MAX_PUBLISH_ATTEMPTS: usize = 8;
 
 pub(crate) trait PublicKeyManagement: Sync + Send {
-    fn validate_public_key(
+    fn is_publishable_key(
         &self,
-        account_id: u32,
-        key: &mut PublicKey,
-        old_key: Option<(Id, &PublicKey)>,
-    ) -> impl Future<Output = ValidationResult> + Send;
+        key: &PublicKey,
+        parsed: &ParsedKeys,
+    ) -> impl Future<Output = trc::Result<bool>> + Send;
 
     fn validate_encryption_at_rest(
         &self,
@@ -57,50 +65,62 @@ pub(crate) trait PublicKeyManagement: Sync + Send {
     ) -> impl Future<Output = trc::Result<bool>> + Send;
 }
 
-impl PublicKeyManagement for Server {
-    async fn validate_public_key(
-        &self,
-        account_id: u32,
-        key: &mut PublicKey,
-        old_key: Option<(Id, &PublicKey)>,
-    ) -> ValidationResult {
+impl PrepareObject for PublicKey {
+    async fn prepare(&mut self, old: Option<&Self>, cx: &mut PrepareContext<'_>) -> PrepareResult {
         let mut response = ObjectResponse::default();
-
-        if let Some((_, old_key)) = old_key {
-            if key.key == old_key.key {
-                return Ok(Ok(response));
+        if let Some(old) = old {
+            if self.key == old.key && (!self.publish || old.publish) {
+                return Ok(response);
             }
         } else {
-            let num_keys = self
+            let num_keys = cx
+                .server
                 .registry()
                 .query::<RegistryObjectCounter>(
-                    RegistryQuery::new(ObjectType::PublicKey).with_account(account_id),
+                    RegistryQuery::new(ObjectType::PublicKey).with_account(cx.account_id),
                 )
                 .await?
                 .0 as u32;
-            let account = self.account(account_id).await?;
-            let key_quota = self.object_quota(account.object_quotas(), StorageQuota::MaxPublicKeys);
+            let account = cx.server.account(cx.account_id).await?;
+            let key_quota = cx
+                .server
+                .object_quota(account.object_quotas(), StorageQuota::MaxPublicKeys);
             if num_keys >= key_quota {
-                return Ok(Err(SetError::over_quota().with_description(format!(
-                    "You have exceeded your quota of {} public keys.",
-                    key_quota
-                ))));
+                return Err(SetError::over_quota()
+                    .with_description(format!(
+                        "You have exceeded your quota of {key_quota} public keys."
+                    ))
+                    .into());
             }
         }
 
-        let parsed = match key.parse_keys(now()) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return Ok(Err(SetError::invalid_properties()
-                    .with_property(Property::Key)
-                    .with_description(err.description())));
+        let parsed = self
+            .parse_keys(now())
+            .map_err(|err| SetError::invalid_property(Property::Key, err.description()))?;
+        if self.publish {
+            if self.key.len() > MAX_PUBLISHED_KEY_SIZE {
+                return Err(SetError::invalid_property(
+                    Property::Publish,
+                    "Keys larger than 128 KB cannot be published.",
+                )
+                .into());
             }
-        };
+            if !cx.server.is_publishable_key(self, &parsed).await? {
+                return Err(SetError::invalid_property(
+                    Property::Publish,
+                    concat!(
+                        "Only OpenPGP keys with a valid email address of this account ",
+                        "can be published."
+                    ),
+                )
+                .into());
+            }
+        }
 
-        key.expires_at = parsed
+        self.expires_at = parsed
             .expires_at
             .map(|expires_at| UTCDateTime::from_timestamp(expires_at as i64));
-        key.email_addresses = Map::new(
+        self.email_addresses = Map::new(
             parsed
                 .addresses
                 .iter()
@@ -109,15 +129,16 @@ impl PublicKeyManagement for Server {
         );
         response
             .object
-            .insert_unchecked(Property::ExpiresAt, key.expires_at.into_value());
+            .insert_unchecked(Property::ExpiresAt, self.expires_at.into_value());
         response.object.insert_unchecked(
             Property::EmailAddresses,
-            key.email_addresses.clone().into_value(),
+            self.email_addresses.clone().into_value(),
         );
-
-        Ok(Ok(response))
+        Ok(response)
     }
+}
 
+impl PublicKeyManagement for Server {
     async fn public_key_properties(
         &self,
         key: &PublicKey,
@@ -240,6 +261,38 @@ impl PublicKeyManagement for Server {
                 .iter()
                 .any(|account_address| account_address.eq_ignore_ascii_case(address))
         }))
+    }
+
+    async fn is_publishable_key(&self, key: &PublicKey, parsed: &ParsedKeys) -> trc::Result<bool> {
+        if parsed.kind != KeyKind::OpenPgp {
+            return Ok(false);
+        }
+        let account = self.account(key.account_id.document_id()).await?;
+        let mut account_addresses = Vec::with_capacity(account.addresses.len());
+        self.push_email_addresses(&account.addresses, &mut account_addresses)
+            .await?;
+
+        let now = now();
+        let mut tried: Vec<&str> = Vec::with_capacity(MAX_PUBLISH_ATTEMPTS);
+        for address in &parsed.addresses {
+            let canonical = address.to_canonical_address();
+            if account_addresses
+                .iter()
+                .any(|candidate| *candidate == canonical)
+                && !tried
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(address))
+            {
+                if openpgp_key_for(&key.key, address, now).is_some() {
+                    return Ok(true);
+                }
+                tried.push(address);
+                if tried.len() == MAX_PUBLISH_ATTEMPTS {
+                    break;
+                }
+            }
+        }
+        Ok(false)
     }
 
     async fn validate_encryption_at_rest(

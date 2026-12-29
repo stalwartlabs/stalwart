@@ -79,7 +79,7 @@ pub struct RopWriter<'o> {
     size_at: usize,
     pub(crate) limit: usize,
     capacity: usize,
-    handles: SmallVec<[u32; 16]>,
+    handles: SmallVec<u32, 16>,
     ended: bool,
 }
 
@@ -93,7 +93,7 @@ impl<'o> RopWriter<'o> {
                 .saturating_sub(RpcHeaderExt::LEN),
             input_handles.len(),
         );
-        let handles: SmallVec<[u32; 16]> = input_handles.iter().collect();
+        let handles: SmallVec<u32, 16> = input_handles.iter().collect();
         out.reserve(budget.saturating_add(handles.len().saturating_mul(HANDLE_LEN)));
         let capacity = out.len().saturating_add(budget);
         RopWriter {

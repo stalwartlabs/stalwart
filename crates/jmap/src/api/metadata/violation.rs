@@ -8,7 +8,7 @@ use jmap_proto::{
     error::set::SetError,
     object::metadata::{MetadataProperty, MetadataRoot},
 };
-use jmap_tools::{JsonPointer, Key, Null};
+use jmap_tools::Key;
 use std::borrow::Cow;
 use types::metadata::LimitViolation;
 
@@ -32,6 +32,10 @@ pub(super) struct Violation {
     pub root: MetadataRoot,
     pub path: Option<String>,
     pub description: Cow<'static, str>,
+}
+
+pub(super) trait DescribeViolation {
+    fn describe(&self) -> String;
 }
 
 #[derive(Debug, Default)]
@@ -65,23 +69,21 @@ impl Violations {
     }
 }
 
-pub(super) fn namespace_path(root: MetadataRoot, name: &str) -> String {
-    JsonPointer::<Null>::encode([root.as_str(), name])
-}
-
-pub(super) fn limit_description(violation: LimitViolation) -> String {
-    match violation {
-        LimitViolation::Depth { depth, max } => {
-            format!("Metadata value depth {depth} exceeds the maximum of {max}.")
-        }
-        LimitViolation::EntrySize { size, max } => {
-            format!("Metadata value size {size} exceeds the maximum of {max} bytes.")
-        }
-        LimitViolation::ContainerSize { size, max } => {
-            format!("Metadata size {size} exceeds the maximum of {max} bytes.")
-        }
-        LimitViolation::Entries { count, max } => {
-            format!("Metadata entry count {count} exceeds the maximum of {max}.")
+impl DescribeViolation for LimitViolation {
+    fn describe(&self) -> String {
+        match self {
+            LimitViolation::Depth { depth, max } => {
+                format!("Metadata value depth {depth} exceeds the maximum of {max}.")
+            }
+            LimitViolation::EntrySize { size, max } => {
+                format!("Metadata value size {size} exceeds the maximum of {max} bytes.")
+            }
+            LimitViolation::ContainerSize { size, max } => {
+                format!("Metadata size {size} exceeds the maximum of {max} bytes.")
+            }
+            LimitViolation::Entries { count, max } => {
+                format!("Metadata entry count {count} exceeds the maximum of {max}.")
+            }
         }
     }
 }

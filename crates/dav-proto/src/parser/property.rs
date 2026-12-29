@@ -29,6 +29,16 @@ impl Tokenizer<'_> {
         &mut self,
         mut elements: Vec<DavProperty>,
     ) -> crate::parser::Result<Vec<DavProperty>> {
+        self.append_properties(&mut elements, |_| Ok(()))?;
+        Ok(elements)
+    }
+
+    #[inline]
+    pub(super) fn append_properties(
+        &mut self,
+        elements: &mut Vec<DavProperty>,
+        check: impl Fn(&mut Vec<DavProperty>) -> crate::parser::Result<()>,
+    ) -> crate::parser::Result<()> {
         loop {
             match self.token()? {
                 Token::ElementStart {
@@ -78,9 +88,10 @@ impl Tokenizer<'_> {
                 }
                 token => return Err(token.into_unexpected()),
             }
+            check(elements)?;
         }
 
-        Ok(elements)
+        Ok(())
     }
 
     pub(crate) fn collect_calendar_data(&mut self) -> crate::parser::Result<CalendarData> {
@@ -346,7 +357,6 @@ impl<'x> Tokenizer<'x> {
                                             self.seek_element_end()?;
                                         }
                                         Token::UnknownElement(_) => {
-                                            // Ignore unknown elements
                                             self.seek_element_end()?;
                                         }
                                         Token::ElementEnd | Token::Eof => {
@@ -781,11 +791,13 @@ impl XmlValueParser for u64 {
 
 impl XmlValueParser for u32 {
     fn parse_bytes(bytes: &[u8]) -> Option<Self> {
-        std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok())
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
     }
 
     fn parse_str(text: &str) -> Option<Self> {
-        text.parse().ok()
+        text.trim().parse().ok()
     }
 }
 

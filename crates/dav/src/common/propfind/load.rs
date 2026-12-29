@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{PropFindContext, PropFindItem};
-use crate::common::{ArchivedResource, CacheFit};
-use common::{Server, auth::AccessToken};
+use super::{PropFindContext, PropFindItem, QueryCollections};
+use crate::{
+    common::{ArchivedResource, CacheFit},
+    request::DavRequest,
+};
 use dav_proto::schema::property::{CalDavProperty, CardDavProperty, DavProperty, WebDavProperty};
 use groupware::calendar::{
     EVENT_HAS_ALARMS, EVENT_HIDE_ATTENDEES, EVENT_PRIVATE, EVENT_SECRET, EVENT_USES_DEFAULT_ALERTS,
@@ -33,8 +35,7 @@ pub(super) const PROPFIND_BATCH_SIZE: usize = 256;
 type ArchiveKey = (u32, u8, u32);
 
 pub(super) struct ArchiveLoader {
-    collection_container: Collection,
-    collection_children: Collection,
+    collections: QueryCollections,
     is_scheduling: bool,
     needs_content: bool,
     needs_content_length: bool,
@@ -58,6 +59,10 @@ struct ArchiveGroup {
     demand: ContentDemand,
 }
 
+trait CacheAnswer {
+    fn is_cache_answerable(&self, collection: Collection) -> bool;
+}
+
 impl ArchiveLoader {
     pub fn new(ctx: &PropFindContext<'_>, has_filter: bool) -> Self {
         let properties = ctx.properties;
@@ -65,14 +70,13 @@ impl ArchiveLoader {
             cached_items: !has_filter
                 && !ctx.is_scheduling
                 && matches!(
-                    ctx.collection_children,
+                    ctx.collections.items,
                     Collection::CalendarEvent | Collection::ContactCard | Collection::FileNode
                 )
                 && properties
                     .iter()
-                    .all(|property| is_cache_answerable(ctx.collection_children, property)),
-            collection_container: ctx.collection_container,
-            collection_children: ctx.collection_children,
+                    .all(|property| property.is_cache_answerable(ctx.collections.items)),
+            collections: ctx.collections,
             is_scheduling: ctx.is_scheduling,
             needs_content: has_filter
                 || properties.iter().any(|property| {
@@ -82,7 +86,7 @@ impl ArchiveLoader {
                             | DavProperty::CalDav(CalDavProperty::CalendarData(_))
                     )
                 }),
-            needs_content_length: ctx.collection_children == Collection::CalendarEvent
+            needs_content_length: ctx.collections.items == Collection::CalendarEvent
                 && properties.iter().any(|property| {
                     matches!(
                         property,
@@ -95,7 +99,7 @@ impl ArchiveLoader {
                     DavProperty::WebDav(WebDavProperty::GetContentType)
                 )
             }),
-            content_field: match ctx.collection_children {
+            content_field: match ctx.collections.items {
                 Collection::CalendarEvent => Some(CalendarEventField::Content.field()),
                 Collection::CalendarEventNotification => {
                     Some(CalendarNotificationField::Content.field())
@@ -107,7 +111,7 @@ impl ArchiveLoader {
     }
 
     pub fn needs_event_view(&self) -> bool {
-        self.collection_children == Collection::CalendarEvent
+        self.collections.items == Collection::CalendarEvent
             && (self.needs_content || self.needs_content_length)
     }
 
@@ -121,18 +125,9 @@ impl ArchiveLoader {
             }
     }
 
-    pub fn collection_of(&self, item: &PropFindItem) -> Collection {
-        if item.is_container {
-            self.collection_container
-        } else {
-            self.collection_children
-        }
-    }
-
     pub async fn load(
         &self,
-        server: &Server,
-        access_token: &AccessToken,
+        request: &DavRequest<'_>,
         batch: &[PropFindItem],
     ) -> trc::Result<BatchArchives> {
         let content_field = self
@@ -143,19 +138,19 @@ impl ArchiveLoader {
             if (self.is_scheduling && item.is_container) || self.is_cached(item) {
                 continue;
             }
-            let collection = self.collection_of(item);
+            let collection = self.collections.of(item);
             let group = groups
                 .entry((item.account_id, collection))
                 .or_insert_with(|| ArchiveGroup {
                     metadata: RoaringBitmap::new(),
                     contents: RoaringBitmap::new(),
                     demand: ContentDemand {
-                        is_owner: access_token.is_member(item.account_id),
+                        is_owner: request.access_token.is_member(item.account_id),
                     },
                 });
             group.metadata.insert(item.document_id);
             if content_field.is_some()
-                && collection == self.collection_children
+                && collection == self.collections.items
                 && (self.needs_content || group.demand.is_met_by(item.event_flags))
             {
                 group.contents.insert(item.document_id);
@@ -168,11 +163,12 @@ impl ArchiveLoader {
             let collection_id = u8::from(collection);
             match content_field.filter(|_| !group.contents.is_empty()) {
                 Some(content_field) => {
-                    server
+                    request
+                        .server
                         .archives_fields(
                             account_id,
                             collection,
-                            ReadShape::Ranges(server.core.storage.data.scan_gap()),
+                            ReadShape::Ranges(request.server.core.storage.data.scan_gap()),
                             &[
                                 (content_field, &group.contents),
                                 (Field::ARCHIVE, &group.metadata),
@@ -191,7 +187,8 @@ impl ArchiveLoader {
                         .await
                 }
                 None => {
-                    server
+                    request
+                        .server
                         .archives(
                             account_id,
                             collection,
@@ -212,14 +209,16 @@ impl ArchiveLoader {
     }
 }
 
-fn is_cache_answerable(collection: Collection, property: &DavProperty) -> bool {
-    match property {
-        DavProperty::WebDav(WebDavProperty::DisplayName | WebDavProperty::GetContentLength) => {
-            collection == Collection::FileNode
+impl CacheAnswer for DavProperty {
+    fn is_cache_answerable(&self, collection: Collection) -> bool {
+        match self {
+            DavProperty::WebDav(WebDavProperty::DisplayName | WebDavProperty::GetContentLength) => {
+                collection == Collection::FileNode
+            }
+            DavProperty::WebDav(WebDavProperty::Acl) => collection != Collection::FileNode,
+            DavProperty::WebDav(_) | DavProperty::Dead(_) => true,
+            _ => false,
         }
-        DavProperty::WebDav(WebDavProperty::Acl) => collection != Collection::FileNode,
-        DavProperty::WebDav(_) | DavProperty::Dead(_) => true,
-        _ => false,
     }
 }
 

@@ -22,11 +22,16 @@ use crate::{
 use calcard::icalendar::ICalendar;
 use common::Server;
 use exchange_proto::ews::types::ids::ItemId;
-use groupware::calendar::{
-    ArchivedCalendarEvent,
-    privacy::{EventViewer, ICalendarPrivacy},
-    rights::EventAcl,
-    write::{EventCreate, EventWrite, EventWriter, ItipMode},
+use groupware::{
+    calendar::{
+        ArchivedCalendarEvent, EVENT_DRAFT,
+        event::writer::{
+            AttendeeLimit, CreateOptions, EventCreate, EventWrite, EventWriter, ItipMode,
+        },
+        privacy::{EventViewer, ICalendarPrivacy},
+        rights::EventAcl,
+    },
+    write::WriteContext,
 };
 use store::{roaring::RoaringBitmap, write::now};
 use types::{acl::Acl, type_state::DataType};
@@ -36,19 +41,21 @@ const MAX_ATTEMPTS: usize = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Scheduling {
     pub tag: Option<u32>,
+    pub is_draft: bool,
     range_end: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Committed {
     pub before: Scheduling,
-    pub after: Option<u32>,
+    pub is_announced: bool,
 }
 
 impl Scheduling {
     pub fn of(event: &ArchivedCalendarEvent) -> Self {
         Scheduling {
             tag: event.schedule_tag.as_ref().map(|tag| tag.to_native()),
+            is_draft: event.flags.to_native() & EVENT_DRAFT != 0,
             range_end: event.event_range_end(),
         }
     }
@@ -81,6 +88,7 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         uid: &str,
         ical: ICalendar,
         itip: ItipMode,
+        attendee_limit: AttendeeLimit,
     ) -> trc::Result<Result<(ItemId<'static>, Option<u32>), ItemError>> {
         if let Err(err) = self.permitted(WriteOp::Create) {
             return Ok(Err(err));
@@ -102,13 +110,17 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         let written = match writer.prepare_create(container, &ical).await {
             Ok(new) => {
                 writer
-                    .create(
+                    .create_with(
                         new,
                         EventCreate {
                             name: event_name(uid),
                             ical,
                             size: Some(size),
                             itip,
+                        },
+                        CreateOptions {
+                            attendee_limit,
+                            ..Default::default()
                         },
                     )
                     .await
@@ -134,9 +146,13 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         item: GroupwareRef,
         expected_change: Option<u64>,
         itip: ItipMode,
+        attendee_limit: AttendeeLimit,
         apply: impl FnMut(&mut ICalendar) -> Result<(), ItemError>,
     ) -> trc::Result<Result<(u64, Committed), ItemError>> {
-        match self.commit_ical(item, expected_change, itip, apply).await? {
+        match self
+            .commit_ical(item, expected_change, itip, attendee_limit, apply)
+            .await?
+        {
             Ok(committed) => self
                 .current_change(item)
                 .await
@@ -150,6 +166,7 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         item: GroupwareRef,
         expected_change: Option<u64>,
         itip: ItipMode,
+        attendee_limit: AttendeeLimit,
         mut apply: impl FnMut(&mut ICalendar) -> Result<(), ItemError>,
     ) -> trc::Result<Result<Committed, ItemError>> {
         if let Err(err) = self.permitted(WriteOp::Update) {
@@ -158,7 +175,7 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
         let writer = self.event_writer().await?;
         for _ in 0..MAX_ATTEMPTS {
             let edit = match EventEdit::open(&writer, item.container, item.document_id).await {
-                Ok(edit) => edit,
+                Ok(edit) => edit.with_attendee_limit(attendee_limit),
                 Err(err) => return event_failure(err).map(|failure| Err(failure_error(failure))),
             };
             let (version, before) = match edit.event() {
@@ -182,13 +199,13 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
                 Ok(EventWrite::Written(written)) => {
                     return Ok(Ok(Committed {
                         before,
-                        after: written.schedule_tag,
+                        is_announced: written.is_announced,
                     }));
                 }
                 Ok(EventWrite::Unchanged) => {
                     return Ok(Ok(Committed {
                         before,
-                        after: before.tag,
+                        is_announced: false,
                     }));
                 }
                 Err(err) => match event_failure(err)? {
@@ -277,13 +294,13 @@ impl<'x, F: GroupwareFields> CalendarWriter<'x, F> {
 
     pub(crate) async fn event_writer(&self) -> trc::Result<EventWriter<'_>> {
         let account_info = self.items.account_info(self.server).await?;
-        Ok(EventWriter {
+        Ok(EventWriter::new(WriteContext {
             server: self.server,
             access_token: self.caller.access_token,
             account_id: self.items.account_id,
             resources: &self.items.resources,
             account_info,
-        })
+        }))
     }
 }
 

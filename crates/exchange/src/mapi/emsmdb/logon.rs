@@ -172,7 +172,10 @@ impl RopContext<'_, '_> {
         let sync_issues = mail
             && (is_virtual(SpecialFolder::SyncIssues)
                 || SYNC_ISSUES_FOLDERS.into_iter().any(is_virtual));
-        if !tasks && !calendar && !notes && !sync_issues {
+        let archive = mail
+            && tree.special(SpecialFolder::Archive).is_none()
+            && !self.names_archive(mailbox_id, &tree).await;
+        if !tasks && !calendar && !notes && !sync_issues && !archive {
             return Ok(tree);
         }
         let server = self.request.server;
@@ -215,11 +218,41 @@ impl RopContext<'_, '_> {
             );
             created |= written;
         }
+        if archive {
+            let result = server.folder_archive(access_token, mailbox_id).await;
+            let refused = matches!(
+                result,
+                Ok(Err(
+                    FolderWriteError::AlreadyExists(_) | FolderWriteError::OverQuota
+                ))
+            );
+            created |= !refused
+                && special_created(result, mailbox_id, "MAPI logon created no Archive folder");
+        }
         if !created {
             return Ok(tree);
         }
         self.invalidate_mailbox();
         self.folder_tree(mailbox_id).await
+    }
+
+    async fn names_archive(&mut self, mailbox_id: u32, tree: &FolderTree) -> bool {
+        let Some(inbox) = tree.special(SpecialFolder::Inbox) else {
+            return false;
+        };
+        match self.has_archive_choice(mailbox_id, inbox.node, tree).await {
+            Ok(named) => named,
+            Err(err) => {
+                if let RopError::Internal(err) = err {
+                    trc::error!(
+                        err.account_id(mailbox_id)
+                            .details("MAPI logon could not read the archive folder choice")
+                            .caused_by(trc::location!())
+                    );
+                }
+                true
+            }
+        }
     }
 
     pub async fn set_store_properties(
@@ -236,7 +269,7 @@ impl RopContext<'_, '_> {
                 DataType::VacationResponse,
                 WriteOp::Update,
             );
-        let mut problems = SmallVec::<[PropertyProblem; 8]>::new();
+        let mut problems = SmallVec::<PropertyProblem, 8>::new();
         let mut out_of_office = None;
         for (position, (tag, value)) in request.property_values.iter().enumerate() {
             let error = if is_computed_store_prop(tag) {

@@ -4,46 +4,52 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use crate::registry::mapping::{ObjectResponse, ValidationResult};
-use common::Server;
+use crate::registry::{
+    mapping::ObjectResponse,
+    prepare::{PrepareContext, PrepareObject, PrepareResult},
+};
 use jmap_proto::error::set::SetError;
-use registry::schema::prelude::Property;
+use registry::schema::{
+    prelude::Property,
+    structs::{SieveSystemScript, SieveUserScript},
+};
 
-pub(crate) async fn validate_sieve_script(
-    server: &Server,
-    script: &str,
-    old_script: Option<&str>,
-    is_system_script: bool,
-) -> ValidationResult {
-    if old_script.is_none_or(|old_script| old_script != script) {
-        if is_system_script {
-            if let Err(err) = server
+impl PrepareObject for SieveSystemScript {
+    async fn prepare(&mut self, old: Option<&Self>, cx: &mut PrepareContext<'_>) -> PrepareResult {
+        if old.is_none_or(|old| old.contents != self.contents)
+            && let Err(err) = cx
+                .server
                 .core
                 .sieve
                 .trusted_compiler
-                .compile(script.as_bytes())
-            {
-                return Ok(Err(SetError::invalid_properties()
-                    .with_property(Property::Contents)
-                    .with_description(format!(
-                        "Failed to compile system Sieve script: {err}"
-                    ))));
-            }
-        } else {
-            if let Err(err) = server
+                .compile(self.contents.as_bytes())
+        {
+            return Err(SetError::invalid_property(
+                Property::Contents,
+                format!("Failed to compile system Sieve script: {err}"),
+            )
+            .into());
+        }
+        Ok(ObjectResponse::default())
+    }
+}
+
+impl PrepareObject for SieveUserScript {
+    async fn prepare(&mut self, old: Option<&Self>, cx: &mut PrepareContext<'_>) -> PrepareResult {
+        if old.is_none_or(|old| old.contents != self.contents)
+            && let Err(err) = cx
+                .server
                 .core
                 .sieve
                 .untrusted_compiler
-                .compile(script.as_bytes())
-            {
-                return Ok(Err(SetError::invalid_properties()
-                    .with_property(Property::Contents)
-                    .with_description(format!(
-                        "Failed to compile user Sieve script: {err}"
-                    ))));
-            }
+                .compile(self.contents.as_bytes())
+        {
+            return Err(SetError::invalid_property(
+                Property::Contents,
+                format!("Failed to compile user Sieve script: {err}"),
+            )
+            .into());
         }
+        Ok(ObjectResponse::default())
     }
-
-    Ok(Ok(ObjectResponse::default()))
 }

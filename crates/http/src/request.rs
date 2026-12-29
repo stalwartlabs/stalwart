@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
+#[cfg(feature = "enterprise")]
+use crate::run_to_end::RunToEnd;
 use crate::{
     HttpSessionManager,
     api::{AuthChallenge, ManagementApi, ToManageHttpResponse},
@@ -25,10 +27,12 @@ use crate::{
         },
     },
     branding::BrandingHandler,
+    calendar_feed::{CalendarFeedHandler, logged_url},
     form::FormHandler,
     is_exchange_enabled,
     legacy_rsvp::legacy_rsvp_url,
-    stream::InFlightStream,
+    stream::{DisconnectHold, InFlightStream},
+    web_key::{WebKeyDirectory, WebKeyRequest},
 };
 use common::{
     BuildServer, Inner, KV_ACME, Server,
@@ -70,9 +74,10 @@ use jmap::{
     api::{
         ToJmapHttpResponse,
         auth::JmapAuthorization,
+        budget::ReserveParse,
         event_source::EventSourceHandler,
         request::RequestHandler,
-        session::{SessionHandler, allowed_capabilities},
+        session::{OAuthCapabilities, SessionHandler},
     },
     blob::{
         download::{BlobDownload, RangedContents},
@@ -85,7 +90,7 @@ use jmap_proto::request::{Request, capability::Session};
 // SPDX-FileCopyrightText: 2020 Stalwart Labs <hello@stalw.art>
 // SPDX-License-Identifier: LicenseRef-SEL
 #[cfg(feature = "enterprise")]
-use scim::request::ScimRequestHandler;
+use scim::request::{ScimRequest, ScimRequestHandler};
 // SPDX-SnippetEnd
 use percent_encoding::percent_decode_str;
 use registry::schema::enums::Permission;
@@ -107,6 +112,7 @@ pub trait ParseHttp: Sync + Send {
         &self,
         req: HttpRequest,
         session: HttpSessionData,
+        disconnect: &DisconnectHold,
     ) -> impl Future<Output = trc::Result<HttpResponse>> + Send;
 
     fn ban_scanned_path(
@@ -121,6 +127,7 @@ impl ParseHttp for Server {
         &self,
         mut req: HttpRequest,
         session: HttpSessionData,
+        disconnect: &DisconnectHold,
     ) -> trc::Result<HttpResponse> {
         let mut path = req.uri().path().split('/');
         path.next();
@@ -174,14 +181,17 @@ impl ParseHttp for Server {
                         .await
                         .ok_or_else(|| trc::LimitEvent::SizeRequest.into_err())?;
 
+                        let mut reservation = self.memory_reservation(MemoryClass::Read);
+                        let kept = reservation.reserve_parse(&bytes)?;
                         let mut request = Request::parse(
                             &bytes,
                             self.core.jmap.request_max_calls,
                             self.core.jmap.request_max_size,
                         )?;
-                        request.using = allowed_capabilities(&access_token, request.using);
+                        reservation.shrink_to(kept);
+                        request.using = access_token.allowed_capabilities(request.using);
+                        let _held = request.has_writes().then(|| disconnect.hold());
 
-                        let mut reservation = self.memory_reservation(MemoryClass::Read);
                         return Ok(self
                             .handle_jmap_request(request, &access_token, &session, &mut reservation)
                             .await
@@ -516,6 +526,18 @@ impl ParseHttp for Server {
                     .with_sandbox_policy()
                     .with_cors_unrestricted());
                 }
+                ("openpgpkey", &Method::GET | &Method::HEAD) => {
+                    self.is_http_anonymous_request_allowed(session.remote_ip)
+                        .await?;
+
+                    return self
+                        .handle_web_key_request(WebKeyRequest::parse(
+                            path,
+                            req.uri().query(),
+                            req.headers(),
+                        ))
+                        .await;
+                }
                 ("mail-v1.xml", &Method::GET) => {
                     // Limit anonymous requests
                     self.is_http_anonymous_request_allowed(session.remote_ip)
@@ -615,7 +637,7 @@ impl ParseHttp for Server {
             // SPDX-License-Identifier: LicenseRef-SEL
             #[cfg(feature = "enterprise")]
             "scim" => {
-                let (_in_flight, access_token) = if req.authorization().is_some() {
+                let (in_flight, access_token) = if req.authorization().is_some() {
                     match self.authenticate_headers(&req, &session).await {
                         Ok(auth) => (auth.in_flight, Some(auth.access_token)),
                         Err(err) => {
@@ -633,7 +655,18 @@ impl ParseHttp for Server {
                     (None, None)
                 };
 
-                return Ok(Box::pin(self.handle_scim_request(req, session, access_token)).await);
+                if !req.is_scim_write() {
+                    return Ok(
+                        Box::pin(self.handle_scim_request(req, session, access_token)).await,
+                    );
+                }
+
+                let server = self.clone();
+                return Ok(RunToEnd::new(async move {
+                    let _in_flight = in_flight;
+                    server.handle_scim_request(req, session, access_token).await
+                })
+                .await);
             }
             // SPDX-SnippetEnd
             "api" => {
@@ -683,6 +716,15 @@ impl ParseHttp for Server {
                         .with_header(header::REFERRER_POLICY, "no-referrer")
                         .with_no_store());
                 }
+            }
+            "calfeed" if matches!(req.method(), &Method::GET | &Method::HEAD) => {
+                self.is_http_anonymous_request_allowed(session.remote_ip)
+                    .await?;
+                let file_name = path
+                    .next()
+                    .filter(|_| path.next().is_none())
+                    .unwrap_or_default();
+                return Box::pin(self.handle_calendar_feed(&req, file_name)).await;
             }
             "rsvp" if req.method() == Method::GET => {
                 self.is_http_anonymous_request_allowed(session.remote_ip)
@@ -844,9 +886,17 @@ impl ParseHttp for Server {
                             self.is_http_anonymous_request_allowed(session.remote_ip)
                                 .await?;
                         } else if !prometheus.auth.is_authorized(req.authorization_basic()) {
-                            return Err(trc::AuthEvent::Failed
+                            let (event, details) = if req.authorization().is_some() {
+                                (trc::AuthEvent::Failed, "Invalid credentials.")
+                            } else {
+                                (
+                                    trc::AuthEvent::CredentialsRequired,
+                                    "Missing Authorization header.",
+                                )
+                            };
+                            return Err(event
                                 .into_err()
-                                .details("Invalid or missing credentials.")
+                                .details(details)
                                 .caused_by(trc::location!()));
                         }
 
@@ -1064,12 +1114,18 @@ async fn handle_session<T: SessionStream>(inner: Arc<Inner>, session: SessionDat
     #[cfg(not(feature = "exchange"))]
     let title_case_headers = false;
 
+    let disconnect = &DisconnectHold::default();
+
     if let Err(http_err) = http1::Builder::new()
         .timer(TokioTimer::new())
         .keep_alive(true)
         .title_case_headers(title_case_headers)
         .serve_connection(
-            TokioIo::new(InFlightStream::new(session.stream, session.in_flight)),
+            TokioIo::new(InFlightStream::new(
+                session.stream,
+                session.in_flight,
+                disconnect.clone(),
+            )),
             service_fn(|req: hyper::Request<body::Incoming>| {
                 let instance = session.instance.clone();
                 let inner = inner.clone();
@@ -1091,7 +1147,7 @@ async fn handle_session<T: SessionStream>(inner: Arc<Inner>, session: SessionDat
                                 trc::event!(
                                     Http(trc::HttpEvent::RequestUrl),
                                     SpanId = session.session_id,
-                                    Url = req.uri().to_compact_string(),
+                                    Url = logged_url(req.uri()),
                                 );
 
                                 session.remote_ip
@@ -1101,7 +1157,7 @@ async fn handle_session<T: SessionStream>(inner: Arc<Inner>, session: SessionDat
                                     Http(trc::HttpEvent::RequestUrl),
                                     SpanId = session.session_id,
                                     RemoteIp = forwarded_for,
-                                    Url = req.uri().to_compact_string(),
+                                    Url = logged_url(req.uri()),
                                 );
 
                                 forwarded_for
@@ -1110,7 +1166,7 @@ async fn handle_session<T: SessionStream>(inner: Arc<Inner>, session: SessionDat
                                 trc::event!(
                                     Http(trc::HttpEvent::RequestUrl),
                                     SpanId = session.session_id,
-                                    Url = req.uri().to_compact_string(),
+                                    Url = logged_url(req.uri()),
                                 );
 
                                 session.remote_ip
@@ -1163,6 +1219,7 @@ async fn handle_session<T: SessionStream>(inner: Arc<Inner>, session: SessionDat
                                     is_tls,
                                     session_id: session.session_id,
                                 },
+                                disconnect,
                             )
                             .await
                         {

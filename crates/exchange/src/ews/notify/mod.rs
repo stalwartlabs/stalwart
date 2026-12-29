@@ -31,7 +31,7 @@ use common::{
     MessageStoreCache, Server, cache::exchange_sessions::ExchangeSessionLimit,
     network::memory::MemoryClass,
 };
-use email::cache::{MessageCacheFetch, email::MessageCacheAccess};
+use email::cache::email::MessageCacheAccess;
 use exchange_proto::{
     common::time::UtcSeconds,
     ews::{
@@ -109,9 +109,9 @@ pub(crate) struct AccountSnapshot {
     pub snapshot: Snapshot,
 }
 
-pub(crate) struct Snapshots(SmallVec<[AccountSnapshot; 1]>);
+pub(crate) struct Snapshots(SmallVec<AccountSnapshot, 1>);
 
-pub(crate) type Accounts = SmallVec<[u32; 4]>;
+pub(crate) type Accounts = SmallVec<u32, 4>;
 
 impl Snapshot {
     pub async fn load(server: &Server, ctx: &EwsContext) -> trc::Result<Self> {
@@ -129,10 +129,12 @@ impl Snapshot {
                 });
             }
         }
+        let tree = ctx.folder_tree(server).await?;
+        let (ids, messages) = EmailIds::load_with_messages(server, ctx).await?;
         Ok(Snapshot {
-            tree: ctx.folder_tree(server).await?,
-            messages: server.get_cached_messages(account_id).await?,
-            ids: EmailIds::load(server, ctx).await?,
+            tree,
+            messages,
+            ids,
             groupware,
         })
     }
@@ -282,7 +284,7 @@ impl Snapshots {
         &'x self,
         subscription: &'x EwsSubscription,
         now: u64,
-    ) -> SmallVec<[Option<ScanInput<'x>>; 1]> {
+    ) -> SmallVec<Option<ScanInput<'x>>, 1> {
         subscription
             .watches
             .iter()
@@ -541,7 +543,7 @@ async fn create(
     let groups = group_accounts(server, ctx).await?;
     let mut accounts = Accounts::new();
     accounts.push(account_id);
-    let mut mailboxes: SmallVec<[(&str, u32); 2]> = SmallVec::new();
+    let mut mailboxes: SmallVec<(&str, u32), 2> = SmallVec::new();
     match requested.folders {
         SubscriptionFolders::All => accounts.extend(groups.iter().copied()),
         SubscriptionFolders::Some(ids) => {
@@ -598,7 +600,7 @@ async fn create(
             })
             .collect(),
         SubscriptionFolders::Some(ids) => {
-            let mut nodes: SmallVec<[(u32, FolderNode); 4]> =
+            let mut nodes: SmallVec<(u32, FolderNode), 4> =
                 SmallVec::with_capacity(ids.len().min(own.snapshot.tree.len()));
             for id in ids {
                 let local;
@@ -675,7 +677,7 @@ async fn create(
                         .iter()
                         .filter(|(account, _)| *account == loaded.account_id)
                         .map(|(_, node)| *node)
-                        .collect::<SmallVec<_>>();
+                        .collect::<SmallVec<_, 4>>();
                     (!held.is_empty()).then(|| Watch {
                         account_id: loaded.account_id,
                         scope: Scope::folders(held),

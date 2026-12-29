@@ -7,6 +7,7 @@
 pub mod access;
 mod build;
 pub(crate) mod copy;
+pub(crate) mod event_rights;
 mod group_cache;
 pub mod rights;
 pub mod shared;

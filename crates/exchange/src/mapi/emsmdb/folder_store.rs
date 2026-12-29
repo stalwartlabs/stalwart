@@ -6,13 +6,15 @@
 
 use super::{
     execute::{RopContext, RopError},
+    folder::{FOLDER_ORDER_TAGS, IPM_ARCHIVE_ENTRY_ID, archive_folder},
     folder_write::OpenFolder,
-    message::object_row::decode_property,
-    props::PropBag,
+    message::object_row::{decode_property, encode_key, encode_property},
+    props::{PropBag, PropDemand},
+    store::StoreGuids,
 };
 use crate::{
     cache::ExchangeCacheFetch,
-    folders::{FolderNode, FolderWrites, SpecialFolder},
+    folders::{FolderNode, FolderTree, FolderWrites, SpecialFolder},
     store::{
         FolderKind, FolderRef,
         account::ExchangeAccountStore,
@@ -24,10 +26,18 @@ use crate::{
         },
     },
 };
-use exchange_proto::mapi::{
-    ErrorCode,
-    prop::{NamedPropMap, PropKeyRef, PropTag, tags},
+use bytes::Bytes;
+use exchange_proto::{
+    ics::PclOrder,
+    mapi::{
+        ErrorCode,
+        prop::{
+            NamedPropMap, OwnedPropValue, PropKeyRef, PropTag, PropType, PropValue, TaggedValues,
+            tags,
+        },
+    },
 };
+use smallvec::SmallVec;
 use store::write::{Archive, ArchiveBytes, BatchBuilder, PendingId, metadata::ExchangeClass};
 use trc::{AddContext, EventType, LimitEvent};
 use types::collection::{Collection, SyncCollection};
@@ -153,10 +163,97 @@ impl RopContext<'_, '_> {
         .map_err(Into::into)
     }
 
+    pub(super) async fn has_archive_choice(
+        &mut self,
+        mailbox_id: u32,
+        inbox: FolderNode,
+        tree: &FolderTree,
+    ) -> Result<bool, RopError> {
+        let Some(row) = self.folder_row(mailbox_id, inbox).await? else {
+            return Ok(false);
+        };
+        let exchange = self.mailbox(mailbox_id).await?.exchange;
+        let guids = StoreGuids::new(exchange.store_instance, mailbox_id);
+        let key = encode_key(PropKeyRef::Tag(IPM_ARCHIVE_ENTRY_ID.id()));
+        Ok(row
+            .unarchive::<ExchangeObject>()?
+            .property(&key)
+            .and_then(|value| decode_property(&key, value))
+            .is_some_and(|(_, value)| {
+                matches!(value, OwnedPropValue::Binary(archive)
+                    if archive_folder(&archive, tree, &guids, &exchange).is_some())
+            }))
+    }
+
+    pub(super) async fn store_archive_choice(
+        &mut self,
+        inbox: OpenFolder,
+        (tree, guids): (&FolderTree, &StoreGuids),
+        archive: &[u8],
+        order: PclOrder,
+    ) -> Result<(), RopError> {
+        let exchange = self.mailbox(inbox.mailbox_id).await?.exchange;
+        let Some(node) = archive_folder(archive, tree, guids, &exchange) else {
+            return Ok(());
+        };
+        let is_own = tree
+            .special(SpecialFolder::Archive)
+            .is_some_and(|own| own.node == node);
+        let is_newer = order == PclOrder::Newer;
+        if is_own && !is_newer {
+            return Ok(());
+        }
+        if (is_own || !is_newer)
+            && is_own
+                != self
+                    .has_archive_choice(inbox.mailbox_id, inbox.node, tree)
+                    .await?
+        {
+            return Ok(());
+        }
+        let property = encode_property(
+            PropKeyRef::Tag(IPM_ARCHIVE_ENTRY_ID.id()),
+            &OwnedPropValue::Binary(Bytes::copy_from_slice(archive)),
+        );
+        let edit = RowEdit::Set(property.key, property.value);
+        match self.edit_owned_folder_row(inbox, &[edit]).await {
+            Err(RopError::Code(_)) => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(super) async fn store_folder_order(
+        &mut self,
+        folder: OpenFolder,
+        values: &TaggedValues<'_>,
+    ) -> Result<(), RopError> {
+        let edits = values
+            .iter()
+            .filter_map(|(tag, value)| match value {
+                PropValue::Binary(value) if FOLDER_ORDER_TAGS.contains(&tag) => {
+                    let property = encode_property(
+                        PropKeyRef::Tag(tag.id()),
+                        &OwnedPropValue::Binary(Bytes::copy_from_slice(value)),
+                    );
+                    Some(RowEdit::Set(property.key, property.value))
+                }
+                _ => None,
+            })
+            .collect::<SmallVec<RowEdit, 2>>();
+        if edits.is_empty() {
+            return Ok(());
+        }
+        match self.edit_owned_folder_row(folder, &edits).await {
+            Err(RopError::Code(_)) => Ok(()),
+            result => result,
+        }
+    }
+
     pub(super) async fn push_folder_row(
         &mut self,
         mailbox_id: u32,
         node: FolderNode,
+        demand: PropDemand<'_>,
         bag: &mut PropBag,
     ) -> Result<(), RopError> {
         let target = PropTarget::of(node);
@@ -183,16 +280,15 @@ impl RopContext<'_, '_> {
             _ => &row.unarchive::<ExchangeObject>()?.properties,
         };
         for property in properties.iter() {
-            let Some((key, value)) =
-                decode_property(property.key.as_slice(), property.value.as_slice())
-            else {
-                continue;
+            let id = match PropKeyRef::read_canonical(property.key.as_slice()) {
+                Some((PropKeyRef::Tag(id), [])) => Some(id),
+                Some((key, [])) => named.id(key),
+                _ => None,
             };
-            let id = match key.as_ref() {
-                PropKeyRef::Tag(id) => Some(id),
-                key => named.id(key),
-            };
-            if let Some(id) = id {
+            if let Some(id) = id
+                && demand.wants_value(PropTag::new(id, PropType::Unspecified))
+                && let Some((value, [])) = OwnedPropValue::read_canonical(property.value.as_slice())
+            {
                 let tag = PropTag::new(id, value.ptype());
                 if !bag.contains(tag) && !is_folder_computed(tag) {
                     bag.push_owned(tag, &value);

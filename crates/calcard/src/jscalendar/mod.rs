@@ -11,10 +11,10 @@ pub mod import;
 #[rustfmt::skip]
 #[path = "../../../../../stalwart-tests/unit/calcard/src/jscalendar/key_tests.rs"]
 mod key_tests;
+mod mapping;
 #[doc(hidden)]
 pub mod overrides;
 pub mod parser;
-mod sent_by;
 pub mod types;
 
 use crate::{
@@ -36,6 +36,7 @@ pub const JSCALENDAR_VERSION: &str = "2.0";
 
 pub(crate) const MAX_ICAL_COMPONENT_DEPTH: usize = 32;
 const RFC3339_CAPACITY: usize = 21;
+const IGNORED_TRIGGER: i64 = 197_168_145;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[repr(transparent)]
@@ -56,6 +57,7 @@ pub enum JSCalendarValue<I: JSCalendarId, B: JSCalendarId> {
     AlertAction(JSCalendarAlertAction),
     FreeBusyStatus(JSCalendarFreeBusyStatus),
     ParticipantKind(JSCalendarParticipantKind),
+    ParticipantRole(JSCalendarParticipantRole),
     ParticipationStatus(JSCalendarParticipationStatus),
     Privacy(JSCalendarPrivacy),
     Progress(JSCalendarProgress),
@@ -88,7 +90,6 @@ pub struct JSCalendarDateTime {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarProperty<I: JSCalendarId> {
-    // JMAP for Calendar Properties
     Id,
     BaseEventId,
     CalendarIds,
@@ -104,7 +105,6 @@ pub enum JSCalendarProperty<I: JSCalendarId> {
     Metadata,
     PrivateMetadata,
 
-    // JSCalendar Properties
     #[default]
     Type,
     Acknowledged,
@@ -146,6 +146,7 @@ pub enum JSCalendarProperty<I: JSCalendarId> {
     Href,
     Interval,
     InvitedBy,
+    IsOwner,
     Keywords,
     Kind,
     Links,
@@ -174,7 +175,7 @@ pub enum JSCalendarProperty<I: JSCalendarId> {
     RelativeTo,
     ReplyTo,
     RequestStatus,
-    Roles,
+    Role,
     Rscale,
     SentBy,
     ScheduleAgent,
@@ -213,7 +214,6 @@ pub enum JSCalendarProperty<I: JSCalendarId> {
     DateTime(JSCalendarDateTime),
     LinkDisplay(JSCalendarLinkDisplay),
     VirtualLocationFeature(JSCalendarVirtualLocationFeature),
-    ParticipantRole(JSCalendarParticipantRole),
     RelationValue(JSCalendarRelation),
     LinkRelation(LinkRelation),
     Pointer(JsonPointer<JSCalendarProperty<I>>),
@@ -286,14 +286,12 @@ pub enum JSCalendarType {
     AbsoluteTrigger,
 }
 
-// JSCalendar Enum Values for action (Context: Alert)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarAlertAction {
     Display,
     Email,
 }
 
-// JSCalendar Enum Values for display (Context: Link)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarLinkDisplay {
     Badge,
@@ -302,7 +300,6 @@ pub enum JSCalendarLinkDisplay {
     Thumbnail,
 }
 
-// JSCalendar Enum Values for features (Context: VirtualLocation)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarVirtualLocationFeature {
     Audio,
@@ -314,14 +311,12 @@ pub enum JSCalendarVirtualLocationFeature {
     Video,
 }
 
-// JSCalendar Enum Values for freeBusyStatus (Context: Event, Task)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarFreeBusyStatus {
     Free,
     Busy,
 }
 
-// JSCalendar Enum Values for kind (Context: Participant)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarParticipantKind {
     Individual,
@@ -330,7 +325,6 @@ pub enum JSCalendarParticipantKind {
     Location,
 }
 
-// JSCalendar Enum Values for participationStatus (Context: Participant)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarParticipationStatus {
     NeedsAction,
@@ -340,7 +334,6 @@ pub enum JSCalendarParticipationStatus {
     Delegated,
 }
 
-// JSCalendar Enum Values for privacy (Context: Event, Task)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarPrivacy {
     Public,
@@ -348,7 +341,6 @@ pub enum JSCalendarPrivacy {
     Secret,
 }
 
-// JSCalendar Enum Values for progress (Context: Task, Participant)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarProgress {
     NeedsAction,
@@ -358,7 +350,6 @@ pub enum JSCalendarProgress {
     Cancelled,
 }
 
-// JSCalendar Enum Values for relation (Context: Relation)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarRelation {
     First,
@@ -368,24 +359,20 @@ pub enum JSCalendarRelation {
     Snooze,
 }
 
-// JSCalendar Enum Values for relativeTo (Context: OffsetTrigger, Location)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarRelativeTo {
     Start,
     End,
 }
 
-// JSCalendar Enum Values for roles (Context: Participant)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarParticipantRole {
-    Owner,
     Optional,
     Informational,
     Chair,
     Required,
 }
 
-// JSCalendar Enum Values for scheduleAgent (Context: Participant)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarScheduleAgent {
     Server,
@@ -393,7 +380,6 @@ pub enum JSCalendarScheduleAgent {
     None,
 }
 
-// JSCalendar Enum Values for status (Context: Event)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum JSCalendarEventStatus {
     Confirmed,
@@ -409,7 +395,7 @@ impl JSCalendarDateTime {
         }
     }
 
-    pub fn is_start_of_day(&self) -> bool {
+    pub(crate) fn is_start_of_day(&self) -> bool {
         self.timestamp.rem_euclid(86400) == 0
     }
 
@@ -453,8 +439,8 @@ impl ICalendarComponentType {
 }
 
 impl JSCalendarType {
-    pub fn to_icalendar_component_type(&self) -> Option<ICalendarComponentType> {
-        match &self {
+    pub(crate) fn to_icalendar_component_type(self) -> Option<ICalendarComponentType> {
+        match self {
             JSCalendarType::Group => Some(ICalendarComponentType::VCalendar),
             JSCalendarType::Event => Some(ICalendarComponentType::VEvent),
             JSCalendarType::Task => Some(ICalendarComponentType::VTodo),
@@ -466,7 +452,6 @@ impl JSCalendarType {
     }
 }
 
-// 7f1e1965-ae73-4454-b088-232c90730ce2
 static JSCAL_NAMESPACE: uuid::Uuid = uuid::Uuid::from_bytes([
     127, 30, 25, 101, 174, 115, 68, 84, 176, 136, 35, 44, 144, 115, 12, 226,
 ]);
@@ -479,6 +464,16 @@ pub(crate) trait Uuid5 {
 pub fn uuid5(text: impl AsRef<[u8]>) -> String {
     let mut buffer = [0u8; Hyphenated::LENGTH];
     text.as_ref().uuid5_hyphenated(&mut buffer).to_string()
+}
+
+pub(crate) trait ComponentUid {
+    fn component_uid(&self, id: &str) -> String;
+}
+
+impl ComponentUid for str {
+    fn component_uid(&self, id: &str) -> String {
+        uuid5(format!("{self}/{id}"))
+    }
 }
 
 impl Uuid5 for [u8] {

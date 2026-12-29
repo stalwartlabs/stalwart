@@ -5,9 +5,9 @@
  */
 
 use crate::{
-    ArchivedDavName, ArenaRef, CachedName, DavName, DavPath, DavResourcePath, GroupwareResource,
-    GroupwareResourceMetadata, GroupwareResourceRef, GroupwareResources, NO_ID, PathChunk,
-    TinyCalendarPreferences,
+    ArchivedDavName, ArenaRef, CachedName, CalendarComponents, DavName, DavPath, DavResourcePath,
+    GroupwareResource, GroupwareResourceMetadata, GroupwareResourceRef, GroupwareResources, NO_ID,
+    PathChunk, TinyCalendarPreferences,
 };
 use store::rand::{RngExt, distr::Alphanumeric};
 use types::{acl::AclGrant, metadata::MetadataKinds};
@@ -28,6 +28,13 @@ impl<'x> GroupwareResourceRef<'x> {
     #[inline(always)]
     pub fn size(&self) -> Option<u32> {
         self.resource.size()
+    }
+
+    pub fn calendar_components(&self) -> CalendarComponents {
+        match &self.resource.data {
+            GroupwareResourceMetadata::Calendar { components, .. } => *components,
+            _ => CalendarComponents::Other,
+        }
     }
 
     #[inline(always)]
@@ -492,6 +499,13 @@ impl GroupwareResources {
         self.paths.get(name).and_then(|entry| self.pair(entry))
     }
 
+    pub fn map_parent<'x>(&self, name: &'x str) -> Option<(Option<DavResourcePath<'_>>, &'x str)> {
+        match name.rsplit_once('/') {
+            Some((parent, child)) => Some((Some(self.by_path(parent)?), child)),
+            None => Some((None, name)),
+        }
+    }
+
     pub fn container_resource_by_id(&self, id: u32) -> Option<GroupwareResourceRef<'_>> {
         self.resources.find(id, true)
     }
@@ -586,6 +600,29 @@ impl GroupwareResources {
                     .then(|| self.pair(entry))
                     .flatten()
             }))
+    }
+
+    pub fn subtree_of(
+        &self,
+        root_id: u32,
+        path: &str,
+    ) -> impl Iterator<Item = DavResourcePath<'_>> {
+        self.subtree(path).filter(self.members_of(root_id))
+    }
+
+    pub fn subtree_of_with_depth(
+        &self,
+        root_id: u32,
+        path: &str,
+        depth: usize,
+    ) -> impl Iterator<Item = DavResourcePath<'_>> {
+        self.subtree_with_depth(path, depth)
+            .filter(self.members_of(root_id))
+    }
+
+    fn members_of(&self, root_id: u32) -> impl Fn(&DavResourcePath<'_>) -> bool {
+        let has_shadowed = self.has_shadowed_files();
+        move |member| !has_shadowed || self.is_file_inside(member.document_id(), root_id)
     }
 
     pub fn tree_with_depth(&self, depth: usize) -> impl Iterator<Item = DavResourcePath<'_>> {

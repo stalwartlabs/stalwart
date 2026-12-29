@@ -42,6 +42,7 @@ impl BatchBuilder {
             current_collection: None,
             current_document_id: None,
             changes: Default::default(),
+            vanishing: Vec::new(),
             changed_collections: Default::default(),
             change_accounts: Vec::new(),
             reservations: Vec::new(),
@@ -329,6 +330,20 @@ impl BatchBuilder {
         })
     }
 
+    pub fn replace_if_equals(
+        &mut self,
+        class: impl Into<ValueClass>,
+        value: u32,
+        replacement: u32,
+    ) -> &mut Self {
+        self.merge_fnc(class, move |_, bytes| match bytes {
+            Some(bytes) if u32::deserialize(bytes)? == value => {
+                Ok(MergeResult::Update(replacement.to_be_bytes().to_vec()))
+            }
+            _ => Ok(MergeResult::Skip),
+        })
+    }
+
     pub fn set_archive_hash(&mut self, hash: Option<u32>) -> &mut Self {
         self.last_archive_hash = hash;
         self
@@ -535,10 +550,30 @@ impl BatchBuilder {
         if let Some(account_id) = self.current_account_id {
             let item = item.into();
             self.batch_size += item.serialized_size();
+            if !self.vanishing.is_empty()
+                && let VanishedItem::Name(path) = &item
+            {
+                self.vanishing
+                    .retain(|(vanishing_id, vanishing_in, vanishing)| {
+                        *vanishing_id != account_id
+                            || *vanishing_in != collection
+                            || vanishing != path
+                    });
+            }
             self.changes
                 .get_mut_or_insert(account_id)
                 .log_vanished_item(collection, item);
         }
+        self
+    }
+
+    pub fn log_vanishing_path(
+        &mut self,
+        account_id: u32,
+        collection: VanishedCollection,
+        path: String,
+    ) -> &mut Self {
+        self.vanishing.push((account_id, collection, path));
         self
     }
 
@@ -671,6 +706,11 @@ impl BatchBuilder {
     }
 
     pub fn add_commit_point(&mut self) -> &mut Self {
+        for (account_id, collection, path) in &self.vanishing {
+            self.changes
+                .get_mut_or_insert(*account_id)
+                .log_vanished_item(*collection, path.clone());
+        }
         self.serialize_changes();
         self.flush_counters();
         self.sort_allocations_for_lock_order();
@@ -859,6 +899,12 @@ impl BatchBuilder {
         } else {
             None
         }
+    }
+
+    pub fn has_logged_changes(&self) -> bool {
+        self.current_account_id
+            .and_then(|account_id| self.changes.get(&account_id))
+            .is_some_and(|changelog| !changelog.changes.is_empty())
     }
 
     pub fn has_changes(&self) -> bool {

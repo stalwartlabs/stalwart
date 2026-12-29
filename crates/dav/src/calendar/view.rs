@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::freebusy::freebusy_in_range;
+use super::freebusy::FreeBusyPeriods;
 use calcard::{
     common::timezone::Tz,
     icalendar::{
@@ -17,15 +17,13 @@ use calcard::{
     },
 };
 use groupware::calendar::{
-    Alarm, AlarmDelta, ArchivedAlarm, ArchivedCalendarEventContent, CalendarEventContent,
-    expand::CalendarEventExpansion,
+    Alarm, AlarmDelta, ArchivedAlarm, ArchivedCalendarEventContent, CalendarEventData,
+    expand::{CalendarEventExpansion, SECONDS_PER_DAY},
 };
 use rkyv::primitive::ArchivedU32;
 use std::borrow::Cow;
 use store::write::serialize::rkyv_deserialize;
 use types::TimeRange;
-
-const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(crate) trait CalendarView {
     type Component: ComponentView;
@@ -33,6 +31,14 @@ pub(crate) trait CalendarView {
 
     fn components(&self) -> &[Self::Component];
     fn alarms(&self) -> &[Self::Alarm];
+    fn zone_of(&self, tz_id: &str) -> Option<Tz>;
+
+    fn zone_of_entry(&self, entry: &impl EntryView, default_tz: Tz) -> Tz {
+        entry
+            .tz_id()
+            .and_then(|tz_id| self.zone_of(tz_id))
+            .unwrap_or(default_tz)
+    }
 }
 
 pub(crate) trait ComponentView {
@@ -52,7 +58,12 @@ pub(crate) trait ComponentView {
         self.component_type() == &component_type
     }
 
-    fn effective_end(&self, property: &ICalendarProperty, default_tz: Tz) -> Option<i64> {
+    fn effective_end(
+        &self,
+        property: &ICalendarProperty,
+        event: &impl CalendarView,
+        default_tz: Tz,
+    ) -> Option<i64> {
         let applies = match property {
             ICalendarProperty::Dtend => self.is_type(ICalendarComponentType::VEvent),
             ICalendarProperty::Due => self.is_type(ICalendarComponentType::VTodo),
@@ -65,7 +76,7 @@ pub(crate) trait ComponentView {
         let mut duration = None;
         for entry in self.entries() {
             if entry.is_named(&ICalendarProperty::Dtstart) {
-                start = entry.date_time_timestamp(default_tz);
+                start = entry.date_time_timestamp(event.zone_of_entry(entry, default_tz));
             } else if entry.is_named(&ICalendarProperty::Duration) {
                 duration = entry.duration_seconds();
             }
@@ -99,11 +110,12 @@ pub(crate) trait EntryView {
 
     fn name(&self) -> &Self::Name;
     fn params(&self) -> &[Self::Param];
+    fn tz_id(&self) -> Option<&str>;
     fn text_values(&self) -> impl Iterator<Item = Cow<'_, str>>;
-    fn date_time_timestamp(&self, default_tz: Tz) -> Option<i64>;
+    fn date_time_timestamp(&self, tz: Tz) -> Option<i64>;
     fn integer_value(&self) -> Option<i64>;
     fn duration_seconds(&self) -> Option<i64>;
-    fn freebusy_in_range(&self, range: &TimeRange, default_tz: Tz) -> Option<ICalendarEntry>;
+    fn freebusy_in_range(&self, range: &TimeRange, tz: Tz) -> Option<ICalendarEntry>;
     fn write_value(&self, out: &mut String, with_value: bool);
 
     fn is_named(&self, property: &ICalendarProperty) -> bool {
@@ -155,16 +167,20 @@ impl ChildIdView for ArchivedU32 {
     }
 }
 
-impl CalendarView for CalendarEventContent {
+impl CalendarView for CalendarEventData {
     type Component = ICalendarComponent;
     type Alarm = Alarm;
 
     fn components(&self) -> &[Self::Component] {
-        &self.data.event.components
+        &self.event.components
     }
 
     fn alarms(&self) -> &[Self::Alarm] {
-        &self.data.alarms
+        &self.alarms
+    }
+
+    fn zone_of(&self, tz_id: &str) -> Option<Tz> {
+        self.event.zone_of(tz_id)
     }
 }
 
@@ -173,11 +189,15 @@ impl CalendarView for ArchivedCalendarEventContent {
     type Alarm = ArchivedAlarm;
 
     fn components(&self) -> &[Self::Component] {
-        &self.data.event.components
+        &self.unfiltered().event.components
     }
 
     fn alarms(&self) -> &[Self::Alarm] {
-        &self.data.alarms
+        &self.unfiltered().alarms
+    }
+
+    fn zone_of(&self, tz_id: &str) -> Option<Tz> {
+        self.unfiltered().event.zone_of(tz_id)
     }
 }
 
@@ -191,6 +211,10 @@ impl CalendarView for ArchivedICalendar {
 
     fn alarms(&self) -> &[Self::Alarm] {
         &[]
+    }
+
+    fn zone_of(&self, tz_id: &str) -> Option<Tz> {
+        ArchivedICalendar::zone_of(self, tz_id)
     }
 }
 
@@ -274,16 +298,20 @@ impl EntryView for ICalendarEntry {
         &self.params
     }
 
+    fn tz_id(&self) -> Option<&str> {
+        ICalendarEntry::tz_id(self)
+    }
+
     fn text_values(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.values.iter().filter_map(ValueText::value_text)
     }
 
-    fn date_time_timestamp(&self, default_tz: Tz) -> Option<i64> {
+    fn date_time_timestamp(&self, tz: Tz) -> Option<i64> {
         self.values
             .first()
             .and_then(|value| value.as_partial_date_time())
             .and_then(|date| date.to_date_time())
-            .and_then(|date| date.to_date_time_with_tz(entry_tz(self.tz_id(), default_tz)))
+            .and_then(|date| date.to_date_time_with_tz(tz))
             .map(|date| date.timestamp())
     }
 
@@ -298,8 +326,7 @@ impl EntryView for ICalendarEntry {
         }
     }
 
-    fn freebusy_in_range(&self, range: &TimeRange, default_tz: Tz) -> Option<ICalendarEntry> {
-        let tz = entry_tz(self.tz_id(), default_tz);
+    fn freebusy_in_range(&self, range: &TimeRange, tz: Tz) -> Option<ICalendarEntry> {
         let values = self
             .values
             .iter()
@@ -336,16 +363,20 @@ impl EntryView for ArchivedICalendarEntry {
         &self.params
     }
 
+    fn tz_id(&self) -> Option<&str> {
+        ArchivedICalendarEntry::tz_id(self)
+    }
+
     fn text_values(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.values.iter().filter_map(ValueText::value_text)
     }
 
-    fn date_time_timestamp(&self, default_tz: Tz) -> Option<i64> {
+    fn date_time_timestamp(&self, tz: Tz) -> Option<i64> {
         self.values
             .first()
             .and_then(|value| value.as_partial_date_time())
             .and_then(|date| date.to_date_time())
-            .and_then(|date| date.to_date_time_with_tz(entry_tz(self.tz_id(), default_tz)))
+            .and_then(|date| date.to_date_time_with_tz(tz))
             .map(|date| date.timestamp())
     }
 
@@ -362,8 +393,11 @@ impl EntryView for ArchivedICalendarEntry {
         }
     }
 
-    fn freebusy_in_range(&self, range: &TimeRange, default_tz: Tz) -> Option<ICalendarEntry> {
-        let mut values = freebusy_in_range(self, range, default_tz).peekable();
+    fn freebusy_in_range(&self, range: &TimeRange, tz: Tz) -> Option<ICalendarEntry> {
+        let mut values = self
+            .periods_in_range(range, tz)
+            .filter_map(|(value, _)| rkyv_deserialize(value).ok())
+            .peekable();
         values.peek().is_some().then(|| ICalendarEntry {
             name: ICalendarProperty::Freebusy,
             params: rkyv_deserialize(&self.params).ok().unwrap_or_default(),
@@ -372,7 +406,7 @@ impl EntryView for ArchivedICalendarEntry {
     }
 
     fn write_value(&self, out: &mut String, with_value: bool) {
-        let _ = self.write_to(out, with_value);
+        let _ = self.write_with_value(out, with_value);
     }
 }
 
@@ -541,10 +575,4 @@ impl AlarmView for ArchivedAlarm {
     fn timestamp(&self, expansion: &CalendarEventExpansion, default_tz: Tz) -> Option<i64> {
         expansion.alarm_time(&AlarmDelta::from(&self.delta), default_tz)
     }
-}
-
-fn entry_tz(tz_id: Option<&str>, default_tz: Tz) -> Tz {
-    tz_id
-        .and_then(|tz_id| tz_id.parse().ok())
-        .unwrap_or(default_tz)
 }
