@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-use super::{context::EasContext, sync::estimate::mail_folder};
+use super::{context::EasContext, folder_sync::ROOT_PARENT_ID, sync::estimate::mail_folder};
+use crate::folders::shared::FolderOwner;
 use ::email::cache::{email::MessageCacheAccess, mailbox::MailboxCacheAccess};
 use common::{MessageStoreCache, Server, cache::email::MessageRef};
 use exchange_proto::eas::kql::{FreeText, KqlNode, KqlProperty};
@@ -66,6 +67,7 @@ pub struct MailHits {
 #[derive(Default)]
 pub struct MailSearch {
     pub scope: Option<RoaringBitmap>,
+    pub all_folders: bool,
     pub text: Vec<SearchFilter>,
     pub tokens: usize,
     pub after: Option<u64>,
@@ -116,6 +118,21 @@ impl TextFields {
     }
 }
 
+impl EasContext<'_> {
+    pub fn search_owner_of(&self, collection_id: &str) -> Option<FolderOwner> {
+        if collection_id == ROOT_PARENT_ID {
+            Some(FolderOwner::Own)
+        } else {
+            self.resolve_collection(collection_id)
+                .map(|scoped| scoped.owner)
+        }
+    }
+
+    pub fn is_search_root(&self, collection_id: &str) -> bool {
+        collection_id == ROOT_PARENT_ID && self.owner() == FolderOwner::Own
+    }
+}
+
 impl MailSearch {
     pub fn add_folder(
         &mut self,
@@ -124,6 +141,11 @@ impl MailSearch {
         collection_id: &str,
         deep: bool,
     ) -> Result<(), ScopeError> {
+        if ctx.is_search_root(collection_id) {
+            self.all_folders |= deep;
+            self.scope.get_or_insert_default();
+            return Ok(());
+        }
         let node = ctx
             .collection_node(collection_id)
             .ok_or(ScopeError::UnknownFolder)?;
@@ -283,6 +305,9 @@ impl MailSearch {
     ) -> trc::Result<MailHits> {
         if self.empty {
             return Ok(MailHits::default());
+        }
+        if self.all_folders {
+            self.scope = None;
         }
         let mut matches = cache
             .emails

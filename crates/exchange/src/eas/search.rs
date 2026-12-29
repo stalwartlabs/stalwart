@@ -178,10 +178,11 @@ async fn mailbox_search(
         return Ok(store_status(ctx, SearchStatus::FOLDER_SYNC_REQUIRED));
     };
     let ctx = ctx.as_ref();
-    let groupware = match groupware_scope(server, ctx, &request.query).await? {
-        Ok(groupware) => groupware,
-        Err(status) => return Ok(store_status(ctx, status)),
-    };
+    let groupware =
+        match groupware_scope(server, ctx, &request.query, request.options.deep_traversal).await? {
+            Ok(groupware) => groupware,
+            Err(status) => return Ok(store_status(ctx, status)),
+        };
     if let Some(groupware) = groupware {
         let kind = groupware.target.kind;
         let mut search = MailSearch {
@@ -398,9 +399,13 @@ async fn groupware_scope(
     server: &Server,
     ctx: &EasContext<'_>,
     query: &SearchQuery<'_>,
+    deep: bool,
 ) -> trc::Result<Result<Option<GroupwareScope>, SearchStatus>> {
     let mut ids = SmallVec::<&str, 2>::new();
     collection_ids(query, query.root, &mut ids);
+    if deep && ids.iter().any(|id| ctx.is_search_root(id)) {
+        return Ok(Ok(None));
+    }
     let mut tree: Option<FolderTree> = None;
     let mut scope: Option<GroupwareScope> = None;
     for id in ids {
@@ -439,10 +444,10 @@ fn search_owner(
     let mut ids = SmallVec::<&str, 2>::new();
     collection_ids(query, query.root, &mut ids);
     let mut owner = None;
-    for scoped in ids.iter().filter_map(|id| ctx.resolve_collection(id)) {
+    for next in ids.iter().filter_map(|id| ctx.search_owner_of(id)) {
         match owner {
-            Some(current) if current != scoped.owner => return Err(SearchStatus::TOO_COMPLEX),
-            _ => owner = Some(scoped.owner),
+            Some(current) if current != next => return Err(SearchStatus::TOO_COMPLEX),
+            _ => owner = Some(next),
         }
     }
     Ok(owner.unwrap_or(FolderOwner::Own))
