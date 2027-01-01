@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
  */
 
-use super::{ImapContext, metadata::ListMetadataTarget};
+use super::{
+    ImapContext,
+    metadata::{ListMetadataTarget, no_permission},
+};
 use crate::{
     core::{AccountView, INBOX_NAME, MailboxRefresh, Session, SessionData, strip_mixed_case_inbox},
     spawn_op,
@@ -213,7 +216,7 @@ impl<T: SessionStream> SessionData<T> {
                 self.assert_metadata_request(&tag, entries.len())?;
                 access_token
                     .enforce_permission(Permission::ImapMetadataGet)
-                    .map_err(|err| err.id(tag.clone()))?;
+                    .map_err(|_| no_permission(&tag))?;
                 Some(access_token.clone())
             }
             None => None,
