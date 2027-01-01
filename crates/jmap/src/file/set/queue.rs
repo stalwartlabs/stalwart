@@ -322,6 +322,7 @@ impl<'x> Cycles<'x> {
         let mut visits = vec![Visit::New; self.0.len()];
         let mut path = Vec::new();
         let mut claimed = Vec::new();
+        let mut claimed_growth = 0;
         for start in 0..self.0.len() {
             path.clear();
             let mut current = Some(start);
@@ -340,7 +341,7 @@ impl<'x> Cycles<'x> {
                             .copied()
                             .skip_while(|member| *member != index)
                             .collect::<Vec<_>>();
-                        if self.claim_cycle(writer, &cycle) {
+                        if self.claim_cycle(writer, &cycle, &mut claimed_growth) {
                             claimed.extend(cycle);
                         }
                         None
@@ -358,12 +359,17 @@ impl<'x> Cycles<'x> {
         claimed
     }
 
-    fn claim_cycle(&self, writer: &mut NodeWriter<'_>, cycle: &[usize]) -> bool {
+    fn claim_cycle(
+        &self,
+        writer: &mut NodeWriter<'_>,
+        cycle: &[usize],
+        claimed_growth: &mut u64,
+    ) -> bool {
         let members = cycle
             .iter()
             .filter_map(|&index| self.0.get(index).copied().flatten())
             .collect::<Vec<_>>();
-        let growth = members.iter().map(|update| update.growth).sum();
+        let growth = *claimed_growth + members.iter().map(|update| update.growth).sum::<u64>();
         let mut staged = Vec::with_capacity(members.len());
         let mut roles = Vec::new();
         let vacating = members
@@ -388,7 +394,9 @@ impl<'x> Cycles<'x> {
                     .filter(|update| update.is_placed())
                     .map(|update| update.rename()),
             );
-        if !is_claimed {
+        if is_claimed {
+            *claimed_growth = growth;
+        } else {
             for document_id in staged {
                 writer.tree.unstage_move(document_id);
             }
