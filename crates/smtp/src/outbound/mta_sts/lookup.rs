@@ -149,7 +149,7 @@ impl MtaStsLookup for Server {
             Ok(policy) => {
                 let policy = Arc::new(policy);
                 let expires = Instant::now()
-                    + Duration::from_secs(if (3600..31557600).contains(&policy.max_age) {
+                    + Duration::from_secs(if (3600..=31557600).contains(&policy.max_age) {
                         policy.max_age
                     } else {
                         86400
