@@ -6,7 +6,7 @@
 
 use super::{
     MetadataMailbox, READ_RIGHTS, SERVER_DOCUMENT_ID, SPECIAL_USE_ENTRY, edit::edit_container,
-    mailbox_not_found, metadata_error, special_use_value,
+    mailbox_not_found, metadata_error, no_permission, special_use_value,
 };
 use crate::{
     core::{MailboxId, SessionData},
@@ -72,7 +72,7 @@ impl<T: SessionStream> SessionData<T> {
         if has_shared {
             access_token
                 .enforce_permission(Permission::ImapMetadataSet)
-                .map_err(|err| err.id(tag.clone()))?;
+                .map_err(|_| no_permission(&tag))?;
         }
         let viewer = if needs_viewer(&mailbox_name, &entries) {
             Some(

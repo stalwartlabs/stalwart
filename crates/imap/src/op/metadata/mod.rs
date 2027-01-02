@@ -175,7 +175,7 @@ impl MetadataMailbox {
 }
 
 #[cold]
-fn no_permission(tag: &str) -> trc::Error {
+pub(super) fn no_permission(tag: &str) -> trc::Error {
     trc::ImapEvent::Error
         .into_err()
         .details("You do not have enough permissions to access annotations on this mailbox.")
