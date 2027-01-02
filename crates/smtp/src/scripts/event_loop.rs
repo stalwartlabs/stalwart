@@ -22,7 +22,7 @@ use sieve::{
     compiler::grammar::actions::action_redirect::{ByMode, ByTime, Notify, Ret},
     runtime::{RuntimeError, Script, Variable},
 };
-use smtp_proto::{MAIL_BY_TRACE, MAIL_RET_FULL, MAIL_RET_HDRS};
+use smtp_proto::{MAIL_BY_TRACE, MAIL_REQUIRETLS, MAIL_RET_FULL, MAIL_RET_HDRS};
 use std::{future::Future, time::Instant};
 use trc::SieveEvent;
 
@@ -495,6 +495,9 @@ impl QueueSieveMessage for Server {
             },
             session_id,
         );
+        if params.requires_tls {
+            message.message.flags |= MAIL_REQUIRETLS;
+        }
         for rcpt in &recipients {
             message.expand_and_add_recipient(rcpt, self).await;
         }

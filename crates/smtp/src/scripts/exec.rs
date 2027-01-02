@@ -143,6 +143,7 @@ impl<T: SessionStream> Session<T> {
                 params = params.set_variable("param.smtputf8", Variable::Integer(1));
             }
             if (mail_from.flags & MAIL_REQUIRETLS) != 0 {
+                params.requires_tls = true;
                 params = params.set_variable("param.requiretls", Variable::Integer(1));
             }
         }
