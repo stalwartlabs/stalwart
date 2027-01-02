@@ -54,6 +54,13 @@ enum Step {
     Write(usize, ClaimedName),
 }
 
+#[derive(Default)]
+struct CycleClaims {
+    members: Vec<usize>,
+    growth: u64,
+    roles: Vec<FileNodeRole>,
+}
+
 #[derive(Clone, Copy)]
 enum Visit {
     New,
@@ -321,7 +328,7 @@ impl<'x> Cycles<'x> {
 
         let mut visits = vec![Visit::New; self.0.len()];
         let mut path = Vec::new();
-        let mut claimed = Vec::new();
+        let mut claims = CycleClaims::default();
         for start in 0..self.0.len() {
             path.clear();
             let mut current = Some(start);
@@ -340,9 +347,7 @@ impl<'x> Cycles<'x> {
                             .copied()
                             .skip_while(|member| *member != index)
                             .collect::<Vec<_>>();
-                        if self.claim_cycle(writer, &cycle) {
-                            claimed.extend(cycle);
-                        }
+                        self.claim_cycle(writer, cycle, &mut claims);
                         None
                     }
                     Visit::Done => None,
@@ -354,18 +359,23 @@ impl<'x> Cycles<'x> {
                 }
             }
         }
-        claimed.sort_unstable();
-        claimed
+        claims.members.sort_unstable();
+        claims.members
     }
 
-    fn claim_cycle(&self, writer: &mut NodeWriter<'_>, cycle: &[usize]) -> bool {
+    fn claim_cycle(
+        &self,
+        writer: &mut NodeWriter<'_>,
+        cycle: Vec<usize>,
+        claims: &mut CycleClaims,
+    ) {
         let members = cycle
             .iter()
             .filter_map(|&index| self.0.get(index).copied().flatten())
             .collect::<Vec<_>>();
-        let growth = members.iter().map(|update| update.growth).sum();
+        let growth = claims.growth + members.iter().map(|update| update.growth).sum::<u64>();
+        let claimed_roles = claims.roles.len();
         let mut staged = Vec::with_capacity(members.len());
-        let mut roles = Vec::new();
         let vacating = members
             .iter()
             .filter(|update| update.effects.role)
@@ -373,7 +383,7 @@ impl<'x> Cycles<'x> {
             .collect::<AHashSet<_>>();
         let is_valid = writer.tree.validate_disk_quota(growth).is_ok()
             && members.iter().all(|update| {
-                let is_valid = update.joins_cycle(writer, &mut roles, &vacating);
+                let is_valid = update.joins_cycle(writer, &mut claims.roles, &vacating);
                 if is_valid && update.effects.moved {
                     let document_id = update.id.document_id();
                     writer.tree.stage_move(document_id, update.parent);
@@ -388,12 +398,15 @@ impl<'x> Cycles<'x> {
                     .filter(|update| update.is_placed())
                     .map(|update| update.rename()),
             );
-        if !is_claimed {
+        if is_claimed {
+            claims.growth = growth;
+            claims.members.extend(cycle);
+        } else {
+            claims.roles.truncate(claimed_roles);
             for document_id in staged {
                 writer.tree.unstage_move(document_id);
             }
         }
-        is_claimed
     }
 }
 
