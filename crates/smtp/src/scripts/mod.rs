@@ -56,6 +56,7 @@ pub struct ScriptParameters<'x> {
     access_token: Option<&'x AccessToken>,
     spam_status: Option<SpamStatus>,
     trusted_sender: bool,
+    requires_tls: bool,
     session_id: u64,
 }
 
@@ -74,6 +75,7 @@ impl<'x> ScriptParameters<'x> {
             access_token: None,
             spam_status: None,
             trusted_sender: false,
+            requires_tls: false,
             session_id: Default::default(),
         }
     }
