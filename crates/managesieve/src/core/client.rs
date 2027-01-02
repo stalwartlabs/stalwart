@@ -40,23 +40,7 @@ impl<T: SessionStream> Session<T> {
                         return SessionResult::Close;
                     }
                 }
-                Ok(request) => match self.validate_request(request).await {
-                    Ok(request) => {
-                        requests.push(request);
-                    }
-                    Err(err) => {
-                        let mut disconnect = err.must_disconnect();
-
-                        if let Err(err) = self.write_error(err).await {
-                            trc::error!(err.span_id(self.session_id));
-                            disconnect = true;
-                        }
-
-                        if disconnect {
-                            return SessionResult::Close;
-                        }
-                    }
-                },
+                Ok(request) => requests.push(request),
                 Err(receiver::Error::NeedsMoreData) => {
                     break;
                 }
@@ -133,6 +117,22 @@ impl<T: SessionStream> Session<T> {
         }
 
         for request in requests {
+            let request = match self.validate_request(request).await {
+                Ok(request) => request,
+                Err(err) => {
+                    let mut disconnect = err.must_disconnect();
+
+                    if let Err(err) = self.write_error(err).await {
+                        trc::error!(err.span_id(self.session_id));
+                        disconnect = true;
+                    }
+
+                    if disconnect {
+                        return SessionResult::Close;
+                    }
+                    continue;
+                }
+            };
             let command = request.command;
             match match command {
                 Command::ListScripts => self.handle_listscripts().await,
